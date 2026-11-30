@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 
 export type UpstreamModelItem = {
@@ -105,6 +106,9 @@ export function UpstreamModelSetup({
   variant = "manage",
   onReady,
 }: Props) {
+  const { confirm } = useConfirmDialog();
+  const [modelQuery, setModelQuery] = useState("");
+  const [marked, setMarked] = useState<Set<string>>(new Set());
   const evaluationOnly = protocol === "typesafe";
   const capabilityItems = evaluationOnly ? CAPABILITY_ITEMS.filter(item => item.value === "evaluation") : CAPABILITY_ITEMS;
   const lastAutoSyncKey = useRef<string | null>(null);
@@ -131,6 +135,11 @@ export function UpstreamModelSetup({
     [models, variant],
   );
 
+  const matchingModels = useMemo(() => {
+    const query = modelQuery.trim().toLowerCase();
+    return visibleModels.filter((model) => [model.nativeModel, model.displayName, model.canonicalModel, CAPABILITY_LABEL[model.capability]].some(value => value?.toLowerCase().includes(query)));
+  }, [visibleModels, modelQuery]);
+
   const filteredRemoteModels = useMemo(() => {
     const query = pickerSearch.trim().toLowerCase();
     if (!query) return remoteModels;
@@ -145,7 +154,8 @@ export function UpstreamModelSetup({
     const groups = new Map<string, RemoteModel[]>();
     for (const model of filteredRemoteModels) {
       const key = model.ownedBy?.trim() || model.id.split("/")[0] || "其他模型";
-      groups.set(key, [...(groups.get(key) ?? []), model]);
+      const group = groups.get(key);
+      if (group) group.push(model); else groups.set(key, [model]);
     }
     return [...groups.entries()]
       .map(([key, groupModels]) => ({ key, label: key, models: groupModels }))
@@ -178,6 +188,7 @@ export function UpstreamModelSetup({
   const applyModels = useCallback((nextModels: UpstreamModelItem[]) => {
     modelsRef.current = nextModels;
     setModels(nextModels);
+    setMarked(current => new Set(nextModels.filter(model => current.has(model.id)).map(model => model.id)));
     const preferred =
       nextModels.find((model) => model.capability === "chat" && model.isDefault) ??
       nextModels.find((model) => model.capability === "chat");
@@ -321,13 +332,22 @@ export function UpstreamModelSetup({
     }
   }
 
-  async function removeModel(id: string) {
+  async function removeModels(items: UpstreamModelItem[]) {
+    if (saving || !items.length) return;
+    const title = items.length === 1 ? `删除模型「${items[0]!.nativeModel}」？` : `删除选中的 ${items.length} 个模型？`;
+    if (!(await confirm({ title, description: "该供应商中与所选模型关联的路由也将删除。", confirmLabel: "删除模型" }))) return;
+    setSaving(true);
     try {
-      await api(`/api/upstream-models/${id}`, { method: "DELETE" });
-      if (selectedId === id) setSelectedId(null);
-      await load();
+      const ids = items.map(model => model.id);
+      const result = await api<{ deleted: number }>("/api/upstream-models/batch-delete", { method: "POST", json: { ids, upstreamId } });
+      ++modelRequestId.current;
+      const deleted = new Set(ids);
+      applyModels(modelsRef.current.filter(model => !deleted.has(model.id)));
+      toast.success(`已删除 ${result.deleted} 个模型`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -348,13 +368,13 @@ export function UpstreamModelSetup({
           {!evaluationOnly ? <Button
             size="sm"
             variant="outline"
-            disabled={syncing || loading}
+            disabled={syncing || loading || saving}
             onClick={() => void fetchRemoteModels()}
           >
             <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
-            {syncing ? "正在解析" : "重新解析"}
+            {syncing ? "正在解析" : "从供应商导入"}
           </Button> : null}
-          <Button size="sm" variant="outline" onClick={() => setManualOpen((open) => !open)}>
+          <Button size="sm" variant="outline" disabled={saving} onClick={() => setManualOpen((open) => !open)}>
             <Plus className="size-3.5" />
             手动添加
           </Button>
@@ -420,41 +440,30 @@ export function UpstreamModelSetup({
           加载模型…
         </div>
       ) : visibleModels.length > 0 ? (
-        <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-          {visibleModels.map((model) => {
-            const selected = selectedId === model.id;
-            return (
-              <div
-                key={model.id}
-                className={cn(
-                  "flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors",
-                  selected ? "border-foreground/35 bg-muted/35" : "border-border",
-                )}
-              >
-                {variant === "onboarding" ? (
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none"
-                    onClick={() => setSelectedId(model.id)}
-                  >
-                    <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", selected && "border-foreground bg-foreground text-background")}>
-                      {selected ? <Check className="size-3" /> : null}
-                    </span>
-                    <ModelName model={model} />
+        variant === "manage" ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input className="w-full sm:max-w-64" disabled={saving} aria-label="搜索已添加模型" placeholder="搜索模型 ID、名称或能力" value={modelQuery} onChange={event => {setModelQuery(event.target.value); setMarked(new Set());}} />
+              <Button size="sm" variant="outline" disabled={saving || !matchingModels.length} onClick={() => setMarked(marked.size === matchingModels.length ? new Set() : new Set(matchingModels.map(model => model.id)))}>{marked.size > 0 && marked.size === matchingModels.length ? "取消全选" : `全选当前结果（${matchingModels.length}）`}</Button>
+              {marked.size > 0 && <Button size="sm" variant="destructive" disabled={saving} onClick={() => void removeModels(matchingModels.filter(model => marked.has(model.id)))}><Trash2 />删除已选（{marked.size}）</Button>}
+            </div>
+            <div className="flex max-h-80 flex-wrap gap-2 overflow-y-auto py-1" aria-label="已添加模型">
+              {matchingModels.map(model => (
+                <div key={model.id} className={cn("inline-flex max-w-full items-center rounded-full border px-2 text-xs", marked.has(model.id) && "border-primary bg-muted")}>
+                  <button type="button" disabled={saving} aria-pressed={marked.has(model.id)} title={[model.displayName,model.nativeModel,CAPABILITY_LABEL[model.capability]].filter(Boolean).join(" · ")} className="flex min-w-0 items-center gap-1.5 py-1.5" onClick={() => setMarked(current => {const next = new Set(current); if (next.has(model.id)) next.delete(model.id); else next.add(model.id); return next;})}>
+                    {marked.has(model.id) && <Check className="size-3 shrink-0" />}<span className="truncate">{model.nativeModel}</span>{model.isDefault && <span className="shrink-0 text-muted-foreground">默认</span>}
                   </button>
-                ) : (
-                  <>
-                    <ModelName model={model} />
-                    {model.isDefault ? <Badge variant="secondary">默认</Badge> : null}
-                    <Button size="icon" variant="ghost" title="删除模型" onClick={() => void removeModel(model.id)}>
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  <button type="button" disabled={saving} className="ml-1 rounded-full p-1 hover:bg-muted hover:text-destructive" aria-label={`删除 ${model.nativeModel}`} onClick={() => void removeModels([model])}><X className="size-3.5" /></button>
+                </div>
+              ))}
+              {!matchingModels.length && <p className="text-sm text-muted-foreground">没有匹配的模型</p>}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {visibleModels.map(model => <button type="button" key={model.id} aria-pressed={selectedId === model.id} className={cn("flex items-center gap-2 rounded-full border px-3 py-1", selectedId === model.id && "border-primary bg-muted")} onClick={() => setSelectedId(model.id)}>{selectedId === model.id && <Check className="size-3" />}<ModelName model={model} /></button>)}
+          </div>
+        )
       ) : !syncing ? (
         <div className="rounded-lg border border-dashed px-4 py-8 text-center">
           <p className="text-sm text-muted-foreground">没有解析到可用模型</p>
@@ -593,7 +602,7 @@ export function UpstreamModelSetup({
             </Button>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => setPickerOpen(false)}>取消</Button>
-              <Button disabled={saving} onClick={() => void confirmRemoteModels()}>
+              <Button disabled={saving || !selectedRemoteCount} onClick={() => void confirmRemoteModels()}>
                 {saving ? <Loader2 className="animate-spin" /> : null}
                 确定添加{selectedRemoteCount > 0 ? `（${selectedRemoteCount}）` : ""}
               </Button>

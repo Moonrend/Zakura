@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -374,30 +375,54 @@ func decodeIDs(r *http.Request) ([]string, error) {
 	return b.IDs, e
 }
 func (h *handler) batchDeleteUpstreamModels(w http.ResponseWriter, r *http.Request) {
-	ids, e := decodeIDs(r)
-	if e != nil || len(ids) == 0 {
+	var body struct {
+		IDs        []string `json:"ids"`
+		UpstreamID string   `json:"upstreamId"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil || len(body.IDs) == 0 {
 		httpx.Error(w, 400, "ids required")
 		return
 	}
 	tenant := principal(r).TenantID
-	n := int64(0)
-	e = h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		for _, id := range ids {
-			upstreamID, native, canonical, e := lookupUpstreamModelTx(tx, tenant, id)
-			if errors.Is(e, gorm.ErrRecordNotFound) {
-				continue
+	slices.Sort(body.IDs)
+	ids := slices.Compact(body.IDs)
+	var n int64
+	e := h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		for batch := range slices.Chunk(ids, 200) {
+			var rows []struct {
+				ID         string `gorm:"column:id"`
+				UpstreamID string `gorm:"column:upstream_id"`
+				Native     string `gorm:"column:native_model"`
+				Canonical  string `gorm:"column:canonical_model"`
 			}
-			if e != nil {
-				return e
+			q := tx.Table("upstream_models").Select("id,upstream_id,native_model,canonical_model").Where("tenant_id=? AND id IN ?", tenant, batch)
+			if body.UpstreamID != "" {
+				q = q.Where("upstream_id=?", body.UpstreamID)
 			}
-			if e := deleteRoutesForModelTx(tx, tenant, upstreamID, native, canonical); e != nil {
-				return e
+			if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&rows).Error; err != nil {
+				return err
 			}
-			res := tx.Where("tenant_id=? AND id=?", tenant, id).Delete(&models.UpstreamModel{})
-			if res.Error != nil {
-				return res.Error
+			groups := make(map[string][]string)
+			matched := make([]string, 0, len(rows))
+			for _, row := range rows {
+				matched = append(matched, row.ID)
+				groups[row.UpstreamID] = append(groups[row.UpstreamID], row.Native)
+				if row.Canonical != "" && row.Canonical != row.Native {
+					groups[row.UpstreamID] = append(groups[row.UpstreamID], row.Canonical)
+				}
 			}
-			n += res.RowsAffected
+			for upstream, aliases := range groups {
+				if err := tx.Table("model_routes").Where("tenant_id=? AND upstream_id=? AND (alias IN ? OR model IN ?)", tenant, upstream, aliases, aliases).Delete(nil).Error; err != nil {
+					return err
+				}
+			}
+			if len(matched) > 0 {
+				res := tx.Where("tenant_id=? AND id IN ?", tenant, matched).Delete(&models.UpstreamModel{})
+				if res.Error != nil {
+					return res.Error
+				}
+				n += res.RowsAffected
+			}
 		}
 		return nil
 	})
