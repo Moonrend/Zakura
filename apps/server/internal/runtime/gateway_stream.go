@@ -628,13 +628,23 @@ func translateGatewayStream(w http.ResponseWriter, resp *ProviderResponse) error
 		decoder.result.ID = gwID("msg_")
 	}
 	encoder := &gwStreamEncoder{w: w, operation: resp.Operation, includeUsage: resp.IncludeUsage, allowedTools: resp.AllowedTools, saveResponse: resp.saveResponse}
+	finish := func() error {
+		result := decoder.final()
+		if resp.reportUsage != nil {
+			resp.reportUsage(result.Usage)
+		}
+		return encoder.finish(result)
+	}
 	for {
 		ev, err := reader.Next()
 		if err == io.EOF {
 			if !decoder.complete && decoder.result.Finish == "" {
 				err = errors.New("upstream stream ended before completion")
 			} else {
-				return encoder.finish(decoder.final())
+				err = finish()
+				if err == nil {
+					return nil
+				}
 			}
 		}
 		if err == nil {
@@ -653,7 +663,10 @@ func translateGatewayStream(w http.ResponseWriter, resp *ProviderResponse) error
 					}
 				}
 				if decoder.complete {
-					return encoder.finish(decoder.final())
+					err = finish()
+					if err == nil {
+						return nil
+					}
 				}
 			}
 		}

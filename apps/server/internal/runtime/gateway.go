@@ -63,6 +63,7 @@ type ProviderResponse struct {
 	// Stream reports whether the client asked for an event stream.
 	IncludeUsage bool
 	AllowedTools map[string]bool
+	reportUsage  func(gwUsage)
 	saveResponse func(map[string]any) error
 	Stream       bool
 	Model        string

@@ -110,3 +110,15 @@ func TestGatewayRestrictedToolCall(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayStreamingUsageVisibility(t *testing.T) {
+	for _, include := range []bool{true, false} {
+		body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		w := httptest.NewRecorder()
+		var upstream gwUsage
+		err := copyProviderResponse(w, &ProviderResponse{Status: 200, Protocol: "anthropic", Operation: "chat", Stream: true, IncludeUsage: include, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body)), reportUsage: func(value gwUsage) { upstream = value }})
+		if err != nil || upstream.Input != 7 || upstream.Output != 2 || strings.Contains(w.Body.String(), `"prompt_tokens":7`) != include {
+			t.Fatalf("include=%v usage=%+v err=%v output=%s", include, upstream, err, w.Body.String())
+		}
+	}
+}

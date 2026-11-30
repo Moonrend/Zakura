@@ -25,6 +25,7 @@ const gatewayCaptureBytes = 4 << 20
 const gatewayCaptureChunk = 32 << 10
 
 type gatewayCapture struct {
+	upstreamUsage gwUsage
 	http.ResponseWriter
 	session                       string
 	admitted                      chan struct{}
@@ -274,6 +275,9 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 				if err := emit("run_error", map[string]any{"message": failure.Error()}); err != nil {
 					return err
 				}
+			}
+			if capture.upstreamUsage.Seen {
+				result.Usage = capture.upstreamUsage
 			}
 			metrics := map[string]any{"usageReported": result.Usage.Seen, "model": gwOr(result.Model, gwStr(body["model"])), "stream": streaming, "durationMs": capture.finished.Sub(capture.started).Milliseconds(), "httpStatus": capture.status}
 			if result.Usage.Seen {

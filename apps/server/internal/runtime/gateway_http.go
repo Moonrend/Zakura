@@ -108,6 +108,9 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 			writeGatewayError(w, resp.Operation, http.StatusBadGateway, err.Error(), "upstream_error")
 			return err
 		}
+		if resp.reportUsage != nil {
+			resp.reportUsage(res.Usage)
+		}
 		res.Model = gwOr(res.Model, resp.Model)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")

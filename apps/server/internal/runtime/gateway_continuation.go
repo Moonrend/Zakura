@@ -5,10 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
-	"gorm.io/gorm"
 	"slices"
 	"strings"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"gorm.io/gorm"
 )
 
 // Each link stores only its own input and output. Following the parent IDs
@@ -45,6 +46,7 @@ func (h *handler) saveGatewayResponse(ctx context.Context, c *gatewayCapture, bo
 	}
 	return h.deps.Gorm.WithContext(ctx).Exec(`INSERT INTO gateway_response_links(session_id,response_id,turn_json) VALUES(?,?,?)`, c.session, id, string(snapshot)).Error
 }
+
 func (h *handler) resumeGatewayResponse(ctx context.Context, p httpx.Principal, body map[string]any) (map[string]any, error) {
 	id := gwStr(body["previous_response_id"])
 	if id == "" || p.APIKeyID == "" {

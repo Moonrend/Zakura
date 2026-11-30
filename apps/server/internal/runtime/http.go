@@ -1349,6 +1349,11 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 		}
 		body, _ := json.Marshal(upstreamBody)
 		capture := h.captureGateway(w, p, r.Header, operation, v)
+		storeResponse := operation == "responses" && v["store"] != false && p.APIKeyID != ""
+		if storeResponse && capture == nil {
+			writeGatewayError(w, operation, 503, "Response storage is busy", "server_error")
+			return
+		}
 		if capture != nil {
 			w = capture
 			defer func() { capture.finish(err) }()
@@ -1369,7 +1374,10 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 		}
 		resp.IncludeUsage, _ = gwMap(v["stream_options"])["include_usage"].(bool)
 		resp.AllowedTools = allowed
-		if operation == "responses" && v["store"] != false && capture != nil && p.APIKeyID != "" {
+		if capture != nil {
+			resp.reportUsage = func(usage gwUsage) { capture.upstreamUsage = usage }
+		}
+		if storeResponse {
 			resp.saveResponse = func(response map[string]any) error { return h.saveGatewayResponse(ctx, capture, v, response) }
 		}
 		err = copyProviderResponse(w, resp)
