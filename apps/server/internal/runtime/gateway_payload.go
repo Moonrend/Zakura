@@ -8,6 +8,8 @@ import (
 	"slices"
 )
 
+var errGatewayJSONObject = errors.New("this Anthropic route requires an explicit JSON Schema; use json_schema or select a Chat Completions compatible route for json_object")
+
 // Leave nested JSON opaque on the common OpenAI path. This avoids decoding and
 // rebuilding messages/tools and preserves integers larger than float64 can hold.
 func prepareNativeGatewayPayload(model string, original []byte) ([]byte, bool, error) {
@@ -52,6 +54,15 @@ func prepareGatewayPayload(ctx context.Context, protocol, operation string, rout
 		return nil, false, err
 	}
 	streaming, _ := body["stream"].(bool)
+	if isAnthropicProtocol(protocol) {
+		format := gwMap(body["response_format"])
+		if operation == "responses" {
+			format = gwMap(gwMap(body["text"])["format"])
+		}
+		if (operation == "chat" || operation == "responses") && gwStr(format["type"]) == "json_object" {
+			return nil, false, errGatewayJSONObject
+		}
+	}
 	body = prepareUpstreamRequest(protocol, operation, route, body)
 	applyContextCache(ctx, protocol, body)
 	payload, err := json.Marshal(body)

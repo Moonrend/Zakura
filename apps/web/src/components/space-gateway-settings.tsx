@@ -17,6 +17,7 @@ type GatewayConfig = {
     model?: string;
     modelRouteId?: string | null;
     gatewayModelMap?: Record<string, string>;
+    gatewayRequestDefaults?: Record<string, Record<string, unknown>>;
   };
 };
 
@@ -31,6 +32,8 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   mapRowsRef.current = mapRows;
   const [saving, setSaving] = useState(false);
   const [savingMap, setSavingMap] = useState(false);
+  const [defaults, setDefaults] = useState("");
+  const [savingDefaults, setSavingDefaults] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,6 +44,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
       if (cancelled) return;
       setModel(config.cloud.model ?? "");
       setModelRouteId(config.cloud.modelRouteId ?? null);
+      setDefaults(config.cloud.gatewayRequestDefaults ? JSON.stringify(config.cloud.gatewayRequestDefaults, null, 2) : "");
       setMapRows(Object.entries(config.cloud.gatewayModelMap ?? {}).map(([from, to], i) => ({ id: `${i}-${from}`, from, to })));
       setChatModels(models);
     }).catch((err) => {
@@ -98,6 +102,19 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
 
   function updateRow(id: string, patch: Partial<Pick<ModelMapRow, "from" | "to">>) {
     setMapRows((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
+  }
+
+  async function saveDefaults() {
+    setSavingDefaults(true);
+    try {
+      const value = defaults.trim() ? JSON.parse(defaults) : null;
+      await api(`/api/spaces/${spaceId}/gateway/config`, { method: "PUT", json: { gatewayRequestDefaults: value } });
+      toast.success("请求默认参数已保存");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingDefaults(false);
+    }
   }
 
   if (loading) return <PageLoading />;
@@ -159,6 +176,12 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
         ))}
         {!mapRows.length ? <p className="text-xs text-muted-foreground">未设置时，使用客户端请求的模型名。</p> : null}
       </div>
+      <details className="space-y-2">
+        <summary className="cursor-pointer text-sm font-medium">协议请求默认参数</summary>
+        <p className="text-xs text-muted-foreground">按 chat、responses、messages 分别设置。客户端显式传入的参数优先；留空并保存可清除默认值。</p>
+        <textarea aria-label="协议请求默认参数 JSON" className="min-h-28 w-full rounded-md border bg-background p-2 font-mono text-xs" value={defaults} onChange={event => setDefaults(event.target.value)} placeholder={'{"chat":{"response_format":{"type":"json_object"}},"responses":{"text":{"format":{"type":"json_object"}}}}'} />
+        <Button size="sm" variant="outline" disabled={savingDefaults} onClick={() => void saveDefaults()}>保存请求参数</Button>
+      </details>
     </div>
   );
 }

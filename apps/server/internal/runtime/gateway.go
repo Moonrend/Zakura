@@ -208,6 +208,7 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 	}
 	preferContextRoute(ctx, candidates)
 	failure := &gatewayRouteError{}
+	incompatible := 0
 	for _, candidate := range candidates {
 		resp, callErr := g.doCandidate(ctx, tenant, operation, payload, candidate.Route, candidate.Upstream)
 		if callErr == nil && !failoverStatus(resp.Status) {
@@ -229,11 +230,17 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 			}
 			failure.Attempts = append(failure.Attempts, attempt)
 		} else if callErr != nil {
+			if errors.Is(callErr, errGatewayJSONObject) {
+				incompatible++
+			}
 			failure.Attempts = append(failure.Attempts, candidate.Upstream.Name+": "+callErr.Error())
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+	}
+	if incompatible > 0 && incompatible == len(candidates) {
+		return nil, errGatewayJSONObject
 	}
 	return nil, failure
 }

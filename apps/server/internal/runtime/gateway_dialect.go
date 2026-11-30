@@ -148,7 +148,7 @@ func chatRequestToAnthropic(chat map[string]any, opts gwRouteDefaults) map[strin
 	}
 	if t, ok := gwNum(chat["temperature"]); ok {
 		out["temperature"] = min(max(t, 0), 1)
-	} else if opts.Temperature != nil {
+	} else if opts.Temperature != nil && chat["top_p"] == nil {
 		out["temperature"] = min(max(*opts.Temperature, 0), 1)
 	}
 	if _, hasTemp := out["temperature"]; !hasTemp {
@@ -483,7 +483,11 @@ func anthropicRequestToChat(body map[string]any) map[string]any {
 	if effort := gwStr(gwMap(body["output_config"])["effort"]); effort != "" {
 		out["reasoning_effort"] = effort
 	}
-	if format := gwMap(gwMap(body["output_config"])["format"]); gwStr(format["type"]) == "json_schema" {
+	format := gwMap(gwMap(body["output_config"])["format"])
+	if format == nil {
+		format = gwMap(body["output_format"])
+	}
+	if gwStr(format["type"]) == "json_schema" {
 		out["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "response", "schema": format["schema"], "strict": true}}
 	}
 	for _, k := range []string{"max_tokens", "temperature", "top_p"} {
@@ -753,10 +757,13 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 	if v, ok := body["max_output_tokens"]; ok && v != nil {
 		out["max_tokens"] = v
 	}
-	for _, k := range []string{"temperature", "top_p", "parallel_tool_calls", "user"} {
+	for _, k := range []string{"temperature", "top_p", "parallel_tool_calls", "user", "store", "metadata", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention"} {
 		if v, ok := body[k]; ok && v != nil {
 			out[k] = v
 		}
+	}
+	if verbosity := gwStr(gwMap(body["text"])["verbosity"]); verbosity != "" {
+		out["verbosity"] = verbosity
 	}
 	if stream, _ := body["stream"].(bool); stream {
 		out["stream"] = true
@@ -798,6 +805,9 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 		switch gwStr(format["type"]) {
 		case "json_schema":
 			schema := map[string]any{"name": gwOr(gwStr(format["name"]), "response"), "schema": format["schema"]}
+			if description, ok := format["description"].(string); ok {
+				schema["description"] = description
+			}
 			if strict, ok := format["strict"].(bool); ok {
 				schema["strict"] = strict
 			}

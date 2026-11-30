@@ -1321,6 +1321,7 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 		var cfg map[string]any
 		_ = json.Unmarshal(space.Config, &cfg)
 		cloud := gwMap(cfg["cloud"])
+		applyGatewayDefaults(operation, v, gwMap(cloud["gatewayRequestDefaults"]))
 		model := gwStr(v["model"])
 		if mapped := gwStr(gwMap(cloud["gatewayModelMap"])[model]); mapped != "" {
 			model = mapped

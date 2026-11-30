@@ -141,6 +141,8 @@ func writeGatewayFailure(w http.ResponseWriter, operation string, err error) {
 		if routeErr.RetryAfter != "" {
 			w.Header().Set("Retry-After", routeErr.RetryAfter)
 		}
+	} else if errors.Is(err, errGatewayJSONObject) {
+		status, code = http.StatusBadRequest, "unsupported_response_format"
 	} else if errors.Is(err, ErrNotFound) {
 		status, message, code = http.StatusNotFound, "No available model route matches the request", "model_not_found"
 	}
