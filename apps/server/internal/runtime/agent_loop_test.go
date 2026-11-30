@@ -282,6 +282,55 @@ func TestAgentLoopRetriesTruncatedStreamWithRollback(t *testing.T) {
 	}
 }
 
+func TestAgentLoopRetainsTextWhenRetriesAreExhausted(t *testing.T) {
+	var calls atomic.Int32
+	service, agent, session := loopHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial answer\"}}]}\n\n")
+		} else {
+			_, _ = io.WriteString(w, ": heartbeat\n\n")
+		}
+	})
+	ctx := context.Background()
+	run, _, err := service.StartTurn(ctx, "tenant", agent.ID, session.ID, "question", nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		current, err := service.store.GetRun(ctx, "tenant", agent.ID, session.ID, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Status == "failed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected failed run, got %s", current.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	events, err := service.store.ListEvents(ctx, "tenant", agent.ID, session.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, failed := false, false
+	for _, ev := range events {
+		switch ev.Type {
+		case "assistant_delta":
+			retained = retained || strings.Contains(string(ev.Payload), "partial answer")
+		case "assistant_rollback":
+			t.Fatal("discarded partial answer without a replacement")
+		case "run_error":
+			failed = true
+		}
+	}
+	if !retained || !failed || calls.Load() != 3 {
+		t.Fatalf("retained=%v failed=%v attempts=%d", retained, failed, calls.Load())
+	}
+}
+
 func TestAgentLoopCancelCompletesPendingToolResults(t *testing.T) {
 	toolStarted := make(chan struct{})
 	service, agent, session := loopHarness(t, func(w http.ResponseWriter, r *http.Request) {

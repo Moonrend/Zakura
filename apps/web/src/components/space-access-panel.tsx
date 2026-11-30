@@ -30,11 +30,12 @@ type ConnectMeta = {
   authorizationServer?: { authorization_endpoint: string; token_endpoint: string };
   spaces?: Array<{ id: string; mcpUrl: string }>;
 };
-type McpFormat = "mcpServers" | "servers" | "request";
+type McpFormat = "mcpServers" | "servers" | "opencode" | "request";
 
 const MCP_FORMATS = [
   { value: "mcpServers", label: "mcpServers" },
   { value: "servers", label: "servers" },
+  { value: "opencode", label: "OpenCode" },
   { value: "request", label: "cURL" },
 ];
 const EXPIRIES = [
@@ -224,7 +225,7 @@ export function SpaceAccessPanel({ space, initialProtocol = "mcp" }: { space: Sp
                 <dl className="mt-3 space-y-3">
                   <div><dt>Authorization</dt><dd className="mt-1 break-all font-mono">{meta.authorizationServer.authorization_endpoint}</dd></div>
                   <div><dt>Token</dt><dd className="mt-1 break-all font-mono">{meta.authorizationServer.token_endpoint}</dd></div>
-                  <div><dt>Protected resource</dt><dd className="mt-1 break-all font-mono">{publicBaseUrl}/.well-known/oauth-protected-resource/mcp/spaces/{space.slug}</dd></div>
+                  <div><dt>Protected resource</dt><dd className="mt-1 break-all font-mono">{publicBaseUrl}/.well-known/oauth-protected-resource/mcp</dd></div>
                 </dl>
               </details>
             ) : null}

@@ -168,6 +168,7 @@ export function pickInstallPackage(
 }
 
 export type ManagedContainerRow = {
+  orchestration?: { kind: "compose" | "swarm" | "group"; name: string; service?: string } | null;
   id: string;
   name: string;
   image: string;
@@ -192,6 +193,7 @@ export async function allocateNodeContainer(
     name?: string;
     purpose?: string;
     allocatedTo?: string;
+    labels?: Record<string, string>;
   },
 ): Promise<ManagedContainerRow> {
   const res = await api<{ container: ManagedContainerRow }>(

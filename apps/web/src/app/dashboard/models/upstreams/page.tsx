@@ -18,6 +18,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { UpstreamModelSetup } from "@/components/models/upstream-model-setup";
 import { UpstreamAuthPanel, type UpstreamAuthSnap } from "@/components/models/upstream-auth-panel";
@@ -116,6 +117,7 @@ export default function ModelUpstreamsPage() {
   const [protocols, setProtocols] = useState<ProtocolMeta[]>(FALLBACK_PROTOCOLS);
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState<Upstream | null>(null);
+  const [panel, setPanel] = useState("models");
   const [syncKey, setSyncKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [selectedUpstreams, setSelectedUpstreams] = useState<Set<string>>(new Set());
@@ -210,12 +212,14 @@ export default function ModelUpstreamsPage() {
     setRegion(nextRegion);
   }
 
-  function openEdit(u: Upstream) {
+  function openEdit(u: Upstream, section = "models") {
+    setPanel(section);
     resetForm(u);
     setOpen(true);
   }
 
   function openCreate() {
+    setPanel("connection");
     resetForm(null);
     if (new URLSearchParams(window.location.search).get("provider") === "typesafe") {
       setProtocol("typesafe"); setName("Jev"); setBaseUrl(defaultBaseUrlFor("typesafe"));
@@ -294,6 +298,7 @@ export default function ModelUpstreamsPage() {
         });
         toast.success("上游已创建，可继续添加模型");
         resetForm(created);
+        setPanel(isAgentSubscriptionProtocol(created.protocol) ? "connection" : "models");
         await load();
       }
     } catch (err) {
@@ -365,7 +370,7 @@ export default function ModelUpstreamsPage() {
   return (
     <div className="space-y-5">
       <SettingsHeader
-        title="上游连接"
+        title="模型供应商"
         actions={
           <div className="flex flex-wrap gap-2">
             {selectedUpstreams.size > 0 ? (
@@ -375,7 +380,7 @@ export default function ModelUpstreamsPage() {
                 onClick={() => void removeSelectedUpstreams()}
               >
                 <Trash2 className="size-3.5" />
-                删除选中（{selectedUpstreams.size}）
+                删除供应商（{selectedUpstreams.size}）
               </Button>
             ) : null}
             <Button size="sm" onClick={openCreate}>
@@ -385,9 +390,7 @@ export default function ModelUpstreamsPage() {
           </div>
         }
       />
-      <p className="text-sm text-muted-foreground">
-        按类型选择供应商。编辑在右侧侧栏中完成，支持批量选择与删除。
-      </p>
+
 
       <Table>
         <TableHeader>
@@ -452,7 +455,7 @@ export default function ModelUpstreamsPage() {
                     size="sm"
                     onClick={() => openEdit(u)}
                   >
-                    获取模型
+                    管理模型
                   </Button>
                   <Button
                     variant="ghost"
@@ -462,8 +465,8 @@ export default function ModelUpstreamsPage() {
                   >
                     <HeartPulse className="size-3.5" />
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => openEdit(u)}>
-                    编辑
+                  <Button variant="ghost" size="sm" onClick={() => openEdit(u, "connection")}>
+                    连接设置
                   </Button>
                   <Button
                     variant="ghost"
@@ -493,16 +496,17 @@ export default function ModelUpstreamsPage() {
           className="w-full gap-0 overflow-hidden p-0 sm:max-w-3xl lg:max-w-4xl"
         >
           <SheetHeader className="border-b border-border">
-            <SheetTitle>{edit ? "编辑上游" : "新建上游"}</SheetTitle>
+            <SheetTitle>{edit ? edit.name : "新建供应商"}</SheetTitle>
             <SheetDescription>
               {edit
-                ? "修改连接配置，并管理该上游提供的模型。"
+                ? edit.protocol
                 : "选择提供商类型并填写连接信息。"}
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex-1 space-y-5 overflow-y-auto overflow-x-hidden p-4">
-            <div className="space-y-3">
+          <Tabs value={edit ? panel : "connection"} onValueChange={(value) => setPanel(String(value))} className="min-h-0 flex-1 overflow-y-auto p-4">
+            {edit && <TabsList><TabsTrigger value="models">模型管理</TabsTrigger><TabsTrigger value="connection">连接设置</TabsTrigger></TabsList>}
+            <TabsContent value="connection" className="space-y-3">
               <div>
                 <Label>名称</Label>
                 <Input
@@ -656,14 +660,14 @@ export default function ModelUpstreamsPage() {
                   {edit ? "保存连接" : "创建"}
                 </Button>
               </div>
-            </div>
+            </TabsContent>
 
             {edit ? (
-              <div className="space-y-3 border-t border-border pt-4">
-                <UpstreamModelSetup upstreamId={edit.id} protocol={edit.protocol} syncKey={syncKey} />
-              </div>
+              <TabsContent value="models">
+                <UpstreamModelSetup key={edit.id} upstreamId={edit.id} protocol={edit.protocol} syncKey={syncKey} />
+              </TabsContent>
             ) : null}
-          </div>
+          </Tabs>
         </SheetContent>
       </Sheet>
     </div>

@@ -696,7 +696,7 @@ func (h *handler) runtimeNodeContainers(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *handler) runtimeNodeContainerRows(ctx context.Context, tenant, nodeID string) ([]map[string]any, error) {
-	rows, err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT id,docker_id,name,image,purpose,status,allocated_to,runtime_node_id,created_at,updated_at FROM managed_containers WHERE tenant_id=? AND runtime_node_id=? ORDER BY created_at DESC`, tenant, nodeID).Rows()
+	rows, err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT id,docker_id,name,image,purpose,status,allocated_to,runtime_node_id,created_at,updated_at,labels_json FROM managed_containers WHERE tenant_id=? AND runtime_node_id=? ORDER BY created_at DESC,id`, tenant, nodeID).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -705,11 +705,36 @@ func (h *handler) runtimeNodeContainerRows(ctx context.Context, tenant, nodeID s
 	for rows.Next() {
 		var id, name, image, purpose, status, c, u string
 		var docker, allocated, node *string
-		if rows.Scan(&id, &docker, &name, &image, &purpose, &status, &allocated, &node, &c, &u) == nil {
-			out = append(out, map[string]any{"id": id, "dockerId": docker, "name": name, "image": image, "purpose": purpose, "status": status, "allocatedTo": allocated, "runtimeNodeId": node, "createdAt": c, "updatedAt": u})
+		var labels string
+		if err := rows.Scan(&id, &docker, &name, &image, &purpose, &status, &allocated, &node, &c, &u, &labels); err != nil {
+			return nil, err
 		}
+		out = append(out, map[string]any{"id": id, "dockerId": docker, "name": name, "image": image, "purpose": purpose, "status": status, "allocatedTo": allocated, "runtimeNodeId": node, "createdAt": c, "updatedAt": u, "orchestration": containerOrchestration(labels)})
 	}
 	return out, rows.Err()
+}
+
+type containerGroup struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	Service string `json:"service,omitempty"`
+}
+
+func containerOrchestration(raw string) *containerGroup {
+	var labels map[string]string
+	if json.Unmarshal([]byte(raw), &labels) != nil {
+		return nil
+	}
+	if stack := strings.TrimSpace(labels["com.docker.stack.namespace"]); stack != "" {
+		return &containerGroup{Kind: "swarm", Name: stack, Service: labels["com.docker.swarm.service.name"]}
+	}
+	if project := strings.TrimSpace(labels["com.docker.compose.project"]); project != "" {
+		return &containerGroup{Kind: "compose", Name: project, Service: labels["com.docker.compose.service"]}
+	}
+	if name := strings.TrimSpace(labels["com.zakura.group"]); name != "" {
+		return &containerGroup{Kind: "group", Name: name}
+	}
+	return nil
 }
 func (h *handler) runtimeNodeAllocate(w http.ResponseWriter, r *http.Request) {
 	var b map[string]any

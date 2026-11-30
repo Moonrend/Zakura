@@ -42,6 +42,21 @@ func TestStdioBridgeHelper(t *testing.T) {
 		case "tools/list":
 			result = map[string]any{"tools": []any{map[string]any{"name": "echo", "inputSchema": map[string]any{"type": "object"}}}}
 		case "tools/call":
+			if params, ok := req.Params.(map[string]any); ok && params["name"] == "form" {
+				_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "elicitation/create", "params": map[string]any{"message": "Name?", "requestedSchema": map[string]any{"type": "object"}}})
+				if !scanner.Scan() {
+					return
+				}
+				var answer struct {
+					ID     int             `json:"id"`
+					Result json.RawMessage `json:"result"`
+				}
+				if json.Unmarshal(scanner.Bytes(), &answer) != nil || answer.ID != 7 {
+					return
+				}
+				result = answer.Result
+				break
+			}
 			time.Sleep(30 * time.Millisecond)
 			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "ok"}}, "echo": req.Params}
 		case "notifications/initialized":
@@ -51,7 +66,9 @@ func TestStdioBridgeHelper(t *testing.T) {
 		}
 		_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		if req.Method == "tools/list" {
-			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": "expired", "result": "private"})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"message": "private"}})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": map[string]any{"_meta": "private"}})
 		}
 	}
 	os.Exit(0)
@@ -124,7 +141,7 @@ func TestStdioBridgeConcurrentSessionsAndSSE(t *testing.T) {
 	go func() {
 		scanner := bufio.NewScanner(stream.Body)
 		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), "notifications/tools/list_changed") {
+			if strings.HasPrefix(scanner.Text(), "data:") {
 				lines <- scanner.Text()
 				return
 			}
@@ -136,7 +153,7 @@ func TestStdioBridgeConcurrentSessionsAndSSE(t *testing.T) {
 	}
 	select {
 	case data := <-lines:
-		if !strings.Contains(data, "notifications/tools/list_changed") {
+		if !strings.Contains(data, "notifications/tools/list_changed") || strings.Contains(data, "private") {
 			t.Fatalf("SSE missing upstream notification: %q", data)
 		}
 	case <-time.After(2 * time.Second):
@@ -149,6 +166,75 @@ func statusCode(resp *http.Response) int {
 		return 0
 	}
 	return resp.StatusCode
+}
+
+func TestStdioInteractiveSessionRoundTrip(t *testing.T) {
+	b, err := NewStdioBridge(StdioBridgeOptions{Command: os.Args[0], Args: []string{"-test.run=TestStdioBridgeHelper"}, Env: []string{"GO_WANT_STDIO_BRIDGE_HELPER=1"}, RequestTimeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(b)
+	defer server.Close()
+	defer b.Close(context.Background())
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	post := func(sid, raw string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("POST", server.URL+"/mcp", strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Session-Id", sid)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	init := func() string {
+		resp := post("", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":{}}}}`)
+		resp.Body.Close()
+		sid := resp.Header.Get("Mcp-Session-Id")
+		if sid == "" {
+			t.Fatal("missing session")
+		}
+		return sid
+	}
+	a, c := init(), init()
+	stream := post(a, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"form"}}`)
+	defer stream.Body.Close()
+	scanner := bufio.NewScanner(stream.Body)
+	next := func() map[string]any {
+		t.Helper()
+		for scanner.Scan() {
+			if data, ok := strings.CutPrefix(scanner.Text(), "data: "); ok {
+				var frame map[string]any
+				if err := json.Unmarshal([]byte(data), &frame); err != nil {
+					t.Fatal(err)
+				}
+				return frame
+			}
+		}
+		t.Fatal("unexpected end of stream")
+		return nil
+	}
+	prompt := next()
+	if prompt["method"] != "elicitation/create" {
+		t.Fatal(prompt)
+	}
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"result":{"action":"decline"}}`, prompt["id"])
+	for _, sid := range []string{c, a} {
+		resp := post(sid, body)
+		resp.Body.Close()
+		if (resp.StatusCode == 202) != (sid == a) {
+			t.Fatalf("unexpected response status %d", resp.StatusCode)
+		}
+	}
+	final := next()
+	if final["id"] != float64(2) || final["result"].(map[string]any)["action"] != "decline" {
+		t.Fatal(final)
+	}
 }
 func TestStdioBridgeSessionAndRPC(t *testing.T) {
 	bridge, err := NewStdioBridge(StdioBridgeOptions{Command: os.Args[0], Args: []string{"-test.run=TestStdioBridgeHelper"}, Env: []string{"GO_WANT_STDIO_BRIDGE_HELPER=1"}, RequestTimeout: 2 * time.Second})

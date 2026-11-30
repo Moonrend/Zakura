@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
@@ -33,6 +34,15 @@ export default function OauthAuthorizePage() {
   const [infoError, setInfoError] = useState<string | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [busy, setBusy] = useState(false);
+  const [spaces, setSpaces] = useState<SpaceItem[]>([]);
+  const [spaceId, setSpaceId] = useState("");
+  const chooseSpace = !!info && info.resource === `${info.issuer.replace(/\/+$/, "")}/mcp` && !info.agent;
+  useEffect(() => {
+    if (!chooseSpace || !me) return;
+    let active = true;
+    void fetchSpaces().then(rows => { if (active) setSpaces(rows); }).catch(err => { if (active) setInfoError(String(err)); });
+    return () => { active = false; };
+  }, [chooseSpace, me]);
 
   const query = useMemo(
     () => ({
@@ -85,6 +95,7 @@ export default function OauthAuthorizePage() {
           scope: query.scope,
           resource: query.resource || null,
           agent: query.agent || null,
+          spaceId: chooseSpace ? spaceId : undefined,
           state: query.state || undefined,
         },
       });
@@ -155,8 +166,11 @@ export default function OauthAuthorizePage() {
               已登录为 <span className="font-medium">{me.user.email}</span>
               <span className="text-muted-foreground"> · 团队 {me.tenant.name}</span>
             </div>
+            {chooseSpace && <label className="grid gap-1 text-sm">授权空间<select className="rounded-md border bg-background p-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
+              <option value="">选择空间</option>{spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
+            </select></label>}
             <div className="flex gap-2">
-              <Button className="flex-1" disabled={busy || !info} onClick={() => void approve()}>
+              <Button className="flex-1" disabled={busy || !info || (chooseSpace && !spaceId)} onClick={() => void approve()}>
                 {busy ? "授权中…" : "批准接入"}
               </Button>
               <Button variant="outline" disabled={busy} onClick={deny}>

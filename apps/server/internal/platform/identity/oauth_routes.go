@@ -276,7 +276,9 @@ func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 	if agentID != nil {
 		requestedAgent = *agentID
 	}
-	binding, err := httpx.ResolveOAuthMCPResource(r.Context(), s.deps, s.deps.DB, p.TenantID, strings.TrimSpace(b.Resource), requestedAgent)
+	var selectedSpace string
+	decodeField("spaceId", &selectedSpace)
+	binding, err := httpx.ResolveOAuthMCPResource(r.Context(), s.deps, s.deps.DB, p.TenantID, strings.TrimSpace(b.Resource), requestedAgent, selectedSpace)
 	if err != nil {
 		oauthError(w, 400, "invalid_target", err.Error())
 		return

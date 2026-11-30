@@ -59,7 +59,7 @@ func TestMCPCompactDiscoveryExecuteAndPinning(t *testing.T) {
 	invoke := func(method, name string, args any, expanded bool) map[string]any {
 		t.Helper()
 		body, _ := json.Marshal(rpcEnvelope{JSONRPC: "2.0", ID: 1, Method: method, Params: map[string]any{"name": name, "arguments": args}})
-		path := "/mcp/spaces/" + space.Slug
+		path := "/mcp"
 		if expanded {
 			path += "?tools=expanded"
 		}

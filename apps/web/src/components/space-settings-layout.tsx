@@ -40,7 +40,7 @@ export default function SpaceSettingsLayout({
   const pathname = usePathname();
   const section = pathname.split("/").filter(Boolean).pop() ?? "";
   const perAgent = PER_AGENT_SECTIONS.has(section);
-  const spaceScoped = SPACE_SECTIONS.has(section);
+  const spaceScoped = section === "settings" || SPACE_SECTIONS.has(section);
   const [agents, setAgents] = useState<AgentListItem[] | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
 

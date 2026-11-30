@@ -32,7 +32,11 @@ func (s *Service) oauthGrantBinding(ctx context.Context, tx *sql.Tx, tenant, age
 		}
 		resource = pinned.Resource
 	}
-	bound, err := httpx.ResolveOAuthMCPResource(ctx, s.deps, tx, tenant, resource, agent)
+	space := ""
+	if pinned != nil {
+		space = pinned.SpaceID
+	}
+	bound, err := httpx.ResolveOAuthMCPResource(ctx, s.deps, tx, tenant, resource, agent, space)
 	if err != nil {
 		return bound, err
 	}
@@ -40,7 +44,7 @@ func (s *Service) oauthGrantBinding(ctx context.Context, tx *sql.Tx, tenant, age
 		return bound, errors.New("approved OAuth resource ownership changed")
 	}
 	if requested != "" {
-		candidate, err := httpx.ResolveOAuthMCPResource(ctx, s.deps, tx, tenant, requested, agent)
+		candidate, err := httpx.ResolveOAuthMCPResource(ctx, s.deps, tx, tenant, requested, agent, space)
 		if err != nil || bound.SpaceID == "" || candidate != bound {
 			return bound, errors.New("resource differs from approved OAuth grant")
 		}

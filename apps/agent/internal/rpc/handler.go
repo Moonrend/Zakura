@@ -118,6 +118,13 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 			result = sys.VersionInfo()
 		} else {
 			info := sys.Collect(h.Kind, h.StorageRoot)
+			if (h.Kind == "server" || h.Kind == "computer") && info.Docker.OK && !h.sandboxEnforced {
+				_, identityErr := h.workspaceState.Identity(ctx)
+				if identityErr == nil && h.workspaceState.VolumeName != "" {
+					identityErr = docker.VerifyWorkspaceVolume(ctx, h.workspaceState.VolumeName, h.StorageRoot)
+				}
+				info.Capabilities["workspaceProtocolV2"] = identityErr == nil
+			}
 			info.StreamOwner = h.streamOwner
 			result = info
 		}

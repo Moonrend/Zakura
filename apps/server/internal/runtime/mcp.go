@@ -33,10 +33,12 @@ type mcpInstance struct {
 	Config, Secret        json.RawMessage
 }
 type rpcEnvelope struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      any    `json:"id,omitempty"`
-	Method  string `json:"method"`
-	Params  any    `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  any             `json:"params,omitempty"`
 }
 
 const (
@@ -300,6 +302,21 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		}
 		client = newPinnedProviderHTTPClient(primaryIP)
 	}
+	relay, _ := ctx.Value(mcpRelayKey{}).(*mcpCallRelay)
+	caps := map[string]any{}
+	if relay != nil {
+		h.mcpMu.Lock()
+		sess := h.mcpSessions[relay.session]
+		h.mcpMu.Unlock()
+		if sess.Elicit {
+			caps["elicitation"] = map[string]any{}
+		}
+		if relay.progress != nil {
+			if p, ok := params.(map[string]any); ok && method == "tools/call" {
+				p["_meta"] = map[string]any{"progressToken": relay.progress}
+			}
+		}
+	}
 	type callResult struct {
 		result json.RawMessage
 		sid    string
@@ -354,7 +371,13 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			limit = maxMCPErrorBytes
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		var raw []byte
+		var readErr error
+		if !notification && resp.StatusCode/100 == 2 && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+			raw, readErr = readMCPStream(resp.Body, requestID, mcpUpstreamEvents(ctx, client, req, resp.Header, relay, callMethod))
+		} else {
+			raw, readErr = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		}
 		_ = resp.Body.Close()
 		if int64(len(raw)) > limit {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -374,14 +397,6 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		}
 		if notification || len(bytes.TrimSpace(raw)) == 0 {
 			return result, nil
-		}
-		if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-			for _, line := range strings.Split(string(raw), "\n") {
-				if strings.HasPrefix(line, "data:") {
-					raw = []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-					break
-				}
-			}
 		}
 		var out struct {
 			Result json.RawMessage `json:"result"`
@@ -406,7 +421,7 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 	if direct.status != http.StatusBadRequest || !strings.Contains(strings.ToLower(string(direct.body)), "session") {
 		return nil, directErr
 	}
-	initialized, initErr := call("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "zakura-go", "version": "1"}}, "", false)
+	initialized, initErr := call("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": caps, "clientInfo": map[string]any{"name": "zakura-go", "version": "1"}}, "", false)
 	if initErr != nil || initialized.sid == "" {
 		if initErr != nil {
 			return nil, initErr

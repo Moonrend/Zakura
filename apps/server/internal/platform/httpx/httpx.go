@@ -277,7 +277,7 @@ func authenticateOAuthAccess(ctx context.Context, deps *appdeps.Dependencies, ra
 			}
 		}
 	}
-	binding, err := ResolveOAuthMCPResource(ctx, deps, deps.DB, p.TenantID, resource, p.AgentID)
+	binding, err := ResolveOAuthMCPResource(ctx, deps, deps.DB, p.TenantID, resource, p.AgentID, spaceID)
 	if err != nil || spaceID != "" && (resource == "" || spaceID != binding.SpaceID) {
 		return Principal{}, errors.New("invalid OAuth resource binding")
 	}

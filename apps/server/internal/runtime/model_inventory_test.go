@@ -528,6 +528,26 @@ func TestDeleteUpstreamModelRemovesRoutes(t *testing.T) {
 	if e := d.DB.QueryRow(`SELECT COUNT(*) FROM model_routes WHERE tenant_id=? AND alias='A'`, "tenant-a").Scan(&n); e != nil || n != 0 {
 		t.Fatalf("route for A survived: %v %d", e, n)
 	}
+	var remaining string
+	if err := d.DB.QueryRow(`SELECT id FROM upstream_models WHERE tenant_id=? AND upstream_id=? AND native_model='B'`, "tenant-a", up).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	batch := func(provider string, want int) {
+		t.Helper()
+		code, out := doJSON(t, client, "POST", server.URL+"/api/upstream-models/batch-delete", tok, map[string]any{"upstreamId": provider, "ids": []string{remaining, remaining, modelID}})
+		if code != 200 || out["deleted"] != float64(want) {
+			t.Fatalf("batch delete: %d %#v", code, out)
+		}
+	}
+	batch("unrelated-provider", 0)
+	if n := countModelRoutes(t, d, "tenant-a", "chat"); n != 1 {
+		t.Fatalf("out-of-scope delete changed routes: %d", n)
+	}
+	batch(up, 1)
+	batch(up, 0)
+	if n := countModelRoutes(t, d, "tenant-a", "chat"); n != 0 {
+		t.Fatalf("deleted model retained %d routes", n)
+	}
 }
 
 func TestDeleteUpstreamRemovesRoutes(t *testing.T) {

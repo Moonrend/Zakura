@@ -319,11 +319,11 @@ func TestGatewaySearchAndDelete(t *testing.T) {
 	h, p := gatewayTestHandler(t)
 	recordGatewayTest(t, h, p, nil, "chat", map[string]any{"messages": []any{map[string]any{"role": "user", "content": "Question"}}}, `{"id":"search","choices":[{"message":{"content":"unique gateway answer"},"finish_reason":"stop"}]}`)
 	ctx := context.Background()
-	found, err := h.store.SearchSessions(ctx, p.TenantID, "unique gateway answer", 30)
+	found, err := h.store.SearchSessions(ctx, p.TenantID, gatewayOwner(p.SpaceID), "unique gateway answer", 30)
 	if err != nil || len(found) != 1 || found[0].AgentID != gatewayOwner(p.SpaceID) {
 		t.Fatalf("found=%+v err=%v", found, err)
 	}
-	other, err := h.store.SearchSessions(ctx, "other-tenant", "unique gateway answer", 30)
+	other, err := h.store.SearchSessions(ctx, "other-tenant", gatewayOwner(p.SpaceID), "unique gateway answer", 30)
 	if err != nil || len(other) != 0 {
 		t.Fatalf("tenant search isolation: %+v %v", other, err)
 	}

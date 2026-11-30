@@ -525,6 +525,7 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 	if err != nil {
 		return modelRoundResult{}, err
 	}
+	var interrupted []string
 	for attempt := 0; ; attempt++ {
 		mid := s.store.id()
 		sink := &turnStreamSink{service: s, ctx: ctx, req: req, runID: runID, messageID: mid}
@@ -540,14 +541,25 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 			if err == nil && result.Usage != nil {
 				_, err = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "run_log", &runID, map[string]any{"level": "info", "message": "Model context usage", "data": result.Usage})
 			}
+			if err == nil {
+				for _, id := range interrupted {
+					if _, err = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "assistant_rollback", &runID, map[string]any{"messageId": id}); err != nil {
+						break
+					}
+				}
+			}
 			return result, err
 		}
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		_, _ = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "assistant_rollback", &runID, map[string]any{"messageId": mid})
+		sink.flush()
+		if sink.err != nil {
+			return result, sink.err
+		}
+		interrupted = append(interrupted, mid)
 		var providerErr *providerError
-		retryable := errors.Is(err, errStreamInterrupted) || (errors.As(err, &providerErr) && providerErr.Retryable)
+		retryable := errors.Is(err, errStreamInterrupted) || errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &providerErr) && providerErr.Retryable)
 		if !retryable || attempt >= 2 {
 			return result, err
 		}

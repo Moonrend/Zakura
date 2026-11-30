@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -71,6 +71,13 @@ function hostInfoOf(node: RuntimeNode): RunnerHostInfo {
   return isRunnerHostInfo(node.hostInfo) ? (node.hostInfo as RunnerHostInfo) : {};
 }
 
+function containerGroupLabel(row: ManagedContainerRow) {
+  const group = row.orchestration;
+  if (!group) return "未分组";
+  const kinds = { compose: "Compose", swarm: "Swarm", group: "自定义分组" };
+  return `${kinds[group.kind]} · ${group.name}`;
+}
+
 export default function RunnerDetailPage() {
   const { confirm } = useConfirmDialog();
   const params = useParams<{ id: string }>();
@@ -88,11 +95,29 @@ export default function RunnerDetailPage() {
   const [meshAvailable, setMeshAvailable] = useState(false);
   const [containers, setContainers] = useState<ManagedContainerRow[]>([]);
   const [containersBusy, setContainersBusy] = useState(false);
+  const [groupFilter, setGroupFilter] = useState("");
+  const [containerQuery, setContainerQuery] = useState("");
+  const groups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of containers) {
+      const label = containerGroupLabel(row);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return counts;
+  }, [containers]);
+  const activeGroup = groups.has(groupFilter) ? groupFilter : "";
+  const visibleContainers = useMemo(() => {
+    const query = containerQuery.trim().toLowerCase();
+    return containers.filter((row) => (!activeGroup || containerGroupLabel(row) === activeGroup) &&
+      (!query || [row.name, row.image, row.status, row.purpose, row.orchestration?.service, row.dockerId]
+        .some((value) => value?.toLowerCase().includes(query))));
+  }, [containers, activeGroup, containerQuery]);
   const [allocOpen, setAllocOpen] = useState(false);
   const [allocForm, setAllocForm] = useState({
     image: "python:3.12-slim",
     name: "",
     purpose: "ephemeral",
+    group: "",
     allocatedTo: "",
   });
   const [versionInfo, setVersionInfo] = useState<RunnerVersionInfo | null>(null);
@@ -585,10 +610,18 @@ export default function RunnerDetailPage() {
             远程节点仅展示已绑定容器
           </p>
         ) : null}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <select aria-label="选择容器编排" value={activeGroup} onChange={(event) => setGroupFilter(event.target.value)} className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm">
+            <option value="">全部编排（{containers.length}）</option>
+            {[...groups].sort(([a], [b]) => a.localeCompare(b)).map(([label, count]) => <option key={label} value={label}>{label}（{count}）</option>)}
+          </select>
+          <Input aria-label="筛选容器" placeholder="搜索容器、镜像、服务或状态" value={containerQuery} onChange={(event) => setContainerQuery(event.target.value)} className="max-w-xs" />
+        </div>
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>名称</TableHead>
+              <TableHead>所属编排</TableHead>
               <TableHead>镜像</TableHead>
               <TableHead>用途</TableHead>
               <TableHead>状态</TableHead>
@@ -597,9 +630,10 @@ export default function RunnerDetailPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {containers.map((r) => (
+            {visibleContainers.map((r) => (
               <TableRow key={r.id}>
                 <TableCell className="font-medium">{r.name}</TableCell>
+                <TableCell className="text-xs">{containerGroupLabel(r)}{r.orchestration?.service && <div className="text-muted-foreground">{r.orchestration.service}</div>}</TableCell>
                 <TableCell className="max-w-[160px] truncate text-xs">{r.image}</TableCell>
                 <TableCell>
                   <Badge variant="outline">{r.purpose}</Badge>
@@ -618,9 +652,10 @@ export default function RunnerDetailPage() {
                         variant="ghost"
                         title="停止并移除"
                         onClick={async () => {
+                          if (!(await confirm({ title: `停止并移除「${r.name}」？`, description: `${containerGroupLabel(r)} · ${r.image}`, confirmLabel: "停止并移除" }))) return;
                           try {
                             await stopContainer(r.id, true);
-                            toast.success("已停止");
+                            toast.success("容器已移除");
                             await loadContainers();
                           } catch (err) {
                             toast.error(
@@ -636,10 +671,10 @@ export default function RunnerDetailPage() {
                 </TableCell>
               </TableRow>
             ))}
-            {!containers.length && (
+            {!visibleContainers.length && (
               <TableRow>
-                <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
-                  暂无容器
+                <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
+                  {containers.length ? "没有匹配的容器" : "暂无容器"}
                 </TableCell>
               </TableRow>
             )}
@@ -781,6 +816,7 @@ export default function RunnerDetailPage() {
                   name: allocForm.name || undefined,
                   purpose: allocForm.purpose,
                   allocatedTo: allocForm.allocatedTo || undefined,
+                  labels: allocForm.group.trim() ? { "com.zakura.group": allocForm.group.trim() } : undefined,
                 });
                 toast.success("已创建");
                 setAllocOpen(false);
@@ -821,7 +857,11 @@ export default function RunnerDetailPage() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label>Allocated To</Label>
+              <Label htmlFor="allocation-group">管理分组（可选）</Label>
+              <Input id="allocation-group" maxLength={128} value={allocForm.group} onChange={(e) => setAllocForm((f) => ({ ...f, group: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>分配对象</Label>
               <Input
                 value={allocForm.allocatedTo}
                 onChange={(e) =>

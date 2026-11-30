@@ -169,7 +169,7 @@ func TestPreservedFrontendCoreContracts(t *testing.T) {
 	}
 	oauthMCP := signOAuthAccess(t, deps.Secret, cfg.PublicURL, user["id"].(string), tenant["id"].(string), "mcp")
 	status, initialized := jsonCall(t, client, http.MethodPost, srv.URL+"/mcp", oauthMCP, map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": map[string]any{}})
-	if status != http.StatusNotFound || initialized["error"] != "tenant_mcp_removed" {
+	if status != http.StatusForbidden || initialized["error"] == nil {
 		t.Fatalf("retired tenant MCP root contract: %d %#v", status, initialized)
 	}
 	status, denied := jsonCall(t, client, http.MethodGet, srv.URL+"/api/me", oauthMCP, nil)
@@ -313,13 +313,9 @@ func TestPreservedFrontendCoreContracts(t *testing.T) {
 		t.Fatalf("bootstrap space shape: %#v", boot)
 	}
 	agentOAuth := signOAuthAgentAccess(t, deps.Secret, cfg.PublicURL, user["id"].(string), tenant["id"].(string), agentID, "mcp")
-	status, initialized = jsonCall(t, client, http.MethodPost, srv.URL+"/mcp/spaces/"+bootSpaceSlug, agentOAuth, map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": map[string]any{}})
+	status, initialized = jsonCall(t, client, http.MethodPost, srv.URL+"/mcp", agentOAuth, map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": map[string]any{}})
 	if status != http.StatusOK || initialized["result"] == nil {
 		t.Fatalf("space-scoped OAuth MCP initialize: %d %#v", status, initialized)
-	}
-	status, aliasInitialized := jsonCall(t, client, http.MethodPost, srv.URL+"/mcp/agents/"+bootAgent["slug"].(string), agentOAuth, map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": map[string]any{}})
-	if status != http.StatusOK || aliasInitialized["result"] == nil {
-		t.Fatalf("agent alias OAuth MCP initialize: %d %#v", status, aliasInitialized)
 	}
 	status, agentList := arrayCall(t, client, http.MethodGet, srv.URL+"/api/agents", session)
 	if status != 200 || len(agentList) != 1 {

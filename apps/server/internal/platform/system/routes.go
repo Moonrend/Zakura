@@ -160,9 +160,9 @@ func (h *routes) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	spaces := []map[string]any{}
 	for _, space := range rows {
-		spaces = append(spaces, map[string]any{"id": deref(space.ID), "name": space.Name, "slug": space.Slug, "mcpUrl": h.d.PublicURL + "/mcp/spaces/" + space.Slug})
+		spaces = append(spaces, map[string]any{"id": deref(space.ID), "name": space.Name, "slug": space.Slug, "mcpUrl": h.d.PublicURL + "/mcp"})
 	}
-	httpx.JSON(w, 200, map[string]any{"publicBaseUrl": h.d.PublicURL, "spaceMcpPattern": h.d.PublicURL + "/mcp/spaces/{slug}", "agentMcpPattern": h.d.PublicURL + "/mcp/agents/{slug}", "authorizationServer": map[string]any{"issuer": h.d.PublicURL, "authorization_endpoint": h.d.PublicURL + "/oauth/authorize", "token_endpoint": h.d.PublicURL + "/token", "registration_endpoint": h.d.PublicURL + "/oauth/register"}, "spaces": spaces, "authMethods": []map[string]string{{"id": "oauth21", "name": "OAuth 2.1 + PKCE"}, {"id": "api_key", "name": "API Key"}}})
+	httpx.JSON(w, 200, map[string]any{"publicBaseUrl": h.d.PublicURL, "spaceMcpPattern": h.d.PublicURL + "/mcp", "agentMcpPattern": h.d.PublicURL + "/mcp", "authorizationServer": map[string]any{"issuer": h.d.PublicURL, "authorization_endpoint": h.d.PublicURL + "/oauth/authorize", "token_endpoint": h.d.PublicURL + "/token", "registration_endpoint": h.d.PublicURL + "/oauth/register"}, "spaces": spaces, "authMethods": []map[string]string{{"id": "oauth21", "name": "OAuth 2.1 + PKCE"}, {"id": "api_key", "name": "API Key"}}})
 }
 
 func (h *routes) listKeys(w http.ResponseWriter, r *http.Request) {
@@ -668,7 +668,7 @@ func (h *routes) bootstrap(w http.ResponseWriter, r *http.Request) {
 			"id": agentID, "name": name, "slug": slug,
 			"enableComputer": enableComputer, "enableMemory": enableMemory,
 		},
-		"spaces":  []map[string]any{{"id": spaceID, "name": spaceName, "slug": spaceSlug, "mcpUrl": strings.TrimRight(h.d.PublicURL, "/") + "/mcp/spaces/" + spaceSlug}},
+		"spaces":  []map[string]any{{"id": spaceID, "name": spaceName, "slug": spaceSlug, "mcpUrl": strings.TrimRight(h.d.PublicURL, "/") + "/mcp"}},
 		"created": created, "computerStarting": false,
 		"steps": decodeObject(stepsRaw), "completed": completed,
 	})

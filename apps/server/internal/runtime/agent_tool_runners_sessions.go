@@ -98,7 +98,7 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if limit > 100 {
 		limit = 100
 	}
-	sessions, err := h.store.SearchSessions(ctx, tenant, query, limit)
+	sessions, err := h.store.SearchSessions(ctx, tenant, agent, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -161,12 +161,34 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 	if limit < 1 {
 		limit = 200
 	}
-	events, err := h.store.ListEvents(ctx, tenant, agent, sessionID, 0, 1000)
+	var events []struct {
+		Seq       int64  `gorm:"column:seq"`
+		Type      string `gorm:"column:type"`
+		Payload   string `gorm:"column:payload_json"`
+		CreatedAt string `gorm:"column:created_at"`
+	}
+	if _, err := h.store.GetSession(ctx, tenant, agent, sessionID); err != nil {
+		return nil, err
+	}
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at FROM cloud_agent_events e
+		JOIN cloud_agent_sessions s ON s.id=e.session_id
+		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')`
+	params := []any{tenant, agent, sessionID}
+	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
+		field := "json_extract(e.payload_json,'$.content')"
+		if h.deps.Gorm.Dialector.Name() == "postgres" {
+			field = "(CAST(e.payload_json AS jsonb)->>'content')"
+		}
+		query += " AND LOWER(" + field + ") LIKE LOWER(?) ESCAPE '!'"
+		params = append(params, literalSearchPattern(text))
+	}
+	err := h.deps.Gorm.WithContext(ctx).Raw(query+" ORDER BY e.seq DESC LIMIT ?", append(params, min(limit, 1000))...).Scan(&events).Error
 	if err != nil {
 		return nil, err
 	}
 	messages := make([]map[string]any, 0, len(events))
-	for _, ev := range events {
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
 		role := ""
 		switch ev.Type {
 		case "user_message":
@@ -179,13 +201,10 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		var payload struct {
 			Content string `json:"content"`
 		}
-		if json.Unmarshal(ev.Payload, &payload) != nil {
+		if json.Unmarshal([]byte(ev.Payload), &payload) != nil {
 			continue
 		}
-		messages = append(messages, map[string]any{"role": role, "content": payload.Content, "createdAt": runtimeTimeString(ev.CreatedAt)})
-	}
-	if len(messages) > limit {
-		messages = messages[len(messages)-limit:]
+		messages = append(messages, map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt})
 	}
 	return builtinJSON(map[string]any{"messages": messages})
 }
@@ -316,21 +335,19 @@ func (h *handler) runListAutomationRuns(ctx context.Context, tenant, agent strin
 	return builtinJSON(map[string]any{"runs": out})
 }
 
-func (h *handler) findDelegateAgent(ctx context.Context, tenant, ref string) (Agent, error) {
-	if found, err := h.store.GetAgent(ctx, tenant, ref); err == nil {
-		return found, nil
-	}
-	var bySlug agentColumns
-	if err := h.deps.Gorm.WithContext(ctx).Table("agents").Select(agentColumnsList).Where("tenant_id = ? AND slug = ?", tenant, ref).Take(&bySlug).Error; err == nil {
-		return bySlug.agent(), nil
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return Agent{}, err
-	}
-	var byName agentColumns
-	if err := h.deps.Gorm.WithContext(ctx).Table("agents").Select(agentColumnsList).Where("tenant_id = ? AND name = ?", tenant, ref).Order("created_at DESC, id DESC").Take(&byName).Error; err == nil {
-		return byName.agent(), nil
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return Agent{}, err
+func (h *handler) findDelegateAgent(ctx context.Context, tenant, parent, ref string) (Agent, error) {
+	scope := h.deps.Gorm.WithContext(ctx).Table("agents").Select("space_id").Where("tenant_id = ? AND id = ? AND space_id <> ''", tenant, parent)
+	for _, field := range []string{"id", "slug", "name"} {
+		var row agentColumns
+		err := h.deps.Gorm.WithContext(ctx).Table("agents").Select(agentColumnsList).
+			Where("tenant_id = ? AND space_id IN (?)", tenant, scope).Where(field+" = ?", ref).
+			Order("created_at DESC, id DESC").Take(&row).Error
+		if err == nil {
+			return row.agent(), nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return Agent{}, err
+		}
 	}
 	return Agent{}, fmt.Errorf("unknown agent %q", ref)
 }
@@ -385,7 +402,7 @@ func (h *handler) runDelegateAgent(ctx context.Context, tenant, agent, session, 
 	if current.Kind == "delegate" {
 		return nil, errors.New("delegation is not available in delegated sessions")
 	}
-	child, err := h.findDelegateAgent(ctx, tenant, ref)
+	child, err := h.findDelegateAgent(ctx, tenant, agent, ref)
 	if err != nil {
 		return nil, err
 	}

@@ -49,8 +49,9 @@ func TestWorkspaceDiskHTTPAndOfflineCleanup(t *testing.T) {
 			return nil, fmt.Errorf("unexpected RPC %s", method)
 		}
 	})
-	if _, err := d.DB.Exec(`UPDATE runtime_nodes SET incarnation='incarnation' WHERE id='node'`); err != nil {
-		t.Fatal(err)
+	var incarnation string
+	if err := d.DB.QueryRow(`SELECT incarnation FROM runtime_nodes WHERE id='node'`).Scan(&incarnation); err != nil || incarnation != "incarnation" {
+		t.Fatalf("manual enrollment did not pin the disk identity: %q, %v", incarnation, err)
 	}
 	router := chi.NewRouter()
 	h.registerWorkspaceDisks(router)

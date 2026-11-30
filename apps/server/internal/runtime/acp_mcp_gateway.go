@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
-	"github.com/go-chi/chi/v5"
 )
 
 const acpMCPGrantTTL = 10 * time.Minute
@@ -222,7 +221,7 @@ func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) 
 	}
 	m.mcpGrants[hash], rt.mcpGrantHash = grant, hash
 	m.mu.Unlock()
-	gateway := strings.TrimRight(h.deps.PublicURL, "/") + "/mcp/acp/" + url.PathEscape(rt.sid)
+	gateway := strings.TrimRight(h.deps.PublicURL, "/") + "/mcp"
 	return []any{map[string]any{"type": "http", "name": "zakura", "url": gateway, "headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + raw}}}}, nil
 }
 
@@ -240,7 +239,7 @@ func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	grant := m.mcpGrants[acpMCPHash(parts[1])]
 	m.mu.Unlock()
-	if grant == nil || !grant.expires.After(h.store.now()) || chi.URLParam(r, "sessionId") != grant.session {
+	if grant == nil || !grant.expires.After(h.store.now()) {
 		deny()
 		return
 	}
@@ -262,7 +261,7 @@ func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	space, err := h.store.GetSpace(r.Context(), grant.tenant, grant.space)
+	_, err = h.store.GetSpace(r.Context(), grant.tenant, grant.space)
 	if err != nil {
 		deny()
 		return
@@ -284,7 +283,7 @@ func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	forward := r.Clone(forwardCtx)
 	u := *r.URL
-	u.Path, u.RawPath = "/mcp/spaces/"+space.Slug, ""
+	u.Path, u.RawPath = "/mcp", ""
 	forward.URL = &u
 	forward.Header = r.Header.Clone()
 	forward.Header.Del("Authorization")

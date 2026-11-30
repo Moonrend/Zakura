@@ -26,7 +26,7 @@ type OAuthMCPResource struct {
 // its legacy Agent alias. An Agent narrows a Space grant; an alias never grants
 // another Agent, even when both Agents currently belong to the same Space.
 // Empty resource+Agent remains unbound for ordinary OIDC/API clients, not MCP.
-func ResolveOAuthMCPResource(ctx context.Context, deps *appdeps.Dependencies, db OAuthResourceQueryer, tenant, resource, agent string) (OAuthMCPResource, error) {
+func ResolveOAuthMCPResource(ctx context.Context, deps *appdeps.Dependencies, db OAuthResourceQueryer, tenant, resource, agent string, selectedSpace ...string) (OAuthMCPResource, error) {
 	bound := OAuthMCPResource{AgentID: agent}
 	invalid := errors.New("invalid or mismatched OAuth MCP resource")
 	if tenant == "" {
@@ -36,6 +36,21 @@ func ResolveOAuthMCPResource(ctx context.Context, deps *appdeps.Dependencies, db
 		if err := db.QueryRowContext(ctx, deps.Rebind(`SELECT space_id FROM agents WHERE tenant_id=? AND id=?`), tenant, agent).Scan(&bound.SpaceID); err != nil {
 			return bound, invalid
 		}
+	}
+	root := strings.TrimRight(deps.PublicURL, "/") + "/mcp"
+	if resource == root {
+		if len(selectedSpace) > 0 && selectedSpace[0] != "" {
+			if bound.SpaceID != "" && bound.SpaceID != selectedSpace[0] {
+				return bound, invalid
+			}
+			bound.SpaceID = selectedSpace[0]
+		}
+		var exists int
+		if bound.SpaceID == "" || db.QueryRowContext(ctx, deps.Rebind(`SELECT 1 FROM spaces WHERE tenant_id=? AND id=?`), tenant, bound.SpaceID).Scan(&exists) != nil {
+			return bound, invalid
+		}
+		bound.Resource = root
+		return bound, nil
 	}
 	if resource != "" {
 		base, baseErr := url.Parse(deps.PublicURL)

@@ -49,6 +49,8 @@ type StdioBridge struct {
 	initMu      sync.Mutex
 	initReply   []byte
 	initialized bool
+	interactive map[string]*stdioInteractiveSession
+	private     *stdioInteractiveSession
 }
 
 func NewStdioBridge(opts StdioBridgeOptions) (*StdioBridge, error) {
@@ -143,19 +145,36 @@ func (b *StdioBridge) readLoop(cmd *exec.Cmd, stdout io.Reader) {
 	for scanner.Scan() {
 		raw := append([]byte(nil), scanner.Bytes()...)
 		var frame struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
-		_ = json.Unmarshal(raw, &frame)
+		if json.Unmarshal(raw, &frame) != nil {
+			continue
+		}
 		id := rpcID(frame.ID)
-		if id != "" {
+		if b.private != nil && frame.Method != "" && b.private.receive(frame.Method, id, raw) {
+			continue
+		}
+		if id != "" && frame.Method == "" {
 			b.mu.Lock()
 			ch := b.pending[id]
 			delete(b.pending, id)
 			b.mu.Unlock()
 			if ch != nil {
 				ch <- bridgeReply{raw: raw}
-				continue
 			}
+			continue
+		}
+		// A shared process can announce catalog invalidation to all clients.
+		// Other frames can contain data belonging to an individual call.
+		if id != "" {
+			continue
+		}
+		switch frame.Method {
+		case "notifications/tools/list_changed", "notifications/prompts/list_changed", "notifications/resources/list_changed":
+			raw, _ = json.Marshal(map[string]string{"jsonrpc": "2.0", "method": frame.Method})
+		default:
+			continue
 		}
 		b.mu.Lock()
 		for _, sub := range b.sessions {
@@ -185,11 +204,15 @@ func (b *StdioBridge) waitLoopError(cmd *exec.Cmd, err error) {
 	}
 }
 func replaceRPCID(raw []byte, id any) ([]byte, error) {
-	var frame map[string]any
+	var frame map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return nil, err
 	}
-	frame["id"] = id
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	frame["id"] = encoded
 	return json.Marshal(frame)
 }
 
@@ -213,12 +236,10 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		// request ID so clients are free to reuse ordinary IDs such as 1 without
 		// colliding, then restore the downstream ID in the response.
 		upstreamID := fmt.Sprintf("zakura:%s:%d", sessionID, b.requestSeq.Add(1))
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
+		var err error
+		if raw, err = replaceRPCID(raw, upstreamID); err != nil {
 			return nil, errors.New("invalid JSON-RPC request")
 		}
-		doc["id"] = upstreamID
-		raw, _ = json.Marshal(doc)
 		idBytes, _ := json.Marshal(upstreamID)
 		id = string(idBytes)
 		reply = make(chan bridgeReply, 1)
@@ -229,6 +250,7 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		}
 		b.pending[id] = reply
 		b.mu.Unlock()
+		defer func() { b.mu.Lock(); delete(b.pending, id); b.mu.Unlock() }()
 	}
 	b.writeMu.Lock()
 	b.mu.Lock()
@@ -253,18 +275,10 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		if result.err != nil {
 			return nil, result.err
 		}
-		var original any
-		_ = json.Unmarshal(originalID, &original)
-		return replaceRPCID(result.raw, original)
+		return replaceRPCID(result.raw, originalID)
 	case <-ctx.Done():
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, ctx.Err()
 	case <-timer.C:
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, errors.New("stdio MCP request timed out")
 	}
 }
@@ -281,7 +295,7 @@ func (b *StdioBridge) initialize(ctx context.Context, sessionID string, raw []by
 		return response, nil
 	}
 	var request struct {
-		ID any `json:"id"`
+		ID json.RawMessage `json:"id"`
 	}
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return nil, err
@@ -329,6 +343,15 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if b.private == nil && sid != "" {
+		b.mu.Lock()
+		session := b.interactive[sid]
+		b.mu.Unlock()
+		if session != nil {
+			session.serve(w, r)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost:
 		b.post(w, r, sid)
@@ -358,6 +381,10 @@ func (b *StdioBridge) post(w http.ResponseWriter, r *http.Request, sid string) {
 		writeBridgeError(w, http.StatusBadRequest, frame.ID, -32000, "Invalid or missing session ID")
 		return
 	}
+	if sid == "" && b.private == nil && interactiveInitialize(raw) {
+		b.startInteractive(w, r, raw)
+		return
+	}
 	if sid != "" {
 		b.mu.Lock()
 		_, ok := b.sessions[sid]
@@ -378,6 +405,25 @@ func (b *StdioBridge) post(w http.ResponseWriter, r *http.Request, sid string) {
 		w.Header().Set("Mcp-Session-Id", sid)
 	}
 	var response []byte
+	if b.private != nil && frame.Method != "" {
+		if !b.private.gate.TryLock() {
+			writeBridgeError(w, http.StatusConflict, frame.ID, -32000, "interactive session is busy")
+			return
+		}
+		defer b.private.gate.Unlock()
+		if frame.Method == "initialize" {
+			writeBridgeError(w, 400, frame.ID, -32600, "session already initialized")
+			return
+		}
+	}
+	if b.private != nil && frame.Method == "" {
+		b.private.answer(w, raw)
+		return
+	}
+	if b.private != nil && frame.Method == "tools/call" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		b.private.tool(w, r, sid, raw, frame.ID)
+		return
+	}
 	if frame.Method == "initialize" {
 		response, err = b.initialize(r.Context(), sid, raw)
 	} else if frame.Method == "notifications/initialized" {
@@ -468,7 +514,12 @@ func (b *StdioBridge) Close(ctx context.Context) error {
 		ch <- bridgeReply{err: errors.New("stdio bridge closed")}
 	}
 	b.sessions = map[string]chan []byte{}
+	children := b.interactive
+	b.interactive = nil
 	b.mu.Unlock()
+	for _, child := range children {
+		child.stop()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}

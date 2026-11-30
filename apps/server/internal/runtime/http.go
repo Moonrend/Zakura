@@ -104,9 +104,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Get("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
 	r.Handle("/api/socket.io", http.HandlerFunc(h.socketIO))
 	r.Handle("/api/socket.io/", http.HandlerFunc(h.socketIO))
-	r.Handle("/mcp/acp/{sessionId}", http.HandlerFunc(h.acpMCPGateway))
 	r.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
-	r.Handle("/mcp/*", http.HandlerFunc(h.mcpEntry))
 	r.Route("/api", func(api chi.Router) {
 		api.Use(httpx.Auth(deps))
 		api.Use(RequireAPIScope)
@@ -267,7 +265,7 @@ func (h *handler) spaceDTO(ctx context.Context, tenant string, x Space) map[stri
 	out["lastMigrationId"] = nil
 	out["workspaceHostPath"] = filepath.Join(root, tenant, x.ID)
 	out["isDefault"] = x.Slug == "default"
-	out["mcpUrl"] = strings.TrimRight(h.deps.PublicURL, "/") + "/mcp/spaces/" + x.Slug
+	out["mcpUrl"] = strings.TrimRight(h.deps.PublicURL, "/") + "/mcp"
 	return out
 }
 func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[string]any {
@@ -720,7 +718,16 @@ func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 func (h *handler) searchSessions(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	x, e := h.store.SearchSessions(r.Context(), p.TenantID, r.URL.Query().Get("q"), limit)
+	owner := r.URL.Query().Get("agentId")
+	space, agent := "", owner
+	if id, ok := gatewaySpace(owner); ok {
+		space, agent = id, ""
+	}
+	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, space, agent); err != nil {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	x, e := h.store.SearchSessions(r.Context(), p.TenantID, owner, r.URL.Query().Get("q"), limit)
 	if e != nil {
 		statusErr(w, e)
 		return

@@ -43,16 +43,18 @@ export function SessionSearchDialog({
   useEffect(() => {
     if (!open) return;
     const query = q.trim();
-    if (!query) {
+    if (!query || !agentId) {
       setHits(null);
       return;
     }
+    let active = true;
+    setHits(null);
     const timer = setTimeout(() => {
       void searchCloudSessions(query, agentId ?? undefined, 80)
-        .then((r) => setHits(r.results))
-        .catch(() => setHits([]));
+        .then((r) => { if (active) setHits(r.results); })
+        .catch(() => { if (active) setHits([]); });
     }, 200);
-    return () => clearTimeout(timer);
+    return () => { active = false; clearTimeout(timer); };
   }, [open, q, agentId]);
 
   const merged = useMemo<CloudSearchHit[] | null>(() => {

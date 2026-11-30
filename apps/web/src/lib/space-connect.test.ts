@@ -24,13 +24,13 @@ test("existing wildcard and partial Gateway keys retain accurate access labels",
 
 test("connection examples use the current space URL and selected credential", () => {
   const snippets = buildConnectSnippets({
-    mcpUrl: "https://example.test/mcp/spaces/research",
+    mcpUrl: "https://example.test/mcp",
     gatewayBaseUrl: "https://example.test/v1",
     spaceSlug: "research",
     key: "test-credential",
   });
   const mcp = JSON.parse(snippets.mcpServers).mcpServers["zakura-research"];
-  assert.equal(mcp.url, "https://example.test/mcp/spaces/research");
+  assert.equal(mcp.url, "https://example.test/mcp");
   assert.equal(mcp.headers.Authorization, "Bearer test-credential");
   assert.equal(JSON.parse(snippets.servers).servers["zakura-research"].type, "http");
   assert.match(snippets.request, /Accept: application\/json, text\/event-stream/);

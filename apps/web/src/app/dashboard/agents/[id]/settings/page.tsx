@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { getCloudConfig, listChatModels, saveCloudConfig, type ChatModelOption } from "@/lib/cloud-agent";
 import { useAgentDetail } from "@/components/agent-detail-context";
 import { ModelRouteSelector, type ModelRouteSelectorItem } from "@/components/models/model-route-selector";
-import { SettingsHeader, SettingsSaveIndicator, SettingsSection } from "@/components/settings-shell";
+import { SettingsHeader, SettingsLinks, SettingsSaveIndicator, SettingsSection } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -71,7 +71,7 @@ export default function AgentSettingsPage() {
   }
   if (!agent || !state) return loadError ? <div className="space-y-3"><p role="alert" className="text-sm text-destructive">{loadError}</p><Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button></div> : <PageLoading />;
   return <div className="space-y-5">
-    <SettingsHeader title="设置" actions={<SettingsSaveIndicator status={status} error={error} />} />
+    <SettingsHeader title="Agent 设置" actions={<SettingsSaveIndicator status={status} error={error} />} />
     <SettingsSection title="基本">
       <div className="space-y-4">
         <div className="space-y-1.5"><label htmlFor="agent-name" className="text-sm font-medium">名称</label><Input id="agent-name" value={state.name} onChange={event => update("name", event.target.value)} /></div>
@@ -86,5 +86,7 @@ export default function AgentSettingsPage() {
         </div>
       </div>
     </SettingsSection>
+    <SettingsLinks title="能力与权限" base={`/dashboard/agents/${encodeURIComponent(id)}`} items={[["memory", "记忆"], ["skills", "技能"], ["approvals", "审批"]]} />
+    {agent.spaceId && <SettingsLinks title="所属空间" base={`/dashboard/spaces/${encodeURIComponent(agent.spaceId)}`} items={[["settings", "空间设置"]]} />}
   </div>;
 }

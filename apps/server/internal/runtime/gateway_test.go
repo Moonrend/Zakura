@@ -160,3 +160,10 @@ func TestCloudRunToolContinuation(t *testing.T) {
 	}
 	t.Fatal("tool run did not complete")
 }
+func TestUpstreamTimeoutsAdvanceToNextRoute(t *testing.T) {
+	for _, status := range []int{408, 504, 524} {
+		if retrySameUpstream(status) || !failoverStatus(status) {
+			t.Fatalf("upstream timeout %d must advance to the next candidate", status)
+		}
+	}
+}
