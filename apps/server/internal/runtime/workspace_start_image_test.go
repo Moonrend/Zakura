@@ -108,7 +108,7 @@ func TestWorkspaceStartupUsesCachedImage(t *testing.T) {
 	}
 }
 
-func TestLocalNodeProjectionChecksActualDockerCapabilities(t *testing.T) {
+func TestRetiredLocalNodeIsNeverExecutable(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	t.Setenv("ZAKURA_DOCKER", t.TempDir()+"/missing-docker")
@@ -116,18 +116,9 @@ func TestLocalNodeProjectionChecksActualDockerCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
-	session, err := h.hub.get("local")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.close(context.Canceled)
-	node := map[string]any{"id": "local", "status": "online", "capabilities": map[string]any{"docker": true}}
+	node := map[string]any{"id": "local", "status": "online"}
 	h.projectRuntimeNode(node)
-	capabilities, ok := node["capabilities"].(map[string]any)
-	if !ok || capabilities["docker"] != false || capabilities["host"] != true || capabilities["dockerCreateReceipts"] != true {
-		t.Fatalf("stale capabilities: %#v", node)
-	}
-	if node["status"] != "online" || node["executable"] != true || node["dockerError"] == nil {
-		t.Fatalf("host availability or Docker diagnostic lost: %#v", node)
+	if node["status"] != "offline" || node["executable"] != false {
+		t.Fatal(node)
 	}
 }

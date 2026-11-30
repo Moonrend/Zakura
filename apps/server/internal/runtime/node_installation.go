@@ -143,6 +143,9 @@ func (h *handler) provisionComposeNode(ctx context.Context, installation bootstr
 		if _, err := tx.ExecContext(ctx, q(`INSERT INTO node_installations(id,tenant_id,node_id,node_incarnation,bootstrap_hash,credential_nonce,created_at) VALUES(?,?,?,?,?,?,?)`), installation.ID, tenant, node, incarnation, wantHash, nonce, stamp); err != nil {
 			return bootstrap.Credential{}, err
 		}
+ // Initial administrator setup may create the default Space before enrollment.
+ if !h.deps.MultiTenant {if _,err:=tx.ExecContext(ctx,q(`UPDATE spaces SET runtime_node_id=? WHERE tenant_id=? AND slug='default' AND runtime_node_id IS NULL AND workspace_kind='container' AND workspace_generation=0 AND current_workspace_instance_id IS NULL AND workspace_status IN ('ready','stopped')`),node,tenant);err!=nil{return bootstrap.Credential{},err};if _,err:=tx.ExecContext(ctx,q(`UPDATE computers SET runtime_node_id=? WHERE tenant_id=? AND runtime_node_id IS NULL AND provider='server' AND legacy_workspace_kind='container' AND space_id IN (SELECT id FROM spaces WHERE tenant_id=? AND slug='default' AND runtime_node_id=?)`),node,tenant,tenant,node);err!=nil{return bootstrap.Credential{},err}}
+
 	} else {
 		return bootstrap.Credential{}, err
 	}

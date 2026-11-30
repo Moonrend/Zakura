@@ -6,93 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 )
-
-func TestRunnerLocalInitializesLegacyStorageRoot(t *testing.T) {
-	for _, relative := range []bool{false, true} {
-		t.Run(fmt.Sprint(relative), func(t *testing.T) {
-			d := testDeps(t)
-			seedTenant(t, d, "tenant")
-			base := t.TempDir()
-			root := filepath.Join(base, "data", "runner")
-			stored := root
-			if relative {
-				t.Chdir(base)
-				stored = filepath.Join("data", "runner")
-			}
-			if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,agent_version,created_at,updated_at) VALUES('local','tenant','Local','local','local','online',?,'embedded','before','before')`, stored).Error; err != nil {
-				t.Fatal(err)
-			}
-			s, err := newRunnerHub(d).get("local")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.close(context.Canceled)
-			var info struct{ StorageRoot string }
-			if err := s.call(context.Background(), "sys.info", map[string]any{"light": false}, &info); err != nil || info.StorageRoot != root {
-				t.Fatalf("executor root=%q want=%q err=%v", info.StorageRoot, root, err)
-			}
-			var created struct{ Abs string }
-			if err := s.call(context.Background(), "host.fs.mkdir", map[string]any{"spaceId": "space", "path": "/"}, &created); err != nil {
-				t.Fatal(err)
-			}
-			if created.Abs != filepath.Join(root, "spaces", "space", "workspace") {
-				t.Fatalf("workspace=%q", created.Abs)
-			}
-			var persisted string
-			if err := d.Gorm.Table("runtime_nodes").Select("storage_root").Where("id='local'").Scan(&persisted).Error; err != nil || persisted != root {
-				t.Fatalf("persisted=%q want=%q err=%v", persisted, root, err)
-			}
-		})
-	}
-}
-
-func TestRunnerLocalRejectsUnusableStorageRoot(t *testing.T) {
-	for _, scenario := range []string{"empty", "file", "drive-relative", "parent-relative", "foreign-path"} {
-		t.Run(scenario, func(t *testing.T) {
-			d := testDeps(t)
-			seedTenant(t, d, "tenant")
-			root := ""
-			switch scenario {
-			case "file":
-				root = filepath.Join(t.TempDir(), "file")
-				if err := os.WriteFile(root, []byte("preserve"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "drive-relative":
-				root = "C:storage"
-			case "parent-relative":
-				root = "../storage"
-			case "foreign-path":
-				root = `C:\storage`
-				if filepath.Separator == '\\' {
-					root = "/var/lib/zakura"
-				}
-			}
-			if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,agent_version,created_at,updated_at) VALUES('local','tenant','Local','local','local','online',?,'embedded','before','before')`, root).Error; err != nil {
-				t.Fatal(err)
-			}
-			if s, err := newRunnerHub(d).get("local"); err == nil {
-				s.close(context.Canceled)
-				t.Fatal("invalid storage root accepted")
-			} else if !strings.Contains(err.Error(), "local runtime node storage root is unavailable:") {
-				t.Fatalf("missing diagnostic: %v", err)
-			}
-			if scenario == "file" {
-				if raw, err := os.ReadFile(root); err != nil || string(raw) != "preserve" {
-					t.Fatalf("existing file changed: %q %v", raw, err)
-				}
-			}
-		})
-	}
-}
 
 func TestWorkspacePreflightFailureDoesNotRetainLease(t *testing.T) {
 	for _, scenario := range []string{"start-list", "stop-list", "mkdir", "empty-path", "pull", "unsupported-receipts"} {

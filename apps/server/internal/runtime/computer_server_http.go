@@ -149,7 +149,7 @@ func (h *handler) configureServerComputer(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var count int64
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer','local')", nodeID, p.TenantID).Count(&count).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer')", nodeID, p.TenantID).Count(&count).Error; err != nil {
 		statusErr(w, err)
 		return
 	}
