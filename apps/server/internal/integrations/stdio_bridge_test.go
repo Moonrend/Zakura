@@ -51,7 +51,9 @@ func TestStdioBridgeHelper(t *testing.T) {
 		}
 		_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		if req.Method == "tools/list" {
-			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": "expired", "result": "private"})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"message": "private"}})
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": map[string]any{"_meta": "private"}})
 		}
 	}
 	os.Exit(0)
@@ -124,7 +126,7 @@ func TestStdioBridgeConcurrentSessionsAndSSE(t *testing.T) {
 	go func() {
 		scanner := bufio.NewScanner(stream.Body)
 		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), "notifications/tools/list_changed") {
+			if strings.HasPrefix(scanner.Text(), "data:") {
 				lines <- scanner.Text()
 				return
 			}
@@ -136,7 +138,7 @@ func TestStdioBridgeConcurrentSessionsAndSSE(t *testing.T) {
 	}
 	select {
 	case data := <-lines:
-		if !strings.Contains(data, "notifications/tools/list_changed") {
+		if !strings.Contains(data, "notifications/tools/list_changed") || strings.Contains(data, "private") {
 			t.Fatalf("SSE missing upstream notification: %q", data)
 		}
 	case <-time.After(2 * time.Second):

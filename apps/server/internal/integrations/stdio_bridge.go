@@ -143,19 +143,33 @@ func (b *StdioBridge) readLoop(cmd *exec.Cmd, stdout io.Reader) {
 	for scanner.Scan() {
 		raw := append([]byte(nil), scanner.Bytes()...)
 		var frame struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
-		_ = json.Unmarshal(raw, &frame)
+		if json.Unmarshal(raw, &frame) != nil {
+			continue
+		}
 		id := rpcID(frame.ID)
-		if id != "" {
+		if id != "" && frame.Method == "" {
 			b.mu.Lock()
 			ch := b.pending[id]
 			delete(b.pending, id)
 			b.mu.Unlock()
 			if ch != nil {
 				ch <- bridgeReply{raw: raw}
-				continue
 			}
+			continue
+		}
+		// A shared process can announce catalog invalidation to all clients.
+		// Other frames can contain data belonging to an individual call.
+		if id != "" {
+			continue
+		}
+		switch frame.Method {
+		case "notifications/tools/list_changed", "notifications/prompts/list_changed", "notifications/resources/list_changed":
+			raw, _ = json.Marshal(map[string]string{"jsonrpc": "2.0", "method": frame.Method})
+		default:
+			continue
 		}
 		b.mu.Lock()
 		for _, sub := range b.sessions {
