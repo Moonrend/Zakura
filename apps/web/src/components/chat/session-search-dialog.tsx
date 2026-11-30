@@ -33,7 +33,9 @@ export function SessionSearchDialog({
 }) {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<CloudSearchHit[] | null>(null);
-  const searching = q.trim().length > 0;
+  const [kind, setKind] = useState("all");
+  const [error, setError] = useState("");
+  const searching = q.trim().length > 0 || kind === "error";
   const localHits = useFuzzySearch(sessions, q, {
     keys: ["title"],
     emptyReturnsAll: false,
@@ -43,32 +45,34 @@ export function SessionSearchDialog({
   useEffect(() => {
     if (!open) return;
     const query = q.trim();
-    if (!query || !agentId) {
+    setError("");
+    if ((!query && kind !== "error") || !agentId) {
       setHits(null);
       return;
     }
     let active = true;
     setHits(null);
     const timer = setTimeout(() => {
-      void searchCloudSessions(query, agentId ?? undefined, 80)
+      void searchCloudSessions(query, agentId ?? undefined, 80, kind)
         .then((r) => { if (active) setHits(r.results); })
-        .catch(() => { if (active) setHits([]); });
+        .catch(() => { if (active) {setError("历史检索失败，请重试。"); setHits([]);} });
     }, 200);
     return () => { active = false; clearTimeout(timer); };
-  }, [open, q, agentId]);
+  }, [open, q, agentId, kind]);
 
   const merged = useMemo<CloudSearchHit[] | null>(() => {
     if (!searching) return null;
-    const local: CloudSearchHit[] = localHits.map((s) => ({
+    const local: CloudSearchHit[] = (kind === "all" ? localHits.filter(s => s.agentId === agentId) : []).map((s) => ({
       ...s,
       snippet: null,
       agentName: agentName ?? null,
       agentSlug: null,
     }));
     if (hits === null) return local;
-    const seen = new Set(hits.map((h) => h.id));
-    return [...hits, ...local.filter((h) => !seen.has(h.id))];
-  }, [searching, localHits, hits, agentName]);
+    const scopedHits = hits.filter(h => h.agentId === agentId);
+    const seen = new Set(scopedHits.map((h) => h.id));
+    return [...scopedHits, ...local.filter((h) => !seen.has(h.id))];
+  }, [searching, localHits, hits, agentName, kind, agentId]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -83,20 +87,22 @@ export function SessionSearchDialog({
           className="min-w-0 shrink-0"
           value={q}
           onValueChange={setQ}
-          placeholder="匹配标题和消息内容"
+          placeholder="搜索消息、工具、文件路径或错误"
           autoFocus
         />
+        <div className="flex flex-wrap gap-1">{Object.entries({all:"全部",message:"消息",tool:"工具",error:"失败",summary:"压缩摘要"}).map(([id,label]) => <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)} className="rounded-full border px-2 py-1 text-xs aria-pressed:bg-muted">{label}</button>)}</div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
           {!searching ? (
             <p className="px-1 py-6 text-center text-sm text-muted-foreground">
-              输入关键词，匹配当前 Agent 的标题和正文。
+              输入关键词，或选择「失败」查看近期错误。
             </p>
           ) : merged === null || (merged.length === 0 && hits === null) ? (
             <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               搜索中…
             </div>
-          ) : merged.length === 0 ? (
+          ) : error && merged.length === 0 ? null : merged.length === 0 ? (
             <p className="px-1 py-6 text-center text-sm text-muted-foreground">无匹配对话</p>
           ) : (
             <div className="flex min-w-0 flex-col gap-0.5 pb-1">
@@ -123,6 +129,7 @@ export function SessionSearchDialog({
                       </span>
                     ) : null}
                   </span>
+                  {hit.matchSeq ? <span className="text-xs text-muted-foreground">{hit.matchType} · #{hit.matchSeq}</span> : null}
                   {hit.snippet ? (
                     <span className="line-clamp-3 break-words whitespace-pre-wrap text-xs text-muted-foreground">
                       {hit.snippet}

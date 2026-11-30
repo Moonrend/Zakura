@@ -177,6 +177,22 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 	if _, err := h.store.GetSession(ctx, tenant, agent, sessionID); err != nil {
 		return nil, err
 	}
+	if seq := builtinIntArg(parsed, "around_seq", 0); seq > 0 {
+		body := sqliteHistoryText
+		if h.deps.Gorm.Dialector.Name() == "postgres" {
+			body = "zakura_history_text(e.type,e.payload_json)"
+		}
+		var rows []struct {
+			Seq  int64  `json:"seq" gorm:"column:seq"`
+			Type string `json:"type" gorm:"column:type"`
+			Text string `json:"text" gorm:"column:body"`
+		}
+		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.seq BETWEEN ? AND ? AND e.type IN `+historyEventTypes+` ORDER BY e.seq`, tenant, agent, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		return builtinJSON(map[string]any{"events": rows, "sessionId": sessionID})
+	}
 	query := `SELECT e.seq,e.type,e.payload_json,e.created_at FROM cloud_agent_events e
 		JOIN cloud_agent_sessions s ON s.id=e.session_id
 		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')`
