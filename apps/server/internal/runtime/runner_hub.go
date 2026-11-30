@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/executor"
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
@@ -111,9 +112,10 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(token))
 	var nodeID string
 	var node struct {
-		ID string `gorm:"column:id"`
+		ID          string `gorm:"column:id"`
+		Incarnation string `gorm:"column:incarnation"`
 	}
-	err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id").Where("token_hash=? AND kind<>'local'", hex.EncodeToString(sum[:])).Take(&node).Error
+	err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id,incarnation").Where("token_hash=? AND kind<>'local'", hex.EncodeToString(sum[:])).Take(&node).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -167,14 +169,19 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	err = s.call(ctx, "sys.info", map[string]any{}, &info)
-	if err == nil && installationIncarnation != "" {
+	incarnation := node.Incarnation
+	managed := supportsWorkspaceProtocol(string(info.Capabilities))
+	if err == nil && (installationIncarnation != "" || managed && !strings.HasPrefix(incarnation, "legacy:")) {
 		var identity struct {
 			Version     int    `json:"version"`
 			Incarnation string `json:"incarnation"`
 		}
 		err = s.call(ctx, "workspace.identity", map[string]any{}, &identity)
-		if err == nil && (identity.Version != 1 || identity.Incarnation != installationIncarnation || info.Kind != "server") {
+		if err == nil && (identity.Version != 1 || !protocol.ValidIdentity(identity.Incarnation) || strings.HasPrefix(identity.Incarnation, "legacy:") || incarnation != "" && identity.Incarnation != incarnation || installationIncarnation != "" && (identity.Incarnation != installationIncarnation || info.Kind != "server")) {
 			err = errInstallationRevoked
+		}
+		if err == nil {
+			incarnation = identity.Incarnation
 		}
 	}
 	if err == nil {
@@ -190,7 +197,7 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		h.hub.mu.Unlock()
 		return
 	}
-	result := h.deps.Gorm.WithContext(r.Context()).Exec(`UPDATE runtime_nodes SET status=CASE WHEN status='draining' THEN status ELSE 'online' END,kind=CASE WHEN kind='runner' AND ? IN ('computer','server') THEN ? ELSE kind END,endpoint=NULL,host_info_json=?,capabilities_json=?,agent_version=?,storage_root=?,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND token_hash=?`, info.Kind, info.Kind, validJSON(info.HostInfo, "{}"), validJSON(info.Capabilities, `{"host":true}`), nullString(info.Version), nullString(info.StorageRoot), runtimeTimeString(now), runtimeTimeString(now), nodeID, hex.EncodeToString(sum[:]))
+	result := h.deps.Gorm.WithContext(r.Context()).Exec(`UPDATE runtime_nodes SET incarnation=?,status=CASE WHEN status='draining' THEN status ELSE 'online' END,kind=CASE WHEN kind='runner' AND ? IN ('computer','server') THEN ? ELSE kind END,endpoint=NULL,host_info_json=?,capabilities_json=?,agent_version=?,storage_root=?,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND token_hash=? AND incarnation=?`, incarnation, info.Kind, info.Kind, validJSON(info.HostInfo, "{}"), validJSON(info.Capabilities, `{"host":true}`), nullString(info.Version), nullString(info.StorageRoot), runtimeTimeString(now), runtimeTimeString(now), nodeID, hex.EncodeToString(sum[:]), node.Incarnation)
 	err = result.Error
 	if err == nil && result.RowsAffected != 1 {
 		err = errInstallationRevoked

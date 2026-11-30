@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
@@ -609,12 +611,34 @@ func (h *handler) exposedMCPTools(r *http.Request, p httpx.Principal, agentID, s
 	if err != nil {
 		return nil, err
 	}
-	out := []exposedMCPTool{}
-	for _, instance := range instances {
-		listed, err := h.listMCPToolDefinitions(r.Context(), instance)
-		if err != nil {
-			continue
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	definitions := make([][]map[string]any, len(instances))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(4, len(instances)) {
+		workers.Go(func() {
+			for index := range jobs {
+				definitions[index], _ = h.listMCPToolDefinitions(ctx, instances[index])
+			}
+		})
+	}
+dispatch:
+	for i := range instances {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break dispatch
 		}
+	}
+	close(jobs)
+	workers.Wait()
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	out := []exposedMCPTool{}
+	for i, instance := range instances {
+		listed := definitions[i]
 		for _, tool := range listed {
 			local, _ := tool["name"].(string)
 			if local == "" || !policies.operationAllowed(instance, "tools/call", local) {
