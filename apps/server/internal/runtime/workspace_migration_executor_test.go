@@ -126,7 +126,7 @@ func TestWorkspaceMigrationPublicExecutorFilesystem(t *testing.T) {
 			jobID := "executor-migration"
 			for _, node := range []string{"source", "target"} {
 				node := node
-				startMigrationExecutorSession(t, h.hub, node, roots[node], func(request executor.Message) (any, error) {
+				startTestExecutorSession(t, h.hub, node, roots[node], func(request executor.Message) (any, error) {
 					mu.Lock()
 					defer mu.Unlock()
 					var p struct {
@@ -341,7 +341,7 @@ func migrationExecutorTree(t *testing.T, root string) map[string]migrationExecut
 
 // A deterministic in-memory Hub transport avoids sockets, tokens and persistent
 // node bindings while exercising the same wire messages as remote executors.
-func startMigrationExecutorSession(t *testing.T, hub *runnerHub, node, root string, docker func(executor.Message) (any, error), observe func(executor.Message, executor.Message) error) {
+func startTestExecutorSession(t *testing.T, hub *runnerHub, node, root string, docker func(executor.Message) (any, error), observe func(executor.Message, executor.Message) error) {
 	t.Helper()
 	agent := executor.New("computer", root)
 	server, client := net.Pipe()
@@ -373,9 +373,11 @@ func startMigrationExecutorSession(t *testing.T, hub *runnerHub, node, root stri
 				continue
 			}
 			send := func(response executor.Message) {
-				if err := observe(request, response); err != nil {
-					ok := false
-					response = executor.Message{Type: "res", ID: request.ID, OK: &ok, Error: err.Error()}
+				if observe != nil {
+					if err := observe(request, response); err != nil {
+						ok := false
+						response = executor.Message{Type: "res", ID: request.ID, OK: &ok, Error: err.Error()}
+					}
 				}
 				payload, err := json.Marshal(response)
 				if err != nil {
@@ -401,7 +403,7 @@ func startMigrationExecutorSession(t *testing.T, hub *runnerHub, node, root stri
 					_ = client.Close()
 				}
 			}
-			if strings.HasPrefix(request.Method, "docker.") {
+			if docker != nil && strings.HasPrefix(request.Method, "docker.") {
 				result, err := docker(request)
 				ok := err == nil
 				encoded, _ := json.Marshal(result)
