@@ -70,6 +70,22 @@ func TestRunBuiltinToolSessionsGroup(t *testing.T) {
 	agent, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 	h := &handler{deps: d, store: store}
 	ctx := context.Background()
+	otherSpace, err := store.CreateSpace(ctx, "tenant", Space{Name: "Elsewhere", WorkspaceKind: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Foreign", Slug: "foreign", SpaceID: otherSpace.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateSession(ctx, "tenant", "", foreign.ID, Session{Title: "Alpha private"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{foreign.ID, foreign.Name, foreign.Slug} {
+		if _, err := h.findDelegateAgent(ctx, "tenant", agent.ID, ref); err == nil {
+			t.Fatalf("resolved foreign agent %q", ref)
+		}
+	}
 
 	first, _ := store.CreateSession(ctx, "tenant", "", agent.ID, Session{Title: "Alpha planning", Kind: "chat"})
 	_, _ = store.AppendEvent(ctx, "tenant", agent.ID, first.ID, "user_message", nil, map[string]any{"content": "hello alpha"})
