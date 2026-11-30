@@ -49,11 +49,11 @@ func init() {
 	case "ps":
 		fmt.Println("first\nsecond")
 	case "inspect":
-		if os.Args[2] == "second" {
+		if scenario != "list-ok" {
 			fmt.Fprintln(os.Stderr, "inspect permission denied")
 			os.Exit(1)
 		}
-		fmt.Println(`[{"Id":"first","Name":"/first","State":{"Status":"running"},"Config":{"Image":"workspace:1"}}]`)
+		fmt.Println(`[{"Id":"first","Name":"/first","State":{"Status":"running"},"Config":{"Image":"workspace:1"}},{"Id":"second","Name":"/second"}]`)
 	default:
 		os.Exit(92)
 	}
@@ -121,7 +121,19 @@ func TestStopPreservesContainerAndValidatesIdentity(t *testing.T) {
 func TestListFailsRatherThanReturningIncompleteInspection(t *testing.T) {
 	reliabilityDocker(t, "")
 	got, err := List(context.Background(), "zakura.space=space")
-	if err == nil || got != nil || !strings.Contains(err.Error(), "inspect second") {
+	if err == nil || got != nil || !strings.Contains(err.Error(), "inspect permission denied") {
 		t.Fatalf("incomplete list accepted: %+v %v", got, err)
+	}
+}
+
+func TestListBatchesContainerInspections(t *testing.T) {
+	log := reliabilityDocker(t, "list-ok")
+	items, err := List(context.Background(), "zakura.space=space")
+	if err != nil || len(items) != 2 || items[0].Name != "first" || items[1].DockerID != "second" {
+		t.Fatalf("inventory: %+v, %v", items, err)
+	}
+	raw, _ := os.ReadFile(log)
+	if strings.Count(string(raw), `["inspect"`) != 1 || !strings.Contains(string(raw), `["inspect","first","second"]`) {
+		t.Fatalf("unexpected Docker calls: %s", raw)
 	}
 }

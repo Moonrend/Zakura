@@ -290,10 +290,21 @@ func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if err := Require(); err != nil {
 		return ContainerInfo{}, err
 	}
-	cmd := exec.CommandContext(ctx, dockerBin(), "inspect", idOrName)
-	out, err := cmd.CombinedOutput()
+	rows, err := inspectContainers(ctx, []string{idOrName})
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("docker inspect: %s", strings.TrimSpace(string(out)))
+		return ContainerInfo{}, err
+	}
+	return rows[0], nil
+}
+
+func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, error) {
+	out, err := exec.CommandContext(ctx, dockerBin(), append([]string{"inspect"}, ids...)...).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("docker inspect: %s", strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, err
 	}
 	var raw []struct {
 		Id    string `json:"Id"`
@@ -312,29 +323,32 @@ func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 			} `json:"Ports"`
 		} `json:"NetworkSettings"`
 	}
-	if err := json.Unmarshal(out, &raw); err != nil || len(raw) == 0 {
-		return ContainerInfo{}, fmt.Errorf("解析 inspect 失败")
+	if err := json.Unmarshal(out, &raw); err != nil || len(raw) != len(ids) {
+		return nil, fmt.Errorf("docker inspect returned incomplete container data")
 	}
-	c := raw[0]
-	info := ContainerInfo{
-		DockerID: c.Id,
-		Name:     strings.TrimPrefix(c.Name, "/"),
-		Image:    c.Config.Image,
-		Status:   c.State.Status,
-		Labels:   c.Config.Labels,
-	}
-	for k, binds := range c.NetworkSettings.Ports {
-		var cp int
-		var proto string
-		fmt.Sscanf(k, "%d/%s", &cp, &proto)
-		p := Port{ContainerPort: cp, Protocol: proto}
-		if len(binds) > 0 {
-			fmt.Sscanf(binds[0].HostPort, "%d", &p.HostPort)
-			p.HostIP = binds[0].HostIP
+	rows := make([]ContainerInfo, 0, len(raw))
+	for _, c := range raw {
+		info := ContainerInfo{
+			DockerID: c.Id,
+			Name:     strings.TrimPrefix(c.Name, "/"),
+			Image:    c.Config.Image,
+			Status:   c.State.Status,
+			Labels:   c.Config.Labels,
 		}
-		info.Ports = append(info.Ports, p)
+		for k, binds := range c.NetworkSettings.Ports {
+			var cp int
+			var proto string
+			fmt.Sscanf(k, "%d/%s", &cp, &proto)
+			p := Port{ContainerPort: cp, Protocol: proto}
+			if len(binds) > 0 {
+				fmt.Sscanf(binds[0].HostPort, "%d", &p.HostPort)
+				p.HostIP = binds[0].HostIP
+			}
+			info.Ports = append(info.Ports, p)
+		}
+		rows = append(rows, info)
 	}
-	return info, nil
+	return rows, nil
 }
 
 func Exec(ctx context.Context, idOrName string, command []string, workdir string, env map[string]string) (stdout, stderr string, code int, err error) {
@@ -374,16 +388,15 @@ func List(ctx context.Context, label string) ([]ContainerInfo, error) {
 		return nil, fmt.Errorf("docker ps: %s", strings.TrimSpace(string(out)))
 	}
 	var list []ContainerInfo
-	for _, id := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		info, err := Inspect(ctx, id)
+	ids := strings.Fields(string(out))
+	for len(ids) > 0 {
+		batch := ids[:min(32, len(ids))]
+		rows, err := inspectContainers(ctx, batch)
 		if err != nil {
-			return nil, fmt.Errorf("docker list incomplete (inspect %s): %w", id, err)
+			return nil, fmt.Errorf("docker list incomplete (inspect %s): %w", strings.Join(batch, ", "), err)
 		}
-		list = append(list, info)
+		list = append(list, rows...)
+		ids = ids[len(batch):]
 	}
 	return list, nil
 }
