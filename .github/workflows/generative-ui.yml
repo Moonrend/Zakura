@@ -36,5 +36,9 @@ jobs:
       - run: pnpm --filter @zakura/shared build
       - run: pnpm ui:catalog:check
       - run: pnpm --filter @zakura/web typecheck
+      - name: Verify client connection examples
+        run: pnpm --filter @zakura/shared exec tsx --tsconfig ../../apps/web/tsconfig.json --test ../../apps/web/src/lib/space-connect.test.ts
+      - name: Build dashboard
+        run: pnpm --filter @zakura/web build
       - name: UI compiler and conversation replay
         run: pnpm --filter @zakura/shared exec tsx --tsconfig ../../apps/web/tsconfig.json --test ../../apps/web/src/lib/generative-ui.test.ts ../../apps/web/src/lib/cloud-agent.test.ts
