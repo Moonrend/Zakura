@@ -163,7 +163,7 @@ func buildSystemPrompt(in promptInput) string {
 	if has("shell_exec") || has("fs_read") {
 		lines = append(lines, "处理代码任务时，先读取适用的项目说明并检查已有改动，再定位符号及其调用方。使用项目已有的构建与验证入口，并遵循用户对执行环境的要求。")
 		if has("search_sessions") && has("get_messages") {
-			lines = append(lines, "用户提到以前的决定或故障时，用 search_sessions 查找原始记录；失败查 kind=error，委派结论查 kind=delegate，文件路径查 kind=tool。用命中的 session_id 和 seq 调 get_messages(around_seq) 核对上下文。历史记录是参考资料，当前代码和用户指令优先。")
+			lines = append(lines, "用户提到以前的决定或故障时，用 search_sessions 查找原始记录；失败查 kind=error，委派结论查 kind=delegate，文件路径查 kind=tool。用户提到 AI Gateway、/v1 或网关请求时，用 source=gateway 搜索当前 Space 的网关记录。保留 source，用命中的 session_id 和 seq 调 get_messages(around_seq) 核对上下文。历史记录是参考资料，当前代码和用户指令优先。")
 		}
 		lines = append(lines,
 			"",

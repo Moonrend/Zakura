@@ -92,6 +92,21 @@ func (h *handler) runListSessions(ctx context.Context, tenant, agent string, arg
 	return builtinJSON(map[string]any{"sessions": sessionSummaries(sessions)})
 }
 
+func (h *handler) historyToolOwner(ctx context.Context, tenant, agent, source string) (string, error) {
+	switch source {
+	case "", "agent":
+		return agent, nil
+	case "gateway":
+		current, err := h.store.GetAgent(ctx, tenant, agent)
+		if err != nil {
+			return "", err
+		}
+		return gatewayOwner(current.SpaceID), nil
+	default:
+		return "", errors.New("unknown history source")
+	}
+}
+
 func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
 	query := strings.TrimSpace(builtinStringArg(args, "query"))
 	kind := builtinStringArg(args, "kind")
@@ -105,11 +120,19 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if limit > 100 {
 		limit = 100
 	}
-	sessions, err := h.store.searchHistory(ctx, tenant, agent, query, kind, builtinStringArg(args, "session_id"), limit)
+	source := builtinStringArg(args, "source")
+	if source == "" {
+		source = "agent"
+	}
+	owner, err := h.historyToolOwner(ctx, tenant, agent, source)
 	if err != nil {
 		return nil, err
 	}
-	return builtinJSON(map[string]any{"query": query, "sessions": sessionSummaries(sessions)})
+	sessions, err := h.store.searchHistory(ctx, tenant, owner, query, kind, builtinStringArg(args, "session_id"), limit)
+	if err != nil {
+		return nil, err
+	}
+	return builtinJSON(map[string]any{"query": query, "source": source, "sessions": sessionSummaries(sessions)})
 }
 
 func (h *handler) runImportSession(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
@@ -174,8 +197,18 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		Payload   string `gorm:"column:payload_json"`
 		CreatedAt string `gorm:"column:created_at"`
 	}
-	if _, err := h.store.GetSession(ctx, tenant, agent, sessionID); err != nil {
+	owner, err := h.historyToolOwner(ctx, tenant, agent, builtinStringArg(parsed, "source"))
+	if err != nil {
 		return nil, err
+	}
+	if _, err := h.store.GetSession(ctx, tenant, owner, sessionID); err != nil {
+		return nil, err
+	}
+	from := " FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=?"
+	scope := agent
+	if space, ok := gatewaySpace(owner); ok {
+		from = " FROM gateway_events e JOIN gateway_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.space_id=? AND s.id=?"
+		scope = space
 	}
 	if seq := builtinIntArg(parsed, "around_seq", 0); seq > 0 {
 		body := sqliteHistoryText
@@ -187,16 +220,14 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 			Type string `json:"type" gorm:"column:type"`
 			Text string `json:"text" gorm:"column:body"`
 		}
-		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.seq BETWEEN ? AND ? AND e.type IN `+searchableEventTypesSQL+` ORDER BY e.seq`, tenant, agent, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
+		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body`+from+` AND e.seq BETWEEN ? AND ? AND e.type IN `+searchableEventTypesSQL+` ORDER BY e.seq`, tenant, scope, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}
 		return builtinJSON(map[string]any{"events": rows, "sessionId": sessionID})
 	}
-	query := `SELECT e.seq,e.type,e.payload_json,e.created_at FROM cloud_agent_events e
-		JOIN cloud_agent_sessions s ON s.id=e.session_id
-		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')`
-	params := []any{tenant, agent, sessionID}
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','assistant_message')`
+	params := []any{tenant, scope, sessionID}
 	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
 		field := "json_extract(e.payload_json,'$.content')"
 		if h.deps.Gorm.Dialector.Name() == "postgres" {
@@ -205,7 +236,7 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		query += " AND LOWER(" + field + ") LIKE LOWER(?) ESCAPE '!'"
 		params = append(params, literalSearchPattern(text))
 	}
-	err := h.deps.Gorm.WithContext(ctx).Raw(query+" ORDER BY e.seq DESC LIMIT ?", append(params, min(limit, 1000))...).Scan(&events).Error
+	err = h.deps.Gorm.WithContext(ctx).Raw(query+" ORDER BY e.seq DESC LIMIT ?", append(params, min(limit, 1000))...).Scan(&events).Error
 	if err != nil {
 		return nil, err
 	}

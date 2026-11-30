@@ -1799,16 +1799,14 @@ export async function updateCloudSession(
 }
 
 export type CloudSearchHit = CloudSession & {
-  matchType?: string;
-  matchSeq?: number;
   snippet: string | null;
   agentName: string | null;
   agentSlug: string | null;
 };
 
-/** 搜索指定 Agent 或网关 Space 中可访问的会话记录。 */
-export async function searchCloudSessions(q: string, agentId?: string, limit = 50, kind = "all") {
-  const params = new URLSearchParams({ q, kind });
+/** 跨 Agent 会话搜索（标题+内容） */
+export async function searchCloudSessions(q: string, agentId?: string, limit = 50) {
+  const params = new URLSearchParams({ q });
   if (agentId) params.set("agentId", agentId);
   if (limit) params.set("limit", String(limit));
   return api<{ results: CloudSearchHit[] }>(`/api/cloud/search?${params.toString()}`, {

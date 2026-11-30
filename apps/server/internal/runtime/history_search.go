@@ -100,7 +100,10 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 	}
 	if extra == "" {
 		add(sessions+" s", "s.title", "'title'", "0", "")
-		if !gateway {
+		if gateway {
+			add(sessions+" s", "s.model", "'model'", "0", "")
+			add(sessions+" s", "s.harness", "'harness'", "0", "")
+		} else {
 			add(sessions+" s", "s.project", "'project'", "0", "")
 		}
 	}

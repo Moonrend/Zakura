@@ -319,6 +319,41 @@ func TestGatewaySearchAndDelete(t *testing.T) {
 	h, p := gatewayTestHandler(t)
 	recordGatewayTest(t, h, p, nil, "chat", map[string]any{"messages": []any{map[string]any{"role": "user", "content": "Question"}}}, `{"id":"search","choices":[{"message":{"content":"unique gateway answer"},"finish_reason":"stop"}]}`)
 	ctx := context.Background()
+	reader, err := h.store.CreateAgent(ctx, p.TenantID, Agent{Name: "Reader", SpaceID: p.SpaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSpace, err := h.store.CreateSpace(ctx, p.TenantID, Space{Name: "Separate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherReader, err := h.store.CreateAgent(ctx, p.TenantID, Agent{Name: "Other", SpaceID: otherSpace.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(agent, source string) []any {
+		t.Helper()
+		result, err := h.runBuiltinTool(ctx, p.TenantID, agent, "search_sessions", raw(map[string]any{"source": source, "query": "unique gateway answer"}))
+		return decodeBuiltinResult(t, result, err)["sessions"].([]any)
+	}
+	hits := search(reader.ID, "gateway")
+	if len(hits) != 1 || len(search(otherReader.ID, "gateway")) != 0 || len(search(reader.ID, "agent")) != 0 {
+		t.Fatalf("incorrect gateway tool search scope: %+v", hits)
+	}
+	hit := hits[0].(map[string]any)
+	args := map[string]any{"source": "gateway", "session_id": hit["id"]}
+	for _, mode := range []string{"messages", "events"} {
+		if mode == "events" {
+			args["around_seq"] = hit["seq"]
+		}
+		result, err := h.runBuiltinToolForSession(ctx, p.TenantID, reader.ID, "", "", "get_messages", raw(args))
+		if err != nil || !strings.Contains(string(result), "unique gateway answer") || !strings.Contains(string(result), `"`+mode+`"`) {
+			t.Fatalf("%s: %s %v", mode, result, err)
+		}
+		if _, err = h.runBuiltinToolForSession(ctx, p.TenantID, otherReader.ID, "", "", "get_messages", raw(args)); err == nil {
+			t.Fatal("foreign gateway session readable")
+		}
+	}
 	found, err := h.store.SearchSessions(ctx, p.TenantID, gatewayOwner(p.SpaceID), "unique gateway answer", 30)
 	if err != nil || len(found) != 1 || found[0].AgentID != gatewayOwner(p.SpaceID) {
 		t.Fatalf("found=%+v err=%v", found, err)
