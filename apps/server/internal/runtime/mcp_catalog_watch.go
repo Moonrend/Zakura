@@ -36,11 +36,27 @@ func catalogRevision(tools []agentTool) string {
 func (h *handler) watchMCPTools(w http.ResponseWriter, r *http.Request, p httpx.Principal, space, sid string, interval time.Duration) {
 	h.mcpMu.Lock()
 	session, ok := h.mcpSessions[sid]
+	if ok && !session.Watching {
+		session.Watching = true
+		h.mcpSessions[sid] = session
+	} else if ok {
+		h.mcpMu.Unlock()
+		httpx.Error(w, http.StatusConflict, "session already has a catalog stream")
+		return
+	}
 	h.mcpMu.Unlock()
 	if !ok {
 		httpx.Error(w, 400, "expired session")
 		return
 	}
+	defer func() {
+		h.mcpMu.Lock()
+		defer h.mcpMu.Unlock()
+		if current, ok := h.mcpSessions[sid]; ok {
+			current.Watching = false
+			h.mcpSessions[sid] = current
+		}
+	}()
 	// Reconnect periodically so the normal HTTP authentication path rechecks the credential.
 	until := time.Now().Add(2 * time.Minute)
 	if !p.OAuthExpiresAt.IsZero() && p.OAuthExpiresAt.Before(until) {

@@ -451,11 +451,12 @@ type mcpSessionOwner struct {
 }
 
 type spaceMCPSession struct {
-	Elicit  bool
-	Pending map[string]chan json.RawMessage
-	Done    chan struct{}
-	Owner   mcpSessionOwner
-	Expires time.Time
+	Watching bool
+	Elicit   bool
+	Pending  map[string]chan json.RawMessage
+	Done     chan struct{}
+	Owner    mcpSessionOwner
+	Expires  time.Time
 }
 
 func (h *handler) createSpaceMCPSession(owner mcpSessionOwner, elicit bool) string {

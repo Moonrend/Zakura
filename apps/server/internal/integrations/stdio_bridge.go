@@ -204,11 +204,15 @@ func (b *StdioBridge) waitLoopError(cmd *exec.Cmd, err error) {
 	}
 }
 func replaceRPCID(raw []byte, id any) ([]byte, error) {
-	var frame map[string]any
+	var frame map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return nil, err
 	}
-	frame["id"] = id
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	frame["id"] = encoded
 	return json.Marshal(frame)
 }
 
@@ -232,12 +236,10 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		// request ID so clients are free to reuse ordinary IDs such as 1 without
 		// colliding, then restore the downstream ID in the response.
 		upstreamID := fmt.Sprintf("zakura:%s:%d", sessionID, b.requestSeq.Add(1))
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
+		var err error
+		if raw, err = replaceRPCID(raw, upstreamID); err != nil {
 			return nil, errors.New("invalid JSON-RPC request")
 		}
-		doc["id"] = upstreamID
-		raw, _ = json.Marshal(doc)
 		idBytes, _ := json.Marshal(upstreamID)
 		id = string(idBytes)
 		reply = make(chan bridgeReply, 1)
@@ -248,6 +250,7 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		}
 		b.pending[id] = reply
 		b.mu.Unlock()
+		defer func() { b.mu.Lock(); delete(b.pending, id); b.mu.Unlock() }()
 	}
 	b.writeMu.Lock()
 	b.mu.Lock()
@@ -272,18 +275,10 @@ func (b *StdioBridge) call(ctx context.Context, sessionID string, raw []byte) ([
 		if result.err != nil {
 			return nil, result.err
 		}
-		var original any
-		_ = json.Unmarshal(originalID, &original)
-		return replaceRPCID(result.raw, original)
+		return replaceRPCID(result.raw, originalID)
 	case <-ctx.Done():
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, ctx.Err()
 	case <-timer.C:
-		b.mu.Lock()
-		delete(b.pending, id)
-		b.mu.Unlock()
 		return nil, errors.New("stdio MCP request timed out")
 	}
 }
@@ -300,7 +295,7 @@ func (b *StdioBridge) initialize(ctx context.Context, sessionID string, raw []by
 		return response, nil
 	}
 	var request struct {
-		ID any `json:"id"`
+		ID json.RawMessage `json:"id"`
 	}
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return nil, err

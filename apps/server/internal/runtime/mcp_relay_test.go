@@ -2,17 +2,79 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
+
+func TestIdleCatalogStreamDetectsChangesAndCloses(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	h := &handler{deps: d, store: NewStore(d)}
+	h.service = NewService(h.store)
+	space, err := h.store.CreateSpace(context.Background(), "tenant", Space{Name: "Idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","result":{"tools":[{"name":"tool_%d","inputSchema":{"type":"object"}}]}}`, revision.Load())
+	}))
+	defer up.Close()
+	insertMCPInstance(t, d, "remote", "tenant", nil, "remote", "Remote", map[string]any{"url": up.URL})
+	insertMCPBinding(t, d, "binding", "tenant", space.ID, "remote")
+	p := httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: space.ID, APIKeyScopes: `["mcp"]`}
+	sid := h.createSpaceMCPSession(mcpSessionOwner{TenantID: "tenant", SpaceID: space.ID}, false)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.watchMCPTools(w, r, p, space.ID, sid, 15*time.Millisecond)
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 4 * time.Second
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	id := ""
+	for scan.Scan() {
+		if next, ok := strings.CutPrefix(scan.Text(), "id: "); ok {
+			if id != "" {
+				if next == id {
+					t.Fatal("duplicate revision")
+				}
+				h.deleteSpaceMCPSession(sid)
+				for scan.Scan() {
+				}
+				if err := scan.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			id = next
+			duplicate, err := client.Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			duplicate.Body.Close()
+			if duplicate.StatusCode != 409 {
+				t.Fatal("duplicate watcher accepted")
+			}
+			revision.Add(1)
+		}
+	}
+	t.Fatalf("stream ended before changed revision: %v", scan.Err())
+}
 
 func TestMCPToolStreamRoundTrip(t *testing.T) {
 	d := testDeps(t)
