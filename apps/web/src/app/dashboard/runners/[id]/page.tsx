@@ -79,10 +79,14 @@ function containerGroupLabel(row: ManagedContainerRow) {
 }
 
 export default function RunnerDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <RunnerDetail key={id} id={id} />;
+}
+
+function RunnerDetail({ id }: { id: string }) {
   const { confirm } = useConfirmDialog();
-  const params = useParams<{ id: string }>();
   const router = useRouter();
-  const id = params.id;
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [node, setNode] = useState<RuntimeNode | null>(null);
   const [name, setName] = useState("");
@@ -187,6 +191,7 @@ export default function RunnerDetailPage() {
   const load = useCallback(async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       setInstallError(null);
       const res = await fetchRunnerDetail(id);
       setNode(res.node);
@@ -211,7 +216,7 @@ export default function RunnerDetailPage() {
         void loadImageUpdates();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -282,9 +287,11 @@ export default function RunnerDetailPage() {
     }
   }
 
-  if (loading || !node) {
+  if (loading) {
     return <PageLoading />;
   }
+
+  if (loadError || !node) return <div className="space-y-2"><p role="alert">{loadError ?? "未找到 Runner"}</p><Button variant="outline" onClick={() => void load()}>重新加载</Button></div>;
 
   const host = hostInfoOf(node);
   const interfaces = host.interfaces ?? [];
