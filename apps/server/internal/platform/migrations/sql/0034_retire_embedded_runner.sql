@@ -16,7 +16,7 @@ AND NOT EXISTS (SELECT 1 FROM acp_profile_auth_locks WHERE node_id=n.id)
 AND NOT EXISTS (SELECT 1 FROM runtime_connection_tickets WHERE node_id=n.id)
 AND NOT EXISTS (SELECT 1 FROM managed_container_cleanup_intents WHERE node_id=n.id)
 AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=n.id)
-AND NOT EXISTS (SELECT 1 FROM component_instances WHERE runtime_node_id=n.id)
+/* legacy component bindings */
 AND NOT EXISTS (SELECT 1 FROM managed_containers WHERE runtime_node_id=n.id)
 AND NOT EXISTS (SELECT 1 FROM port_exposures WHERE runtime_node_id=n.id)
 AND NOT EXISTS (SELECT 1 FROM workspace_migrations WHERE source_node_id=n.id OR target_node_id=n.id)
