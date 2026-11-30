@@ -123,13 +123,19 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 		t.Fatalf("sys.info: %#v %v", info, err)
 	}
 	before := session.lastSeen.Load()
-	<-tick.C
+	// A buffered ticker value can predate the preceding RPC. Send the ping in
+	// a later millisecond so lastSeen can distinguish it from that response.
+	for time.Now().UnixMilli() <= before {
+		<-tick.C
+	}
+	heartbeatDeadline := time.NewTimer(8 * time.Second)
+	defer heartbeatDeadline.Stop()
 	if err := session.writeJSON(runnerFrame{Type: "ping", ID: "fixture-beat"}); err != nil {
 		t.Fatal(err)
 	}
 	for session.lastSeen.Load() <= before {
 		select {
-		case <-deadline.C:
+		case <-heartbeatDeadline.C:
 			t.Fatal("Agent did not answer heartbeat")
 		case <-tick.C:
 		}
