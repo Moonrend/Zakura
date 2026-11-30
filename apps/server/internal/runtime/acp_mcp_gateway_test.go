@@ -148,8 +148,8 @@ func acpMCPInvoke(t *testing.T, h *handler, rt *acpLiveRuntime, auth, session, m
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": map[string]any{"name": name, "arguments": map[string]any{}}})
 	router := chi.NewRouter()
-	router.Handle("/mcp/acp/{sessionId}", http.HandlerFunc(h.acpMCPGateway))
-	req := httptest.NewRequest("POST", "/mcp/acp/"+rt.sid, bytes.NewReader(body))
+	router.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
+	req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(body))
 	req.Header.Set("Authorization", auth)
 	if session != "" {
 		req.Header.Set("Mcp-Session-Id", session)
@@ -179,7 +179,7 @@ func TestACPMCPGatewaySessionNewInjectionAndCloseRevokes(t *testing.T) {
 			servers, _ := params["mcpServers"].([]any)
 			if len(servers) == 1 {
 				server, _ := servers[0].(map[string]any)
-				injected.Store(server["type"] == "http" && server["url"] == h.deps.PublicURL+"/mcp/acp/"+session.ID)
+				injected.Store(server["type"] == "http" && server["url"] == h.deps.PublicURL+"/mcp")
 			}
 		}
 		return false
@@ -203,7 +203,7 @@ func TestACPMCPGatewaySessionNewInjectionAndCloseRevokes(t *testing.T) {
 func TestACPMCPGatewaySameHandlerPolicyAuditAndNoSecretPersistence(t *testing.T) {
 	h, rt, calls := acpMCPFixture(t)
 	url, auth := acpMCPDescriptor(t, rt)
-	if url != h.deps.PublicURL+"/mcp/acp/"+rt.sid {
+	if url != h.deps.PublicURL+"/mcp" {
 		t.Fatalf("guessed gateway %q", url)
 	}
 	w, init := acpMCPInvoke(t, h, rt, auth, "", "initialize", "")

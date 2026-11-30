@@ -65,10 +65,13 @@ func newOAuthSpaceRig(t *testing.T) *oauthSpaceRig {
 	return &oauthSpaceRig{d: d, r: r, session: session, tenant: tenant, user: user, client: client.ID}
 }
 
-func (r *oauthSpaceRig) consent(t *testing.T, resource, agent string) (*httptest.ResponseRecorder, string) {
+func (r *oauthSpaceRig) consent(t *testing.T, resource, agent string, space ...string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	digest := sha256.Sum256([]byte("resource-bound-pkce-verifier-for-tests"))
 	body := map[string]any{"clientId": r.client, "redirectUri": "http://localhost/callback", "scope": "mcp", "codeChallenge": base64.RawURLEncoding.EncodeToString(digest[:]), "codeChallengeMethod": "S256", "approved": true}
+	if len(space) > 0 {
+		body["spaceId"] = space[0]
+	}
 	if resource != "" {
 		body["resource"] = resource
 	}
@@ -271,5 +274,28 @@ func TestOAuthLegacyAgentBindingAndSignedResourceValidation(t *testing.T) {
 		if err := httpx.AuthorizeResource(context.Background(), rig.d, p, "", bodyAgent); err == nil {
 			t.Fatalf("OAuth body Agent escaped binding: %s", bodyAgent)
 		}
+	}
+}
+
+func TestRootMCPConsentPinsSelectedSpace(t *testing.T) {
+	rig := newOAuthSpaceRig(t)
+	root := rig.d.PublicURL + "/mcp"
+	if response, _ := rig.consent(t, root, ""); response.Code == 200 {
+		t.Fatal("missing space accepted")
+	}
+	if response, _ := rig.consent(t, root, "foreign-agent", "own"); response.Code == 200 {
+		t.Fatal("cross-space agent accepted")
+	}
+	_, code := rig.consent(t, root, "", "own")
+	access, refresh, claims := oauthSpaceTokens(t, rig.exchange(code, root))
+	if claims["spaceId"] != "own" || claims["aud"] != root {
+		t.Fatal("incorrect resource binding")
+	}
+	if resp := call(t, rig.r, http.MethodGet, "/mcp/probe", nil, access); resp.Code != 200 {
+		t.Fatalf("auth %d", resp.Code)
+	}
+	_, _, renewed := oauthSpaceTokens(t, rig.refresh(refresh, root))
+	if renewed["spaceId"] != "own" {
+		t.Fatal("refresh lost space")
 	}
 }

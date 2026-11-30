@@ -104,7 +104,6 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Get("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
 	r.Handle("/api/socket.io", http.HandlerFunc(h.socketIO))
 	r.Handle("/api/socket.io/", http.HandlerFunc(h.socketIO))
-	r.Handle("/mcp/acp/{sessionId}", http.HandlerFunc(h.acpMCPGateway))
 	r.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
 	r.Route("/api", func(api chi.Router) {
 		api.Use(httpx.Auth(deps))
