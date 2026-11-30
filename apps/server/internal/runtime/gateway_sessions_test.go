@@ -403,3 +403,33 @@ func TestGatewayConcurrentPersistencePositions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGatewayHistoryKeepsFilteredAnswer(t *testing.T) {
+	h, p := gatewayTestHandler(t)
+	ctx := context.Background()
+	recordGatewayTest(t, h, p, http.Header{}, "responses", map[string]any{"input": "question"}, `{"id":"resp_filtered","object":"response","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"filtered reply"}]}]}`)
+	sessions, err := h.store.listGatewaySessions(ctx, p.TenantID, p.SpaceID, 5, 0)
+	if err != nil || len(sessions) != 1 {
+		t.Fatal(sessions, err)
+	}
+	events, err := h.store.gatewayEvents(ctx, p.TenantID, p.SpaceID, sessions[0].ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, end := false, false
+	for _, ev := range events {
+		switch ev.Type {
+		case "assistant_message":
+			answer = strings.Contains(string(ev.Payload), "filtered reply")
+		case "run_end":
+			var data map[string]any
+			if json.Unmarshal(ev.Payload, &data) != nil {
+				t.Fatal(ev)
+			}
+			end = data["status"] == "incomplete" && data["reason"] == "content_filter"
+		}
+	}
+	if !answer || !end {
+		t.Fatalf("unexpected recorded events: %+v", events)
+	}
+}

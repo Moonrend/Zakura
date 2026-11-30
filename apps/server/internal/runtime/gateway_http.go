@@ -141,7 +141,15 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 		contentType = "application/json"
 	}
 	w.Header().Set("Content-Type", contentType)
-	body = normalizeProviderResponse(resp.Protocol, resp.Operation, body)
+	if !gwPassthrough(resp.Protocol, resp.Operation) {
+		result, ok := gwParseResult(resp.Protocol, body)
+		if !ok {
+			err = errors.New("upstream returned an invalid completion")
+			writeGatewayError(w, resp.Operation, http.StatusBadGateway, err.Error(), "upstream_error")
+			return err
+		}
+		body = gwEncodeResult(resp.Operation, result)
+	}
 	if resp.saveResponse != nil {
 		var response map[string]any
 		if err = json.Unmarshal(body, &response); err == nil {

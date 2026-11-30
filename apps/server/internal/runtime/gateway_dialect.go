@@ -1218,17 +1218,6 @@ func gwEncodeResult(operation string, res gwResult) []byte {
 
 // normalizeProviderResponse converts a complete (non-streaming) upstream body
 // into the client's dialect; same-dialect and non-chat bodies pass through.
-func normalizeProviderResponse(protocol, operation string, raw []byte) []byte {
-	if gwPassthrough(protocol, operation) {
-		return raw
-	}
-	res, ok := gwParseResult(protocol, raw)
-	if !ok {
-		return raw
-	}
-	return gwEncodeResult(operation, res)
-}
-
 // ---- Errors -----------------------------------------------------------------
 
 func gwErrorMessage(raw []byte) string {

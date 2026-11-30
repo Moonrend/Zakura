@@ -340,3 +340,13 @@ func TestGatewayStructuredResponsesAcrossDialects(t *testing.T) {
 		t.Fatalf("lost JSON requirement: %v", err)
 	}
 }
+
+func TestMalformedGatewayResponseIsAnHTTPError(t *testing.T) {
+	for _, operation := range []string{"messages", "responses"} {
+		w := httptest.NewRecorder()
+		err := copyProviderResponse(w, &ProviderResponse{Protocol: "openai", Operation: operation, Status: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("<html>bad upstream</html>"))})
+		if err == nil || w.Code != 502 || !json.Valid(w.Body.Bytes()) || strings.Contains(w.Body.String(), "<html>") {
+			t.Fatalf("%s: code=%d err=%v body=%s", operation, w.Code, err, w.Body.String())
+		}
+	}
+}

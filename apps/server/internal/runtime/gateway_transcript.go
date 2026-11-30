@@ -167,6 +167,8 @@ func gatewayInputMessages(operation string, body map[string]any) []gatewayMessag
 			for _, value := range gwSlice(m["content"]) {
 				block := gwMap(value)
 				switch gwStr(block["type"]) {
+				case "refusal":
+					text.WriteString(gwStr(block["refusal"]))
 				case "text", "input_text", "output_text":
 					text.WriteString(gwStr(block["text"]))
 				case "thinking":
@@ -229,13 +231,23 @@ func gatewayUserText(text string) (string, *MessageContext) {
 	return text, nil
 }
 
+func gatewayVisibleAnswer(result gwResult) string {
+	if result.Text == "" {
+		return result.Refusal
+	}
+	if result.Refusal == "" {
+		return result.Text
+	}
+	return result.Text + "\n" + result.Refusal
+}
+
 func gatewayResultMessages(result gwResult) []gatewayMessage {
 	out := []gatewayMessage{}
 	if result.Reasoning != "" {
 		out = append(out, gatewayMessage{Kind: "reasoning", Text: result.Reasoning})
 	}
-	if result.Text != "" {
-		out = append(out, gatewayMessage{Kind: "assistant", Text: result.Text})
+	if answer := gatewayVisibleAnswer(result); answer != "" {
+		out = append(out, gatewayMessage{Kind: "assistant", Text: answer})
 	}
 	for _, call := range result.ToolCalls {
 		out = append(out, gatewayMessage{Kind: "tool", ID: call.ID, Name: call.Name, Arguments: call.Arguments})
