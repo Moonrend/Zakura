@@ -783,8 +783,8 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 		if d := gwStr(t["description"]); d != "" {
 			fn["description"] = d
 		}
-		if strict, _ := t["strict"].(bool); strict {
-			fn["strict"] = true
+		if strict, ok := t["strict"].(bool); ok {
+			fn["strict"] = strict
 		}
 		tools = append(tools, map[string]any{"type": "function", "function": fn})
 	}
