@@ -48,7 +48,7 @@ import {
 import { useMe } from "@/components/me-context";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
 import {
-  SettingsField,
+  SettingsRow,
   SettingsHeader,
   SettingsSection,
   TableActions,
@@ -343,7 +343,7 @@ export default function RunnerDetailPage() {
     ) : null;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -411,31 +411,31 @@ export default function RunnerDetailPage() {
         </div>
 
         <div className="mt-4 space-y-0 divide-y divide-border/60">
-          <SettingsField label="节点 ID">
+          <SettingsRow label="节点 ID">
             <code className="text-[11px] text-muted-foreground">{node.id}</code>
-          </SettingsField>
-          <SettingsField label="Endpoint">
+          </SettingsRow>
+          <SettingsRow label="Endpoint">
             <span className="max-w-[240px] truncate text-xs font-mono text-muted-foreground">
               {node.endpoint || "—"}
             </span>
-          </SettingsField>
-          <SettingsField label="存储根目录">
+          </SettingsRow>
+          <SettingsRow label="存储根目录">
             <code className="text-[11px] text-muted-foreground break-all">
               {node.storageRoot}
             </code>
-          </SettingsField>
-          <SettingsField label="最近心跳">
+          </SettingsRow>
+          <SettingsRow label="最近心跳">
             <span className="text-xs text-muted-foreground">
               {node.lastSeenAt
                 ? new Date(node.lastSeenAt).toLocaleString()
                 : "尚未上报"}
             </span>
-          </SettingsField>
-          <SettingsField label="创建时间">
+          </SettingsRow>
+          <SettingsRow label="创建时间">
             <span className="text-xs text-muted-foreground">
               {new Date(node.createdAt).toLocaleString()}
             </span>
-          </SettingsField>
+          </SettingsRow>
         </div>
       </SettingsSection>
 
@@ -462,7 +462,7 @@ export default function RunnerDetailPage() {
             </Button>
           </div>
           <div className="space-y-0 divide-y divide-border/60">
-            <SettingsField label="Runner 版本">
+            <SettingsRow label="Runner 版本">
               <div className="flex items-center gap-2">
                 {node.agentVersion ? (
                   <Badge variant="secondary">v{node.agentVersion}</Badge>
@@ -479,17 +479,17 @@ export default function RunnerDetailPage() {
                   </span>
                 ) : null}
               </div>
-            </SettingsField>
-            <SettingsField label="代理二进制">
+            </SettingsRow>
+            <SettingsRow label="代理二进制">
               <code className="text-[11px] text-muted-foreground break-all">
                 {versionInfo?.image || "—"}
               </code>
-            </SettingsField>
-            <SettingsField label="容器 ID">
+            </SettingsRow>
+            <SettingsRow label="容器 ID">
               <code className="text-[11px] text-muted-foreground">
                 {versionInfo?.containerId?.slice(0, 12) || "—"}
               </code>
-            </SettingsField>
+            </SettingsRow>
           </div>
           {imageUpdates && imageUpdates.length > 0 ? (
             <div className="mt-3 space-y-2">

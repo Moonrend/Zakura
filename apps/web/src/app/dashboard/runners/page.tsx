@@ -139,7 +139,7 @@ export default function RunnersPage() {
     (accessMode === "public" ? !platformMode : meshReady);
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="电脑与服务器"
         actions={

@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -564,7 +565,6 @@ function AgentConfigSidebar({
     AGENT_SUBNAV.find((s) => pathname.endsWith(`/${s.href}`))?.href ?? "overview";
 
   const backHref = spaceId ? `/dashboard/spaces/${spaceId}` : "/dashboard/spaces";
-  const allAgentsHref = backHref;
 
   const navItems = useMemo(
     () =>
@@ -605,42 +605,12 @@ function AgentConfigSidebar({
           {loading && !current ? (
             <ProgressLinear indeterminate className="mt-2 max-w-24" />
           ) : agents.length > 1 ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger className="mt-0.5 flex w-full min-w-0 items-center gap-1 truncate text-left text-sm font-medium hover:text-foreground">
-                <Bot className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{current?.name ?? "Agent"}</span>
-                <ChevronRight className="size-3 shrink-0 rotate-90 opacity-60" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-56">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>切换 Agent</DropdownMenuLabel>
-                  {agents.map((a) => (
-                    <DropdownMenuItem
-                      key={a.id}
-                      onClick={() => {
-                        router.push(
-                          spaceId
-                            ? `/dashboard/spaces/${spaceId}/agents/${a.id}/${activeSeg}`
-                            : `/dashboard/agents/${a.id}/${activeSeg}`,
-                        );
-                        closeMobile();
-                      }}
-                    >
-                      <span className="truncate">{a.name}</span>
-                      {a.id === agentId ? (
-                        <span className="ml-auto text-[10px] text-muted-foreground">当前</span>
-                      ) : null}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  render={<Link href={allAgentsHref} onClick={closeMobile} />}
-                >
-                  全部 Spaces…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <AgentSelect agents={agents} value={agentId} label="切换 Agent" className="mt-1" onChange={id => {
+              router.push(spaceId
+                ? `/dashboard/spaces/${spaceId}/agents/${id}/${activeSeg}`
+                : `/dashboard/agents/${id}/${activeSeg}`);
+              closeMobile();
+            }} />
           ) : (
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm font-medium">
               <Bot className="size-3.5 shrink-0 text-muted-foreground" />

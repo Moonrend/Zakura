@@ -501,7 +501,7 @@ function ModelRoutesPageInner() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="模型"
         actions={

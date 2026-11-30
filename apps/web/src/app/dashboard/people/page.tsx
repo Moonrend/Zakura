@@ -40,7 +40,7 @@ export default function PeoplePage() {
   if (!people) return <PageLoading />;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="成员"
         description={`${me.tenant.name} · ${people.length} 人。点进去看主页。`}

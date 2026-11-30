@@ -273,7 +273,7 @@ export default function PlatformServicesPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="自托管服务"
         description="本机 Docker 部署"

@@ -36,7 +36,7 @@ export default function SpaceApprovalsPage() {
     setConfig(current => current ? { ...current, ...patch } : current);
     saveNow(patch);
   };
-  return <div className="space-y-5">
+  return <div className="settings-page">
     <SettingsHeader title="工具审批" description="本空间共用的 AI 审批范围与工具规则。各 Agent 的审批策略和模型在 Agent 设置中选择。" actions={<SettingsSaveIndicator status={status} error={error} />} />
     <SettingsSection title="AI 审批范围" description="Jev 通过后自动执行；无法确定或建议拒绝时，按 Agent 的配置转人工确认。">
       <SettingsRow label="默认审查">

@@ -9,7 +9,7 @@ import { PlatformConnectorProvisionPanel } from "@/components/connections/platfo
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminPlatformPage() {
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="平台服务"
         description="平台级基础设施配置"

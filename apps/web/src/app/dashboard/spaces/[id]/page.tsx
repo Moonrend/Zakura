@@ -141,7 +141,7 @@ export default function SpaceDetailPage() {
   if (loading) return <PageLoading />;
   if (notFound || !space) {
     return (
-      <div className="space-y-4">
+      <div className="settings-page">
         <SettingsHeader title="Space" />
         <Empty title="未找到该空间">
           <EmptyTitle>未找到该空间</EmptyTitle>
@@ -152,7 +152,7 @@ export default function SpaceDetailPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="settings-page">
       <SettingsHeader
         title={space.name}
         description={space.description || undefined}

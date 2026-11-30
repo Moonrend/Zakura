@@ -269,7 +269,7 @@ export default function AgentMemoryPage() {
   if (!agent || !meta) return <div className="text-sm text-muted-foreground">…</div>;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="记忆" />
 
       <SettingsSection>

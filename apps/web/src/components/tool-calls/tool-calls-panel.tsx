@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -481,30 +482,11 @@ export function ToolCallsPanel({
         </form>
 
         {showAgentFilter && !agentId ? (
-          <Select
-            value={filterAgentId}
-            onValueChange={(v) => {
-              if (v == null) return;
-              setFilterAgentId(v);
+          <AgentSelect label="筛选 Agent" agents={agents} value={filterAgentId} className="w-40"
+            extraOption={{ value: "all", label: "全部 Agent" }} onChange={id => {
+              setFilterAgentId(id);
               setOffset(0);
-            }}
-            items={[
-              { value: "all", label: "全部 Agent" },
-              ...agents.map((a) => ({ value: a.id, label: a.name })),
-            ]}
-          >
-            <SelectTrigger className="h-8 w-[160px]">
-              <SelectValue placeholder="Agent" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部 Agent</SelectItem>
-              {agents.map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            }} />
         ) : null}
 
         <Select

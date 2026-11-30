@@ -227,7 +227,7 @@ export default function TeamSettingsPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="团队设置"
         actions={me.multiTenant ? (

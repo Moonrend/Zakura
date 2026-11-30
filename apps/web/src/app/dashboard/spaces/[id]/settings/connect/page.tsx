@@ -34,7 +34,7 @@ function SpaceConnectPageContent() {
   if (!space) return <PageLoading />;
 
   return (
-    <div className="space-y-6">
+    <div className="settings-page">
       <SettingsHeader title="接入" description="在外部客户端中使用当前空间的工具和模型。" />
       <SpaceAccessPanel
         key={space.id}
