@@ -22,6 +22,12 @@ type GatewayConfig = {
 };
 
 export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
+  return <SpaceGatewayForm key={spaceId} spaceId={spaceId} />;
+}
+
+function SpaceGatewayForm({ spaceId }: { spaceId: string }) {
+  const [retry, setRetry] = useState(0);
+  const saveTail = useRef(Promise.resolve());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [model, setModel] = useState("");
@@ -37,6 +43,8 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setError(null);
     void Promise.all([
       api<GatewayConfig>(`/api/spaces/${spaceId}/gateway/config`),
       listChatModels(),
@@ -53,7 +61,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [spaceId]);
+  }, [spaceId, retry]);
 
   const modelItems = useMemo<ModelRouteSelectorItem[]>(() => chatModels.map((item) => ({
     value: item.alias,
@@ -90,9 +98,11 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
     }
     setSavingMap(true);
     try {
-      await api(`/api/spaces/${spaceId}/gateway/config`, {
+      const pending = saveTail.current.then(() => api(`/api/spaces/${spaceId}/gateway/config`, {
         method: "PUT", json: { gatewayModelMap: Object.keys(gatewayModelMap).length ? gatewayModelMap : null },
-      });
+      }));
+      saveTail.current = pending.then(() => undefined, () => undefined);
+      await pending;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -118,7 +128,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   }
 
   if (loading) return <PageLoading />;
-  if (error) return <p role="alert" className="text-sm text-muted-foreground">模型设置加载失败：{error}</p>;
+  if (error) return <p role="alert" className="text-sm text-muted-foreground">模型设置加载失败：{error} <Button variant="outline" onClick={() => setRetry(n => n + 1)}>重试</Button></p>;
 
   return (
     <div className="space-y-5">

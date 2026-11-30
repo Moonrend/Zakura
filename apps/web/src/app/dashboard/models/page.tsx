@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -269,7 +269,11 @@ function ModelRoutesPageInner() {
     }
   }, [formReasoningPresets, reasoningPreset]);
 
+  const loadVersion = useRef(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setLoadError(null);
     setDefaultsLoading(true);
     try {
       // Fire upstream, model, and all per-capability default-model calls in a
@@ -287,6 +291,7 @@ function ModelRoutesPageInner() {
           return [capability, models] as const;
         }),
       ]);
+      if (version !== loadVersion.current) return;
       setUpstreams(upRes.upstreams);
       setGroups(modelRes.models);
       setSelected(new Set());
@@ -295,14 +300,15 @@ function ModelRoutesPageInner() {
         Object.fromEntries(capEntries as Array<readonly [ModelCapabilityFilter, ChatModelOption[]]>),
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (version === loadVersion.current) setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setDefaultsLoading(false);
+      if (version === loadVersion.current) setDefaultsLoading(false);
     }
   }, [capFilter]);
 
   useEffect(() => {
     void load();
+    return () => { ++loadVersion.current; };
   }, [load]);
 
   async function refreshMeta() {
@@ -590,7 +596,11 @@ function ModelRoutesPageInner() {
         <Select
           value={capFilter}
           onValueChange={(v) => {
-            if (v != null) setCapFilter(v);
+            if (v != null && v !== capFilter) {
+              setSelected(new Set());
+              setGroups([]);
+              setCapFilter(v);
+            }
           }}
           items={[
             { value: "all", label: "全部" },
@@ -629,7 +639,7 @@ function ModelRoutesPageInner() {
         </details>
       )}
 
-      {rows.length === 0 ? (
+      {loadError ? <div role="alert">模型加载失败：{loadError} <Button variant="outline" onClick={() => void load()}>重试</Button></div> : rows.length === 0 && defaultsLoading ? <PageLoading /> : rows.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
           暂无模型。请先配置上游，再在上游页点击「同步模型」，或在此手填。
         </div>
