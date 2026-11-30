@@ -559,7 +559,7 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 		}
 		interrupted = append(interrupted, mid)
 		var providerErr *providerError
-		retryable := errors.Is(err, errStreamInterrupted) || (errors.As(err, &providerErr) && providerErr.Retryable)
+		retryable := errors.Is(err, errStreamInterrupted) || errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &providerErr) && providerErr.Retryable)
 		if !retryable || attempt >= 2 {
 			return result, err
 		}

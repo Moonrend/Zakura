@@ -98,18 +98,9 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if limit > 100 {
 		limit = 100
 	}
-	var rows []sessionColumns
-	pattern := "%" + query + "%"
-	err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_sessions AS s").
-		Select(sessionColumnsList).Where("s.tenant_id = ? AND s.agent_id = ?", tenant, agent).
-		Where(`(LOWER(s.title) LIKE LOWER(?) OR EXISTS (SELECT 1 FROM cloud_agent_events e WHERE e.session_id=s.id AND e.type IN ('user_message','assistant_message') AND LOWER(e.payload_json) LIKE LOWER(?)))`, pattern, pattern).
-		Order("s.updated_at DESC, s.id DESC").Limit(limit).Scan(&rows).Error
+	sessions, err := h.store.SearchSessions(ctx, tenant, agent, query, limit)
 	if err != nil {
 		return nil, err
-	}
-	sessions := make([]Session, 0, len(rows))
-	for _, row := range rows {
-		sessions = append(sessions, row.session())
 	}
 	return builtinJSON(map[string]any{"query": query, "sessions": sessionSummaries(sessions)})
 }

@@ -30,11 +30,12 @@ type ConnectMeta = {
   authorizationServer?: { authorization_endpoint: string; token_endpoint: string };
   spaces?: Array<{ id: string; mcpUrl: string }>;
 };
-type McpFormat = "mcpServers" | "servers" | "request";
+type McpFormat = "mcpServers" | "servers" | "opencode" | "request";
 
 const MCP_FORMATS = [
   { value: "mcpServers", label: "mcpServers" },
   { value: "servers", label: "servers" },
+  { value: "opencode", label: "OpenCode" },
   { value: "request", label: "cURL" },
 ];
 const EXPIRIES = [

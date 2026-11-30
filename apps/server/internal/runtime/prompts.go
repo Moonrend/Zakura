@@ -161,6 +161,10 @@ func buildSystemPrompt(in promptInput) string {
 		}
 	}
 	if has("shell_exec") || has("fs_read") {
+		lines = append(lines, "处理代码任务时，先读取适用的项目说明并检查已有改动，再定位符号及其调用方。使用项目已有的构建与验证入口，并遵循用户对执行环境的要求。")
+		if has("search_sessions") && has("get_messages") {
+			lines = append(lines, "用户提到以前的决定或故障时，先用 search_sessions 查找相关会话，再用 get_messages 核对原文。历史记录是参考资料，当前代码和用户指令优先。")
+		}
 		lines = append(lines,
 			"",
 			"# 工作区布局",

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -500,30 +499,30 @@ func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []
 	}
 	return out, nil
 }
-func (s *Store) SearchSessions(ctx context.Context, tenant, q string, limit int) ([]Session, error) {
+func (s *Store) SearchSessions(ctx context.Context, tenant, owner, q string, limit int) ([]Session, error) {
 	if limit < 1 || limit > 100 {
 		limit = 30
 	}
+	pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q) + "%"
 	var rows []sessionColumns
-	if e := s.deps.Gorm.WithContext(ctx).Raw(`SELECT DISTINCT s.id,s.agent_id,s.title,s.status,s.kind,s.project,s.origin_json,s.model,s.model_route_id,s.reasoning,s.draft_text,s.last_seq,s.active_run_id,s.created_by_user_id,s.created_at,s.updated_at FROM cloud_agent_sessions s LEFT JOIN cloud_agent_events e ON e.session_id=s.id WHERE s.tenant_id=? AND (LOWER(s.title) LIKE LOWER(?) OR LOWER(e.payload_json) LIKE LOWER(?)) ORDER BY s.updated_at DESC LIMIT ?`, tenant, "%"+q+"%", "%"+q+"%", limit).Scan(&rows).Error; e != nil {
-		return nil, e
+	query := s.deps.Gorm.WithContext(ctx)
+	if space, ok := gatewaySpace(owner); ok {
+		query = query.Table("gateway_sessions AS s").Select(gatewaySessionColumns).Where("s.tenant_id=? AND s.space_id=?", tenant, space).Where(`(LOWER(s.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM gateway_messages m WHERE m.session_id=s.id AND LOWER(m.payload_json) LIKE LOWER(?) ESCAPE '!'))`, pattern, pattern)
+	} else {
+		query = query.Table("cloud_agent_sessions AS s").Select(sessionColumnsList).Where("s.tenant_id=? AND s.agent_id=?", tenant, owner).Where(`(LOWER(s.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM cloud_agent_events e WHERE e.session_id=s.id AND e.type IN ('user_message','assistant_message') AND LOWER(e.payload_json) LIKE LOWER(?) ESCAPE '!'))`, pattern, pattern)
 	}
-	var gatewayRows []sessionColumns
-	if err := s.deps.Gorm.WithContext(ctx).Raw(`SELECT s.id, 'gateway:' || s.space_id AS agent_id, s.title, s.status, 'chat' AS kind, s.origin_json, s.model, s.last_seq, s.created_at, s.updated_at FROM gateway_sessions s WHERE s.tenant_id=? AND (LOWER(s.title) LIKE LOWER(?) OR EXISTS (SELECT 1 FROM gateway_messages m WHERE m.session_id=s.id AND LOWER(m.payload_json) LIKE LOWER(?))) ORDER BY s.updated_at DESC LIMIT ?`, tenant, "%"+q+"%", "%"+q+"%", limit).Scan(&gatewayRows).Error; err != nil {
+	if err := query.Order("s.updated_at DESC,s.id DESC").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	rows = append(rows, gatewayRows...)
 	out := make([]Session, 0, len(rows))
-	for _, c := range rows {
-		out = append(out, c.session())
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].ID > out[j].ID
+	for _, row := range rows {
+		if _, ok := gatewaySpace(owner); ok {
+			row.AgentID = owner
+			row.Kind = "chat"
 		}
-		return out[i].UpdatedAt.After(out[j].UpdatedAt)
-	})
-	return out[:min(len(out), limit)], nil
+		out = append(out, row.session())
+	}
+	return out, nil
 }
 func (s *Store) UpdateSession(ctx context.Context, tenant, agent, id string, patch map[string]any) (Session, error) {
 	if space, ok := gatewaySpace(agent); ok {
@@ -939,7 +938,8 @@ func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string
 	}
 	query := s.deps.Gorm.WithContext(ctx).Table("memories").Select("id,agent_id,provider_id,layer,content,tags_json,pinned,importance,source,metadata_json,created_at,updated_at").Where("tenant_id = ? AND agent_id = ?", tenant, agent)
 	if q != "" {
-		query = query.Where("LOWER(content) LIKE LOWER(?)", "%"+q+"%")
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q) + "%"
+		query = query.Where("(LOWER(content) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags_json) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
 	}
 	if layer != "" {
 		query = query.Where("layer = ?", layer)

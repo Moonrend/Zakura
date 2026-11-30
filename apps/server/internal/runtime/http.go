@@ -719,7 +719,16 @@ func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 func (h *handler) searchSessions(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	x, e := h.store.SearchSessions(r.Context(), p.TenantID, r.URL.Query().Get("q"), limit)
+	owner := r.URL.Query().Get("agentId")
+	space, agent := "", owner
+	if id, ok := gatewaySpace(owner); ok {
+		space, agent = id, ""
+	}
+	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, space, agent); err != nil {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	x, e := h.store.SearchSessions(r.Context(), p.TenantID, owner, r.URL.Query().Get("q"), limit)
 	if e != nil {
 		statusErr(w, e)
 		return
