@@ -123,6 +123,9 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 			}
 		}
 		for index, call := range res.ToolCalls {
+			if resp.AllowedTools != nil {
+				break
+			}
 			tool := &gwStreamTool{gwToolCall: call, index: index}
 			if err = encoder.delta(gwStreamDelta{tool: tool, arguments: call.Arguments}); err != nil {
 				return err

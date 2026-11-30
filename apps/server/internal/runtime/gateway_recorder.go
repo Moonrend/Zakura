@@ -446,6 +446,9 @@ func gwParseResponsesResult(raw []byte) (gwResult, bool) {
 	res := gwResult{ID: gwStr(body["id"]), Model: gwStr(body["model"]), Finish: "stop"}
 	if gwStr(body["status"]) == "incomplete" {
 		res.Finish = "length"
+		if gwMap(body["incomplete_details"])["reason"] == "content_filter" {
+			res.Finish = "content_filter"
+		}
 	}
 	for _, m := range gatewayInputMessages("responses", map[string]any{"input": body["output"]}) {
 		switch m.Kind {

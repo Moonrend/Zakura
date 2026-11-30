@@ -69,7 +69,13 @@ func prepareUpstreamRequest(protocol, operation string, route ModelRoute, body m
 	}
 	chat["model"] = route.Model
 	if anthropic {
-		return chatRequestToAnthropic(chat, opts)
+		converted := chatRequestToAnthropic(chat, opts)
+		if operation == "responses" && gwMap(body["reasoning"])["summary"] == "auto" {
+			if thinking := gwMap(converted["thinking"]); thinking != nil {
+				thinking["display"] = "summarized"
+			}
+		}
+		return converted
 	}
 	if _, ok := chat["max_tokens"]; !ok && opts.MaxTokens != nil {
 		if _, ok := chat["max_completion_tokens"]; !ok {
@@ -839,6 +845,10 @@ func gwResponsesContent(content any) any {
 		for _, raw := range c {
 			part := gwMap(raw)
 			switch gwStr(part["type"]) {
+			case "refusal":
+				value := gwStr(part["refusal"])
+				text.WriteString(value)
+				parts = append(parts, map[string]any{"type": "text", "text": value})
 			case "input_text", "output_text", "summary_text", "text":
 				t := gwStr(part["text"])
 				text.WriteString(t)
@@ -1117,6 +1127,10 @@ func encodeAnthropicMessage(res gwResult) map[string]any {
 	}
 	if res.Text != "" {
 		content = append(content, map[string]any{"type": "text", "text": res.Text})
+	}
+	if res.Refusal != "" {
+		content = append(content, map[string]any{"type": "text", "text": res.Refusal})
+		res.Finish = "content_filter"
 	}
 	for _, tc := range res.ToolCalls {
 		content = append(content, map[string]any{"type": "tool_use", "id": gwOr(tc.ID, gwID("toolu_")), "name": tc.Name, "input": gwToolInput(tc.Arguments)})

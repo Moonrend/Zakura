@@ -16,6 +16,9 @@ func restrictGatewayTools(operation string, body map[string]any) (map[string]boo
 		return nil, nil
 	}
 	if operation == "chat" {
+		if gwInt(body["n"]) > 1 {
+			return nil, gatewayParameterError("n with allowed_tools")
+		}
 		choice = gwMap(choice["allowed_tools"])
 	}
 	mode := gwStr(choice["mode"])
@@ -68,7 +71,7 @@ func validateBridgeParameters(protocol, operation string, body map[string]any) e
 				return gatewayParameterError("include." + gwStr(item))
 			}
 		}
-		if gwMap(body["reasoning"])["summary"] != nil {
+		if summary := gwMap(body["reasoning"])["summary"]; summary != nil && !(anthropic && summary == "auto" && gwStr(gwMap(body["reasoning"])["effort"]) != "" && gwStr(gwMap(body["reasoning"])["effort"]) != "none") {
 			return gatewayParameterError("reasoning.summary")
 		}
 	}

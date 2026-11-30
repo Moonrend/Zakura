@@ -8,6 +8,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
 	"slices"
+	"strings"
 )
 
 // Each link stores only its own input and output. Following the parent IDs
@@ -67,7 +68,9 @@ func (h *handler) resumeGatewayResponse(ctx context.Context, p httpx.Principal, 
 			return nil, gatewayParameterError("previous_response_id (context limit exceeded)")
 		}
 		var turn gatewayResponseTurn
-		if err = json.Unmarshal([]byte(row.TurnJSON), &turn); err != nil {
+		dec := json.NewDecoder(strings.NewReader(row.TurnJSON))
+		dec.UseNumber()
+		if err = dec.Decode(&turn); err != nil {
 			return nil, err
 		}
 		turns = append(turns, turn.Items)

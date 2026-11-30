@@ -507,6 +507,22 @@ func (e *gwStreamEncoder) response(status string, usage any) map[string]any {
 }
 
 func (e *gwStreamEncoder) finish(res gwResult) error {
+	if e.allowedTools != nil {
+		for _, tc := range res.ToolCalls {
+			if !e.allowedTools[tc.Name] {
+				return errors.New("upstream returned a tool outside allowed_tools")
+			}
+		}
+		for i, tc := range res.ToolCalls {
+			tool := &gwStreamTool{gwToolCall: tc, index: i}
+			if err := e.delta(gwStreamDelta{tool: tool, arguments: tc.Arguments}); err != nil {
+				return err
+			}
+		}
+	}
+	if e.operation == "messages" && res.Refusal != "" {
+		res.Finish = "content_filter"
+	}
 	e.result = res
 	switch e.operation {
 	case "messages":
@@ -629,6 +645,9 @@ func translateGatewayStream(w http.ResponseWriter, resp *ProviderResponse) error
 					return err
 				}
 				for _, delta := range deltas {
+					if resp.AllowedTools != nil && delta.tool != nil {
+						continue
+					}
 					if err = encoder.delta(delta); err != nil {
 						return err
 					}
