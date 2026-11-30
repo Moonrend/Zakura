@@ -99,9 +99,9 @@ export async function listRuntimeNodes(): Promise<RuntimeNode[]> {
   const res = await api<{ nodes: RuntimeNode[]; canUseLocalRunner?: boolean }>(
     "/api/runtime-nodes",
   );
-  return (res.nodes ?? []).map(node => ({
+  return (res.nodes ?? []).filter(node => node.kind !== "local").map(node => ({
     ...node,
-    canUse: node.kind !== "local" || res.canUseLocalRunner === true,
+    canUse: true,
   }));
 }
 
@@ -465,8 +465,6 @@ export function kindLabel(kind: string): string {
       return "电脑";
     case "server":
       return "服务器";
-    case "local":
-      return "本机 / Local Runner";
     case "runner":
       return "旧 Runner（需重装）";
     default:

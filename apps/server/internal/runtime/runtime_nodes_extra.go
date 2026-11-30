@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -134,7 +133,7 @@ func (h *handler) runtimeMeshStatus(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 	osName, arch := chi.URLParam(r, "os"), chi.URLParam(r, "arch")
-	if !regexp.MustCompile(`^[a-z0-9]+$`).MatchString(osName) || !regexp.MustCompile(`^[a-z0-9]+$`).MatchString(arch) {
+	if !runnerPlatformPart.MatchString(osName) || !runnerPlatformPart.MatchString(arch) {
 		httpx.Error(w, 400, "invalid platform")
 		return
 	}

@@ -61,7 +61,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-const COL_COUNT = 7;
+const COL_COUNT = 6;
 
 function FilterSelect({
   label,
@@ -260,7 +260,6 @@ export default function AdminUsersPage() {
             <TableHead>状态</TableHead>
             <TableHead>团队</TableHead>
             <TableHead className="w-24">平台管理员</TableHead>
-            <TableHead className="w-24">Local Runner</TableHead>
             <SortableTableHead
               columnKey="createdAt"
               state={list.sortState}
@@ -324,15 +323,6 @@ export default function AdminUsersPage() {
                       disabled={busy || u.suspended}
                       onCheckedChange={(v) =>
                         void togglePermission(u, { isPlatformAdmin: v })
-                      }
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={u.canUseLocalRunner}
-                      disabled={busy || u.isPlatformAdmin || u.suspended}
-                      onCheckedChange={(v) =>
-                        void togglePermission(u, { canUseLocalRunner: v })
                       }
                     />
                   </TableCell>

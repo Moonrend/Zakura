@@ -186,13 +186,6 @@ export default function AdminUserDetailPage() {
               onCheckedChange={(v) => void patch({ isPlatformAdmin: v })}
             />
           </SettingsField>
-          <SettingsField label="允许使用 Local Runner">
-            <Switch
-              checked={user.canUseLocalRunner}
-              disabled={busy || user.isPlatformAdmin || user.suspended}
-              onCheckedChange={(v) => void patch({ canUseLocalRunner: v })}
-            />
-          </SettingsField>
           <SettingsField label="登录方式">
             <span className="text-xs text-muted-foreground">
               {user.hasPassword ? "邮箱密码" : "仅 OAuth"}
