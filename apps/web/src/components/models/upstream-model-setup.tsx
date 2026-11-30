@@ -126,6 +126,7 @@ export function UpstreamModelSetup({
   const [capability, setCapability] = useState("chat");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [remoteModels, setRemoteModels] = useState<RemoteModel[]>([]);
+  const [alreadyAdded, setAlreadyAdded] = useState(0);
   const [pickerSearch, setPickerSearch] = useState("");
   const [selectedRemoteIds, setSelectedRemoteIds] = useState<Set<string>>(new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -224,11 +225,14 @@ export function UpstreamModelSetup({
       const result = await api<{ models: RemoteModel[]; message?: string }>(
         `/api/model-upstreams/${upstreamId}/models`,
       );
-      setRemoteModels(result.models ?? []);
       const existingIds = new Set(
         modelsRef.current.map((model) => model.nativeModel),
       );
-      setSelectedRemoteIds(new Set((result.models ?? []).filter((model) => existingIds.has(model.id)).map((model) => model.id)));
+      const discovered = result.models ?? [];
+      const available = discovered.filter(model => !existingIds.has(model.id));
+      setAlreadyAdded(discovered.length - available.length);
+      setRemoteModels(available);
+      setSelectedRemoteIds(new Set());
       setPickerSearch("");
       setCollapsedGroups(new Set());
       setPickerOpen(true);
@@ -271,7 +275,7 @@ export function UpstreamModelSetup({
     const requestKey = `${upstreamId}:${syncKey}`;
     if (autoSync && !evaluationOnly && lastAutoSyncKey.current !== requestKey) {
       lastAutoSyncKey.current = requestKey;
-      void fetchRemoteModels();
+      void load().then(() => fetchRemoteModels());
       return;
     }
     void load();
@@ -491,7 +495,7 @@ export function UpstreamModelSetup({
               <Badge variant="secondary">{remoteModels.length.toLocaleString()} 个</Badge>
             </SheetTitle>
             <SheetDescription>
-              按提供商分组展示。已添加的模型会自动选中，确认后才会加入模型列表。
+              选择要导入此供应商的模型。{alreadyAdded > 0 && `已跳过 ${alreadyAdded} 个已添加的模型。`}
             </SheetDescription>
           </SheetHeader>
 
@@ -590,8 +594,7 @@ export function UpstreamModelSetup({
               </div>
             ) : (
               <div className="rounded-lg border border-dashed px-4 py-10 text-center">
-                <p className="text-sm font-medium">没有匹配的模型</p>
-                <p className="mt-1 text-xs text-muted-foreground">换个关键词试试，或使用手动添加。</p>
+                <p className="text-sm font-medium">{pickerSearch ? "没有匹配的模型" : alreadyAdded ? "可发现的模型均已添加" : "供应商没有返回模型"}</p>
               </div>
             )}
           </div>
