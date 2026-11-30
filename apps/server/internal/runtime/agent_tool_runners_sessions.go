@@ -162,9 +162,9 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		limit = 200
 	}
 	var events []struct {
-		Type      string
+		Type      string `gorm:"column:type"`
 		Payload   string `gorm:"column:payload_json"`
-		CreatedAt string
+		CreatedAt string `gorm:"column:created_at"`
 	}
 	err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.type,e.payload_json,e.created_at FROM cloud_agent_events e
 		JOIN cloud_agent_sessions s ON s.id=e.session_id

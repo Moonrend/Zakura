@@ -444,13 +444,16 @@ type exposedMCPTool struct {
 	Tool      map[string]any
 }
 
-type spaceMCPSession struct {
-	TenantID string
-	SpaceID  string
-	Expires  time.Time
+type mcpSessionOwner struct {
+	TenantID, SpaceID, AgentID, UserID, KeyID string
 }
 
-func (h *handler) createSpaceMCPSession(tenant, space string) string {
+type spaceMCPSession struct {
+	Owner   mcpSessionOwner
+	Expires time.Time
+}
+
+func (h *handler) createSpaceMCPSession(owner mcpSessionOwner) string {
 	h.mcpMu.Lock()
 	defer h.mcpMu.Unlock()
 	if h.mcpSessions == nil {
@@ -463,18 +466,21 @@ func (h *handler) createSpaceMCPSession(tenant, space string) string {
 		}
 	}
 	id := h.store.id()
-	h.mcpSessions[id] = spaceMCPSession{TenantID: tenant, SpaceID: space, Expires: now.Add(30 * time.Minute)}
+	h.mcpSessions[id] = spaceMCPSession{Owner: owner, Expires: now.Add(30 * time.Minute)}
 	return id
 }
 
-func (h *handler) validateSpaceMCPSession(id, tenant, space string) bool {
+func (h *handler) validateSpaceMCPSession(id string, owner mcpSessionOwner) bool {
 	if id == "" {
 		return false
 	}
 	h.mcpMu.Lock()
 	defer h.mcpMu.Unlock()
 	session, ok := h.mcpSessions[id]
-	if !ok || session.TenantID != tenant || session.SpaceID != space || session.Expires.Before(h.store.now()) {
+	if !ok || session.Owner != owner {
+		return false
+	}
+	if session.Expires.Before(h.store.now()) {
 		delete(h.mcpSessions, id)
 		return false
 	}
@@ -916,9 +922,10 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 	}
 	p.SpaceID = spaceID
 	r = r.WithContext(httpx.WithPrincipal(r.Context(), p))
+	owner := mcpSessionOwner{TenantID: p.TenantID, SpaceID: spaceID, AgentID: p.AgentID, UserID: p.UserID, KeyID: p.APIKeyID}
 	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
 	if r.Method == http.MethodGet {
-		if !h.validateSpaceMCPSession(sessionID, p.TenantID, spaceID) {
+		if !h.validateSpaceMCPSession(sessionID, owner) {
 			httpx.Error(w, http.StatusBadRequest, "Invalid or missing session ID")
 			return
 		}
@@ -929,7 +936,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if !h.validateSpaceMCPSession(sessionID, p.TenantID, spaceID) {
+		if !h.validateSpaceMCPSession(sessionID, owner) {
 			httpx.Error(w, http.StatusBadRequest, "Invalid or missing session ID")
 			return
 		}
@@ -952,9 +959,9 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 			httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "initialize must not reuse a session"}})
 			return
 		}
-		sessionID = h.createSpaceMCPSession(p.TenantID, spaceID)
+		sessionID = h.createSpaceMCPSession(owner)
 		w.Header().Set("Mcp-Session-Id", sessionID)
-	} else if req.Method != "ping" && !h.validateSpaceMCPSession(sessionID, p.TenantID, spaceID) {
+	} else if req.Method != "ping" && !h.validateSpaceMCPSession(sessionID, owner) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "Invalid or missing session ID"}})
 		return
 	}

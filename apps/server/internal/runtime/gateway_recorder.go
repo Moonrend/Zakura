@@ -26,13 +26,14 @@ const gatewayCaptureChunk = 32 << 10
 
 type gatewayCapture struct {
 	http.ResponseWriter
-	chunks      chan []byte
-	done        chan struct{}
-	failed      atomic.Bool
-	queuedBytes atomic.Int64
-	status      int
-	finishErr   error
-	operation   string
+	chunks                        chan []byte
+	done                          chan struct{}
+	failed                        atomic.Bool
+	queuedBytes                   atomic.Int64
+	status                        int
+	finishErr                     error
+	started, finished, firstWrite time.Time
+	operation                     string
 }
 
 func (c *gatewayCapture) Unwrap() http.ResponseWriter { return c.ResponseWriter }
@@ -42,6 +43,9 @@ func (c *gatewayCapture) WriteHeader(status int) {
 }
 func (c *gatewayCapture) Write(p []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(p)
+	if n > 0 && c.firstWrite.IsZero() {
+		c.firstWrite = time.Now()
+	}
 	if c.status == 0 {
 		c.status = http.StatusOK
 	}
@@ -63,7 +67,11 @@ func (c *gatewayCapture) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
-func (c *gatewayCapture) finish(err error) { c.finishErr = err; close(c.chunks) }
+func (c *gatewayCapture) finish(err error) {
+	c.finishErr = err
+	c.finished = time.Now()
+	close(c.chunks)
+}
 
 type gatewayCaptureKey struct {
 	scope, client, firstUser string
@@ -89,7 +97,7 @@ func (h *handler) captureGateway(w http.ResponseWriter, p httpx.Principal, heade
 		slog.Warn("gateway transcript capacity exceeded", "tenant", p.TenantID, "space", p.SpaceID)
 		return nil
 	}
-	c := &gatewayCapture{ResponseWriter: w, chunks: make(chan []byte, gatewayCaptureQueue), done: make(chan struct{}), operation: operation}
+	c := &gatewayCapture{ResponseWriter: w, chunks: make(chan []byte, gatewayCaptureQueue), done: make(chan struct{}), operation: operation, started: time.Now()}
 	identity := gatewayClientIdentity(headers, body, operation)
 	// Chain captures at admission, so a fast next HTTP request cannot overtake
 	// the preceding response's database commit. This never waits on the proxy.
@@ -259,7 +267,11 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 					return err
 				}
 			}
-			if err := emit("run_log", map[string]any{"level": "info", "message": "Gateway response", "data": map[string]any{"promptTokens": result.Usage.Input, "completionTokens": result.Usage.Output, "model": result.Model}}); err != nil {
+			metrics := map[string]any{"promptTokens": result.Usage.Input, "completionTokens": result.Usage.Output, "model": gwOr(result.Model, gwStr(body["model"])), "stream": streaming, "durationMs": capture.finished.Sub(capture.started).Milliseconds(), "httpStatus": capture.status}
+			if !capture.firstWrite.IsZero() {
+				metrics["firstWriteMs"] = capture.firstWrite.Sub(capture.started).Milliseconds()
+			}
+			if err := emit("run_log", map[string]any{"level": "info", "message": "Gateway response", "data": metrics}); err != nil {
 				return err
 			}
 			return emit("run_end", map[string]any{"status": status, "gateway": true})

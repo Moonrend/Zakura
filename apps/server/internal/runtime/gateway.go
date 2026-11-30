@@ -193,7 +193,12 @@ func failoverStatus(status int) bool {
 }
 
 func retrySameUpstream(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
+	// A gateway timeout already spent an upstream waiting period. Let Do try
+	// the next candidate or return the error while the client is still connected.
+	if status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout || status == 524 {
+		return false
+	}
+	return status == http.StatusTooManyRequests || status >= 500
 }
 
 func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model string, payload []byte) (*ProviderResponse, error) {
