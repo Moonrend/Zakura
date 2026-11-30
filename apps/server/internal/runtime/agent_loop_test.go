@@ -297,7 +297,20 @@ func TestAgentLoopRetainsTextWhenRetriesAreExhausted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForAgentRun(t, service.store, agent.ID, session.ID, run.ID)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		current, err := service.store.GetRun(ctx, "tenant", agent.ID, session.ID, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Status == "failed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected failed run, got %s", current.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	events, err := service.store.ListEvents(ctx, "tenant", agent.ID, session.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
