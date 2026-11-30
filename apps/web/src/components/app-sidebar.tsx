@@ -766,7 +766,7 @@ function SpaceConfigSidebar({
                     <DropdownMenuItem
                       key={s.id}
                       onClick={() => {
-                        router.push(`/dashboard/spaces/${s.id}/settings/platforms`);
+                        router.push(`/dashboard/spaces/${s.id}/settings`);
                         closeMobile();
                       }}
                     >

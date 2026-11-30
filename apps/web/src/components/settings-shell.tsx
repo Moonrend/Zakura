@@ -1,9 +1,25 @@
 "use client";
 
-import { Check, Loader2, AlertCircle } from "lucide-react";
+import Link from "next/link";
+import { Check, Loader2, AlertCircle, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SaveStatus } from "@/hooks/use-auto-save";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
+
+export function SettingsLinks({ title, base, items }: {
+  title: string;
+  base: string;
+  items: [string, string][];
+}) {
+  return <SettingsSection title={title}>
+    <nav aria-label={title} className="grid gap-1 sm:grid-cols-2">
+      {items.map(([path, label]) => <Link key={path} href={`${base}/${path}`}
+        className="flex items-center justify-between rounded-md px-3 py-2 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+        {label}<ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
+      </Link>)}
+    </nav>
+  </SettingsSection>;
+}
 
 /** Dashboard 内容区统一宽度；勿在页面再套一层 max-w / mx-auto */
 export function PageShell({
