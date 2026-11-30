@@ -238,7 +238,7 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 			if !final {
 				return nil
 			}
-			if err := emit("assistant_message", map[string]any{"messageId": conversation.message, "content": result.Text}); err != nil {
+			if err := emit("assistant_message", map[string]any{"messageId": conversation.message, "content": gatewayVisibleAnswer(result)}); err != nil {
 				return err
 			}
 			for _, tool := range result.ToolCalls {
@@ -259,7 +259,7 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 			if err := h.store.gatewayResponseLink(tx, conversation.session, responseID); err != nil {
 				return err
 			}
-			status := "completed"
+			status, incompleteReason := gwResponseStatus(result.Finish)
 			failure := parseErr
 			if capture.failed.Load() {
 				failure = errors.New("Gateway 记录队列已满；本次记录不完整，客户端响应未受影响")
@@ -290,7 +290,11 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 			if err := emit("run_log", map[string]any{"level": "info", "message": "Gateway response", "data": metrics}); err != nil {
 				return err
 			}
-			return emit("run_end", map[string]any{"status": status, "gateway": true})
+			end := map[string]any{"status": status, "gateway": true}
+			if status == "incomplete" {
+				end["reason"] = incompleteReason
+			}
+			return emit("run_end", end)
 		})
 	}
 	flush := func(final bool) {
@@ -327,6 +331,7 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 		responseID = decoder.result.ID
 		for _, delta := range deltas {
 			pendingText.WriteString(delta.text)
+			pendingText.WriteString(delta.refusal)
 			pendingReasoning.WriteString(delta.reasoning)
 		}
 		var m map[string]any
@@ -373,7 +378,7 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 						parseErr = errors.New(gwOr(gwErrorMessage(buffer.Bytes()), "invalid completion"))
 					}
 					responseID = decoder.result.ID
-					pendingText.WriteString(decoder.result.Text)
+					pendingText.WriteString(gatewayVisibleAnswer(decoder.result))
 					pendingReasoning.WriteString(decoder.result.Reasoning)
 					if capture.operation == "messages" || capture.operation == "responses" {
 						var response map[string]any
@@ -482,6 +487,10 @@ func (d *gwStreamDecoder) consumeResponses(ev gwSSEEvent) ([]gwStreamDelta, erro
 	case "response.created":
 		d.result.ID = gwStr(gwMap(m["response"])["id"])
 		d.result.Model = gwStr(gwMap(m["response"])["model"])
+	case "response.refusal.delta":
+		text := gwStr(m["delta"])
+		d.result.Refusal += text
+		return []gwStreamDelta{{refusal: text}}, nil
 	case "response.output_text.delta":
 		text := gwStr(m["delta"])
 		d.result.Text += text
@@ -502,12 +511,13 @@ func (d *gwStreamDecoder) consumeResponses(ev gwSSEEvent) ([]gwStreamDelta, erro
 		}
 	case "response.completed", "response.incomplete":
 		result, ok := gwParseResponsesResult(rawJSON(m["response"]))
-		if ok {
-			d.result = result
-			// The terminal response is authoritative, including tools with no
-			// argument delta (an empty input) or only a terminal output item.
-			d.tools = map[int]*gwStreamTool{}
+		if !ok {
+			return nil, errors.New("invalid Responses terminal event")
 		}
+		d.result = result
+		// The terminal response is authoritative, including tools with no
+		// argument delta (an empty input) or only a terminal output item.
+		d.tools = map[int]*gwStreamTool{}
 		d.complete = true
 	case "response.failed", "error":
 		return nil, errors.New(gwOr(gwErrorMessage([]byte(ev.Data)), "upstream failed"))
