@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -70,7 +71,7 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(resp.Status)
-		if gwPassthrough(resp.Protocol, resp.Operation) {
+		if gwPassthrough(resp.Protocol, resp.Operation) && resp.AllowedTools == nil {
 			return copyProviderStream(w, resp.Body)
 		}
 		return translateGatewayStream(w, resp)
@@ -82,6 +83,23 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 	if err != nil {
 		writeGatewayError(w, resp.Operation, http.StatusBadGateway, err.Error(), "upstream_error")
 		return err
+	}
+	if resp.AllowedTools != nil {
+		res, ok := gwParseResult(resp.Protocol, body)
+		if !ok {
+			err = errors.New("invalid completion")
+		} else {
+			for _, tool := range res.ToolCalls {
+				if !resp.AllowedTools[tool.Name] {
+					err = errors.New("upstream returned a tool outside allowed_tools")
+					break
+				}
+			}
+		}
+		if err != nil {
+			writeGatewayError(w, resp.Operation, 502, err.Error(), "upstream_error")
+			return err
+		}
 	}
 	if resp.Stream && gwChatOperation(resp.Operation) {
 		res, ok := gwParseResult(resp.Protocol, body)
@@ -95,11 +113,11 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(resp.Status)
-		encoder := &gwStreamEncoder{w: w, operation: resp.Operation}
+		encoder := &gwStreamEncoder{w: w, operation: resp.Operation, includeUsage: resp.IncludeUsage, allowedTools: resp.AllowedTools, saveResponse: resp.saveResponse}
 		if err = encoder.start(res); err != nil {
 			return err
 		}
-		for _, delta := range []gwStreamDelta{{reasoning: res.Reasoning}, {text: res.Text}} {
+		for _, delta := range []gwStreamDelta{{reasoning: res.Reasoning}, {text: res.Text, logprobs: res.Logprobs}, {refusal: res.Refusal}} {
 			if err = encoder.delta(delta); err != nil {
 				return err
 			}
@@ -117,8 +135,19 @@ func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {
 		contentType = "application/json"
 	}
 	w.Header().Set("Content-Type", contentType)
+	body = normalizeProviderResponse(resp.Protocol, resp.Operation, body)
+	if resp.saveResponse != nil {
+		var response map[string]any
+		if err = json.Unmarshal(body, &response); err == nil {
+			err = resp.saveResponse(response)
+		}
+		if err != nil {
+			writeGatewayError(w, resp.Operation, 502, err.Error(), "upstream_error")
+			return err
+		}
+	}
 	w.WriteHeader(resp.Status)
-	_, err = w.Write(normalizeProviderResponse(resp.Protocol, resp.Operation, body))
+	_, err = w.Write(body)
 	return err
 }
 
@@ -134,6 +163,7 @@ func writeGatewayError(w http.ResponseWriter, operation string, status int, mess
 
 func writeGatewayFailure(w http.ResponseWriter, operation string, err error) {
 	status, message, code := http.StatusBadGateway, err.Error(), "upstream_error"
+	var parameter gatewayParameterError
 	var routeErr *gatewayRouteError
 	if errors.As(err, &routeErr) && routeErr.Status > 0 {
 		status = routeErr.Status
@@ -141,6 +171,8 @@ func writeGatewayFailure(w http.ResponseWriter, operation string, err error) {
 		if routeErr.RetryAfter != "" {
 			w.Header().Set("Retry-After", routeErr.RetryAfter)
 		}
+	} else if errors.As(err, &parameter) {
+		status, code = http.StatusBadRequest, "unsupported_parameter"
 	} else if errors.Is(err, errGatewayJSONObject) {
 		status, code = http.StatusBadRequest, "unsupported_response_format"
 	} else if errors.Is(err, ErrNotFound) {

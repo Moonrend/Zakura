@@ -54,6 +54,9 @@ func prepareGatewayPayload(ctx context.Context, protocol, operation string, rout
 		return nil, false, err
 	}
 	streaming, _ := body["stream"].(bool)
+	if err := validateBridgeParameters(protocol, operation, body); err != nil {
+		return nil, false, err
+	}
 	if isAnthropicProtocol(protocol) {
 		format := gwMap(body["response_format"])
 		if operation == "responses" {

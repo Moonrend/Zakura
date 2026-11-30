@@ -61,6 +61,9 @@ type ProviderResponse struct {
 	Protocol  string
 	Operation string
 	// Stream reports whether the client asked for an event stream.
+	IncludeUsage bool
+	AllowedTools map[string]bool
+	saveResponse func(map[string]any) error
 	Stream       bool
 	Model        string
 	UpstreamName string
@@ -209,6 +212,7 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 	preferContextRoute(ctx, candidates)
 	failure := &gatewayRouteError{}
 	incompatible := 0
+	var incompatibility error
 	for _, candidate := range candidates {
 		resp, callErr := g.doCandidate(ctx, tenant, operation, payload, candidate.Route, candidate.Upstream)
 		if callErr == nil && !failoverStatus(resp.Status) {
@@ -230,7 +234,9 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 			}
 			failure.Attempts = append(failure.Attempts, attempt)
 		} else if callErr != nil {
-			if errors.Is(callErr, errGatewayJSONObject) {
+			var parameter gatewayParameterError
+			if errors.Is(callErr, errGatewayJSONObject) || errors.As(callErr, &parameter) {
+				incompatibility = callErr
 				incompatible++
 			}
 			failure.Attempts = append(failure.Attempts, candidate.Upstream.Name+": "+callErr.Error())
@@ -240,7 +246,7 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 		}
 	}
 	if incompatible > 0 && incompatible == len(candidates) {
-		return nil, errGatewayJSONObject
+		return nil, incompatibility
 	}
 	return nil, failure
 }

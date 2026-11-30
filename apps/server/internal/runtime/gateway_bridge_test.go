@@ -65,7 +65,7 @@ data: {"type":"message_stop"}
 	} {
 		t.Run(tc.protocol+"_to_"+tc.operation, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			resp := &ProviderResponse{Status: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Protocol: tc.protocol, Operation: tc.operation, Stream: true, Model: "native"}
+			resp := &ProviderResponse{Status: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Protocol: tc.protocol, Operation: tc.operation, Stream: true, IncludeUsage: true, Model: "native"}
 			if err := copyProviderResponse(w, resp); err != nil {
 				t.Fatal(err)
 			}
