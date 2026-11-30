@@ -727,7 +727,7 @@ func (h *handler) searchSessions(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, ErrNotFound)
 		return
 	}
-	x, e := h.store.SearchSessions(r.Context(), p.TenantID, owner, r.URL.Query().Get("q"), limit)
+	x, e := h.store.searchHistory(r.Context(), p.TenantID, owner, r.URL.Query().Get("q"), r.URL.Query().Get("kind"), r.URL.Query().Get("sessionId"), limit)
 	if e != nil {
 		statusErr(w, e)
 		return

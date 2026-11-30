@@ -107,6 +107,10 @@ var nodeContainerInventorySQL string
 
 // postgres replaces sql on PostgreSQL when the dialects need different
 // statements rather than the textual type substitutions of postgresSchema.
+//
+//go:embed sql/0032_history_search.postgres.sql
+var historySearchPostgresSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -144,6 +148,7 @@ var ordered = []migration{
 	{29, "workspace_node_removal", workspaceNodeRemovalSQL, ""},
 	{30, "connector_oauth_states", connectorOAuthStatesSQL, ""},
 	{31, "node_container_inventory", nodeContainerInventorySQL, ""},
+	{32, "history_search", "", historySearchPostgresSQL},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
