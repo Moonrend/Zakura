@@ -90,7 +90,7 @@ export default function OauthClientsPage() {
   }, [inbound]);
 
   return (
-    <div className="space-y-8">
+    <div className="settings-page">
       <SettingsHeader title="OAuth 客户端" />
 
       <SettingsSection title="接入客户端（CIMD / DCR）">

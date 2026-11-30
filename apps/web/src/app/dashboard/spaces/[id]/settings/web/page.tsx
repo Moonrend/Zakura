@@ -138,7 +138,7 @@ export default function AgentWebPage() {
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="网页"
         actions={<SettingsSaveIndicator status={status} error={error} />}

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useMe } from "@/components/me-context";
-import { SettingsHeader, SettingsSection, SettingsField } from "@/components/settings-shell";
+import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -92,7 +92,7 @@ export default function IdentitySettingsPage() {
 
   if (!admin) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="身份" description="仅团队管理员可配置域名、SSO 与 SCIM。" />
       </div>
     );
@@ -100,7 +100,7 @@ export default function IdentitySettingsPage() {
   if (!sso || !scim) return <PageLoading />;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="身份" description="验证域名、企业 SSO 与目录同步" />
 
       <SettingsSection title="验证域名">
@@ -164,41 +164,41 @@ export default function IdentitySettingsPage() {
       </SettingsSection>
 
       <SettingsSection title="SSO">
-        <SettingsField label="启用">
+        <SettingsRow label="启用">
           <Switch checked={sso.enabled} onCheckedChange={(enabled) => setSso({ ...sso, enabled })} />
-        </SettingsField>
-        <SettingsField label="协议">
+        </SettingsRow>
+        <SettingsRow label="协议">
           <div className="flex gap-2">
             <Button size="sm" variant={sso.protocol === "oidc" ? "default" : "outline"} onClick={() => setSso({ ...sso, protocol: "oidc" })}>OIDC</Button>
             <Button size="sm" variant={sso.protocol === "saml" ? "default" : "outline"} onClick={() => setSso({ ...sso, protocol: "saml" })}>SAML</Button>
           </div>
-        </SettingsField>
+        </SettingsRow>
         {sso.protocol === "oidc" ? (
           <>
-            <SettingsField label="Issuer"><Input value={sso.issuer} onChange={(e) => setSso({ ...sso, issuer: e.target.value })} /></SettingsField>
-            <SettingsField label="Client ID"><Input value={sso.clientId} onChange={(e) => setSso({ ...sso, clientId: e.target.value })} /></SettingsField>
-            <SettingsField label="Client Secret"><Input type="password" placeholder={sso.hasClientSecret ? "已配置" : ""} value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} /></SettingsField>
+            <SettingsRow label="Issuer"><Input value={sso.issuer} onChange={(e) => setSso({ ...sso, issuer: e.target.value })} /></SettingsRow>
+            <SettingsRow label="Client ID"><Input value={sso.clientId} onChange={(e) => setSso({ ...sso, clientId: e.target.value })} /></SettingsRow>
+            <SettingsRow label="Client Secret"><Input type="password" placeholder={sso.hasClientSecret ? "已配置" : ""} value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} /></SettingsRow>
             <p className="text-xs text-muted-foreground">回调 {sso.redirectUri}</p>
           </>
         ) : (
           <>
-            <SettingsField label="IdP SSO URL"><Input value={sso.idpSsoUrl ?? ""} onChange={(e) => setSso({ ...sso, idpSsoUrl: e.target.value })} /></SettingsField>
-            <SettingsField label="IdP 证书"><Input value={idpCert} onChange={(e) => setIdpCert(e.target.value)} placeholder="已配置则留空" /></SettingsField>
+            <SettingsRow label="IdP SSO URL"><Input value={sso.idpSsoUrl ?? ""} onChange={(e) => setSso({ ...sso, idpSsoUrl: e.target.value })} /></SettingsRow>
+            <SettingsRow label="IdP 证书"><Input value={idpCert} onChange={(e) => setIdpCert(e.target.value)} placeholder="已配置则留空" /></SettingsRow>
             <p className="text-xs text-muted-foreground">ACS {sso.acsUrl}<br />Entity ID {sso.spEntityId}</p>
           </>
         )}
-        <SettingsField label="自动开通">
+        <SettingsRow label="自动开通">
           <Switch checked={sso.jitEnabled} onCheckedChange={(jitEnabled) => setSso({ ...sso, jitEnabled })} />
-        </SettingsField>
-        <SettingsField label="强制 SSO">
+        </SettingsRow>
+        <SettingsRow label="强制 SSO">
           <Switch checked={sso.enforceSso} onCheckedChange={(enforceSso) => setSso({ ...sso, enforceSso })} />
-        </SettingsField>
-        <SettingsField label="默认角色">
+        </SettingsRow>
+        <SettingsRow label="默认角色">
           <div className="flex gap-2">
             <Button size="sm" variant={sso.defaultRole === "member" ? "default" : "outline"} onClick={() => setSso({ ...sso, defaultRole: "member" })}>成员</Button>
             <Button size="sm" variant={sso.defaultRole === "admin" ? "default" : "outline"} onClick={() => setSso({ ...sso, defaultRole: "admin" })}>管理员</Button>
           </div>
-        </SettingsField>
+        </SettingsRow>
         {sso.protocol === "saml" && sso.metadataUrl ? (
           <p className="text-xs text-muted-foreground">
             <a href={sso.metadataUrl} className="underline" target="_blank" rel="noreferrer">下载 SP metadata</a>

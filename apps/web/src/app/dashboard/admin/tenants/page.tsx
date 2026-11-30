@@ -111,7 +111,7 @@ export default function AdminTenantsPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader
         title="团队"
         description="平台全部团队"

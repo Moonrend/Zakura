@@ -179,29 +179,6 @@ export function SettingsSection({
   );
 }
 
-/** 一行设置：左侧标签，右侧控件 */
-export function SettingsField({
-  label,
-  children,
-  className,
-}: {
-  label: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex items-center justify-between gap-4 py-1",
-        className,
-      )}
-    >
-      <div className="min-w-0 text-sm">{label}</div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
-
 /**
  * 设置行：标题 + 可选说明 + 右侧控件。
  * 简单开关类设置的统一形态，便于分类扩展。
@@ -212,21 +189,24 @@ export function SettingsRow({
   children,
   className,
   htmlFor,
+  stacked = false,
 }: {
   label: React.ReactNode;
   description?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   htmlFor?: string;
+  stacked?: boolean;
 }) {
   return (
     <div
       className={cn(
-        "flex items-start justify-between gap-4 py-2.5 first:pt-0 last:pb-0",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5 first:pt-0 last:pb-0",
+        stacked && "grid grid-cols-1 gap-y-1.5",
         className,
       )}
     >
-      <div className="min-w-0 space-y-0.5">
+      <div className="min-w-0 flex-1 basis-32 space-y-0.5">
         <label
           htmlFor={htmlFor}
           className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
@@ -239,7 +219,7 @@ export function SettingsRow({
           </p>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center pt-0.5">{children}</div>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">{children}</div>
     </div>
   );
 }

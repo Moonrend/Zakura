@@ -5,7 +5,7 @@ import { McpImportPanel } from "@/components/mcp/import-panel";
 
 export default function McpImportPage() {
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="导入" />
       <McpImportPanel />
     </div>

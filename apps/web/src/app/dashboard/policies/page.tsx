@@ -84,7 +84,7 @@ export default function PoliciesPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="策略"
         actions={

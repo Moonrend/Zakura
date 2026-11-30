@@ -104,7 +104,7 @@ export default function SpacesListPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="settings-page">
       <SettingsHeader
         title="Spaces"
         actions={

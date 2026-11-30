@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SettingsHeader, SettingsSection, SettingsField } from "@/components/settings-shell";
+import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -191,7 +191,7 @@ export default function AdminAuthPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="登录与认证"
         description="配置 OAuth 登录；相同邮箱自动合并账号"
@@ -199,14 +199,14 @@ export default function AdminAuthPage() {
 
       <SettingsSection title="登录策略">
         <div className="divide-y">
-          <SettingsField label="禁止邮箱密码登录（仅 OAuth）">
+          <SettingsRow label="禁止邮箱密码登录（仅 OAuth）">
             <Switch
               checked={disablePasswordLogin}
               disabled={savingPolicy || (!anyOauthReady && !disablePasswordLogin)}
               onCheckedChange={(v) => void savePolicy({ disablePasswordLogin: v })}
             />
-          </SettingsField>
-          <SettingsField label="高亮登录方式">
+          </SettingsRow>
+          <SettingsRow label="高亮登录方式">
             <select
               className="h-9 w-full max-w-xs rounded-md border border-input bg-background px-3 text-sm"
               value={highlightedMethod}
@@ -223,7 +223,7 @@ export default function AdminAuthPage() {
                   </option>
                 ))}
             </select>
-          </SettingsField>
+          </SettingsRow>
         </div>
         <p className="text-xs text-muted-foreground">
           高亮项在登录页使用主按钮样式并排在前面。
@@ -264,18 +264,18 @@ export default function AdminAuthPage() {
               </span>
             </div>
             <div className="divide-y pt-2">
-              <SettingsField label={`启用 ${selected.name} 登录`}>
+              <SettingsRow label={`启用 ${selected.name} 登录`}>
                 <Switch
                   checked={draft.enabled}
                   onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
                 />
-              </SettingsField>
-              <SettingsField label="首次登录自动创建团队">
+              </SettingsRow>
+              <SettingsRow label="首次登录自动创建团队">
                 <Switch
                   checked={draft.allowRegistration}
                   onCheckedChange={(v) => setDraft((d) => ({ ...d, allowRegistration: v }))}
                 />
-              </SettingsField>
+              </SettingsRow>
             </div>
           </SettingsSection>
 

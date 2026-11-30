@@ -176,7 +176,7 @@ export default function SpaceMcpPage() {
   const templates = detail?.resourceTemplates ?? [];
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="MCP"
         actions={

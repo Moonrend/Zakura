@@ -59,7 +59,7 @@ export default function AdminRunnersPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader
         title="共享 Runner"
         description="标记为共享后任意团队可绑定"

@@ -47,7 +47,7 @@ export default function AgentApprovalsPage() {
   const legacyModel = models.find(model => model.alias === gate?.routeAlias);
   const selectedId = gate?.routeId ?? (legacyModel?.providers.length === 1 ? legacyModel.providers[0]?.id : undefined);
   const legacy = !gate?.routeId && !gate?.routeAlias && (gate?.provider === "llm" || gate?.llmModel);
-  return <div className="space-y-5">
+  return <div className="settings-page">
     <SettingsHeader title="工具审批" actions={<SettingsSaveIndicator status={status} error={error} />} />
     <SettingsSection title="审批">
       <SettingsRow label="策略">

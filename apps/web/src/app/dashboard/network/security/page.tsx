@@ -9,7 +9,7 @@ import {
   type NetworkAuditLogDto,
   type NetworkSecurityPolicyDto,
 } from "@/lib/network";
-import { SettingsHeader, SettingsSection, SettingsField } from "@/components/settings-shell";
+import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -59,7 +59,7 @@ export default function NetworkSecurityPage() {
 
   if (!policy) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="安全策略" />
         <PageLoading />
       </div>
@@ -67,7 +67,7 @@ export default function NetworkSecurityPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="安全策略"
         actions={
@@ -95,35 +95,35 @@ export default function NetworkSecurityPage() {
       />
 
       <SettingsSection title="端口暴露">
-        <SettingsField label="总开关">
+        <SettingsRow label="总开关">
           <Switch
             checked={policy.exposureEnabled}
             disabled={busy}
             onCheckedChange={(v) => void save({ exposureEnabled: Boolean(v) })}
           />
-        </SettingsField>
-        <SettingsField label="允许公网暴露">
+        </SettingsRow>
+        <SettingsRow label="允许公网暴露">
           <Switch
             checked={policy.allowPublicExposure}
             disabled={busy}
             onCheckedChange={(v) => void save({ allowPublicExposure: Boolean(v) })}
           />
-        </SettingsField>
-        <SettingsField label="允许 TCP 暴露">
+        </SettingsRow>
+        <SettingsRow label="允许 TCP 暴露">
           <Switch
             checked={policy.allowTcpExposure}
             disabled={busy}
             onCheckedChange={(v) => void save({ allowTcpExposure: Boolean(v) })}
           />
-        </SettingsField>
-        <SettingsField label="允许桌面/CDP 端口">
+        </SettingsRow>
+        <SettingsRow label="允许桌面/CDP 端口">
           <Switch
             checked={policy.allowDesktopExposure}
             disabled={busy}
             onCheckedChange={(v) => void save({ allowDesktopExposure: Boolean(v) })}
           />
-        </SettingsField>
-        <SettingsField label="默认 TTL（分钟）">
+        </SettingsRow>
+        <SettingsRow label="默认 TTL（分钟）">
           <Input
             className="w-24"
             type="number"
@@ -132,8 +132,8 @@ export default function NetworkSecurityPage() {
               setPolicy({ ...policy, defaultTtlMinutes: Number(e.target.value) || 1 })
             }
           />
-        </SettingsField>
-        <SettingsField label="最大 TTL（分钟）">
+        </SettingsRow>
+        <SettingsRow label="最大 TTL（分钟）">
           <Input
             className="w-24"
             type="number"
@@ -142,8 +142,8 @@ export default function NetworkSecurityPage() {
               setPolicy({ ...policy, maxTtlMinutes: Number(e.target.value) || 1 })
             }
           />
-        </SettingsField>
-        <SettingsField label="每 Agent 最大并发">
+        </SettingsRow>
+        <SettingsRow label="每 Agent 最大并发">
           <Input
             className="w-24"
             type="number"
@@ -152,8 +152,8 @@ export default function NetworkSecurityPage() {
               setPolicy({ ...policy, maxActivePerAgent: Number(e.target.value) || 0 })
             }
           />
-        </SettingsField>
-        <SettingsField label="团队最大并发">
+        </SettingsRow>
+        <SettingsRow label="团队最大并发">
           <Input
             className="w-24"
             type="number"
@@ -162,7 +162,7 @@ export default function NetworkSecurityPage() {
               setPolicy({ ...policy, maxActivePerTenant: Number(e.target.value) || 0 })
             }
           />
-        </SettingsField>
+        </SettingsRow>
         <div className="space-y-1 py-1">
           <div className="text-sm">拒绝端口（逗号分隔）</div>
           <Input
@@ -174,14 +174,14 @@ export default function NetworkSecurityPage() {
       </SettingsSection>
 
       <SettingsSection title="Agent / 组网">
-        <SettingsField label="允许 Agent MCP 自助暴露">
+        <SettingsRow label="允许 Agent MCP 自助暴露">
           <Switch
             checked={policy.agentsCanExpose}
             disabled={busy}
             onCheckedChange={(v) => void save({ agentsCanExpose: Boolean(v) })}
           />
-        </SettingsField>
-        <SettingsField label="远程 Runner 必须 Tailscale">
+        </SettingsRow>
+        <SettingsRow label="远程 Runner 必须 Tailscale">
           <Switch
             checked={policy.requireTailscaleForRemoteRunners}
             disabled={busy}
@@ -189,8 +189,8 @@ export default function NetworkSecurityPage() {
               void save({ requireTailscaleForRemoteRunners: Boolean(v) })
             }
           />
-        </SettingsField>
-        <SettingsField label="审计保留天数">
+        </SettingsRow>
+        <SettingsRow label="审计保留天数">
           <Input
             className="w-24"
             type="number"
@@ -199,7 +199,7 @@ export default function NetworkSecurityPage() {
               setPolicy({ ...policy, auditRetentionDays: Number(e.target.value) || 1 })
             }
           />
-        </SettingsField>
+        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title="最近审计">

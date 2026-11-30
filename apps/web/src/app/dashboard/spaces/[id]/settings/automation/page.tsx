@@ -35,7 +35,7 @@ export default function AgentAutomationPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader
         title="自动化"
         description="定时与事件任务（Routine）"

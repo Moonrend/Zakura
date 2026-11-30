@@ -198,7 +198,7 @@ export default function AccountSettingsPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="账户"
         description="资料会显示在团队成员主页上。密码和两步验证只对自己可见。"

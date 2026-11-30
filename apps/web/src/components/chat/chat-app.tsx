@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
@@ -13,7 +14,6 @@ import {
   ArrowLeft,
   Bot,
   Check,
-  ChevronsUpDown,
   AlarmClock,
   FileClock,
   FolderKanban,
@@ -2547,41 +2547,10 @@ export function ChatApp() {
       >
         {/* Agent 切换 */}
         <div className="p-2 pb-0">
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-hover"
-                />
-              }
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold text-foreground">
-                {agent?.name?.slice(0, 1) ?? <Bot className="h-4 w-4" />}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {agent?.name ?? "选择 Agent"}
-              </span>
-              <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-56">
-              {agents.map((a) => (
-                <DropdownMenuItem
-                  key={a.id}
-                  onClick={() => {
-                    setAgentId(a.id);
-                    closeNavOnMobile();
-                  }}
-                >
-                  <span className="flex h-5 w-5 items-center justify-center rounded bg-muted text-[10px] font-semibold text-foreground">
-                    {a.name.slice(0, 1)}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  {a.id === agentId && <Check className="h-3.5 w-3.5" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AgentSelect agents={agents} value={agentId} label="切换 Agent" onChange={id => {
+            setAgentId(id);
+            closeNavOnMobile();
+          }} />
         </div>
 
         {/* 新对话 + 搜索 */}

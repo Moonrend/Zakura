@@ -323,7 +323,7 @@ export default function NetworkExposureProvidersPage() {
 
   if (loading) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="端口暴露" />
         <PageLoading />
       </div>
@@ -331,7 +331,7 @@ export default function NetworkExposureProvidersPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="端口暴露 Provider" />
       <p className="text-sm text-muted-foreground">一键暴露 workspace 端口</p>
       <div className="space-y-3">

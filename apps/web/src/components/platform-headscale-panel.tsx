@@ -8,7 +8,7 @@ import {
   savePlatformHeadscale,
   type PlatformHeadscaleConfig,
 } from "@/lib/network";
-import { SettingsField, SettingsSection } from "@/components/settings-shell";
+import { SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -123,12 +123,12 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
       </div>
 
       <div className="mt-4 space-y-4">
-        <SettingsField label="启用平台托管网络">
+        <SettingsRow label="启用平台托管网络">
           <Switch
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />
-        </SettingsField>
+        </SettingsRow>
         <div className="space-y-1.5">
           <Label htmlFor="hs-url">Headscale URL</Label>
           <Input

@@ -368,7 +368,7 @@ export default function ModelUpstreamsPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="模型供应商"
         actions={

@@ -275,7 +275,7 @@ export default function GlobalMemoryPage() {
   if (!data) return <PageLoading />;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="记忆"
         actions={

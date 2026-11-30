@@ -84,7 +84,7 @@ export default function AgentProjectsPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader title="项目" description="对话分组与说明，工作区目录可选" />
       {listError ? (
         <p className="text-sm text-muted-foreground">{listError}</p>
