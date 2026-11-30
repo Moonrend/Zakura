@@ -451,11 +451,14 @@ type mcpSessionOwner struct {
 }
 
 type spaceMCPSession struct {
+	Elicit  bool
+	Pending map[string]chan json.RawMessage
+	Done    chan struct{}
 	Owner   mcpSessionOwner
 	Expires time.Time
 }
 
-func (h *handler) createSpaceMCPSession(owner mcpSessionOwner) string {
+func (h *handler) createSpaceMCPSession(owner mcpSessionOwner, elicit bool) string {
 	h.mcpMu.Lock()
 	defer h.mcpMu.Unlock()
 	if h.mcpSessions == nil {
@@ -464,11 +467,14 @@ func (h *handler) createSpaceMCPSession(owner mcpSessionOwner) string {
 	now := h.store.now()
 	for id, session := range h.mcpSessions {
 		if session.Expires.Before(now) {
+			if s, ok := h.mcpSessions[id]; ok && s.Done != nil {
+				close(s.Done)
+			}
 			delete(h.mcpSessions, id)
 		}
 	}
 	id := h.store.id()
-	h.mcpSessions[id] = spaceMCPSession{Owner: owner, Expires: now.Add(30 * time.Minute)}
+	h.mcpSessions[id] = spaceMCPSession{Elicit: elicit, Pending: make(map[string]chan json.RawMessage), Done: make(chan struct{}), Owner: owner, Expires: now.Add(30 * time.Minute)}
 	return id
 }
 
@@ -483,6 +489,9 @@ func (h *handler) validateSpaceMCPSession(id string, owner mcpSessionOwner) bool
 		return false
 	}
 	if session.Expires.Before(h.store.now()) {
+		if s, ok := h.mcpSessions[id]; ok && s.Done != nil {
+			close(s.Done)
+		}
 		delete(h.mcpSessions, id)
 		return false
 	}
@@ -493,6 +502,9 @@ func (h *handler) validateSpaceMCPSession(id string, owner mcpSessionOwner) bool
 
 func (h *handler) deleteSpaceMCPSession(id string) {
 	h.mcpMu.Lock()
+	if s, ok := h.mcpSessions[id]; ok && s.Done != nil {
+		close(s.Done)
+	}
 	delete(h.mcpSessions, id)
 	h.mcpMu.Unlock()
 }
@@ -978,8 +990,16 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req rpcEnvelope
-	if httpx.DecodeJSON(r, &req) != nil || req.Method == "" {
+	if httpx.DecodeJSON(r, &req) != nil {
 		httpx.Error(w, 400, "invalid JSON-RPC request")
+		return
+	}
+	if req.Method == "" {
+		if !h.acceptMCPAnswer(sessionID, owner, req) {
+			httpx.Error(w, 400, "invalid MCP response")
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	if req.Method == "initialize" {
@@ -987,7 +1007,10 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 			httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "initialize must not reuse a session"}})
 			return
 		}
-		sessionID = h.createSpaceMCPSession(owner)
+		params, _ := req.Params.(map[string]any)
+		caps, _ := params["capabilities"].(map[string]any)
+		_, elicit := caps["elicitation"].(map[string]any)
+		sessionID = h.createSpaceMCPSession(owner, elicit)
 		w.Header().Set("Mcp-Session-Id", sessionID)
 	} else if req.Method != "ping" && !h.validateSpaceMCPSession(sessionID, owner) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "Invalid or missing session ID"}})
@@ -997,6 +1020,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+	var relay *mcpCallRelay
 	reply := func(result any, rpcErr any) {
 		response := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if rpcErr != nil {
@@ -1004,11 +1028,15 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		} else {
 			response["result"] = result
 		}
+		if relay != nil && relay.started {
+			_ = relay.emit(response)
+			return
+		}
 		httpx.JSON(w, 200, response)
 	}
 	switch req.Method {
 	case "initialize":
-		reply(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}, "resources": map[string]any{"subscribe": false, "listChanged": false}, "prompts": map[string]any{"listChanged": false}, "completions": map[string]any{}}, "serverInfo": map[string]any{"name": "zakura", "version": "go-rewrite"}}, nil)
+		reply(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{"listChanged": true}, "resources": map[string]any{"subscribe": false, "listChanged": false}, "prompts": map[string]any{"listChanged": false}, "completions": map[string]any{}}, "serverInfo": map[string]any{"name": "zakura", "version": "go-rewrite"}}, nil)
 	case "ping":
 		reply(map[string]any{}, nil)
 	case "tools/list":
@@ -1105,6 +1133,19 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			reply(nil, map[string]any{"code": -32603, "message": e.Error()})
 			return
+		}
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			params, _ := req.Params.(map[string]any)
+			meta, _ := params["_meta"].(map[string]any)
+			var token any
+			switch v := meta["progressToken"].(type) {
+			case string:
+				token = v
+			case float64:
+				token = v
+			}
+			relay = &mcpCallRelay{h: h, session: sessionID, owner: owner, writer: w, progress: token}
+			r = r.WithContext(context.WithValue(r.Context(), mcpRelayKey{}, relay))
 		}
 		result, e := h.callExposedMCPTool(r, p, spaceID, exposed, pms.Name, pms.Arguments)
 		if e != nil {
