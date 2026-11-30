@@ -144,10 +144,6 @@ func (h *handler) runImportSession(ctx context.Context, tenant, agent string, ar
 	if len(rawMessages) == 0 {
 		return nil, errors.New("messages must not be empty")
 	}
-	type importedMessage struct {
-		role    string
-		content string
-	}
 	messages := make([]importedMessage, 0, len(rawMessages))
 	for _, item := range rawMessages {
 		entry, _ := item.(map[string]any)
@@ -157,18 +153,9 @@ func (h *handler) runImportSession(ctx context.Context, tenant, agent string, ar
 		}
 		messages = append(messages, importedMessage{role: role, content: builtinStringArg(entry, "content")})
 	}
-	sess, err := h.store.CreateSession(ctx, tenant, "", agent, Session{Kind: "chat", Title: title})
+	sess, err := h.store.createSessionWithMessages(ctx, tenant, "", agent, Session{Kind: "chat", Title: title}, messages)
 	if err != nil {
 		return nil, err
-	}
-	for _, message := range messages {
-		eventType := "user_message"
-		if message.role == "assistant" {
-			eventType = "assistant_message"
-		}
-		if _, err := h.store.AppendEvent(ctx, tenant, agent, sess.ID, eventType, nil, map[string]any{"content": message.content}); err != nil {
-			return nil, err
-		}
 	}
 	return builtinJSON(map[string]any{"sessionId": sess.ID, "imported": len(messages)})
 }

@@ -167,6 +167,17 @@ func TestRunBuiltinToolSessionsGroup(t *testing.T) {
 	if _, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "import_session", raw(map[string]any{"messages": []any{map[string]any{"role": "system", "content": "x"}}})); err == nil {
 		t.Fatal("import_session invalid role should fail")
 	}
+	if err := d.Gorm.Exec(`CREATE TRIGGER fail_import BEFORE INSERT ON cloud_agent_events WHEN NEW.type='assistant_message' BEGIN SELECT RAISE(ABORT,'simulated write failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.runBuiltinTool(ctx, "tenant", agent.ID, "import_session", raw(map[string]any{"title": "Partial import", "messages": []any{map[string]any{"role": "user", "content": "one"}, map[string]any{"role": "assistant", "content": "two"}}}))
+	if err == nil {
+		t.Fatal("expected import failure")
+	}
+	var count int64
+	if err := d.Gorm.Table("cloud_agent_sessions").Where("title=?", "Partial import").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("partial sessions=%d err=%v", count, err)
+	}
 }
 
 func TestRunBuiltinToolAutomationGroup(t *testing.T) {

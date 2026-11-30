@@ -427,6 +427,12 @@ func (c sessionColumns) session() Session {
 const sessionColumnsList = "id,agent_id,title,status,kind,project,origin_json,model,model_route_id,reasoning,draft_text,last_seq,active_run_id,created_by_user_id,created_at,updated_at"
 
 func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, in Session) (Session, error) {
+	return s.createSessionWithMessages(ctx, tenant, user, agent, in, nil)
+}
+
+type importedMessage struct{ role, content string }
+
+func (s *Store) createSessionWithMessages(ctx context.Context, tenant, user, agent string, in Session, messages []importedMessage) (Session, error) {
 	if _, e := s.GetAgent(ctx, tenant, agent); e != nil {
 		return Session{}, e
 	}
@@ -454,7 +460,17 @@ func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, i
 		if e := tx.Table("cloud_agent_sessions").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "agent_id": agent, "title": in.Title, "status": in.Status, "kind": in.Kind, "project": in.Project, "origin_json": validJSON(in.Origin, "{}"), "model": in.Model, "model_route_id": in.ModelRouteID, "reasoning": in.Reasoning, "draft_text": in.DraftText, "created_by_user_id": in.CreatedByUserID, "last_seq": 0, "active_run_id": nil, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error; e != nil {
 			return e
 		}
-		return tx.Exec(computers.InitializeSessionDefaultSQL, in.ID, tenant).Error
+		if err := tx.Exec(computers.InitializeSessionDefaultSQL, in.ID, tenant).Error; err != nil {
+			return err
+		}
+		for _, msg := range messages {
+			ev, err := s.appendEventTx(ctx, tx, in.ID, msg.role+"_message", nil, map[string]any{"content": msg.content})
+			if err != nil {
+				return err
+			}
+			in.LastSeq, in.UpdatedAt = ev.Seq, ev.CreatedAt
+		}
+		return nil
 	})
 	if e != nil {
 		return Session{}, e
