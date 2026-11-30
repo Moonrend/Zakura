@@ -35,7 +35,7 @@ export function SessionSearchDialog({
   const [hits, setHits] = useState<CloudSearchHit[] | null>(null);
   const [kind, setKind] = useState("all");
   const [error, setError] = useState("");
-  const searching = q.trim().length > 0 || kind === "error";
+  const searching = q.trim().length > 0 || kind === "error" || kind === "delegate";
   const localHits = useFuzzySearch(sessions, q, {
     keys: ["title"],
     emptyReturnsAll: false,
@@ -46,7 +46,7 @@ export function SessionSearchDialog({
     if (!open) return;
     const query = q.trim();
     setError("");
-    if ((!query && kind !== "error") || !agentId) {
+    if ((!query && kind !== "error" && kind !== "delegate") || !agentId) {
       setHits(null);
       return;
     }
@@ -90,7 +90,7 @@ export function SessionSearchDialog({
           placeholder="搜索消息、工具、文件路径或错误"
           autoFocus
         />
-        <div className="flex flex-wrap gap-1">{Object.entries({all:"全部",message:"消息",tool:"工具",error:"失败",summary:"压缩摘要"}).map(([id,label]) => <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)} className="rounded-full border px-2 py-1 text-xs aria-pressed:bg-muted">{label}</button>)}</div>
+        <div className="flex flex-wrap gap-1">{Object.entries({all:"全部",message:"消息",tool:"工具",error:"失败",summary:"压缩摘要",delegate:"委派"}).map(([id,label]) => <button key={id} type="button" aria-pressed={kind === id} onClick={() => setKind(id)} className="rounded-full border px-2 py-1 text-xs aria-pressed:bg-muted">{label}</button>)}</div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
           {!searching ? (

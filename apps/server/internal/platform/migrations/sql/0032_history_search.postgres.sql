@@ -5,7 +5,7 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
     WHEN 'assistant_message' THEN p->>'content'
     WHEN 'tool_call_start' THEN trim(coalesce(p->>'name','') || ' ' || coalesce(p->>'title','') || ' ' || coalesce(p->>'arguments',''))
     WHEN 'tool_call_args' THEN p->>'arguments'
-    WHEN 'tool_call_result' THEN trim(coalesce(p->>'name','') || ' ' || coalesce(p->>'resultText',''))
+    WHEN 'tool_call_result' THEN trim(coalesce(p->>'name','') || ' ' || coalesce(p->>'resultText','') || ' ' || coalesce(p->>'diffs',''))
     WHEN 'run_error' THEN coalesce(p->>'message',p->>'error')
     WHEN 'context_compacted' THEN p->>'summary'
   END FROM (SELECT payload::jsonb AS p) doc

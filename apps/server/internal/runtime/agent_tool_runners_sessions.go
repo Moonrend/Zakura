@@ -95,7 +95,7 @@ func (h *handler) runListSessions(ctx context.Context, tenant, agent string, arg
 func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
 	query := strings.TrimSpace(builtinStringArg(args, "query"))
 	kind := builtinStringArg(args, "kind")
-	if query == "" && kind != "error" {
+	if query == "" && kind != "error" && kind != "delegate" {
 		return nil, errors.New("query is required")
 	}
 	limit := builtinIntArg(args, "limit", 20)
@@ -187,7 +187,7 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 			Type string `json:"type" gorm:"column:type"`
 			Text string `json:"text" gorm:"column:body"`
 		}
-		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.seq BETWEEN ? AND ? AND e.type IN `+historyEventTypes+` ORDER BY e.seq`, tenant, agent, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
+		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.seq BETWEEN ? AND ? AND e.type IN `+searchableEventTypesSQL+` ORDER BY e.seq`, tenant, agent, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}

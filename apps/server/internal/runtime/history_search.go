@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const historyEventTypes = "('user_message','assistant_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
+const searchableEventTypesSQL = "('user_message','assistant_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
 
 // Select only fields that form part of the transcript. Envelope IDs and
 // unrelated JSON metadata must never turn into search hits.
@@ -17,7 +17,7 @@ const sqliteHistoryText = `CASE e.type
  WHEN 'assistant_message' THEN e.payload_json->>'$.content'
  WHEN 'tool_call_start' THEN trim(coalesce(e.payload_json->>'$.name','') || ' ' || coalesce(e.payload_json->>'$.title','') || ' ' || coalesce(e.payload_json->>'$.arguments',''))
  WHEN 'tool_call_args' THEN e.payload_json->>'$.arguments'
- WHEN 'tool_call_result' THEN trim(coalesce(e.payload_json->>'$.name','') || ' ' || coalesce(e.payload_json->>'$.resultText',''))
+ WHEN 'tool_call_result' THEN trim(coalesce(e.payload_json->>'$.name','') || ' ' || coalesce(e.payload_json->>'$.resultText','') || ' ' || coalesce(e.payload_json->>'$.diffs',''))
  WHEN 'run_error' THEN coalesce(e.payload_json->>'$.message',e.payload_json->>'$.error')
  WHEN 'context_compacted' THEN e.payload_json->>'$.summary' END`
 
@@ -59,6 +59,11 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 		extra = " AND e.type IN ('user_message','assistant_message')"
 	case "tool":
 		extra = " AND e.type IN ('tool_call_start','tool_call_args','tool_call_result')"
+	case "delegate":
+		extra = " AND e.type IN ('tool_call_start','tool_call_result') AND e.payload_json->>'$.name'='delegate_agent'"
+		if pg {
+			extra = " AND e.type IN ('tool_call_start','tool_call_result') AND e.payload_json::jsonb->>'name'='delegate_agent'"
+		}
 	case "summary":
 		extra = " AND e.type='context_compacted'"
 	case "error":
@@ -66,7 +71,7 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 	default:
 		return nil, fmt.Errorf("unknown history search kind")
 	}
-	if term == "" && kind != "error" {
+	if term == "" && kind != "error" && kind != "delegate" {
 		return []Session{}, nil
 	}
 	scoped := "s.tenant_id=? AND s." + ownerColumn + "=?"
@@ -99,7 +104,7 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 			add(sessions+" s", "s.project", "'project'", "0", "")
 		}
 	}
-	add(events+" e JOIN "+sessions+" s ON s.id=e.session_id", body, "e.type", "e.seq", " AND e.type IN "+historyEventTypes+extra)
+	add(events+" e JOIN "+sessions+" s ON s.id=e.session_id", body, "e.type", "e.seq", " AND e.type IN "+searchableEventTypesSQL+extra)
 	picks := ""
 	if session == "" {
 		picks = " WHERE m.rn=1"
