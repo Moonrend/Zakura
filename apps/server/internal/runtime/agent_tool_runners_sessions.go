@@ -47,7 +47,7 @@ func sessionSummary(s Session) map[string]any {
 	if s.Model != nil {
 		model = *s.Model
 	}
-	return map[string]any{
+	res := map[string]any{
 		"id":        s.ID,
 		"title":     s.Title,
 		"kind":      s.Kind,
@@ -56,6 +56,12 @@ func sessionSummary(s Session) map[string]any {
 		"createdAt": runtimeTimeString(s.CreatedAt),
 		"updatedAt": runtimeTimeString(s.UpdatedAt),
 	}
+	if s.MatchType != "" {
+		res["snippet"] = s.Snippet
+		res["matchType"] = s.MatchType
+		res["seq"] = s.MatchSeq
+	}
+	return res
 }
 
 func sessionSummaries(sessions []Session) []map[string]any {
@@ -88,7 +94,8 @@ func (h *handler) runListSessions(ctx context.Context, tenant, agent string, arg
 
 func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
 	query := strings.TrimSpace(builtinStringArg(args, "query"))
-	if query == "" {
+	kind := builtinStringArg(args, "kind")
+	if query == "" && kind != "error" {
 		return nil, errors.New("query is required")
 	}
 	limit := builtinIntArg(args, "limit", 20)
@@ -98,7 +105,7 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if limit > 100 {
 		limit = 100
 	}
-	sessions, err := h.store.SearchSessions(ctx, tenant, agent, query, limit)
+	sessions, err := h.store.searchHistory(ctx, tenant, agent, query, kind, builtinStringArg(args, "session_id"), limit)
 	if err != nil {
 		return nil, err
 	}

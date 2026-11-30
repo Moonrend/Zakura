@@ -399,10 +399,12 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"limit": map[string]any{"type": "integer", "description": "Max sessions. Default 20."},
 			"kind":  map[string]any{"type": "string", "description": "Filter by session kind."},
 		}),
-		directBuiltin("search_sessions", "Search sessions by text across titles and messages.", map[string]any{
-			"query": map[string]any{"type": "string"},
-			"limit": map[string]any{"type": "integer", "description": "Max sessions. Default 20."},
-		}, "query"),
+		directBuiltin("search_sessions", "Search owned history for messages, tool calls, file paths, failures and summaries. Returns snippets and event sequence numbers. Specify session_id to return individual matches.", map[string]any{
+			"query":      map[string]any{"type": "string", "description": "Text or file path; optional for error history."},
+			"kind":       map[string]any{"type": "string", "enum": []string{"all", "message", "tool", "error", "summary"}},
+			"session_id": map[string]any{"type": "string", "description": "Return matching records from this session."},
+			"limit":      map[string]any{"type": "integer", "description": "Max results. Default 20."},
+		}),
 		directBuiltin("get_messages", "Read recent messages from a session.", map[string]any{
 			"query":      map[string]any{"type": "string", "description": "Optional literal text to find in older messages. Results include sequence numbers for reference."},
 			"session_id": map[string]any{"type": "string", "description": "Session id. Defaults to the current session."},

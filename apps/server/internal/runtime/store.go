@@ -504,29 +504,8 @@ func literalSearchPattern(q string) string {
 }
 
 func (s *Store) SearchSessions(ctx context.Context, tenant, owner, q string, limit int) ([]Session, error) {
-	if limit < 1 || limit > 100 {
-		limit = 30
-	}
-	pattern := literalSearchPattern(q)
-	var rows []sessionColumns
-	query := s.deps.Gorm.WithContext(ctx)
-	if space, ok := gatewaySpace(owner); ok {
-		query = query.Table("gateway_sessions AS s").Select(gatewaySessionColumns).Where("s.tenant_id=? AND s.space_id=?", tenant, space).Where(`(LOWER(s.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM gateway_messages m WHERE m.session_id=s.id AND LOWER(m.payload_json) LIKE LOWER(?) ESCAPE '!'))`, pattern, pattern)
-	} else {
-		query = query.Table("cloud_agent_sessions AS s").Select(sessionColumnsList).Where("s.tenant_id=? AND s.agent_id=?", tenant, owner).Where(`(LOWER(s.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM cloud_agent_events e WHERE e.session_id=s.id AND e.type IN ('user_message','assistant_message') AND LOWER(e.payload_json) LIKE LOWER(?) ESCAPE '!'))`, pattern, pattern)
-	}
-	if err := query.Order("s.updated_at DESC,s.id DESC").Limit(limit).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]Session, 0, len(rows))
-	for _, row := range rows {
-		if _, ok := gatewaySpace(owner); ok {
-			row.AgentID = owner
-			row.Kind = "chat"
-		}
-		out = append(out, row.session())
-	}
-	return out, nil
+
+	return s.searchHistory(ctx, tenant, owner, q, "", "", limit)
 }
 func (s *Store) UpdateSession(ctx context.Context, tenant, agent, id string, patch map[string]any) (Session, error) {
 	if space, ok := gatewaySpace(agent); ok {

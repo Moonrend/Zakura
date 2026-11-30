@@ -46,6 +46,9 @@ type Agent struct {
 }
 
 type Session struct {
+	Snippet         string          `json:"snippet,omitempty"`
+	MatchType       string          `json:"matchType,omitempty"`
+	MatchSeq        int64           `json:"matchSeq,omitempty"`
 	ID              string          `json:"id"`
 	AgentID         string          `json:"agentId"`
 	Title           string          `json:"title"`
