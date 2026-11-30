@@ -389,3 +389,22 @@ func (r *gatewayEventRepeater) Read(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+func TestStreamCommitSkipsControlFrames(t *testing.T) {
+	prefix := ": keepalive\r\n\r\nid: 42\nretry: 5000\n\n"
+	for _, tail := range []string{"", "data: [DONE]\n\n", "event: error\ndata: {\"error\":{\"message\":\"busy\"}}\n\n", "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"} {
+		if _, err := commitStream(io.NopCloser(strings.NewReader(prefix + tail))); err == nil {
+			t.Fatalf("committed %q", tail)
+		}
+	}
+	valid := prefix + "data: real\n\ndata: tail\n\n"
+	r, err := commitStream(io.NopCloser(strings.NewReader(valid)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	body, err := io.ReadAll(r)
+	if err != nil || string(body) != valid {
+		t.Fatalf("replay mismatch: %q %v", body, err)
+	}
+}

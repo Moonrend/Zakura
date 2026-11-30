@@ -205,6 +205,20 @@ func retrySameUpstream(status int) bool {
 	return status == http.StatusTooManyRequests || status >= 500
 }
 
+// A positive Retry-After reserves this upstream for a later call. The current
+// request can still use another candidate without waiting for the cooldown.
+func gatewayRetryDeferred(header string, now time.Time) bool {
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return false
+	}
+	if strings.Trim(value, "0123456789") == "" {
+		return strings.Trim(value, "0") != ""
+	}
+	date, err := http.ParseTime(value)
+	return err == nil && date.After(now)
+}
+
 func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model string, payload []byte) (*ProviderResponse, error) {
 	candidates, err := g.resolveCandidates(ctx, tenant, capability, model)
 	if err != nil {
@@ -327,7 +341,7 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 			}
 			continue
 		}
-		if retrySameUpstream(resp.StatusCode) && attempt < 2 {
+		if retrySameUpstream(resp.StatusCode) && attempt < 2 && !gatewayRetryDeferred(resp.Header.Get("Retry-After"), time.Now()) {
 			resp.Body.Close()
 			continue
 		}
