@@ -268,6 +268,11 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 		return nil, err
 	}
 	client := clientWithTimeout(g.providerHTTPClient(), cfg.Timeout)
+	// ResponseHeaderTimeout stops governing the request once headers arrive.
+	// Bound silent response bodies as well when the route has no explicit deadline.
+	if cfg.Timeout <= 0 && client.Timeout == 0 {
+		client = clientWithTimeout(client, int((10 * time.Minute).Milliseconds()))
+	}
 	forwarded, _ := ctx.Value(gatewayClientHeadersKey{}).(http.Header)
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
