@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Moonrend/Zakura/apps/agent/executor"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 )
@@ -118,12 +117,7 @@ func TestWorkspaceDesktopBrowserIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: store, hub: newRunnerHub(d)}
-	local := executor.New("computer", t.TempDir())
-	runner := &runnerSession{hub: h.hub, nodeID: node, local: local, pending: map[string]chan runnerReply{}, done: make(chan struct{})}
-	runner.ready.Store(true)
-	runner.lastSeen.Store(time.Now().UnixMilli())
-	h.hub.install(runner)
-	t.Cleanup(func() { runner.close(context.Canceled); local.Close() })
+	startTestExecutorSession(t, h.hub, node, t.TempDir(), nil, nil)
 	t.Run("interactive-terminal", func(t *testing.T) {
 		output := make(chan string, 128)
 		stream, err := h.startRunnerComputerPTY(ctx, &resolvedExecution{nodeID: node, containerID: id}, 100, 40, func(channel string, data []byte) {

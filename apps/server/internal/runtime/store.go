@@ -150,6 +150,15 @@ func (s *Store) CreateSpace(ctx context.Context, tenant string, in Space) (Space
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	err := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if in.RuntimeNodeID == nil && !s.deps.MultiTenant && in.WorkspaceKind == "container" {
+			var nodes []string
+			if err := tx.Table("node_installations i").Joins("JOIN runtime_nodes n ON n.id=i.node_id AND n.incarnation=i.node_incarnation AND n.tenant_id=i.tenant_id").Where("i.tenant_id=? AND i.revoked=FALSE AND n.kind='server'", tenant).Limit(2).Pluck("i.node_id", &nodes).Error; err != nil {
+				return err
+			}
+			if len(nodes) == 1 {
+				in.RuntimeNodeID = &nodes[0]
+			}
+		}
 		if err := tx.Table("spaces").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "name": in.Name, "slug": in.Slug, "description": in.Description, "enable_computer": in.EnableComputer, "workspace_image": in.WorkspaceImage, "runtime_node_id": in.RuntimeNodeID, "workspace_kind": in.WorkspaceKind, "workspace_status": in.WorkspaceStatus, "config_json": validJSON(in.Config, "{}"), "last_error": in.LastError, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error; err != nil {
 			return err
 		}

@@ -15,14 +15,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/Moonrend/Zakura/apps/agent/executor"
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -79,7 +76,6 @@ type runnerSession struct {
 	hub          *runnerHub
 	nodeID       string
 	conn         net.Conn
-	local        *executor.Executor
 	rw           *bufio.ReadWriter
 	writeGate    chan struct{}
 	mu           sync.Mutex
@@ -280,82 +276,9 @@ func (h *runnerHub) get(nodeID string) (*runnerSession, error) {
 	h.mu.RLock()
 	s := h.sessions[nodeID]
 	h.mu.RUnlock()
-	if s == nil {
-		var err error
-		s, err = h.mountLocal(nodeID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if !s.ready.Load() || (s.local == nil && time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second) {
+	if s == nil || !s.ready.Load() || time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second {
 		return nil, errors.New("runtime node agent is offline")
 	}
-	return s, nil
-}
-
-// Only legacy, tokenless embedded rows are trusted host executors. No remote
-// offline row, operator-entered path or new arbitrary kind becomes local.
-func (h *runnerHub) mountLocal(nodeID string) (*runnerSession, error) {
-	if h.deps == nil || h.deps.Gorm == nil {
-		return nil, errors.New("runtime node agent is offline")
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if s := h.sessions[nodeID]; s != nil {
-		return s, nil
-	}
-	var node struct {
-		StorageRoot string `gorm:"column:storage_root"`
-	}
-	err := h.deps.Gorm.WithContext(h.deps.RunContext()).Table("runtime_nodes").Select("storage_root").Where("id=? AND kind='local' AND agent_version='embedded' AND (token_hash IS NULL OR token_hash='')", nodeID).Take(&node).Error
-	if err != nil {
-		return nil, errors.New("runtime node agent is offline")
-	}
-	root := strings.TrimSpace(node.StorageRoot)
-	if root == "" {
-		return nil, errors.New("local runtime node storage root is unavailable: no storage root configured")
-	}
-	// Resolve legacy relative paths on this host, never foreign absolute paths
-	// or drive-relative paths which would silently select a different directory.
-	if !filepath.IsAbs(root) && (!filepath.IsLocal(root) || strings.Contains(root, ":") || (filepath.Separator == '/' && strings.Contains(root, `\`))) {
-		return nil, fmt.Errorf("local runtime node storage root is unavailable: invalid local path %q", root)
-	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("local runtime node storage root is unavailable: %w", err)
-	}
-	if err = os.MkdirAll(root, 0750); err != nil {
-		return nil, fmt.Errorf("local runtime node storage root is unavailable: %q: %w", root, err)
-	}
-	if root != node.StorageRoot {
-		result := h.deps.Gorm.WithContext(h.deps.RunContext()).Table("runtime_nodes").Where("id=? AND kind='local' AND agent_version='embedded' AND (token_hash IS NULL OR token_hash='') AND storage_root=?", nodeID, node.StorageRoot).Update("storage_root", root)
-		if result.Error != nil {
-			return nil, result.Error
-		}
-		if result.RowsAffected != 1 {
-			return nil, errors.New("local runtime node storage root changed; retry shortly")
-		}
-	}
-	s := &runnerSession{hub: h, nodeID: nodeID, local: executor.New("local", root), pending: map[string]chan runnerReply{}, streamQueues: map[string]*runnerStream{}, done: make(chan struct{})}
-	s.lastSeen.Store(time.Now().UnixMilli())
-	s.ready.Store(true)
-	h.sessions[nodeID] = s
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
-		defer func() { s.close(errors.New("local runtime stopped")); h.remove(s) }()
-		for {
-			select {
-			case <-h.deps.RunContext().Done():
-				return
-			case <-s.done:
-				return
-			case <-ticker.C:
-				s.lastSeen.Store(time.Now().UnixMilli())
-				_ = h.persistHeartbeat(s)
-			}
-		}
-	}()
 	return s, nil
 }
 
@@ -365,9 +288,6 @@ func (s *runnerSession) close(reason error) {
 		close(s.done)
 		if s.conn != nil {
 			_ = s.conn.Close()
-		}
-		if s.local != nil {
-			go s.local.Close()
 		}
 		s.mu.Lock()
 		for id, pending := range s.pending {
@@ -519,9 +439,6 @@ func (s *runnerSession) readLoop() {
 }
 
 func (s *runnerSession) call(ctx context.Context, method string, params any, out any) error {
-	if s.local != nil && method == "sys.update" {
-		return errors.New("embedded local Agent is updated with the server")
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -540,29 +457,7 @@ func (s *runnerSession) call(ctx context.Context, method string, params any, out
 	}
 	s.pending[id] = pending
 	s.mu.Unlock()
-	if s.local != nil {
-		go s.local.Dispatch(ctx, executor.Message{Type: "req", ID: id, Method: method, Params: raw}, func(msg executor.Message) {
-			if msg.Type == "stream" {
-				if data, err := base64.StdEncoding.DecodeString(msg.Data); err == nil {
-					s.queueStream(msg.Stream, msg.Chan, data)
-				}
-				return
-			}
-			if msg.Type == "res" {
-				s.mu.Lock()
-				ch := s.pending[msg.ID]
-				delete(s.pending, msg.ID)
-				s.mu.Unlock()
-				if ch != nil {
-					if msg.OK != nil && !*msg.OK {
-						ch <- runnerReply{err: errors.New(msg.Error)}
-					} else {
-						ch <- runnerReply{result: msg.Result}
-					}
-				}
-			}
-		})
-	} else if err := s.writeJSONContext(ctx, runnerFrame{Type: "req", ID: id, Method: method, Params: raw}); err != nil {
+	if err := s.writeJSONContext(ctx, runnerFrame{Type: "req", ID: id, Method: method, Params: raw}); err != nil {
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
@@ -581,9 +476,7 @@ func (s *runnerSession) call(ctx context.Context, method string, params any, out
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
-		if s.local != nil {
-			s.local.Cancel(id)
-		} else {
+		{
 			go func() {
 				budget, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()

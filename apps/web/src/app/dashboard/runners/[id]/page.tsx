@@ -45,6 +45,7 @@ import {
   type ImageUpdateEntry,
   type RuntimeNode,
 } from "@/lib/runners";
+import { useMe } from "@/components/me-context";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
 import {
   SettingsField,
@@ -80,6 +81,7 @@ function containerGroupLabel(row: ManagedContainerRow) {
 
 export default function RunnerDetailPage() {
   const { confirm } = useConfirmDialog();
+  const { isPlatformAdmin } = useMe();
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const id = params.id;
@@ -200,13 +202,13 @@ export default function RunnerDetailPage() {
       if (res.tailscaleError) setInstallError(res.tailscaleError);
       // Keep these callbacks independent of node state: setNode must not trigger
       // another detail -> install -> image-check cycle.
-      if (res.node.kind !== "local" && res.node.access !== "shared") {
+      if (res.node.access !== "shared") {
         void loadInstall();
       } else {
         setInstallBundle(null);
       }
       // Probe live Runner version/image for the update panel (remote only)
-      if (res.node.kind !== "local" && res.node.access !== "shared") {
+      if (res.node.access !== "shared") {
         void loadVersion();
         void loadImageUpdates();
       }
@@ -242,7 +244,7 @@ export default function RunnerDetailPage() {
     }
   }
 
-  const isRemoteUpdatable = node?.kind !== "local" && node?.access !== "shared";
+  const isRemoteUpdatable = isPlatformAdmin && node?.access !== "shared";
 
   async function handleUpdateRunner() {
     if (!node) return;
@@ -291,12 +293,11 @@ export default function RunnerDetailPage() {
   const externalIfaces = interfaces.filter((i) => !i.internal);
   const internalIfaces = interfaces.filter((i) => i.internal);
   const needsInstall =
-    node.kind !== "local" && (node.status === "offline" || !node.lastSeenAt);
-  const isLocal = node.kind === "local";
+    (node.status === "offline" || !node.lastSeenAt);
   const isSharedAccess = node.access === "shared";
 
   const installSection =
-    node.kind !== "local" && !isSharedAccess ? (
+    !isSharedAccess ? (
       <SettingsSection title="安装">
         <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
           <div className="mr-auto flex flex-col gap-1 text-xs">
@@ -398,7 +399,7 @@ export default function RunnerDetailPage() {
               id="rn-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              disabled={node.kind === "local" || isSharedAccess}
+              disabled={isSharedAccess}
             />
           </div>
           <div className="space-y-1.5">
@@ -595,7 +596,7 @@ export default function RunnerDetailPage() {
                 {containersBusy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                 刷新
               </Button>
-              {isLocal ? (
+              {isPlatformAdmin && !isSharedAccess && node.status === "online" && node.capabilities.docker === true ? (
                 <Button size="sm" onClick={() => setAllocOpen(true)}>
                   <Plus />
                   分配
@@ -605,11 +606,7 @@ export default function RunnerDetailPage() {
           </span>
         }
       >
-        {!isLocal ? (
-          <p className="mb-3 text-[11px] text-muted-foreground">
-            远程节点仅展示已绑定容器
-          </p>
-        ) : null}
+
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <select aria-label="选择容器编排" value={activeGroup} onChange={(event) => setGroupFilter(event.target.value)} className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm">
             <option value="">全部编排（{containers.length}）</option>
@@ -692,9 +689,7 @@ export default function RunnerDetailPage() {
       >
         {!host.hostname && !interfaces.length ? (
           <p className="text-xs text-muted-foreground">
-            {node.kind === "local"
-              ? "本机节点不通过 Runner 心跳上报 hostInfo。"
-              : "设备尚未上线，上线后将显示主机名、网卡与磁盘信息。"}
+            设备上线后将显示主机名、网卡与磁盘信息。
           </p>
         ) : (
           <div className="space-y-4">
@@ -777,7 +772,7 @@ export default function RunnerDetailPage() {
       {/* Online: install section after host info */}
       {!needsInstall ? installSection : null}
 
-      {node.kind !== "local" && !isSharedAccess ? (
+      {!isSharedAccess ? (
         <div className="flex justify-end pt-2">
           <Button
             variant="destructive"

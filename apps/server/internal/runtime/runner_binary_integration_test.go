@@ -99,18 +99,43 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 			session, _ = h.hub.get("fixture")
 		}
 	}
+	d.PublicURL = server.URL
+	target, digest, err := h.bundledRunnerUpdate(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download, err := server.Client().Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, download.Body)
+	download.Body.Close()
+	if err != nil || download.StatusCode != 200 || hex.EncodeToString(hash.Sum(nil)) != digest {
+		t.Fatalf("bundled update digest mismatch, status=%d err=%v", download.StatusCode, err)
+	}
+	var update struct{ AlreadyCurrent bool }
+	if err = session.call(ctx, "sys.update", map[string]any{"url": target, "sha256": digest, "restart": true}, &update); err != nil || !update.AlreadyCurrent {
+		t.Fatalf("verified binary rejected: %+v %v", update, err)
+	}
 	var info struct{ StorageRoot, Kind string }
 	if err := session.call(context.Background(), "sys.info", map[string]any{}, &info); err != nil || info.StorageRoot != root || info.Kind != "computer" {
 		t.Fatalf("sys.info: %#v %v", info, err)
 	}
 	before := session.lastSeen.Load()
-	<-tick.C
+	// A buffered ticker value can predate the preceding RPC. Send the ping in
+	// a later millisecond so lastSeen can distinguish it from that response.
+	for time.Now().UnixMilli() <= before {
+		<-tick.C
+	}
+	heartbeatDeadline := time.NewTimer(8 * time.Second)
+	defer heartbeatDeadline.Stop()
 	if err := session.writeJSON(runnerFrame{Type: "ping", ID: "fixture-beat"}); err != nil {
 		t.Fatal(err)
 	}
 	for session.lastSeen.Load() <= before {
 		select {
-		case <-deadline.C:
+		case <-heartbeatDeadline.C:
 			t.Fatal("Agent did not answer heartbeat")
 		case <-tick.C:
 		}

@@ -198,7 +198,7 @@ func (l *workspaceLease) applyConfig(ctx context.Context, c workspaceConfig) err
 	return l.fenced(ctx, func(tx *gorm.DB) error {
 		if c.RuntimeNodeID != nil && *c.RuntimeNodeID != "" {
 			var count int64
-			if err := tx.Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer','local')", *c.RuntimeNodeID, l.Space.TenantID).Count(&count).Error; err != nil {
+			if err := tx.Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer')", *c.RuntimeNodeID, l.Space.TenantID).Count(&count).Error; err != nil {
 				return err
 			}
 			if count != 1 {

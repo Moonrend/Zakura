@@ -1,17 +1,14 @@
 package runtime
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"testing"
 	"time"
 )
 
-func TestRunnerLegacyLocalRealRPCAndRemoteDoesNotFallback(t *testing.T) {
+func TestRunnerLegacyAndRemoteNeverExecuteInsideServer(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	root := t.TempDir()
@@ -27,44 +24,10 @@ func TestRunnerLegacyLocalRealRPCAndRemoteDoesNotFallback(t *testing.T) {
 		}
 	}
 	hub := newRunnerHub(d)
-	s, err := hub.get("legacy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.close(context.Canceled)
-	if s.nodeID != "legacy" || s.local == nil {
-		t.Fatal("legacy identity lost")
-	}
-	var read struct{ Content string }
-	if err := s.call(context.Background(), "host.fs.read", map[string]any{"path": "sentinel"}, &read); err != nil || read.Content != "local-content" {
-		t.Fatalf("read: %s %v", read.Content, err)
-	}
-	command := []string{"/bin/sh", "-c", "printf local-exec"}
-	if goruntime.GOOS == "windows" {
-		command = []string{"cmd.exe", "/c", "echo local-exec"}
-	}
-	var execution struct{ Stdout string }
-	if err := s.call(context.Background(), "host.exec", map[string]any{"command": command}, &execution); err != nil {
-		t.Fatal(err)
-	}
-	if execution.Stdout == "" {
-		t.Fatal("host exec returned no output")
-	}
-	var listed json.RawMessage
-	if err := s.call(context.Background(), "host.fs.list", map[string]any{"path": "."}, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.call(context.Background(), "sys.update", map[string]any{}, nil); err == nil {
-		t.Fatal("embedded executor may replace server binary")
-	}
-	for _, id := range []string{"remote", "untrusted", "token-local"} {
+	for _, id := range []string{"legacy", "remote", "untrusted", "token-local"} {
 		if _, err := hub.get(id); err == nil {
-			t.Fatalf("%s became local", id)
+			t.Fatalf("offline node %s executed inside server", id)
 		}
-	}
-	var storage string
-	if err := d.Gorm.Raw(`SELECT storage_root FROM runtime_nodes WHERE id='legacy'`).Row().Scan(&storage); err != nil || storage != root {
-		t.Fatalf("root changed: %s %v", storage, err)
 	}
 }
 

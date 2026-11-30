@@ -597,7 +597,7 @@ func (h *handler) networkOverview(w http.ResponseWriter, r *http.Request) {
 		Total  int64 `gorm:"column:total"`
 		Online int64 `gorm:"column:online"`
 	}
-	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("tenant_id = ?", p.TenantID).Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'online' OR kind = 'local' THEN 1 ELSE 0 END),0) AS online").Scan(&nodeAgg).Error
+	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("tenant_id = ? AND kind<>'local'", p.TenantID).Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END),0) AS online").Scan(&nodeAgg).Error
 	total, online = int(nodeAgg.Total), int(nodeAgg.Online)
 	var activeCount int64
 	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND status = 'active'", p.TenantID).Count(&activeCount).Error

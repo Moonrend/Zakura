@@ -3,7 +3,7 @@ import test from "node:test";
 import type { RunnerUpdateStatus } from "@zakura/shared";
 import { listRuntimeNodes, updateRunner, workspaceNodeUnavailableReason, type RuntimeNode } from "./runners.ts";
 
-test("workspace node selection respects local permission and Docker capabilities", async (t) => {
+test("workspace node selection omits retired runners and checks Docker capabilities", async (t) => {
   const node: RuntimeNode = {
     id: "local", tenantId: "tenant", name: "Local", slug: "local", kind: "local", status: "online",
     capabilities: { docker: true, dockerCreateReceipts: true }, hostInfo: {}, labels: {},
@@ -13,9 +13,9 @@ test("workspace node selection respects local permission and Docker capabilities
   t.mock.method(globalThis, "fetch", async () => Response.json({
     nodes: [node, { ...node, id: "remote", kind: "server" }], canUseLocalRunner: false,
   }));
-  const [local, remote] = await listRuntimeNodes();
-  assert.equal(local.canUse, false);
-  assert.match(workspaceNodeUnavailableReason(local)!, /权限/);
+  const nodes = await listRuntimeNodes();
+  assert.deepEqual(nodes.map(item => item.id), ["remote"]);
+  const [remote] = nodes;
   assert.equal(remote.canUse, true);
   assert.equal(workspaceNodeUnavailableReason(remote), null);
   assert.match(workspaceNodeUnavailableReason({ ...remote, status: "offline" })!, /离线/);

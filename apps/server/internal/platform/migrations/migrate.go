@@ -111,6 +111,9 @@ var nodeContainerInventorySQL string
 //go:embed sql/0032_history_search.postgres.sql
 var historySearchPostgresSQL string
 
+//go:embed sql/0034_retire_embedded_runner.sql
+var retireEmbeddedRunnerSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -150,6 +153,7 @@ var ordered = []migration{
 	{31, "node_container_inventory", nodeContainerInventorySQL, ""},
 	{32, "history_search", "", historySearchPostgresSQL},
 	{33, "gateway_response_turns", "ALTER TABLE gateway_response_links ADD COLUMN turn_json TEXT;", ""},
+	{34, "retire_embedded_runner", retireEmbeddedRunnerSQL, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
@@ -177,6 +181,16 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 				return err
 			}
 			continue
+		}
+		if m.name == "retire_embedded_runner" {
+			// Only databases upgraded from the legacy backend bind components directly to nodes.
+			hasBinding, err := columnExists(ctx, db, dialect, rebind, "component_instances", "runtime_node_id")
+			if err != nil {
+				return err
+			}
+			if hasBinding {
+				m.sql = strings.Replace(m.sql, "/* legacy component bindings */", `AND NOT EXISTS (SELECT 1 FROM component_instances c WHERE c.runtime_node_id=n.id)`, 1)
+			}
 		}
 		if err := appdeps.InTx(ctx, db, func(tx *sql.Tx) error {
 			migrationSQL := m.sql

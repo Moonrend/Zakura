@@ -850,7 +850,7 @@ func (h *handler) putProjectInstructions(w http.ResponseWriter, r *http.Request)
 func (h *handler) listRuntimeNodes(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	var ms []models.RuntimeNode
-	if e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? OR is_shared = true", p.TenantID).Order("is_shared, name").Find(&ms).Error; e != nil {
+	if e := h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND kind<>'local'", p.TenantID).Order("is_shared, name").Find(&ms).Error; e != nil {
 		statusErr(w, e)
 		return
 	}
@@ -865,13 +865,7 @@ func (h *handler) listRuntimeNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, x)
 	}
-	canLocal := p.IsPlatformAdmin || !h.deps.MultiTenant
-	if !canLocal && !p.APIKey {
-		var u models.User
-		_ = h.deps.Gorm.WithContext(r.Context()).Where("id = ?", p.UserID).Take(&u).Error
-		canLocal = u.CanUseLocalRunner
-	}
-	httpx.JSON(w, 200, map[string]any{"nodes": out, "canUseLocalRunner": canLocal})
+	httpx.JSON(w, 200, map[string]any{"nodes": out, "canUseLocalRunner": false})
 }
 func runtimeNodeFromModel(m models.RuntimeNode) map[string]any {
 	id := ""

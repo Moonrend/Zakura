@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -133,18 +132,23 @@ func (h *handler) runtimeMeshStatus(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"meshConnected": connected, "hasAuthKey": cfg["authKeyEnc"] != nil, "tags": tags, "hostJoinsTailscale": false, "meshProvider": cfg["provider"]})
 }
 func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	sum := sha256.Sum256([]byte(token))
-	var count int64
-	if !strings.HasPrefix(token, "rnr_") || len(token) > 4096 || h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("token_hash = ? AND kind<>'local'", hex.EncodeToString(sum[:])).Count(&count).Error != nil || count == 0 {
-		httpx.Error(w, 401, "unauthorized")
-		return
-	}
 	osName, arch := chi.URLParam(r, "os"), chi.URLParam(r, "arch")
-	if !regexp.MustCompile(`^[a-z0-9]+$`).MatchString(osName) || !regexp.MustCompile(`^[a-z0-9]+$`).MatchString(arch) {
+	if !runnerPlatformPart.MatchString(osName) || !runnerPlatformPart.MatchString(arch) {
 		httpx.Error(w, 400, "invalid platform")
 		return
 	}
+	if !h.authorizedBinaryTicket(r, osName, arch) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		sum := sha256.Sum256([]byte(token))
+		var count int64
+		if !strings.HasPrefix(token, "rnr_") || len(token) > 4096 || h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("token_hash = ? AND kind<>'local'", hex.EncodeToString(sum[:])).Count(&count).Error != nil || count == 0 {
+			httpx.Error(w, 401, "unauthorized")
+			return
+		}
+	}
+	http.ServeFile(w, r, runnerBinaryPath(osName, arch))
+}
+func runnerBinaryPath(osName, arch string) string {
 	base := os.Getenv("ZAKURA_AGENT_BINARIES_DIR")
 	if base == "" {
 		base = os.Getenv("ZAKURA_AGENT_BINARY_DIR")
@@ -163,7 +167,7 @@ func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 		// Compatibility with installations that published nested artifacts.
 		file = filepath.Join(base, osName+"-"+arch, legacyName)
 	}
-	http.ServeFile(w, r, file)
+	return file
 }
 func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 	if err := h.authorizeRuntimeNodeInstall(r.Context(), principal(r), chi.URLParam(r, "id")); err != nil {
@@ -322,29 +326,7 @@ func (h *handler) projectRuntimeNode(node map[string]any) {
 	}
 	if err == nil {
 		node["lastSeenAt"] = runtimeTimeString(time.UnixMilli(session.lastSeen.Load()).UTC())
-		if session.local != nil {
-			// Embedded rows can predate the current server image. Socket access and
-			// the Docker CLI must be probed here, not inferred from old metadata.
-			ctx, cancel := context.WithTimeout(h.deps.RunContext(), 5*time.Second)
-			defer cancel()
-			var info struct {
-				Capabilities map[string]any `json:"capabilities"`
-				HostInfo     map[string]any `json:"hostInfo"`
-				Docker       struct {
-					OK    bool   `json:"ok"`
-					Error string `json:"error"`
-				} `json:"docker"`
-			}
-			if err := session.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
-				node["capabilities"] = map[string]any{"docker": false}
-				node["dockerError"] = err.Error()
-			} else {
-				node["capabilities"], node["hostInfo"] = info.Capabilities, info.HostInfo
-				if !info.Docker.OK {
-					node["dockerError"] = info.Docker.Error
-				}
-			}
-		}
+
 	}
 }
 
@@ -392,7 +374,7 @@ func (h *handler) authorizeRuntimeNodeUpdate(ctx context.Context, actor httpx.Pr
 }
 
 func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
-	node, err := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE (tenant_id=? OR is_shared=true) AND id=?`, principal(r).TenantID, chi.URLParam(r, "id")).Row())
+	node, err := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE (tenant_id=? OR is_shared=true) AND id=? AND kind<>'local'`, principal(r).TenantID, chi.URLParam(r, "id")).Row())
 	if err == nil {
 		if shared, _ := node["isShared"].(bool); shared {
 			node["access"] = "shared"
@@ -534,6 +516,15 @@ func (h *handler) runtimeUpdateRunner(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if body.URL != "" || body.Image != "" || body.SHA256 != "" {
+		target, err := url.Parse(gwOr(body.URL, body.Image))
+		digest, decodeErr := hex.DecodeString(strings.TrimSpace(body.SHA256))
+		if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") || decodeErr != nil || len(digest) != sha256.Size {
+			httpx.Error(w, 400, "自定义升级需要 HTTP(S) 二进制地址和对应文件的 SHA-256")
+			return
+		}
+		body.SHA256 = strings.TrimSpace(body.SHA256)
+	}
 	if body.Version == "" {
 		body.Version = os.Getenv("ZAKURA_AGENT_VERSION")
 	}
@@ -584,12 +575,22 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 		AlreadyCurrent bool   `json:"alreadyCurrent"`
 		Note           string `json:"note"`
 	}
-	err := session.call(ctx, "sys.update", map[string]any{"url": func() string {
-		if downloadURL != "" {
-			return downloadURL
-		}
-		return image
-	}(), "sha256": sha, "version": job.Version, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}, &result)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	defer cancel()
+	var err error
+	if downloadURL == "" {
+		downloadURL = image
+	}
+	if downloadURL == "" {
+		downloadURL, sha, err = h.bundledRunnerUpdate(ctx, session)
+	}
+	if err == nil {
+		err = session.call(ctx, "sys.update", map[string]any{"url": downloadURL, "sha256": sha, "version": job.Version, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}, &result)
+	}
+	if err == nil && result.OK && !result.AlreadyCurrent {
+		set(func(j *runnerUpdateJob) { j.Phase = "restarting" })
+		err = h.waitForRunnerDigest(ctx, job.NodeID, sha)
+	}
 	finished := h.store.now().UnixMilli()
 	set(func(j *runnerUpdateJob) {
 		j.FinishedAt = &finished

@@ -134,7 +134,7 @@ func (h *handler) updateComputer(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "runtime node is unavailable")
 			return
 		}
-		if c.Provider == computers.Temporary && kind != "server" && kind != "computer" && kind != "local" {
+		if c.Provider == computers.Temporary && kind != "server" && kind != "computer" {
 			httpx.Error(w, 400, "a server or computer node is required")
 			return
 		}
