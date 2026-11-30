@@ -499,11 +499,15 @@ func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []
 	}
 	return out, nil
 }
+func literalSearchPattern(q string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q) + "%"
+}
+
 func (s *Store) SearchSessions(ctx context.Context, tenant, owner, q string, limit int) ([]Session, error) {
 	if limit < 1 || limit > 100 {
 		limit = 30
 	}
-	pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q) + "%"
+	pattern := literalSearchPattern(q)
 	var rows []sessionColumns
 	query := s.deps.Gorm.WithContext(ctx)
 	if space, ok := gatewaySpace(owner); ok {
@@ -938,7 +942,7 @@ func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string
 	}
 	query := s.deps.Gorm.WithContext(ctx).Table("memories").Select("id,agent_id,provider_id,layer,content,tags_json,pinned,importance,source,metadata_json,created_at,updated_at").Where("tenant_id = ? AND agent_id = ?", tenant, agent)
 	if q != "" {
-		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q) + "%"
+		pattern := literalSearchPattern(q)
 		query = query.Where("(LOWER(content) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags_json) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
 	}
 	if layer != "" {

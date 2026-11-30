@@ -404,6 +404,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"limit": map[string]any{"type": "integer", "description": "Max sessions. Default 20."},
 		}, "query"),
 		directBuiltin("get_messages", "Read recent messages from a session.", map[string]any{
+			"query":      map[string]any{"type": "string", "description": "Optional literal text to find in older messages. Results include sequence numbers for reference."},
 			"session_id": map[string]any{"type": "string", "description": "Session id. Defaults to the current session."},
 			"limit":      map[string]any{"type": "integer", "description": "Max messages. Default 200."},
 		}),

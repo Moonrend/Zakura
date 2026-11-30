@@ -133,6 +133,10 @@ func TestRunBuiltinToolSessionsGroup(t *testing.T) {
 	if userMessage["role"] != "user" || userMessage["content"] != "hello alpha" {
 		t.Fatalf("get_messages first: %#v", userMessage)
 	}
+	filtered, err := h.runGetMessages(ctx, "tenant", agent.ID, first.ID, raw(map[string]any{"query": "ALPHA", "limit": 1}))
+	if err != nil || !strings.Contains(string(filtered), `"seq":1`) || strings.Contains(string(filtered), "hi there") {
+		t.Fatalf("filtered messages: %s, %v", filtered, err)
+	}
 	otherRaw, otherErr := h.runBuiltinToolForSession(ctx, "tenant", agent.ID, first.ID, "", "get_messages", raw(map[string]any{"session_id": second.ID}))
 	other := decodeBuiltinResult(t, otherRaw, otherErr)
 	otherMessages, _ := other["messages"].([]any)

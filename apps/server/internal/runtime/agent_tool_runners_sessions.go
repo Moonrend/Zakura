@@ -162,14 +162,27 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		limit = 200
 	}
 	var events []struct {
+		Seq       int64  `gorm:"column:seq"`
 		Type      string `gorm:"column:type"`
 		Payload   string `gorm:"column:payload_json"`
 		CreatedAt string `gorm:"column:created_at"`
 	}
-	err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.type,e.payload_json,e.created_at FROM cloud_agent_events e
+	if _, err := h.store.GetSession(ctx, tenant, agent, sessionID); err != nil {
+		return nil, err
+	}
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at FROM cloud_agent_events e
 		JOIN cloud_agent_sessions s ON s.id=e.session_id
-		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')
-		ORDER BY e.seq DESC LIMIT ?`, tenant, agent, sessionID, min(limit, 1000)).Scan(&events).Error
+		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')`
+	params := []any{tenant, agent, sessionID}
+	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
+		field := "json_extract(e.payload_json,'$.content')"
+		if h.deps.Gorm.Dialector.Name() == "postgres" {
+			field = "(CAST(e.payload_json AS jsonb)->>'content')"
+		}
+		query += " AND LOWER(" + field + ") LIKE LOWER(?) ESCAPE '!'"
+		params = append(params, literalSearchPattern(text))
+	}
+	err := h.deps.Gorm.WithContext(ctx).Raw(query+" ORDER BY e.seq DESC LIMIT ?", append(params, min(limit, 1000))...).Scan(&events).Error
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +204,7 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		if json.Unmarshal([]byte(ev.Payload), &payload) != nil {
 			continue
 		}
-		messages = append(messages, map[string]any{"role": role, "content": payload.Content, "createdAt": ev.CreatedAt})
+		messages = append(messages, map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt})
 	}
 	return builtinJSON(map[string]any{"messages": messages})
 }
