@@ -388,6 +388,9 @@ func commitStream(body io.ReadCloser) (io.ReadCloser, error) {
 func firstEventError(raw []byte) (string, bool) {
 	ev, _ := gwNewSSEReader(bytes.NewReader(raw)).Next()
 	data := strings.TrimSpace(ev.Data)
+	if data == "[DONE]" || ev.Event == "message_stop" {
+		return "stream ended before a completion", true
+	}
 	if ev.Event == "error" {
 		return gwOr(gwErrorMessage([]byte(data)), "error event"), true
 	}
@@ -401,6 +404,9 @@ func firstEventError(raw []byte) (string, bool) {
 	}
 	if json.Unmarshal([]byte(data), &probe) != nil {
 		return "", false
+	}
+	if probe.Type == "message_stop" {
+		return "stream ended before a completion", true
 	}
 	if probe.Type == "error" || (len(probe.Error) > 0 && string(probe.Error) != "null" && len(probe.Choices) == 0) {
 		return gwOr(gwErrorMessage([]byte(data)), "error event"), true
