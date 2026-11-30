@@ -492,6 +492,13 @@ func (h *handler) deleteSpaceMCPSession(id string) {
 var errMCPTokenScope = errors.New("token is bound to a different space")
 
 func (h *handler) mcpSpaceForRequest(r *http.Request, p httpx.Principal) (string, string, bool, error) {
+	if r.URL.Path == "/mcp" {
+		space, _, err := h.authorizeMCPScope(r.Context(), p, "", "")
+		if err != nil {
+			return "", "", false, errMCPTokenScope
+		}
+		return space, "", false, nil
+	}
 	path := r.URL.Path
 	alias := strings.HasPrefix(path, "/mcp/agents/")
 	prefix := "/mcp/spaces/"
@@ -859,26 +866,6 @@ func (h *handler) mcpEntry(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	path := r.URL.Path
-	alias := strings.HasPrefix(path, "/mcp/agents/")
-	if !strings.HasPrefix(path, "/mcp/spaces/") && !alias {
-		httpx.JSON(w, http.StatusNotFound, map[string]any{"error": "tenant_mcp_removed", "message": "Zakura only supports Space-scoped MCP. Use /mcp/spaces/{slug} and bind upstream servers to that Space.", "spaceMcpPattern": strings.TrimRight(h.deps.PublicURL, "/") + "/mcp/spaces/{slug}", "agentMcpPattern": strings.TrimRight(h.deps.PublicURL, "/") + "/mcp/agents/{slug}"})
-		return
-	}
-	if alias {
-		w.Header().Set("Deprecation", "true")
-	}
-	if r.Method == http.MethodGet && strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
-		prefix, kind, field := "/mcp/spaces/", "Space", "spaceSlug"
-		if alias {
-			prefix, kind, field = "/mcp/agents/", "Agent", "agentSlug"
-		}
-		slug, err := url.PathUnescape(strings.TrimPrefix(path, prefix))
-		if err == nil && slug != "" && !strings.Contains(slug, "/") {
-			httpx.JSON(w, http.StatusOK, map[string]any{"name": "Zakura " + kind + " MCP (" + slug + ")", "transport": "streamable-http", "auth": map[string]any{"methods": []string{"oauth2.1", "api_key"}}, field: slug})
-			return
-		}
-	}
 	if r.Header.Get("Authorization") == "" {
 		if key := strings.TrimSpace(r.Header.Get("X-API-Key")); key != "" {
 			clone := r.Clone(r.Context())
@@ -886,6 +873,9 @@ func (h *handler) mcpEntry(w http.ResponseWriter, r *http.Request) {
 			clone.Header.Set("Authorization", "Bearer "+key)
 			r = clone
 		}
+	}
+	if r.Header.Get("Authorization") == "" {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, strings.TrimRight(h.deps.PublicURL, "/")))
 	}
 	httpx.Auth(h.deps)(http.HandlerFunc(h.mcpServer)).ServeHTTP(w, r)
 }

@@ -46,7 +46,7 @@ Zakura Agent 和 Space MCP 使用同一套工具命名、展示配置、搜索�
 
 MCP 结果保留 `content`、`structuredContent`、`isError` 等原有结构。Zakura Agent 对实际目标工具执行审批、项目 hooks 和审计；包装入口不会重复要求审批。下游保持其原有 Space / Agent / API key / OAuth 权限及审计路径。
 
-下游 MCP 默认列出获准的 Zakura 内置工具、`tool_search`、`tool_execute` 和用户设为 `direct` 的上游工具。内置工具保持与 Agent 一致的名称，上游工具采用相同的 `mcp__server__tool` 名称；历史的 `server__tool`、`re_server__tool`、`instanceId:tool` 调用仍兼容。需要完整声明的客户端可连接 `/mcp/spaces/{slug}?tools=expanded`，隐藏及被策略禁止的工具仍不会出现。
+下游 MCP 默认列出获准的 Zakura 内置工具、`tool_search`、`tool_execute` 和用户设为 `direct` 的上游工具。内置工具保持与 Agent 一致的名称，上游工具采用相同的 `mcp__server__tool` 名称；历史的 `server__tool`、`re_server__tool`、`instanceId:tool` 调用仍兼容。需要完整声明的客户端可连接 `/mcp?tools=expanded`，隐藏及被策略禁止的工具仍不会出现。
 
 ## 下游内置工具的范围
 

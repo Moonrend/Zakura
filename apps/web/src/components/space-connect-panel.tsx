@@ -254,7 +254,7 @@ export function SpaceConnectPanel({
                 <dl className="mt-3 grid gap-2 break-all rounded-lg bg-muted/30 p-3 font-mono text-[11px]">
                   <div><dt className="text-foreground">Authorization</dt><dd>{meta.authorizationServer.authorization_endpoint}</dd></div>
                   <div><dt className="text-foreground">Token</dt><dd>{meta.authorizationServer.token_endpoint}</dd></div>
-                  <div><dt className="text-foreground">Protected resource</dt><dd>{meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp/spaces/{spaceSlug}</dd></div>
+                  <div><dt className="text-foreground">Protected resource</dt><dd>{meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp</dd></div>
                 </dl>
               </details>
             ) : null}

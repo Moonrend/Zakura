@@ -175,12 +175,10 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		Payload   string `gorm:"column:payload_json"`
 		CreatedAt string
 	}
-	err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events AS e").
-		Select("e.type, e.payload_json, e.created_at").
-		Joins("JOIN cloud_agent_sessions s ON s.id = e.session_id").
-		Where("s.tenant_id = ? AND s.agent_id = ? AND s.id = ?", tenant, agent, sessionID).
-		Where("e.type IN ?", []string{"user_message", "assistant_message"}).
-		Order("e.seq DESC").Limit(min(limit, 1000)).Scan(&events).Error
+	err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.type,e.payload_json,e.created_at FROM cloud_agent_events e
+		JOIN cloud_agent_sessions s ON s.id=e.session_id
+		WHERE s.tenant_id=? AND s.agent_id=? AND s.id=? AND e.type IN ('user_message','assistant_message')
+		ORDER BY e.seq DESC LIMIT ?`, tenant, agent, sessionID, min(limit, 1000)).Scan(&events).Error
 	if err != nil {
 		return nil, err
 	}

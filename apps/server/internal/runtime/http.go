@@ -106,7 +106,6 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Handle("/api/socket.io/", http.HandlerFunc(h.socketIO))
 	r.Handle("/mcp/acp/{sessionId}", http.HandlerFunc(h.acpMCPGateway))
 	r.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
-	r.Handle("/mcp/*", http.HandlerFunc(h.mcpEntry))
 	r.Route("/api", func(api chi.Router) {
 		api.Use(httpx.Auth(deps))
 		api.Use(RequireAPIScope)
@@ -267,7 +266,7 @@ func (h *handler) spaceDTO(ctx context.Context, tenant string, x Space) map[stri
 	out["lastMigrationId"] = nil
 	out["workspaceHostPath"] = filepath.Join(root, tenant, x.ID)
 	out["isDefault"] = x.Slug == "default"
-	out["mcpUrl"] = strings.TrimRight(h.deps.PublicURL, "/") + "/mcp/spaces/" + x.Slug
+	out["mcpUrl"] = strings.TrimRight(h.deps.PublicURL, "/") + "/mcp"
 	return out
 }
 func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[string]any {
