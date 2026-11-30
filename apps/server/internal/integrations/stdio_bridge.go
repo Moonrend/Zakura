@@ -49,6 +49,8 @@ type StdioBridge struct {
 	initMu      sync.Mutex
 	initReply   []byte
 	initialized bool
+	interactive map[string]*stdioInteractiveSession
+	private     *stdioInteractiveSession
 }
 
 func NewStdioBridge(opts StdioBridgeOptions) (*StdioBridge, error) {
@@ -150,6 +152,9 @@ func (b *StdioBridge) readLoop(cmd *exec.Cmd, stdout io.Reader) {
 			continue
 		}
 		id := rpcID(frame.ID)
+		if b.private != nil && frame.Method != "" && b.private.receive(frame.Method, id, raw) {
+			continue
+		}
 		if id != "" && frame.Method == "" {
 			b.mu.Lock()
 			ch := b.pending[id]
@@ -343,6 +348,15 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if b.private == nil && sid != "" {
+		b.mu.Lock()
+		session := b.interactive[sid]
+		b.mu.Unlock()
+		if session != nil {
+			session.serve(w, r)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost:
 		b.post(w, r, sid)
@@ -372,6 +386,10 @@ func (b *StdioBridge) post(w http.ResponseWriter, r *http.Request, sid string) {
 		writeBridgeError(w, http.StatusBadRequest, frame.ID, -32000, "Invalid or missing session ID")
 		return
 	}
+	if sid == "" && b.private == nil && interactiveInitialize(raw) {
+		b.startInteractive(w, r, raw)
+		return
+	}
 	if sid != "" {
 		b.mu.Lock()
 		_, ok := b.sessions[sid]
@@ -392,6 +410,25 @@ func (b *StdioBridge) post(w http.ResponseWriter, r *http.Request, sid string) {
 		w.Header().Set("Mcp-Session-Id", sid)
 	}
 	var response []byte
+	if b.private != nil && frame.Method != "" {
+		if !b.private.gate.TryLock() {
+			writeBridgeError(w, http.StatusConflict, frame.ID, -32000, "interactive session is busy")
+			return
+		}
+		defer b.private.gate.Unlock()
+		if frame.Method == "initialize" {
+			writeBridgeError(w, 400, frame.ID, -32600, "session already initialized")
+			return
+		}
+	}
+	if b.private != nil && frame.Method == "" {
+		b.private.answer(w, raw)
+		return
+	}
+	if b.private != nil && frame.Method == "tools/call" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		b.private.tool(w, r, sid, raw, frame.ID)
+		return
+	}
 	if frame.Method == "initialize" {
 		response, err = b.initialize(r.Context(), sid, raw)
 	} else if frame.Method == "notifications/initialized" {
@@ -482,7 +519,12 @@ func (b *StdioBridge) Close(ctx context.Context) error {
 		ch <- bridgeReply{err: errors.New("stdio bridge closed")}
 	}
 	b.sessions = map[string]chan []byte{}
+	children := b.interactive
+	b.interactive = nil
 	b.mu.Unlock()
+	for _, child := range children {
+		child.stop()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
