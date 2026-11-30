@@ -969,10 +969,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadRequest, "Invalid or missing session ID")
 			return
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, ": connected\n\n")
+		h.watchMCPTools(w, r, p, spaceID, sessionID, 15*time.Second)
 		return
 	}
 	if r.Method == http.MethodDelete {
