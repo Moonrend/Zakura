@@ -25,7 +25,10 @@ const gatewayCaptureBytes = 4 << 20
 const gatewayCaptureChunk = 32 << 10
 
 type gatewayCapture struct {
+	upstreamUsage gwUsage
 	http.ResponseWriter
+	session                       string
+	admitted                      chan struct{}
 	chunks                        chan []byte
 	done                          chan struct{}
 	failed                        atomic.Bool
@@ -97,7 +100,7 @@ func (h *handler) captureGateway(w http.ResponseWriter, p httpx.Principal, heade
 		slog.Warn("gateway transcript capacity exceeded", "tenant", p.TenantID, "space", p.SpaceID)
 		return nil
 	}
-	c := &gatewayCapture{ResponseWriter: w, chunks: make(chan []byte, gatewayCaptureQueue), done: make(chan struct{}), operation: operation, started: time.Now()}
+	c := &gatewayCapture{ResponseWriter: w, admitted: make(chan struct{}), chunks: make(chan []byte, gatewayCaptureQueue), done: make(chan struct{}), operation: operation, started: time.Now()}
 	identity := gatewayClientIdentity(headers, body, operation)
 	// Chain captures at admission, so a fast next HTTP request cannot overtake
 	// the preceding response's database commit. This never waits on the proxy.
@@ -166,6 +169,12 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 	ctx, cancel := context.WithTimeout(h.deps.RunContext(), 15*time.Second)
 	conversation, err := h.store.beginGatewayConversation(ctx, p, identity, gatewayInputMessages(capture.operation, body), gwStr(body["model"]))
 	cancel()
+	if conversation != nil && err == nil {
+		capture.session = conversation.session
+	}
+	if capture.admitted != nil {
+		close(capture.admitted)
+	}
 	if err != nil {
 		slog.Error("gateway transcript admission failed", "error", err, "space", p.SpaceID)
 		capture.failed.Store(true)
@@ -267,7 +276,14 @@ func (h *handler) recordGatewayCapture(capture *gatewayCapture, p httpx.Principa
 					return err
 				}
 			}
-			metrics := map[string]any{"promptTokens": result.Usage.Input, "completionTokens": result.Usage.Output, "model": gwOr(result.Model, gwStr(body["model"])), "stream": streaming, "durationMs": capture.finished.Sub(capture.started).Milliseconds(), "httpStatus": capture.status}
+			if capture.upstreamUsage.Seen {
+				result.Usage = capture.upstreamUsage
+			}
+			metrics := map[string]any{"usageReported": result.Usage.Seen, "model": gwOr(result.Model, gwStr(body["model"])), "stream": streaming, "durationMs": capture.finished.Sub(capture.started).Milliseconds(), "httpStatus": capture.status}
+			if result.Usage.Seen {
+				metrics["promptTokens"] = result.Usage.Input
+				metrics["completionTokens"] = result.Usage.Output
+			}
 			if !capture.firstWrite.IsZero() {
 				metrics["firstWriteMs"] = capture.firstWrite.Sub(capture.started).Milliseconds()
 			}
@@ -434,6 +450,9 @@ func gwParseResponsesResult(raw []byte) (gwResult, bool) {
 	res := gwResult{ID: gwStr(body["id"]), Model: gwStr(body["model"]), Finish: "stop"}
 	if gwStr(body["status"]) == "incomplete" {
 		res.Finish = "length"
+		if gwMap(body["incomplete_details"])["reason"] == "content_filter" {
+			res.Finish = "content_filter"
+		}
 	}
 	for _, m := range gatewayInputMessages("responses", map[string]any{"input": body["output"]}) {
 		switch m.Kind {

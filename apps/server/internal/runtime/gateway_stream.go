@@ -67,9 +67,10 @@ type gwStreamTool struct {
 	index int
 }
 type gwStreamDelta struct {
-	text, reasoning string
-	tool            *gwStreamTool
-	arguments       string
+	text, reasoning, refusal string
+	logprobs                 []any
+	tool                     *gwStreamTool
+	arguments                string
 }
 type gwStreamDecoder struct {
 	result   gwResult
@@ -121,7 +122,16 @@ func (d *gwStreamDecoder) consume(protocol string, ev gwSSEEvent) ([]gwStreamDel
 				continue
 			}
 			delta := gwMap(choice["delta"])
-			text(gwContentText(delta["content"]), false)
+			if content := gwContentText(delta["content"]); content != "" {
+				probs := gwSlice(gwMap(choice["logprobs"])["content"])
+				d.result.Text += content
+				d.result.Logprobs = append(d.result.Logprobs, probs...)
+				deltas = append(deltas, gwStreamDelta{text: content, logprobs: probs})
+			}
+			if refusal := gwStr(delta["refusal"]); refusal != "" {
+				d.result.Refusal += refusal
+				deltas = append(deltas, gwStreamDelta{refusal: refusal})
+			}
 			text(gwOr(gwStr(delta["reasoning_content"]), gwStr(delta["reasoning"])), true)
 			for _, raw := range gwSlice(delta["tool_calls"]) {
 				tc := gwMap(raw)
@@ -210,20 +220,24 @@ func gwInt(v any) int { n, _ := gwNum(v); return int(n) }
 type gwStreamItem struct {
 	index           int
 	kind, id, text  string
+	logprobs        []any
 	tool            *gwStreamTool
 	started, closed bool
 }
 
 type gwStreamEncoder struct {
-	w                       http.ResponseWriter
-	operation               string
-	result                  gwResult
-	started                 bool
-	sequence                int
-	id                      string
-	items                   []*gwStreamItem
-	textItem, reasoningItem *gwStreamItem
-	toolItems               map[*gwStreamTool]*gwStreamItem
+	w                                    http.ResponseWriter
+	operation                            string
+	result                               gwResult
+	started                              bool
+	sequence                             int
+	id                                   string
+	items                                []*gwStreamItem
+	textItem, reasoningItem, refusalItem *gwStreamItem
+	includeUsage                         bool
+	allowedTools                         map[string]bool
+	saveResponse                         func(map[string]any) error
+	toolItems                            map[*gwStreamTool]*gwStreamItem
 }
 
 func (e *gwStreamEncoder) event(name string, value any) error {
@@ -310,6 +324,9 @@ func (e *gwStreamEncoder) item(kind string, tool *gwStreamTool) (*gwStreamItem, 
 	if err := e.event("response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": item.index, "item": e.outputItem(item, false)}); err != nil {
 		return nil, err
 	}
+	if kind == "refusal" {
+		return item, e.event("response.content_part.added", map[string]any{"type": "response.content_part.added", "output_index": item.index, "item_id": item.id, "content_index": 0, "part": map[string]any{"type": "refusal", "refusal": ""}})
+	}
 	if kind == "message" {
 		return item, e.event("response.content_part.added", map[string]any{"type": "response.content_part.added", "output_index": item.index, "item_id": item.id, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
 	}
@@ -365,6 +382,9 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 			if tool.Name == "" {
 				return nil
 			}
+			if e.allowedTools != nil && !e.allowedTools[tool.Name] {
+				return errors.New("upstream returned a tool outside allowed_tools")
+			}
 			if tool.ID == "" {
 				tool.ID = gwID("call_")
 			}
@@ -403,11 +423,20 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 	if delta.reasoning != "" {
 		value, kind, item = delta.reasoning, "reasoning", e.reasoningItem
 	}
+	if delta.refusal != "" {
+		value, kind, item = delta.refusal, "refusal", e.refusalItem
+		if e.operation == "messages" {
+			kind, item = "message", e.textItem
+		}
+	}
 	if value == "" {
 		return nil
 	}
 	if e.operation == "chat" {
 		key := "content"
+		if kind == "refusal" {
+			key = "refusal"
+		}
 		if kind == "reasoning" {
 			key = "reasoning_content"
 		}
@@ -421,11 +450,14 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 		}
 		if kind == "message" {
 			e.textItem = item
+		} else if kind == "refusal" {
+			e.refusalItem = item
 		} else {
 			e.reasoningItem = item
 		}
 	}
 	item.text += value
+	item.logprobs = append(item.logprobs, delta.logprobs...)
 	if e.operation == "messages" {
 		return e.anthropicItemDelta(item, value)
 	}
@@ -434,13 +466,21 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 	if kind == "reasoning" {
 		name, field = "response.reasoning_summary_text.delta", "summary_index"
 	}
-	return e.event(name, map[string]any{"type": name, "output_index": item.index, "item_id": item.id, field: 0, "delta": value})
+	if kind == "refusal" {
+		name = "response.refusal.delta"
+	}
+	payload := map[string]any{"type": name, "output_index": item.index, "item_id": item.id, field: 0, "delta": value}
+	if delta.logprobs != nil {
+		payload["logprobs"] = delta.logprobs
+	}
+	return e.event(name, payload)
 }
 
 func (e *gwStreamEncoder) outputItem(item *gwStreamItem, done bool) map[string]any {
 	status, text := "in_progress", ""
 	if done {
-		status, text = "completed", item.text
+		status, _ = gwResponseStatus(e.result.Finish)
+		text = item.text
 	}
 	if item.tool != nil {
 		return map[string]any{"id": item.id, "type": "function_call", "status": status, "call_id": item.tool.ID, "name": item.tool.Name, "arguments": text}
@@ -448,7 +488,14 @@ func (e *gwStreamEncoder) outputItem(item *gwStreamItem, done bool) map[string]a
 	if item.kind == "reasoning" {
 		return map[string]any{"id": item.id, "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": text}}}
 	}
-	return map[string]any{"id": item.id, "type": "message", "role": "assistant", "status": status, "content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}}
+	part := map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
+	if item.logprobs != nil {
+		part["logprobs"] = item.logprobs
+	}
+	if item.kind == "refusal" {
+		part = map[string]any{"type": "refusal", "refusal": text}
+	}
+	return map[string]any{"id": item.id, "type": "message", "role": "assistant", "status": status, "content": []any{part}}
 }
 
 func (e *gwStreamEncoder) response(status string, usage any) map[string]any {
@@ -460,6 +507,22 @@ func (e *gwStreamEncoder) response(status string, usage any) map[string]any {
 }
 
 func (e *gwStreamEncoder) finish(res gwResult) error {
+	if e.allowedTools != nil {
+		for _, tc := range res.ToolCalls {
+			if !e.allowedTools[tc.Name] {
+				return errors.New("upstream returned a tool outside allowed_tools")
+			}
+		}
+		for i, tc := range res.ToolCalls {
+			tool := &gwStreamTool{gwToolCall: tc, index: i}
+			if err := e.delta(gwStreamDelta{tool: tool, arguments: tc.Arguments}); err != nil {
+				return err
+			}
+		}
+	}
+	if e.operation == "messages" && res.Refusal != "" {
+		res.Finish = "content_filter"
+	}
 	e.result = res
 	switch e.operation {
 	case "messages":
@@ -486,6 +549,9 @@ func (e *gwStreamEncoder) finish(res gwResult) error {
 	case "responses":
 		for _, item := range e.items {
 			name, field := "response.output_text.done", "text"
+			if item.kind == "refusal" {
+				name, field = "response.refusal.done", "refusal"
+			}
 			if item.kind == "reasoning" {
 				name = "response.reasoning_summary_text.done"
 			}
@@ -493,6 +559,9 @@ func (e *gwStreamEncoder) finish(res gwResult) error {
 				name, field = "response.function_call_arguments.done", "arguments"
 			}
 			payload := map[string]any{"type": name, "item_id": item.id, "output_index": item.index, field: item.text}
+			if item.logprobs != nil {
+				payload["logprobs"] = item.logprobs
+			}
 			if item.tool == nil {
 				if item.kind == "reasoning" {
 					payload["summary_index"] = 0
@@ -506,6 +575,12 @@ func (e *gwStreamEncoder) finish(res gwResult) error {
 			if item.tool == nil {
 				partName, indexName := "response.content_part.done", "content_index"
 				part := map[string]any{"type": "output_text", "text": item.text, "annotations": []any{}}
+				if item.logprobs != nil {
+					part["logprobs"] = item.logprobs
+				}
+				if item.kind == "refusal" {
+					part = map[string]any{"type": "refusal", "refusal": item.text}
+				}
 				if item.kind == "reasoning" {
 					partName, indexName = "response.reasoning_summary_part.done", "summary_index"
 					part = map[string]any{"type": "summary_text", "text": item.text}
@@ -518,20 +593,23 @@ func (e *gwStreamEncoder) finish(res gwResult) error {
 				return err
 			}
 		}
-		name, status := "response.completed", "completed"
-		if res.Finish == "length" {
-			name, status = "response.incomplete", "incomplete"
-		}
+		status, reason := gwResponseStatus(res.Finish)
+		name := "response." + status
 		response := e.response(status, gwResponsesUsageMap(res.Usage))
-		if status == "incomplete" {
-			response["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
+		if reason != "" {
+			response["incomplete_details"] = map[string]any{"reason": reason}
+		}
+		if e.saveResponse != nil {
+			if err := e.saveResponse(response); err != nil {
+				return err
+			}
 		}
 		return e.event(name, map[string]any{"type": name, "response": response})
 	default:
 		if err := e.chat(map[string]any{}, gwChatFinish(res.Finish, len(res.ToolCalls) > 0), nil); err != nil {
 			return err
 		}
-		if res.Usage.Seen {
+		if res.Usage.Seen && e.includeUsage {
 			if err := e.chat(nil, nil, gwOpenAIUsageMap(res.Usage)); err != nil {
 				return err
 			}
@@ -549,14 +627,24 @@ func translateGatewayStream(w http.ResponseWriter, resp *ProviderResponse) error
 	if isAnthropicProtocol(resp.Protocol) {
 		decoder.result.ID = gwID("msg_")
 	}
-	encoder := &gwStreamEncoder{w: w, operation: resp.Operation}
+	encoder := &gwStreamEncoder{w: w, operation: resp.Operation, includeUsage: resp.IncludeUsage, allowedTools: resp.AllowedTools, saveResponse: resp.saveResponse}
+	finish := func() error {
+		result := decoder.final()
+		if resp.reportUsage != nil {
+			resp.reportUsage(result.Usage)
+		}
+		return encoder.finish(result)
+	}
 	for {
 		ev, err := reader.Next()
 		if err == io.EOF {
 			if !decoder.complete && decoder.result.Finish == "" {
 				err = errors.New("upstream stream ended before completion")
 			} else {
-				return encoder.finish(decoder.final())
+				err = finish()
+				if err == nil {
+					return nil
+				}
 			}
 		}
 		if err == nil {
@@ -567,12 +655,18 @@ func translateGatewayStream(w http.ResponseWriter, resp *ProviderResponse) error
 					return err
 				}
 				for _, delta := range deltas {
+					if resp.AllowedTools != nil && delta.tool != nil {
+						continue
+					}
 					if err = encoder.delta(delta); err != nil {
 						return err
 					}
 				}
 				if decoder.complete {
-					return encoder.finish(decoder.final())
+					err = finish()
+					if err == nil {
+						return nil
+					}
 				}
 			}
 		}

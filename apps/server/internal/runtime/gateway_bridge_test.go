@@ -65,7 +65,7 @@ data: {"type":"message_stop"}
 	} {
 		t.Run(tc.protocol+"_to_"+tc.operation, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			resp := &ProviderResponse{Status: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Protocol: tc.protocol, Operation: tc.operation, Stream: true, Model: "native"}
+			resp := &ProviderResponse{Status: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body)), Protocol: tc.protocol, Operation: tc.operation, Stream: true, IncludeUsage: true, Model: "native"}
 			if err := copyProviderResponse(w, resp); err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +181,7 @@ func TestGatewaySpaceMappingAndEndpointScopes(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	store := NewStore(d)
-	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Space", WorkspaceKind: "local", Config: raw(map[string]any{"cloud": map[string]any{"gatewayModelMap": map[string]any{"client": "actual"}}})})
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Space", WorkspaceKind: "local", Config: raw(map[string]any{"cloud": map[string]any{"gatewayModelMap": map[string]any{"client": "actual"}, "gatewayRequestDefaults": map[string]any{"chat": map[string]any{"response_format": map[string]any{"type": "json_object"}, "max_tokens": 50}}}})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +190,9 @@ func TestGatewaySpaceMappingAndEndpointScopes(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body["model"] != "native" {
 			t.Errorf("model=%v", body["model"])
+		}
+		if gwMap(body["response_format"])["type"] != "json_object" || body["max_tokens"] != nil || body["max_completion_tokens"] != float64(15) {
+			t.Errorf("incorrect output options: %v", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"mapped"},"finish_reason":"stop"}]}`)
@@ -204,7 +207,7 @@ func TestGatewaySpaceMappingAndEndpointScopes(t *testing.T) {
 		scope string
 		want  int
 	}{{`["gateway"]`, 200}, {`["gateway:chat"]`, 200}, {`["gateway:models"]`, 403}} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"client","messages":[{"role":"user","content":"hi"}]}`))
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"client","max_completion_tokens":15,"messages":[{"role":"user","content":"return JSON"}]}`))
 		req = req.WithContext(httpx.WithPrincipal(req.Context(), httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: space.ID, APIKeyScopes: tc.scope}))
 		w := httptest.NewRecorder()
 		h.gateway("chat", "chat")(w, req)
@@ -292,7 +295,7 @@ func TestSpaceGatewayConfigPreservesOtherSpaceSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: store}
-	req := httptest.NewRequest(http.MethodPut, "/api/spaces/"+space.ID+"/gateway/config", strings.NewReader(`{"model":"alias","gatewayModelMap":{"client":"alias"}}`))
+	req := httptest.NewRequest(http.MethodPut, "/api/spaces/"+space.ID+"/gateway/config", strings.NewReader(`{"model":"alias","gatewayModelMap":{"client":"alias"},"gatewayRequestDefaults":{"chat":{"response_format":{"type":"json_object"}}}}`))
 	ctx := chi.NewRouteContext()
 	ctx.URLParams.Add("id", space.ID)
 	req = req.WithContext(context.WithValue(httpx.WithPrincipal(req.Context(), httpx.Principal{TenantID: "tenant"}), chi.RouteCtxKey, ctx))
@@ -306,5 +309,34 @@ func TestSpaceGatewayConfigPreservesOtherSpaceSettings(t *testing.T) {
 	_ = json.Unmarshal(updated.Config, &config)
 	if gwMap(config["acp"])["enabled"] != true || gwStr(gwMap(config["cloud"])["model"]) != "alias" {
 		t.Fatalf("config=%s", updated.Config)
+	}
+	if !strings.Contains(w.Body.String(), `"json_object"`) {
+		t.Fatal("saved output defaults missing")
+	}
+}
+
+func TestGatewayStructuredResponsesAcrossDialects(t *testing.T) {
+	ctx := context.Background()
+	route := ModelRoute{Model: "native", Options: json.RawMessage(`{"temperature":0.7}`)}
+	for _, protocol := range []string{"openai", "anthropic"} {
+		payload, _, err := prepareGatewayPayload(ctx, protocol, "responses", route, []byte(`{"input":"return JSON","top_p":0.2,"text":{"verbosity":"low","format":{"type":"json_schema","name":"mix","description":"playlist","schema":{"type":"object","properties":{},"additionalProperties":false},"strict":true}},"store":false,"tools":[{"type":"function","name":"lookup","strict":false}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := decodeGatewayBody(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if protocol == "openai" {
+			f := gwMap(gwMap(body["response_format"])["json_schema"])
+			if f["name"] != "mix" || f["description"] != "playlist" || f["strict"] != true || body["store"] != false || body["verbosity"] != "low" || gwMap(gwMap(gwSlice(body["tools"])[0])["function"])["strict"] != false {
+				t.Fatalf("lost options: %s", payload)
+			}
+		} else if gwMap(gwMap(body["output_config"])["format"])["schema"] == nil || body["top_p"] == nil || body["temperature"] != nil {
+			t.Fatalf("invalid Anthropic conversion: %s", payload)
+		}
+	}
+	if _, _, err := prepareGatewayPayload(ctx, "anthropic", "chat", route, []byte(`{"response_format":{"type":"json_object"}}`)); err != errGatewayJSONObject {
+		t.Fatalf("lost JSON requirement: %v", err)
 	}
 }

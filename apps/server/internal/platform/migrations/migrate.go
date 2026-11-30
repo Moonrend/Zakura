@@ -149,6 +149,7 @@ var ordered = []migration{
 	{30, "connector_oauth_states", connectorOAuthStatesSQL, ""},
 	{31, "node_container_inventory", nodeContainerInventorySQL, ""},
 	{32, "history_search", "", historySearchPostgresSQL},
+	{33, "gateway_response_turns", "ALTER TABLE gateway_response_links ADD COLUMN turn_json TEXT;", ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

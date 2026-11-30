@@ -69,7 +69,13 @@ func prepareUpstreamRequest(protocol, operation string, route ModelRoute, body m
 	}
 	chat["model"] = route.Model
 	if anthropic {
-		return chatRequestToAnthropic(chat, opts)
+		converted := chatRequestToAnthropic(chat, opts)
+		if operation == "responses" && gwMap(body["reasoning"])["summary"] == "auto" {
+			if thinking := gwMap(converted["thinking"]); thinking != nil {
+				thinking["display"] = "summarized"
+			}
+		}
+		return converted
 	}
 	if _, ok := chat["max_tokens"]; !ok && opts.MaxTokens != nil {
 		if _, ok := chat["max_completion_tokens"]; !ok {
@@ -148,7 +154,7 @@ func chatRequestToAnthropic(chat map[string]any, opts gwRouteDefaults) map[strin
 	}
 	if t, ok := gwNum(chat["temperature"]); ok {
 		out["temperature"] = min(max(t, 0), 1)
-	} else if opts.Temperature != nil {
+	} else if opts.Temperature != nil && chat["top_p"] == nil {
 		out["temperature"] = min(max(*opts.Temperature, 0), 1)
 	}
 	if _, hasTemp := out["temperature"]; !hasTemp {
@@ -483,7 +489,11 @@ func anthropicRequestToChat(body map[string]any) map[string]any {
 	if effort := gwStr(gwMap(body["output_config"])["effort"]); effort != "" {
 		out["reasoning_effort"] = effort
 	}
-	if format := gwMap(gwMap(body["output_config"])["format"]); gwStr(format["type"]) == "json_schema" {
+	format := gwMap(gwMap(body["output_config"])["format"])
+	if format == nil {
+		format = gwMap(body["output_format"])
+	}
+	if gwStr(format["type"]) == "json_schema" {
 		out["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "response", "schema": format["schema"], "strict": true}}
 	}
 	for _, k := range []string{"max_tokens", "temperature", "top_p"} {
@@ -753,10 +763,22 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 	if v, ok := body["max_output_tokens"]; ok && v != nil {
 		out["max_tokens"] = v
 	}
-	for _, k := range []string{"temperature", "top_p", "parallel_tool_calls", "user"} {
+	for _, k := range []string{"temperature", "top_p", "parallel_tool_calls", "user", "store", "metadata", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention"} {
 		if v, ok := body[k]; ok && v != nil {
 			out[k] = v
 		}
+	}
+	if v, ok := body["top_logprobs"]; ok {
+		out["logprobs"] = true
+		out["top_logprobs"] = v
+	}
+	for _, v := range gwSlice(body["include"]) {
+		if gwStr(v) == "message.output_text.logprobs" {
+			out["logprobs"] = true
+		}
+	}
+	if verbosity := gwStr(gwMap(body["text"])["verbosity"]); verbosity != "" {
+		out["verbosity"] = verbosity
 	}
 	if stream, _ := body["stream"].(bool); stream {
 		out["stream"] = true
@@ -776,8 +798,8 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 		if d := gwStr(t["description"]); d != "" {
 			fn["description"] = d
 		}
-		if strict, _ := t["strict"].(bool); strict {
-			fn["strict"] = true
+		if strict, ok := t["strict"].(bool); ok {
+			fn["strict"] = strict
 		}
 		tools = append(tools, map[string]any{"type": "function", "function": fn})
 	}
@@ -798,6 +820,9 @@ func responsesRequestToChat(body map[string]any) map[string]any {
 		switch gwStr(format["type"]) {
 		case "json_schema":
 			schema := map[string]any{"name": gwOr(gwStr(format["name"]), "response"), "schema": format["schema"]}
+			if description, ok := format["description"].(string); ok {
+				schema["description"] = description
+			}
 			if strict, ok := format["strict"].(bool); ok {
 				schema["strict"] = strict
 			}
@@ -820,6 +845,10 @@ func gwResponsesContent(content any) any {
 		for _, raw := range c {
 			part := gwMap(raw)
 			switch gwStr(part["type"]) {
+			case "refusal":
+				value := gwStr(part["refusal"])
+				text.WriteString(value)
+				parts = append(parts, map[string]any{"type": "text", "text": value})
 			case "input_text", "output_text", "summary_text", "text":
 				t := gwStr(part["text"])
 				text.WriteString(t)
@@ -873,9 +902,10 @@ type gwUsage struct {
 }
 
 type gwResult struct {
-	ID, Model, Text, Reasoning, Finish string
-	ToolCalls                          []gwToolCall
-	Usage                              gwUsage
+	ID, Model, Text, Reasoning, Finish, Refusal string
+	Logprobs                                    []any
+	ToolCalls                                   []gwToolCall
+	Usage                                       gwUsage
 }
 
 type gwOpenAIUsage struct {
@@ -910,6 +940,7 @@ func parseOpenAIResult(raw []byte) (gwResult, bool) {
 		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
+				Refusal          string `json:"refusal"`
 				Content          any    `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        any    `json:"reasoning"`
@@ -921,6 +952,9 @@ func parseOpenAIResult(raw []byte) (gwResult, bool) {
 					} `json:"function"`
 				} `json:"tool_calls"`
 			} `json:"message"`
+			Logprobs struct {
+				Content []any `json:"content"`
+			} `json:"logprobs"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *gwOpenAIUsage `json:"usage"`
@@ -929,7 +963,7 @@ func parseOpenAIResult(raw []byte) (gwResult, bool) {
 		return gwResult{}, false
 	}
 	choice := o.Choices[0]
-	res := gwResult{ID: o.ID, Model: o.Model, Text: gwContentText(choice.Message.Content), Reasoning: gwOr(choice.Message.ReasoningContent, gwStr(choice.Message.Reasoning)), Finish: choice.FinishReason}
+	res := gwResult{ID: o.ID, Model: o.Model, Text: gwContentText(choice.Message.Content), Reasoning: gwOr(choice.Message.ReasoningContent, gwStr(choice.Message.Reasoning)), Refusal: choice.Message.Refusal, Logprobs: choice.Logprobs.Content, Finish: choice.FinishReason}
 	for _, tc := range choice.Message.ToolCalls {
 		args, ok := tc.Function.Arguments.(string)
 		if !ok && tc.Function.Arguments != nil {
@@ -1046,6 +1080,9 @@ func gwAnthropicUsageMap(u gwUsage) map[string]any {
 }
 
 func gwResponsesUsageMap(u gwUsage) map[string]any {
+	if !u.Seen {
+		return nil
+	}
 	return map[string]any{
 		"input_tokens":          u.Input,
 		"input_tokens_details":  map[string]any{"cached_tokens": u.CacheRead},
@@ -1091,6 +1128,10 @@ func encodeAnthropicMessage(res gwResult) map[string]any {
 	if res.Text != "" {
 		content = append(content, map[string]any{"type": "text", "text": res.Text})
 	}
+	if res.Refusal != "" {
+		content = append(content, map[string]any{"type": "text", "text": res.Refusal})
+		res.Finish = "content_filter"
+	}
 	for _, tc := range res.ToolCalls {
 		content = append(content, map[string]any{"type": "tool_use", "id": gwOr(tc.ID, gwID("toolu_")), "name": tc.Name, "input": gwToolInput(tc.Arguments)})
 	}
@@ -1109,16 +1150,37 @@ func encodeAnthropicMessage(res gwResult) map[string]any {
 	}
 }
 
+func gwResponseStatus(finish string) (string, string) {
+	switch finish {
+	case "length":
+		return "incomplete", "max_output_tokens"
+	case "content_filter":
+		return "incomplete", "content_filter"
+	}
+	return "completed", ""
+}
 func encodeResponsesObject(res gwResult) map[string]any {
 	output := []any{}
 	if res.Reasoning != "" {
 		output = append(output, map[string]any{"id": gwID("rs_"), "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": res.Reasoning}}})
 	}
+	status, reason := gwResponseStatus(res.Finish)
+	parts := []any{}
 	if res.Text != "" {
-		output = append(output, map[string]any{"id": gwID("msg_"), "type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": res.Text, "annotations": []any{}}}})
+		part := map[string]any{"type": "output_text", "text": res.Text, "annotations": []any{}}
+		if res.Logprobs != nil {
+			part["logprobs"] = res.Logprobs
+		}
+		parts = append(parts, part)
+	}
+	if res.Refusal != "" {
+		parts = append(parts, map[string]any{"type": "refusal", "refusal": res.Refusal})
+	}
+	if len(parts) > 0 {
+		output = append(output, map[string]any{"id": gwID("msg_"), "type": "message", "role": "assistant", "status": status, "content": parts})
 	}
 	for _, tc := range res.ToolCalls {
-		output = append(output, map[string]any{"id": gwID("fc_"), "type": "function_call", "status": "completed", "call_id": gwOr(tc.ID, gwID("call_")), "name": tc.Name, "arguments": gwOr(tc.Arguments, "{}")})
+		output = append(output, map[string]any{"id": gwID("fc_"), "type": "function_call", "status": status, "call_id": gwOr(tc.ID, gwID("call_")), "name": tc.Name, "arguments": gwOr(tc.Arguments, "{}")})
 	}
 	out := map[string]any{
 		"id":         gwID("resp_"),
@@ -1129,9 +1191,9 @@ func encodeResponsesObject(res gwResult) map[string]any {
 		"output":     output,
 		"usage":      gwResponsesUsageMap(res.Usage),
 	}
-	if res.Finish == "length" {
+	if reason != "" {
 		out["status"] = "incomplete"
-		out["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
+		out["incomplete_details"] = map[string]any{"reason": reason}
 	}
 	return out
 }

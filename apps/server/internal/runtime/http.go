@@ -1321,6 +1321,7 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 		var cfg map[string]any
 		_ = json.Unmarshal(space.Config, &cfg)
 		cloud := gwMap(cfg["cloud"])
+		applyGatewayDefaults(operation, v, gwMap(cloud["gatewayRequestDefaults"]))
 		model := gwStr(v["model"])
 		if mapped := gwStr(gwMap(cloud["gatewayModelMap"])[model]); mapped != "" {
 			model = mapped
@@ -1329,8 +1330,30 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 			model = gwOr(gwStr(cloud["modelRouteId"]), gwStr(cloud["model"]))
 		}
 		v["model"] = model
-		body, _ := json.Marshal(v)
+		allowed, err := restrictGatewayTools(operation, v)
+		if err != nil {
+			writeGatewayFailure(w, operation, err)
+			return
+		}
+		upstreamBody := v
+		if operation == "responses" && v["previous_response_id"] != nil {
+			upstreamBody, err = h.resumeGatewayResponse(r.Context(), p, v)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					writeGatewayError(w, operation, 404, "Previous response unavailable", "previous_response_not_found")
+				} else {
+					writeGatewayFailure(w, operation, err)
+				}
+				return
+			}
+		}
+		body, _ := json.Marshal(upstreamBody)
 		capture := h.captureGateway(w, p, r.Header, operation, v)
+		storeResponse := operation == "responses" && v["store"] != false && p.APIKeyID != ""
+		if storeResponse && capture == nil {
+			writeGatewayError(w, operation, 503, "Response storage is busy", "server_error")
+			return
+		}
 		if capture != nil {
 			w = capture
 			defer func() { capture.finish(err) }()
@@ -1348,6 +1371,14 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 		if err != nil {
 			writeGatewayFailure(w, operation, err)
 			return
+		}
+		resp.IncludeUsage, _ = gwMap(v["stream_options"])["include_usage"].(bool)
+		resp.AllowedTools = allowed
+		if capture != nil {
+			resp.reportUsage = func(usage gwUsage) { capture.upstreamUsage = usage }
+		}
+		if storeResponse {
+			resp.saveResponse = func(response map[string]any) error { return h.saveGatewayResponse(ctx, capture, v, response) }
 		}
 		err = copyProviderResponse(w, resp)
 		if err != nil && tracked.committed.Load() && tracked.streaming.Load() {
