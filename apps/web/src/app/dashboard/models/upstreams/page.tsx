@@ -640,12 +640,13 @@ export default function ModelUpstreamsPage() {
 
               {isAgentSubscriptionProtocol(protocol) && edit ? (
                 <UpstreamAuthPanel
+                  key={edit.id}
                   upstreamId={edit.id}
                   authKind={
                     edit.meta?.authKind ??
                     protocols.find((p) => p.protocol === protocol)?.authKind
                   }
-                  auth={edit.auth}
+                  auth={edit.auth ?? { loggedIn: edit.status === "ready" && (edit.config.hasAccessToken === true || edit.config.hasApiKey === true) }}
                   onChanged={() => void refreshEdit()}
                 />
               ) : isAgentSubscriptionProtocol(protocol) ? (

@@ -34,9 +34,8 @@ func (h *handler) reconnectACP(ctx context.Context, p httpx.Principal, agent, si
 		return nil, err
 	}
 	ctx = httpx.WithPrincipal(ctx, p)
-	mu := h.service.sessionLock(sid)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := h.service.lockSession(sid)
+	defer unlock()
 	sess, err := h.store.GetSession(ctx, p.TenantID, agent, sid)
 	if err != nil {
 		return nil, err

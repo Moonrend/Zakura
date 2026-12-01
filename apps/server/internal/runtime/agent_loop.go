@@ -36,9 +36,8 @@ type TurnRequest struct {
 }
 
 func (s *Service) Start(ctx context.Context, req TurnRequest) (Run, *QueueMessage, error) {
-	mu := s.sessionLock(req.Session)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockSession(req.Session)
+	defer unlock()
 	return s.startLocked(ctx, req)
 }
 
@@ -221,10 +220,9 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		if status == "cancelled" && live.cancelRequested.Load() {
 			_ = s.store.deps.Gorm.WithContext(settle).Table("cloud_agent_runs").Where("id=? AND session_id=?", live.id, req.Session).Update("cancel_requested", true).Error
 		}
-		mu := s.sessionLock(req.Session)
-		mu.Lock()
+		unlock := s.lockSession(req.Session)
 		_ = s.store.FinishRun(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText, nil)
-		mu.Unlock()
+		unlock()
 		s.unregisterRun(live)
 		s.startNext(settle, req.Tenant, req.Agent, req.Session)
 	}()

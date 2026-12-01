@@ -56,35 +56,50 @@ type remoteModel struct {
 }
 
 type modelItem struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Model        string `json:"model"`
-	ModelID      string `json:"modelId"`
-	DisplayName  string `json:"display_name"`
-	OwnedBySnake string `json:"owned_by"`
-	OwnedByCamel string `json:"ownedBy"`
+	InputModalities   []string `json:"input_modalities"`
+	Visibility        string   `json:"visibility"`
+	Slug              string   `json:"slug"`
+	ExperimentalTools []string `json:"experimental_supported_tools"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Model             string   `json:"model"`
+	ModelID           string   `json:"modelId"`
+	DisplayName       string   `json:"display_name"`
+	OwnedBySnake      string   `json:"owned_by"`
+	OwnedByCamel      string   `json:"ownedBy"`
 }
 
 func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u Upstream) ([]remoteModel, error) {
 	if u.Protocol == "typesafe" {
 		return []remoteModel{{ID: jevDefaultModel, Name: "Jev", OwnedBy: "jev", Capability: "evaluation"}}, nil
 	}
-	cfg, err := loadUpstreamConfig(h.store.deps.Secret, tenant, u)
+	cfg, err := h.service.gateway.upstreamCredentials(ctx, tenant, u)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.BaseURL == "" {
 		return nil, errors.New("baseUrl not configured")
 	}
-	target, e := h.providerURL(cfg.BaseURL, "/v1/models")
+	endpoint := "/v1/models"
+	if u.Protocol == "codex" {
+		endpoint = "/backend-api/codex/models"
+	}
+	target, e := h.providerURL(cfg.BaseURL, endpoint)
 	if e != nil {
 		return nil, e
+	}
+	if u.Protocol == "codex" {
+		q := target.Query()
+		q.Set("client_version", "0.120.0")
+		target.RawQuery = q.Encode()
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if e != nil {
 		return nil, e
 	}
-	if cfg.APIKey != "" {
+	if u.Protocol == "codex" {
+		applyUpstreamHeaders(req, u.Protocol, cfg)
+	} else if cfg.APIKey != "" {
 		if u.Protocol == "anthropic" {
 			req.Header.Set("x-api-key", cfg.APIKey)
 			req.Header.Set("anthropic-version", "2023-06-01")
@@ -136,11 +151,14 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 	}
 	out := make([]remoteModel, 0, len(items))
 	for _, m := range items {
-		id := firstNonEmpty(m.ID, m.Name, m.Model, m.ModelID)
+		id := firstNonEmpty(m.ID, m.Slug, m.Name, m.Model, m.ModelID)
 		if id == "" {
 			continue
 		}
 		rm := remoteModel{ID: id, Capability: "chat"}
+		if strings.HasPrefix(id, "gpt-image-") || id == "chatgpt-image-latest" {
+			rm.Capability = "image"
+		}
 		if m.Name != "" && m.Name != id {
 			rm.Name = m.Name
 		} else if m.DisplayName != "" && m.DisplayName != id {
@@ -152,6 +170,13 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 			rm.OwnedBy = m.OwnedByCamel
 		}
 		out = append(out, rm)
+		// The native Codex provider enables its hosted image tool for image-capable
+		// models on eligible ChatGPT subscriptions. Custom providers must advertise it.
+		nativeImage := cfg.BaseURL == "https://chatgpt.com" && cfg.Plan != "" && slices.Contains(m.InputModalities, "image")
+		if u.Protocol == "codex" && cfg.Plan != "free" && m.Visibility != "hide" && rm.Capability == "chat" && (nativeImage || slices.Contains(m.ExperimentalTools, "image_generation")) {
+			rm.Capability = "image"
+			out = append(out, rm)
+		}
 	}
 	return out, nil
 }
@@ -482,6 +507,10 @@ func (h *handler) syncUpstreamModels(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 502, e.Error())
 		return
 	}
+	if e = h.markMissingImageModels(r.Context(), tenant, id, list); e != nil {
+		statusErr(w, e)
+		return
+	}
 	found := map[string]bool{}
 	for _, m := range list {
 		found[m.ID] = true
@@ -532,7 +561,7 @@ func (h *handler) syncUpstreamModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if u.Protocol != "typesafe" {
-			if e := h.ensureAutoRoute(r.Context(), tenant, id, m.ID, m.Name); e != nil {
+			if e := h.ensureAutoRoute(r.Context(), tenant, id, m.ID, m.Name, m.Capability); e != nil {
 				statusErr(w, e)
 				return
 			}
@@ -581,6 +610,10 @@ func (s *Store) ensureJevPreset(ctx context.Context, tenant string, u Upstream) 
 }
 
 func (h *handler) discoverUpstreamModels(ctx context.Context, tenant, id string) (int, error) {
+	return h.discoverUpstreamCapability(ctx, tenant, id, "")
+}
+
+func (h *handler) discoverUpstreamCapability(ctx context.Context, tenant, id, capability string) (int, error) {
 	u, e := h.store.GetUpstream(ctx, tenant, id)
 	if e != nil {
 		return 0, e
@@ -595,9 +628,15 @@ func (h *handler) discoverUpstreamModels(ctx context.Context, tenant, id string)
 	if e != nil {
 		return 0, e
 	}
+	if e = h.markMissingImageModels(ctx, tenant, id, list); e != nil {
+		return 0, e
+	}
 	now := runtimeTimeString(h.store.now())
 	count := 0
 	for _, m := range list {
+		if capability != "" && m.Capability != capability {
+			continue
+		}
 		res := h.deps.Gorm.WithContext(ctx).
 			Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "tenant_id"}, {Name: "upstream_id"}, {Name: "native_model"}, {Name: "capability"}},
@@ -611,7 +650,7 @@ func (h *handler) discoverUpstreamModels(ctx context.Context, tenant, id string)
 		if res.Error != nil {
 			return count, res.Error
 		}
-		if e := h.ensureAutoRoute(ctx, tenant, id, m.ID, m.Name); e != nil {
+		if e := h.ensureAutoRoute(ctx, tenant, id, m.ID, m.Name, m.Capability); e != nil {
 			return count, e
 		}
 		count++
@@ -701,9 +740,34 @@ func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 201, map[string]any{"imported": count})
 }
 
-func (h *handler) ensureAutoRoute(ctx context.Context, tenant, upstreamID, modelID, displayName string) error {
+// Keep administrator-defined routes independent of inventory refreshes. Routes
+// created from discovery require the matching inventory entry to remain ready.
+const discoveredImageOptions = `{"discoveredImage":true}`
+
+func (h *handler) markMissingImageModels(ctx context.Context, tenant, id string, list []remoteModel) error {
+	query := h.deps.Gorm.WithContext(ctx).Table("upstream_models").Where("tenant_id=? AND upstream_id=? AND capability='image' AND status='ready' AND synced_at IS NOT NULL", tenant, id)
+	var found []string
+	for _, m := range list {
+		if m.Capability == "image" {
+			found = append(found, m.ID)
+		}
+	}
+	if len(found) > 0 {
+		query = query.Where("native_model NOT IN ?", found)
+	}
+	return query.Update("status", "unavailable").Error
+}
+
+func (h *handler) ensureAutoRoute(ctx context.Context, tenant, upstreamID, modelID, displayName, capability string) error {
+	capability = firstNonEmpty(capability, "chat")
 	var existing int64
-	if e := h.deps.Gorm.WithContext(ctx).Table("model_routes").Where("tenant_id=? AND capability='chat' AND (alias=? OR model=?)", tenant, modelID, modelID).Count(&existing).Error; e != nil {
+	query := h.deps.Gorm.WithContext(ctx).Table("model_routes").Where("tenant_id=? AND capability=? AND (alias=? OR model=?)", tenant, capability, modelID, modelID)
+	options := "{}"
+	if capability == "image" {
+		query = query.Where("upstream_id=?", upstreamID)
+		options = discoveredImageOptions
+	}
+	if e := query.Count(&existing).Error; e != nil {
 		return e
 	}
 	if existing > 0 {
@@ -713,12 +777,15 @@ func (h *handler) ensureAutoRoute(ctx context.Context, tenant, upstreamID, model
 	if name == "" {
 		name = modelID
 	}
-	slug := slugify(modelID + "-chat")
+	slug := slugify(modelID + "-" + capability)
+	if capability == "image" {
+		slug += "-" + upstreamID
+	}
 	if slug == "" {
 		slug = "model"
 	}
 	now := runtimeTimeString(h.store.now())
-	return h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "slug"}}, DoNothing: true}).Table("model_routes").Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "name": name, "slug": slug, "capability": "chat", "alias": modelID, "upstream_id": upstreamID, "model": modelID, "options_json": "{}", "priority": "100", "weight": "100", "is_default": false, "status": "ready", "last_error": nil, "created_at": now, "updated_at": now}).Error
+	return h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "slug"}}, DoNothing: true}).Table("model_routes").Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "name": name, "slug": slug, "capability": capability, "alias": modelID, "upstream_id": upstreamID, "model": modelID, "options_json": options, "priority": "100", "weight": "100", "is_default": false, "status": "ready", "last_error": nil, "created_at": now, "updated_at": now}).Error
 }
 
 func lookupUpstreamModelTx(tx *gorm.DB, tenant, id string) (string, string, string, error) {

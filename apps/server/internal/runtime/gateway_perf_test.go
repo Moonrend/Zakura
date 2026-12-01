@@ -22,6 +22,22 @@ func BenchmarkGatewayFirstEvent(b *testing.B) {
 	}
 }
 
+func BenchmarkGatewayStreamingDeltas(b *testing.B) {
+	event := gwSSEEvent{Data: `{"choices":[{"delta":{"content":"sixteen bytes..."}}]}`}
+	b.ReportAllocs()
+	for b.Loop() {
+		decoder := gwStreamDecoder{}
+		for range 2048 {
+			if _, err := decoder.consume("openai", event); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if len(decoder.final().Text) != 2048*16 {
+			b.Fatal("lost stream content")
+		}
+	}
+}
+
 func BenchmarkGatewayCandidatePayload(b *testing.B) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
