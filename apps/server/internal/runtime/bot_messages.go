@@ -11,9 +11,13 @@ import (
 )
 
 type botOrigin struct {
-	Platform  string `json:"platform"`
-	BindingID string `json:"bindingId"`
-	UserID    string `json:"userId"`
+	ParentAgent   string `json:"parentAgentId,omitempty"`
+	ParentSession string `json:"parentSessionId,omitempty"`
+	ParentRun     string `json:"parentRunId,omitempty"`
+	SenderAgentID string `json:"senderAgentId,omitempty"`
+	Platform      string `json:"platform"`
+	BindingID     string `json:"bindingId"`
+	UserID        string `json:"userId"`
 }
 
 func botOriginTx(tx *gorm.DB, session string) (botOrigin, error) {
@@ -63,7 +67,7 @@ func (s *Store) persistBotFailureTx(ctx context.Context, tx *gorm.DB, tenant, ag
 	return s.insertBotFrame(ctx, tx, s.id(), tenant, origin.UserID, origin.BindingID, agent, "", frame)
 }
 
-func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, runID, messageID, content, toolCallID, sourceMessageID string) error {
+func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, runID, messageID, content, toolCallID, sourceMessageID, author string) error {
 	sess, err := s.GetSession(ctx, tenant, agent, session)
 	if err != nil {
 		return err
@@ -84,7 +88,7 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 	if allowed != 1 {
 		return errors.New("bot connection is unavailable")
 	}
-	bot, err := s.GetAgent(ctx, tenant, agent)
+	bot, err := s.GetAgent(ctx, tenant, author)
 	if err != nil {
 		return err
 	}
@@ -98,7 +102,7 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		if err := tx.Table("zakurabot_messages").Where("id=?", id).Count(&count).Error; err != nil || count > 0 {
 			return err
 		}
-		payload := map[string]any{"messageId": messageID, "content": content, "platform": "zakurabot", "botName": bot.Name}
+		payload := map[string]any{"messageId": messageID, "content": content, "platform": "zakurabot", "botName": bot.Name, "senderAgentId": author}
 		if toolCallID != "" {
 			payload["toolCallId"] = toolCallID
 		}
@@ -109,7 +113,7 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		if err != nil {
 			return err
 		}
-		frame := map[string]any{"type": "chat_reply", "agentId": agent, "messageId": messageID, "createdAt": ev.CreatedAt.UnixMilli(), "payload": map[string]any{"text": content, "format": "markdown"}}
+		frame := map[string]any{"type": "chat_reply", "agentId": agent, "messageId": messageID, "createdAt": ev.CreatedAt.UnixMilli(), "payload": map[string]any{"text": content, "format": "markdown", "senderAgentId": author}}
 		return s.insertBotFrame(ctx, tx, id, tenant, origin.UserID, origin.BindingID, agent, "", frame)
 	})
 }
@@ -144,8 +148,59 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 		return nil, err
 	}
 	messageID := "bot:" + runID + ":" + callID
-	if err := h.store.publishBotMessage(ctx, tenant, agent, session, runID, messageID, input.Text, callID, ""); err != nil {
+	sess, err := h.store.GetSession(ctx, tenant, agent, session)
+	if err != nil {
 		return nil, err
+	}
+	var origin botOrigin
+	if err = json.Unmarshal(sess.Origin, &origin); err != nil {
+		return nil, err
+	}
+	if origin.Platform == "agent-peer" && strings.HasPrefix(session, "peer-") {
+		sender, err := h.store.GetAgent(ctx, tenant, agent)
+		if err != nil {
+			return nil, err
+		}
+		recipient, err := h.store.GetAgent(ctx, tenant, origin.SenderAgentID)
+		if err != nil || recipient.SpaceID != sender.SpaceID {
+			return nil, ErrNotFound
+		}
+		sid, err := h.store.peerInbox(ctx, tenant, sender, recipient.ID)
+		if err != nil {
+			return nil, err
+		}
+		_, _, err = h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: recipient.ID, Session: sid, Content: input.Text, MessageID: messageID, Context: &MessageContext{Prefix: "Reply from peer agent " + sender.Name + " (" + sender.ID + ")."}, QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots","chat_reply"]}`)})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		author := agent
+		if origin.Platform == "group-member" && sess.Kind == "delegate" {
+			parent, err := h.store.GetSession(ctx, tenant, origin.ParentAgent, origin.ParentSession)
+			if err != nil || parent.ActiveRunID == nil || *parent.ActiveRunID != origin.ParentRun {
+				return nil, ErrConflict
+			}
+			// Match the server-recorded delegation before delivering into its room.
+			var records []string
+			if err = h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Where("session_id=? AND type='tool_call_delegate'", parent.ID).Pluck("payload_json", &records).Error; err != nil {
+				return nil, err
+			}
+			linked := false
+			for _, raw := range records {
+				var link struct{ ChildSessionID, ChildAgentID string }
+				if json.Unmarshal([]byte(raw), &link) == nil && link.ChildSessionID == session && link.ChildAgentID == agent {
+					linked = true
+					break
+				}
+			}
+			if !linked {
+				return nil, ErrNotFound
+			}
+			agent, session, runID = origin.ParentAgent, origin.ParentSession, origin.ParentRun
+		}
+		if err := h.store.publishBotMessage(ctx, tenant, agent, session, runID, messageID, input.Text, callID, "", author); err != nil {
+			return nil, err
+		}
 	}
 	return builtinJSON(map[string]any{"messageId": messageID, "sent": true})
 }

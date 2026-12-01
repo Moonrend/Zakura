@@ -652,8 +652,9 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 	if !spec.SkipUserMessage && strings.TrimSpace(spec.Content) == "" && !hasAttachments(spec.Attachments) {
 		return Run{}, errors.New("content or attachments required")
 	}
-	if _, e := s.GetSession(ctx, tenant, agent, session); e != nil {
-		return Run{}, e
+	sess, lookupErr := s.GetSession(ctx, tenant, agent, session)
+	if lookupErr != nil {
+		return Run{}, lookupErr
 	}
 	if spec.MessageID == "" && !spec.SkipUserMessage {
 		spec.MessageID = s.id()
@@ -702,7 +703,19 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 					payload["userName"] = spec.UserName
 				}
 			}
-			if _, e := s.appendEventTx(ctx, tx, session, "user_message", &run.ID, payload); e != nil {
+			eventType := "user_message"
+			var peer struct {
+				Platform      string
+				SenderAgentID string `json:"senderAgentId"`
+			}
+			if strings.HasPrefix(session, "peer-") && json.Unmarshal(sess.Origin, &peer) == nil && peer.Platform == "agent-peer" {
+				eventType = "agent_message"
+				delete(payload, "userId")
+				delete(payload, "userName")
+				payload["senderAgentId"] = peer.SenderAgentID
+				payload["recipientAgentId"] = agent
+			}
+			if _, e := s.appendEventTx(ctx, tx, session, eventType, &run.ID, payload); e != nil {
 				return e
 			}
 			if e := s.persistBotUserTx(ctx, tx, tenant, agent, session, spec.MessageID, spec.Content, spec.Attachments); e != nil {

@@ -454,7 +454,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("list_automation_runs", "List recent automation runs.", map[string]any{
 			"limit": map[string]any{"type": "integer", "description": "Max runs. Default 20."},
 		}),
-		directBuiltin("space_bots", "Manage bots in the current Space. List bots, create or rename one, send a message to its shared device thread, or create a group hosted by a coordinator with named member agents. Use delegate_agent for a separate coding/task session.", map[string]any{
+		directBuiltin("space_bots", "Manage bots in the current Space. List bots, create or rename one, send a private agent-to-agent message to its peer session, or create a group hosted by a coordinator with named member agents. Use delegate_agent for a separate coding/task session.", map[string]any{
 			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
 			"target": map[string]any{"type": "string", "description": "Bot id for send or rename"},
 			"name":   map[string]any{"type": "string"}, "message": map[string]any{"type": "string"},

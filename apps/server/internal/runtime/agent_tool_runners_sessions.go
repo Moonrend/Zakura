@@ -477,7 +477,12 @@ func (h *handler) runDelegateAgent(ctx context.Context, tenant, agent, session, 
 	if group.Members != nil && !slices.Contains(group.Members, child.ID) {
 		return nil, errors.New("target is not a member of this group")
 	}
-	childSession, err := h.store.CreateSession(ctx, tenant, "", child.ID, Session{Kind: "delegate", Title: "Delegated: " + truncateText(prompt, 60)})
+	spec := Session{Kind: "delegate", Title: "Delegated: " + truncateText(prompt, 60)}
+	var parent botOrigin
+	if group.Members != nil && json.Unmarshal(current.Origin, &parent) == nil && parent.Platform == "zakurabot" && current.ActiveRunID != nil {
+		spec.Origin, _ = json.Marshal(botOrigin{Platform: "group-member", ParentAgent: agent, ParentSession: session, ParentRun: *current.ActiveRunID})
+	}
+	childSession, err := h.store.CreateSession(ctx, tenant, "", child.ID, spec)
 	if err != nil {
 		return nil, err
 	}
