@@ -110,7 +110,13 @@ func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) zakuraBotAgent(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
-	agents, _, err := h.zakuraRoster(r)
+	actor := h.zakuraActor(r)
+	row, err := h.store.GetAgent(r.Context(), actor.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	agents, _, err := h.zakuraSpaceRoster(r.Context(), actor, row.SpaceID)
 	if err != nil {
 		statusErr(w, err)
 		return

@@ -51,7 +51,7 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		if err != nil {
 			return nil, err
 		}
-		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: text, Context: &MessageContext{Prefix: "Message from bot " + source.Name}, UserID: actor.UserID, UserName: source.Name, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
+		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: source.Name + "\n\n" + text, Context: &MessageContext{Prefix: "Incoming bot message"}, UserID: actor.UserID, UserName: source.Name, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
 		if err != nil {
 			return nil, err
 		}

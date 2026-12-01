@@ -1,0 +1,20 @@
+name: Space bot conversations
+on:
+  pull_request:
+    paths:
+      - 'apps/server/internal/runtime/*bot*.go'
+      - 'apps/server/internal/runtime/agent_tool_runners_sessions.go'
+      - '.github/workflows/space-bots.yml'
+permissions:
+  contents: read
+jobs:
+  bot-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      - run: go test -race ./internal/runtime -run 'Test(SpaceBot|ZakuraBot|BotMessage|AgentToolCatalogSessionsAutomationDelegate)'
+        working-directory: apps/server
