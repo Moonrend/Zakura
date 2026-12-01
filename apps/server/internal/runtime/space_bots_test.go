@@ -80,4 +80,45 @@ func TestSpaceBotDirectoryAndGroupBoundaries(t *testing.T) {
 	if err != nil || first != second {
 		t.Fatal("devices received different threads", err)
 	}
+	peer, err := store.peerInbox(ctx, "tenant", a, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.peerInbox(ctx, "tenant", a, b.ID)
+	if err != nil || peer != again {
+		t.Fatal("peer conversation did not persist", err)
+	}
+	human, err := h.zakuraBotSession(ctx, actor, b.ID, bindings[b.ID])
+	if err != nil || human == peer {
+		t.Fatal("peer and human threads collided", err)
+	}
+	_, err = store.StartRunWith(ctx, "tenant", b.ID, peer, runStartSpec{MessageID: "peer-test", Content: "private handoff"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.ListEvents(ctx, "tenant", b.ID, peer, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range events {
+		if e.Type == "user_message" {
+			t.Fatal("peer recorded as a user")
+		}
+		if e.Type == "agent_message" {
+			var payload map[string]any
+			if json.Unmarshal(e.Payload, &payload) != nil || payload["senderAgentId"] != a.ID || payload["userId"] != nil {
+				t.Fatal("wrong peer identity")
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing private delivery")
+	}
+	var leaked int64
+	if err = d.Gorm.Table("zakurabot_messages").Where("agent_id=?", b.ID).Count(&leaked).Error; err != nil || leaked != 0 {
+		t.Fatal("peer message reached a device", err)
+	}
+
 }
