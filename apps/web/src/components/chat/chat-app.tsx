@@ -74,7 +74,7 @@ import { useAutoSave } from "@/hooks/use-auto-save";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { api, ApiError } from "@/lib/api";
-import { fetchAgents, type AgentListItem } from "@/lib/agents";
+import { type AgentListItem } from "@/lib/agents";
 import { SpaceBotInbox } from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
@@ -529,6 +529,18 @@ export function ChatApp() {
     [peers, meUser?.id],
   );
   const agent = agents.find((a) => a.id === agentId) ?? null;
+  // Search results and presence links can navigate directly to another Space.
+  useEffect(() => {
+    if (!agentId || agent) return;
+    let cancelled = false;
+    void (async () => {
+      const [target] = await api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(agentId)}`);
+      if (!target?.spaceId || cancelled) return;
+      const items = await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(target.spaceId)}`);
+      if (!cancelled) setAgents(previous => [...items, ...previous.filter(item => item.id.startsWith("gateway:"))]);
+    })().catch(error => { if (!cancelled) toast.error(error instanceof Error ? error.message : String(error)); });
+    return () => { cancelled = true; };
+  }, [agentId, agent]);
   const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
   // Older cloud sessions may have a null/undefined origin after schema
   // migrations. Treat those as ordinary sessions instead of crashing render.
@@ -741,7 +753,17 @@ export function ChatApp() {
                       email: me.user.email,
                       avatarRev: me.user.avatarRev ?? 0,
                     });
-        const [agentList, spaces] = await Promise.all([fetchAgents(), fetchSpaces()]);
+        const params = new URLSearchParams(window.location.search);
+        const fromUrl = params.get("agent");
+        const saved = localStorage.getItem(AGENT_KEY);
+        const ref = fromUrl || saved;
+        const [spaces, matched] = await Promise.all([
+          fetchSpaces(),
+          ref && !ref.startsWith("gateway:") ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`) : Promise.resolve([]),
+        ]);
+        const preferred = (ref && gatewaySpaceId(ref)) || matched.find(item => item.id === ref || item.slug === ref)?.spaceId;
+        const space = spaces.find(item => item.id === preferred) || spaces.find(item => item.isDefault) || spaces[0];
+        const agentList = space ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`) : [];
         const list: AgentListItem[] = [...agentList, ...spaces.map((space) => ({
           id: `gateway:${space.id}`, name: `${space.name} · AI Gateway`, slug: `gateway:${space.id}`,
           spaceId: space.id, spaceName: space.name, enableComputer: false, enableMemory: false,
@@ -749,14 +771,10 @@ export function ChatApp() {
         if (cancelled) return;
         setAgents(list);
         setAuthed(true);
-        // ?agent=<id|slug> 优先（控制台跳转），其次上次使用的 Agent
-        const params = new URLSearchParams(window.location.search);
-        const fromUrl = params.get("agent");
-        const saved = localStorage.getItem(AGENT_KEY);
         const initial =
           list.find((a) => a.id === fromUrl || a.slug === fromUrl) ??
           list.find((a) => a.id === saved) ??
-          list[0] ??
+          agentList[0] ?? list.find(item => item.spaceId === space?.id) ?? list[0] ??
           null;
         // ?session=<id> 深链（如从工具调用跳转到子代理会话）
         const fromUrlSession = params.get("session");
@@ -2550,10 +2568,14 @@ export function ChatApp() {
       >
         {/* Agent 切换 */}
         <div className="p-2 pb-0">
-          <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={space => {
-            botNavigation.current++;
-            const first = agents.find(item => item.spaceId === space);
-            if (first) setAgentId(first.id);
+          <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={async space => {
+            const navigation = ++botNavigation.current;
+            try {
+              const items = await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space)}`, { cacheTtlMs: false });
+              if (navigation !== botNavigation.current) return;
+              setAgents(previous => [...items, ...previous.filter(item => item.id.startsWith("gateway:"))]);
+              setAgentId(items[0]?.id || `gateway:${space}`);
+            } catch (cause) { toast.error(cause instanceof Error ? cause.message : String(cause)); }
           }} />
           <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
             {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); }}>{bot ? "Bots" : "对话"}</button>)}

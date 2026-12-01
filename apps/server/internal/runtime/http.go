@@ -446,13 +446,14 @@ func (h *handler) listAgents(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
 	spaceFilter := strings.TrimSpace(r.URL.Query().Get("spaceId"))
 	out := make([]map[string]any, 0, len(x))
 	for _, a := range x {
 		if p.APIKey && (p.AgentID != "" && p.AgentID != a.ID || p.SpaceID != "" && p.SpaceID != a.SpaceID) {
 			continue
 		}
-		if spaceFilter != "" && a.SpaceID != spaceFilter {
+		if (spaceFilter != "" && a.SpaceID != spaceFilter) || (ref != "" && ref != a.ID && ref != a.Slug) {
 			continue
 		}
 		out = append(out, h.agentDTO(r.Context(), p.TenantID, a))
