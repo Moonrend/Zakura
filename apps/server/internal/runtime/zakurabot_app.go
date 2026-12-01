@@ -28,6 +28,7 @@ import (
 func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/agents", h.zakuraBotAgents)
 	r.Get("/zakurabot/bots", h.zakuraBotBots)
+	r.Post("/zakurabot/groups", h.createBotGroup)
 	r.Get("/zakurabot/spaces", h.zakuraBotSpaces)
 	r.Get("/zakurabot/agents/{id}", h.zakuraBotAgent)
 	r.Get("/zakurabot/agents/{id}/history", h.zakuraBotHistory)
@@ -48,10 +49,15 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 func zakuraNoStore(w http.ResponseWriter)                      { w.Header().Set("Cache-Control", "no-store") }
 func (h *handler) zakuraActor(r *http.Request) httpx.Principal { return principal(r) }
 func (h *handler) zakuraRoster(r *http.Request) ([]map[string]any, map[string]string, error) {
-	return h.zakuraBotRoster(r.Context(), h.zakuraActor(r))
+	return h.zakuraSpaceRoster(r.Context(), h.zakuraActor(r), r.URL.Query().Get("spaceId"))
 }
 func (h *handler) zakuraAccess(r *http.Request, agentID string) (string, error) {
-	agents, bindings, err := h.zakuraRoster(r)
+	actor := h.zakuraActor(r)
+	agentRow, err := h.store.GetAgent(r.Context(), actor.TenantID, agentID)
+	if err != nil {
+		return "", err
+	}
+	agents, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, agentRow.SpaceID)
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +84,8 @@ func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents})
+	actor := principal(r)
+	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && actor.AgentID == "" && (actor.Role == "admin" || actor.Role == "owner")})
 }
 func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
@@ -105,7 +112,13 @@ func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) zakuraBotAgent(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
-	agents, _, err := h.zakuraRoster(r)
+	actor := h.zakuraActor(r)
+	row, err := h.store.GetAgent(r.Context(), actor.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	agents, _, err := h.zakuraSpaceRoster(r.Context(), actor, row.SpaceID)
 	if err != nil {
 		statusErr(w, err)
 		return

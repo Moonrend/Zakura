@@ -301,6 +301,49 @@ func TestZakuraBotRequiresHelloAndReturnsRoster(t *testing.T) {
 		t.Fatal("stopping an idle bot created a conversation")
 	}
 
+	otherSpace, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "Second", SpaceID: otherSpace.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondReader := openRawWebSocket(t, server.URL, "/api/zakurabot/ws", "")
+	defer second.Close()
+	writeMaskedText(t, second, fmt.Sprintf(`{"type":"hello","protocol":1,"token":%q,"spaceId":%q,"client":{"name":"phone","version":"1"}}`, access, space.ID))
+	var phone struct{ Agents []struct{ ID string } }
+	if err := json.Unmarshal([]byte(readServerText(t, secondReader)), &phone); err != nil || len(phone.Agents) != 1 || phone.Agents[0].ID != agent.ID {
+		t.Fatalf("unexpected scoped roster: %+v %v", phone, err)
+	}
+	writeMaskedText(t, second, fmt.Sprintf(`{"type":"send","agentId":%q,"text":"private","clientMessageId":"forbidden"}`, other.ID))
+	if frame := readServerText(t, secondReader); !strings.Contains(frame, "cannot access") {
+		t.Fatalf("cross-space send: %s", frame)
+	}
+	writeMaskedText(t, conn, fmt.Sprintf(`{"type":"send","agentId":%q,"text":"shared message","clientMessageId":"shared-id"}`, agent.ID))
+	for _, device := range []struct {
+		conn   net.Conn
+		reader *bufio.Reader
+	}{{conn, reader}, {second, secondReader}} {
+		_ = device.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for {
+			var delivered struct {
+				Type    string
+				Message struct{ ClientMessageID, Text string }
+			}
+			frame := readServerText(t, device.reader)
+			if err := json.Unmarshal([]byte(frame), &delivered); err != nil {
+				t.Fatal(err)
+			}
+			if delivered.Type == "message" {
+				if delivered.Message.ClientMessageID != "shared-id" || delivered.Message.Text != "shared message" {
+					t.Fatal(frame)
+				}
+				break
+			}
+		}
+	}
+
 	queryConn, queryReader := openRawWebSocket(t, server.URL, "/api/zakurabot/ws?token=forbidden", "")
 	defer queryConn.Close()
 	var rejection map[string]any

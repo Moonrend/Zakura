@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -463,6 +464,20 @@ func (h *handler) runDelegateAgent(ctx context.Context, tenant, agent, session, 
 	if child.ID == agent {
 		return nil, errors.New("cannot delegate to yourself")
 	}
+	parentOrigin := current.Origin
+	parentAgent, err := h.store.GetAgent(ctx, tenant, agent)
+	if err != nil {
+		return nil, err
+	}
+	var group struct {
+		Members []string `json:"botGroupMembers"`
+	}
+	if err := json.Unmarshal(parentAgent.Config, &group); err != nil {
+		return nil, err
+	}
+	if group.Members != nil && !slices.Contains(group.Members, child.ID) {
+		return nil, errors.New("target is not a member of this group")
+	}
 	childSession, err := h.store.CreateSession(ctx, tenant, "", child.ID, Session{Kind: "delegate", Title: "Delegated: " + truncateText(prompt, 60)})
 	if err != nil {
 		return nil, err
@@ -497,6 +512,16 @@ func (h *handler) runDelegateAgent(ctx context.Context, tenant, agent, session, 
 			response, err := h.lastAssistantMessage(pollCtx, tenant, child.ID, childSession.ID)
 			if err != nil {
 				return nil, err
+			}
+			if group.Members != nil && response != "" {
+				var origin botOrigin
+				// Only the coordinator's bot thread has a device delivery binding.
+				if json.Unmarshal(parentOrigin, &origin) == nil && origin.Platform == "zakurabot" {
+					parentRun, _ := ctx.Value(computerRunKey{}).(string)
+					if err := h.store.publishBotMessage(ctx, tenant, agent, session, parentRun, "member:"+run.ID, child.Name+"\n\n"+response, "", ""); err != nil {
+						return nil, err
+					}
+				}
 			}
 			return builtinJSON(map[string]any{"childSessionId": childSession.ID, "childAgentId": child.ID, "status": current.Status, "response": response})
 		case "failed":

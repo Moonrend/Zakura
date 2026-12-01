@@ -184,6 +184,8 @@ func (h *handler) runBuiltinTool(ctx context.Context, tenant, agent, name string
 
 func (h *handler) runBuiltinToolForSession(ctx context.Context, tenant, agent, session, toolCallID, name string, args json.RawMessage) (json.RawMessage, error) {
 	switch name {
+	case "space_bots":
+		return h.runSpaceBots(ctx, tenant, agent, session, args)
 	case "get_messages":
 		return h.runGetMessages(ctx, tenant, agent, session, args)
 	case "delegate_agent":
