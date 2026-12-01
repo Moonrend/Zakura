@@ -45,6 +45,7 @@ export function lastCancelledRunId(
 }
 
 export const CLOUD_AGENT_EVENT_TYPES = [
+  "agent_message",
   "user_message",
   "run_start",
   "reasoning_delta",

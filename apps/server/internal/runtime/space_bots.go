@@ -3,12 +3,16 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"gorm.io/gorm"
 )
 
 func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, raw json.RawMessage) (json.RawMessage, error) {
@@ -48,11 +52,11 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		if text == "" || len([]rune(text)) > 4000 {
 			return nil, errors.New("provide 1–4000 characters")
 		}
-		sid, err := h.zakuraBotSession(ctx, actor, input.Target, bindings[input.Target])
+		sid, err := h.store.peerInbox(ctx, tenant, source, input.Target)
 		if err != nil {
 			return nil, err
 		}
-		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: source.Name + "\n\n" + text, Context: &MessageContext{Prefix: "Incoming bot message"}, UserID: actor.UserID, UserName: source.Name, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
+		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: text, Context: &MessageContext{Prefix: "Message from peer agent " + source.Name + " (" + source.ID + ")."}, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
 		if err != nil {
 			return nil, err
 		}
@@ -137,4 +141,20 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, 201, result)
+}
+
+// Each receiving agent has its own execution context for this peer. Neither
+// admission nor publication touches a person's device binding or chat thread.
+func (s *Store) peerInbox(ctx context.Context, tenant string, sender Agent, recipient string) (string, error) {
+	key, _ := json.Marshal([]string{tenant, sender.SpaceID, sender.ID, recipient})
+	sid := fmt.Sprintf("peer-%x", sha256.Sum256(key))
+	origin, _ := json.Marshal(map[string]string{"platform": "agent-peer", "senderAgentId": sender.ID, "recipientAgentId": recipient, "spaceId": sender.SpaceID})
+	now := runtimeTimeString(s.now())
+	err := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`INSERT INTO cloud_agent_sessions(id,tenant_id,agent_id,title,status,kind,origin_json,draft_text,last_seq,created_at,updated_at) VALUES(?,?,?,?,'active','system',?,'',0,?,?) ON CONFLICT(id) DO NOTHING`, sid, tenant, recipient, "From "+sender.Name, string(origin), now, now).Error; err != nil {
+			return err
+		}
+		return tx.Exec(computers.InitializeSessionDefaultSQL, sid, tenant).Error
+	})
+	return sid, err
 }

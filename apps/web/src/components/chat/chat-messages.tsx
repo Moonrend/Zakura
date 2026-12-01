@@ -46,6 +46,7 @@ import { collectTurnSharedFiles, collectTurnSources } from "@/lib/cloud-agent";
 import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
 import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
+import { useMeOptional } from "@/components/me-context";
 import { UserAvatar } from "@/components/user-avatar";
 
 function isImageMime(mime: string, fileName: string): boolean {
@@ -870,6 +871,7 @@ export function ChatMessages({
     text?: string;
   }) => void;
 }) {
+  const viewerId = useMeOptional()?.user?.id;
   const [sourcesFor, setSourcesFor] = useState<{
     messageId: string;
     items: CloudAgentContextSourceItem[];
@@ -973,15 +975,16 @@ export function ChatMessages({
                       </Tooltip>
                     </div>
                     )}
-                    <div className={cn("relative", USER_BUBBLE_FRAME)}>
+                    <div className={USER_BUBBLE_FRAME}>
                       <UserMessageBody content={turn.message.content} context={userItem?.kind === "user" ? userItem.context : undefined} />
-                      {turn.message.userId ? (
+                    </div>
+                      {viewerId && turn.message.userId && turn.message.userId !== viewerId ? (
                         <Tooltip>
                           <TooltipTrigger
                             render={
                               <button
                                 type="button"
-                                className="absolute right-1 bottom-1 rounded-full opacity-0 transition-opacity duration-200 ease-fluid group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-70"
+                                className="shrink-0 self-end rounded-full"
                                 aria-label={turn.message.userName || "发送者"}
                               />
                             }
@@ -998,7 +1001,6 @@ export function ChatMessages({
                           </TooltipContent>
                         </Tooltip>
                       ) : null}
-                    </div>
                   </div>
                   {turn.siblings.length > 1 && (
                     <Pager

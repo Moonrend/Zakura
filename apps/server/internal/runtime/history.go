@@ -39,7 +39,7 @@ type histEvent struct {
 }
 
 var historyEventTypes = []string{
-	"user_message", "message.created", "run_start", "run_end", "run_error",
+	"agent_message", "user_message", "message.created", "run_start", "run_end", "run_error",
 	"assistant_delta", "assistant_message", "assistant_rollback",
 	"tool_call_start", "tool_call_args", "tool_call_result",
 	"ask_user_request", "ask_user_resolved", "session.compacted", "context.checkpoint", "context.messages", "context.template",
@@ -147,7 +147,7 @@ func historyChain(events []histEvent, targetMessageID string) ([]*histNode, map[
 			}
 		}
 		switch typ {
-		case "user_message":
+		case "agent_message", "user_message":
 			if steer, _ := p["steer"].(bool); steer && ev.RunID != "" {
 				n := ensureRun(ev.RunID, ev.Seq)
 				n.events = append(n.events, histEvent{ID: ev.ID, Seq: ev.Seq, Type: "user_message", RunID: ev.RunID, Payload: p})
@@ -436,7 +436,7 @@ func runEventsToMessages(events []histEvent) []chatMessage {
 	for _, ev := range events {
 		p := ev.Payload
 		switch ev.Type {
-		case "user_message":
+		case "agent_message", "user_message":
 			flush()
 			content := userPayloadContent(p)
 			message := userChatMessage(content, parseChatAttachments(p["attachments"]))

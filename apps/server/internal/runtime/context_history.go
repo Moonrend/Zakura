@@ -42,7 +42,7 @@ func readHistoryRows(query *gorm.DB) ([]histEvent, error) {
 func (s *Service) historyTopology(ctx context.Context, session string, through int64) ([]histEvent, error) {
 	return readHistoryRows(s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Where("seq<=?", through).
 		Where("session_id=? AND (type IN ? OR (type='assistant_message' AND run_id IS NULL))", session,
-			[]string{"user_message", "message.created", "run_start", "run_end", "run_error", "ask_user_request", "ask_user_resolved", "session.compacted"}).Order("seq ASC"))
+			[]string{"agent_message", "user_message", "message.created", "run_start", "run_end", "run_error", "ask_user_request", "ask_user_resolved", "session.compacted"}).Order("seq ASC"))
 }
 
 // Only load the selected branch's working context. A checkpoint replaces all

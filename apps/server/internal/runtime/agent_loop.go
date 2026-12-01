@@ -113,7 +113,7 @@ func (s *Service) startLocked(ctx context.Context, req TurnRequest) (Run, *Queue
 			RunID   *string `gorm:"column:run_id"`
 			Payload string  `gorm:"column:payload_json"`
 		}
-		if err := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("run_id,payload_json").Where("session_id=? AND type='user_message'", req.Session).Order("seq DESC").Find(&prior).Error; err != nil {
+		if err := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("run_id,payload_json").Where("session_id=? AND type IN ('user_message','agent_message')", req.Session).Order("seq DESC").Find(&prior).Error; err != nil {
 			return Run{}, nil, err
 		}
 		for _, event := range prior {
@@ -298,8 +298,8 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	}
 	system := buildSystemPrompt(input)
 	var origin botOrigin
-	if json.Unmarshal(sess.Origin, &origin) == nil && origin.Platform == "zakurabot" {
-		system += "\nUse chat_reply for every user-visible reply in this bot conversation. Your reasoning, tool output and final completion belong to the internal session."
+	if json.Unmarshal(sess.Origin, &origin) == nil && (origin.Platform == "zakurabot" || origin.Platform == "group-member" || origin.Platform == "agent-peer") {
+		system += "\nUse chat_reply for every user-visible reply in this bot conversation. You may send several complete messages during a run and keep working after each. Your reasoning, tool output and final completion belong to the internal session."
 	}
 	turnContext := buildTurnContext(input)
 	if s.projectContext != nil {
