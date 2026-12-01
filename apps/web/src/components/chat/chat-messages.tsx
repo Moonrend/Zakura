@@ -47,6 +47,7 @@ import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
 import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
 import { useMeOptional } from "@/components/me-context";
+import { BotFile } from "./bot-file";
 import { UserAvatar } from "@/components/user-avatar";
 
 function isImageMime(mime: string, fileName: string): boolean {
@@ -55,16 +56,16 @@ function isImageMime(mime: string, fileName: string): boolean {
 }
 
 function AttachmentChips({
-  attachments,
+  agentId,attachments,
   onOpenFile,
 }: {
-  attachments: CloudAgentAttachment[];
+  agentId?: string | null; attachments: CloudAgentAttachment[];
   onOpenFile?: (path: string) => void;
 }) {
   if (attachments.length === 0) return null;
   return (
     <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
-      {attachments.map((a) => (
+      {attachments.map((a) => agentId && a.path.startsWith("chat-files/") ? <BotFile key={a.path} agentId={agentId} file={{id:a.path.split("/")[1]!,name:a.name,mime:a.mime}}/> : (
         <Button
           key={a.path}
           type="button"
@@ -640,7 +641,7 @@ function renderRunItems(
           className="animate-rise mt-1.5 flex w-full flex-col items-end gap-1.5"
         >
           {it.attachments?.length ? (
-            <AttachmentChips attachments={it.attachments} onOpenFile={opts.onOpenFile} />
+            <AttachmentChips agentId={opts.agentId} attachments={it.attachments} onOpenFile={opts.onOpenFile} />
           ) : null}
           <div className={USER_BUBBLE_FRAME}><UserMessageBody content={it.content} context={it.context} /></div>
         </div>,
@@ -654,6 +655,7 @@ function renderRunItems(
             <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5">
               <GeneratedUIContent content={it.content} final messageId={it.id} runId={it.runId} canSubmit={false} readOnly />
             </div>
+            {it.attachments?.length ? <AttachmentChips agentId={opts.agentId} attachments={it.attachments} onOpenFile={opts.onOpenFile} /> : null}
             <CopyButton text={it.content} />
           </div>
         </div>,
@@ -944,7 +946,7 @@ export function ChatMessages({
                       正在下方输入框编辑
                     </div>
                   ) : null}
-                  <AttachmentChips attachments={attachments} onOpenFile={onOpenFile} />
+                  <AttachmentChips agentId={agentId} attachments={attachments} onOpenFile={onOpenFile} />
                   <div className="flex w-full items-end justify-end gap-1.5">
                     {editing ? null : (
                     <div className="mb-0.5 flex items-center gap-0.5 max-md:opacity-70 md:translate-x-1.5 md:opacity-0 md:transition-[opacity,transform] md:duration-200 md:ease-fluid md:group-hover:translate-x-0 md:group-hover:opacity-100 md:focus-within:translate-x-0 md:focus-within:opacity-100">

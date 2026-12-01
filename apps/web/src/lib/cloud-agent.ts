@@ -115,6 +115,7 @@ export type TimelineItem =
     }
   | {
       kind: "bot";
+      attachments?: CloudAgentAttachment[];
       id: string;
       content: string;
       platform: string;
@@ -545,14 +546,6 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
   const toolRunIds = new Map<string, string | null>();
   /** 被 assistant_rollback 丢弃的流式消息（模型中断重试），其 delta 不渲染 */
   const rolledBack = new Set<string>();
-  const deliveredSources = new Set<string>();
-  const deliveredTools = new Set<string>();
-  for (const event of events) {
-    const p = event.payload as Record<string, unknown>;
-    if (event.type !== "bot_message") continue;
-    if (typeof p.sourceMessageId === "string") deliveredSources.add(p.sourceMessageId);
-    if (typeof p.toolCallId === "string") deliveredTools.add(p.toolCallId);
-  }
   for (const ev of events) {
     if (ev.type === "assistant_rollback") {
       const p = ev.payload as Record<string, unknown>;
@@ -621,7 +614,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
     if (ev.type === "bot_message") {
       flushReasoning();
       flushAssistant();
-      items.push({ kind: "bot", id: typeof p.messageId === "string" ? p.messageId : ev.id,
+      items.push({ kind: "bot", attachments:parseTimelineAttachments(p.attachments), id: typeof p.messageId === "string" ? p.messageId : ev.id,
         content: typeof p.content === "string" ? p.content : "",
         platform: typeof p.platform === "string" ? p.platform : "bot",
         botName: typeof p.botName === "string" ? p.botName : undefined, seq: ev.seq, runId: ev.runId });
@@ -646,7 +639,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
     if (ev.type === "assistant_delta") {
       flushReasoning();
       const mid = typeof p.messageId === "string" ? p.messageId : ev.id;
-      if (rolledBack.has(mid) || deliveredSources.has(mid)) continue;
+      if (rolledBack.has(mid)) continue;
       if (!currentAssistant || currentAssistant.id !== mid) {
         flushAssistant();
         currentAssistant = {
@@ -663,7 +656,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
     if (ev.type === "assistant_message") {
       flushReasoning();
       const mid = typeof p.messageId === "string" ? p.messageId : ev.id;
-      if (rolledBack.has(mid) || deliveredSources.has(mid)) continue;
+      if (rolledBack.has(mid)) continue;
       if (!currentAssistant || currentAssistant.id !== mid) {
         flushAssistant();
         currentAssistant = {
@@ -1154,7 +1147,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
   }
   flushAssistant();
   flushReasoning();
-  return items.filter((item) => item.kind !== "tool" || !deliveredTools.has(item.id));
+  return items;
 }
 
 // —— 消息树（分支 / 重新生成变体） ——

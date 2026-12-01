@@ -124,6 +124,9 @@ func TestZakuraBotRunnerExecDesktopFilesAndPendingInteraction(t *testing.T) {
 		t.Fatalf("desktop frame: %d %q %#v", resp.StatusCode, resp.Header.Get("Content-Type"), frame)
 	}
 
+	if _, err := d.DB.Exec(`UPDATE spaces SET enable_computer=FALSE,runtime_node_id=NULL WHERE id=?`, space.ID); err != nil {
+		t.Fatal(err)
+	}
 	var multipartBody bytes.Buffer
 	writer := multipart.NewWriter(&multipartBody)
 	part, _ := writer.CreateFormFile("file", "../note.txt")
@@ -156,6 +159,9 @@ func TestZakuraBotRunnerExecDesktopFilesAndPendingInteraction(t *testing.T) {
 		t.Fatalf("file download: %d %q %q", resp.StatusCode, downloaded, resp.Header.Get("Content-Disposition"))
 	}
 
+	if _, err := d.DB.Exec(`UPDATE spaces SET enable_computer=TRUE,runtime_node_id=? WHERE id=?`, node, space.ID); err != nil {
+		t.Fatal(err)
+	}
 	code, body = doJSON(t, client, http.MethodPost, server.URL+"/api/zakurabot/sessions/"+agent.ID, token, map[string]any{"action": "start"})
 	if code != 200 {
 		t.Fatalf("managed session: %d %#v", code, body)

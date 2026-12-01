@@ -17,6 +17,7 @@ const (
 )
 
 type chatAttachment struct {
+	ID   string
 	Name string
 	Path string
 	Mime string
@@ -34,6 +35,7 @@ func parseChatAttachments(raw any) []chatAttachment {
 			continue
 		}
 		a := chatAttachment{Path: p, Mime: "application/octet-stream", Kind: "file"}
+		a.ID, _ = o["id"].(string)
 		a.Name, _ = o["name"].(string)
 		if a.Name == "" {
 			a.Name = path.Base(p)
@@ -68,9 +70,12 @@ func userChatMessage(content string, attachments []chatAttachment) chatMessage {
 	if content != "" {
 		b.WriteString("\n\n")
 	}
-	fmt.Fprintf(&b, "[用户上传了 %d 个附件，位于工作区：]", len(attachments))
+	fmt.Fprintf(&b, "[用户上传了 %d 个附件：]", len(attachments))
 	for _, a := range attachments {
 		fmt.Fprintf(&b, "\n- %s（%s，%s）", a.Path, a.Mime, formatBytes(a.Size))
+		if a.ID != "" {
+			fmt.Fprintf(&b, " [fileId=%s]", a.ID)
+		}
 		if a.Kind == "image" {
 			msg.Images = append(msg.Images, a.Path)
 		}

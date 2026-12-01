@@ -57,6 +57,8 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 		return h.runToolExecute(ctx, tenant, agent, session, toolCallID, args)
 	case name == "codemode":
 		return h.runCodemodeTool(ctx, tenant, agent, session, toolCallID, args)
+	case name == "chat_read_file":
+		return h.readConversationFile(ctx, tenant, agent, session, args)
 	case name == "chat_reply":
 		return h.runChatReply(ctx, tenant, agent, session, toolCallID, args)
 	case name == "ask_user":

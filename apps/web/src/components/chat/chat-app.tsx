@@ -610,7 +610,7 @@ export function ChatApp() {
           (s) => !s.project && (kindFilter === "all" || s.kind === kindFilter),
         );
     const viewing = sessionId ? sessions.find((s) => s.id === sessionId) : null;
-    return pinViewingSession(raw, viewing);
+    return pinViewingSession(raw, kindFilter === "all" || viewing?.kind === kindFilter ? viewing : null);
   }, [activeProject, sessions, kindFilter, sessionId]);
   const projectRows = useMemo(() => {
     const by = new Map<string, CloudSession[]>();
@@ -2067,7 +2067,7 @@ export function ChatApp() {
   }
 
   /** 单个附件上限；服务端 multipart 也按这个量级设限 */
-  const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+  const MAX_UPLOAD_BYTES = (sessionId && botThreadId === sessionId ? 16 : 32) * 1024 * 1024;
   /** 一条消息最多挂多少个附件 */
   const MAX_ATTACHMENTS = 10;
 
@@ -2077,7 +2077,7 @@ export function ChatApp() {
    */
   async function handleAttachFiles(files: File[]) {
     if (files.length === 0 || !agentId) return;
-    if (!agent?.enableComputer) {
+    if (!agent?.enableComputer && !(sessionId && botThreadId === sessionId)) {
       toast.error("该 Agent 未开启电脑环境，无法上传文件");
       return;
     }
@@ -2117,7 +2117,11 @@ export function ChatApp() {
 
     try {
       const safeName = file.name.replace(/[\\/:*?"<>|]+/g, "_");
-      const res = await fsUploadWithProgress(
+      const form = new FormData();
+      form.append("file", file);
+      const botFile = sessionId && botThreadId === sessionId
+        ? (await api<{file: {id: string; path: string}}>(`/api/zakurabot/agents/${encodeURIComponent(targetAgentId)}/files`, {method: "POST", body: form, signal: controller.signal})).file : null;
+      const res = botFile ?? await fsUploadWithProgress(
         targetAgentId,
         `/uploads/${id}-${safeName}`,
         file,
@@ -2135,6 +2139,7 @@ export function ChatApp() {
         {
           name: file.name,
           path: res.path,
+          ...(botFile ? { id: botFile.id } : {}),
           mime: file.type || "application/octet-stream",
           size: file.size,
           kind: isImage ? "image" : "file",
@@ -2771,7 +2776,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -3250,7 +3255,7 @@ export function ChatApp() {
             attachments={attachments}
             attachmentPreviews={attachmentPreviews}
             uploads={uploads}
-            canAttach={Boolean(agent?.enableComputer)}
+            canAttach={Boolean(agent?.enableComputer || (sessionId && botThreadId === sessionId))}
             attachHint={
               agent?.enableComputer
                 ? "上传文件"

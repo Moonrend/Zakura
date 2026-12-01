@@ -67,7 +67,7 @@ func (s *Store) persistBotFailureTx(ctx context.Context, tx *gorm.DB, tenant, ag
 	return s.insertBotFrame(ctx, tx, s.id(), tenant, origin.UserID, origin.BindingID, agent, "", frame)
 }
 
-func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, runID, messageID, content, toolCallID, sourceMessageID, author string) error {
+func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, runID, messageID, content, toolCallID, sourceMessageID, author string, attachments []botReplyFile) error {
 	sess, err := s.GetSession(ctx, tenant, agent, session)
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		return errors.New("this session has no bot conversation")
 	}
 	var allowed int64
-	if err := s.deps.Gorm.WithContext(ctx).Table("agent_channel_bindings").Where("id=? AND tenant_id=? AND agent_id=? AND platform='zakurabot' AND enabled=true", origin.BindingID, tenant, agent).Count(&allowed).Error; err != nil {
+	if err := s.deps.Gorm.WithContext(ctx).Table("agent_channel_bindings").Where("id=? AND tenant_id=? AND agent_id=? AND platform='zakurabot'", origin.BindingID, tenant, agent).Count(&allowed).Error; err != nil {
 		return err
 	}
 	if allowed != 1 {
@@ -102,7 +102,11 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		if err := tx.Table("zakurabot_messages").Where("id=?", id).Count(&count).Error; err != nil || count > 0 {
 			return err
 		}
-		payload := map[string]any{"messageId": messageID, "content": content, "platform": "zakurabot", "botName": bot.Name, "senderAgentId": author}
+		files, err := s.replyFiles(tx, tenant, origin.UserID, origin.BindingID, agent, attachments)
+		if err != nil {
+			return err
+		}
+		payload := map[string]any{"attachments": files, "messageId": messageID, "content": content, "platform": "zakurabot", "botName": bot.Name, "senderAgentId": author}
 		if toolCallID != "" {
 			payload["toolCallId"] = toolCallID
 		}
@@ -113,7 +117,7 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		if err != nil {
 			return err
 		}
-		frame := map[string]any{"type": "chat_reply", "agentId": agent, "messageId": messageID, "createdAt": ev.CreatedAt.UnixMilli(), "payload": map[string]any{"text": content, "format": "markdown", "senderAgentId": author}}
+		frame := map[string]any{"type": "chat_reply", "agentId": agent, "messageId": messageID, "createdAt": ev.CreatedAt.UnixMilli(), "payload": map[string]any{"attachments": botPublicAttachments(s.deps.PublicURL, agent, files), "text": content, "format": "markdown", "senderAgentId": author}}
 		return s.insertBotFrame(ctx, tx, id, tenant, origin.UserID, origin.BindingID, agent, "", frame)
 	})
 }
@@ -135,10 +139,11 @@ func (s *Store) insertBotFrame(ctx context.Context, tx *gorm.DB, id, tenant, use
 
 func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, callID string, args json.RawMessage) (json.RawMessage, error) {
 	var input struct {
-		Text string `json:"text"`
+		Text        string         `json:"text"`
+		Attachments []botReplyFile `json:"attachments"`
 	}
-	if json.Unmarshal(args, &input) != nil || strings.TrimSpace(input.Text) == "" || len(input.Text) > 256<<10 {
-		return nil, errors.New("text must contain 1–262144 bytes")
+	if json.Unmarshal(args, &input) != nil || (strings.TrimSpace(input.Text) == "" && len(input.Attachments) == 0) || len(input.Attachments) > 10 || len(input.Text) > 256<<10 {
+		return nil, errors.New("provide text or up to 10 attachments")
 	}
 	runID, _ := ctx.Value(computerRunKey{}).(string)
 	if callID == "" || runID == "" {
@@ -157,6 +162,9 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 		return nil, err
 	}
 	if origin.Platform == "agent-peer" && strings.HasPrefix(session, "peer-") {
+		if len(input.Attachments) > 0 {
+			return nil, errors.New("peer replies support text only")
+		}
 		sender, err := h.store.GetAgent(ctx, tenant, agent)
 		if err != nil {
 			return nil, err
@@ -198,7 +206,7 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 			}
 			agent, session, runID = origin.ParentAgent, origin.ParentSession, origin.ParentRun
 		}
-		if err := h.store.publishBotMessage(ctx, tenant, agent, session, runID, messageID, input.Text, callID, "", author); err != nil {
+		if err := h.store.publishBotMessage(ctx, tenant, agent, session, runID, messageID, input.Text, callID, "", author, input.Attachments); err != nil {
 			return nil, err
 		}
 	}
