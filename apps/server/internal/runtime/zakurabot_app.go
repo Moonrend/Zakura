@@ -28,6 +28,7 @@ import (
 func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/agents", h.zakuraBotAgents)
 	r.Get("/zakurabot/bots", h.zakuraBotBots)
+	r.Post("/zakurabot/groups", h.createBotGroup)
 	r.Get("/zakurabot/spaces", h.zakuraBotSpaces)
 	r.Get("/zakurabot/agents/{id}", h.zakuraBotAgent)
 	r.Get("/zakurabot/agents/{id}/history", h.zakuraBotHistory)
@@ -83,7 +84,8 @@ func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents})
+	actor := principal(r)
+	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && actor.AgentID == "" && (actor.Role == "admin" || actor.Role == "owner")})
 }
 func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)

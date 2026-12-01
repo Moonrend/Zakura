@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -76,28 +77,64 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			}
 			return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
 		}
-		next := Agent{SpaceID: source.SpaceID, Name: name, EnableMemory: true, Slug: "bot-" + h.store.id()}
-		if input.Action == "group" {
-			if len(input.Members) < 2 || len(input.Members) > 8 {
-				return nil, errors.New("choose two to eight members")
-			}
-			seen := map[string]bool{}
-			for _, member := range input.Members {
-				if bindings[member] == "" || seen[member] {
-					return nil, errors.New("group members must be distinct bots in this Space")
-				}
-				seen[member] = true
-			}
-			next.Description = "Bot group"
-			next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": input.Members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(input.Members, ", ")}})
-		}
-		a, err := h.store.CreateAgent(ctx, tenant, next)
-		if err != nil {
-			return nil, err
-		}
-		h.installRecommendedSkills(ctx, tenant, a.ID)
-		return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
+		return h.createSpaceBot(ctx, tenant, source.SpaceID, name, input.Members, input.Action == "group", bindings)
 	default:
 		return nil, errors.New("unknown bot action")
 	}
+}
+
+func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name string, members []string, group bool, bindings map[string]string) (json.RawMessage, error) {
+	next := Agent{SpaceID: space, Name: name, EnableMemory: true, Slug: "bot-" + h.store.id()}
+	if group {
+		if len(members) < 2 || len(members) > 8 {
+			return nil, errors.New("choose two to eight members")
+		}
+		seen := map[string]bool{}
+		for _, member := range members {
+			if bindings[member] == "" || seen[member] {
+				return nil, errors.New("group members must be distinct bots in this Space")
+			}
+			seen[member] = true
+		}
+		next.Description = "Bot group"
+		next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(members, ", ")}})
+	}
+	a, err := h.store.CreateAgent(ctx, tenant, next)
+	if err != nil {
+		return nil, err
+	}
+	h.installRecommendedSkills(ctx, tenant, a.ID)
+	return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
+}
+
+func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
+	actor := principal(r)
+	if actor.APIKey || actor.AgentID != "" || (actor.Role != "owner" && actor.Role != "admin") {
+		httpx.Error(w, 403, "administrator required")
+		return
+	}
+	var input struct {
+		SpaceID, Name string
+		Members       []string
+	}
+	if httpx.DecodeJSON(r, &input) != nil {
+		httpx.Error(w, 400, "invalid group")
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || len([]rune(input.Name)) > 100 || httpx.AuthorizeResource(r.Context(), h.deps, actor, input.SpaceID, "") != nil {
+		httpx.Error(w, 400, "invalid group name or Space")
+		return
+	}
+	_, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, input.SpaceID)
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	result, err := h.createSpaceBot(r.Context(), actor.TenantID, input.SpaceID, input.Name, input.Members, true, bindings)
+	if err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	httpx.JSON(w, 201, result)
 }
