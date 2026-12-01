@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+)
+
+func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, raw json.RawMessage) (json.RawMessage, error) {
+	var input struct {
+		Action, Target, Name, Message string
+		Members                       []string
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return nil, err
+	}
+	actor, ok := httpx.PrincipalFrom(ctx)
+	if !ok || actor.APIKey || actor.TenantID != tenant || actor.UserID == "" || session == "" {
+		return nil, errors.New("space_bots requires a signed-in chat")
+	}
+	if err := h.service.checkToolApprovalAccess(ctx, tenant); err != nil {
+		return nil, err
+	}
+	source, err := h.store.GetAgent(ctx, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := httpx.AuthorizeResource(ctx, h.deps, actor, source.SpaceID, id); err != nil {
+		return nil, err
+	}
+	roster, bindings, err := h.zakuraSpaceRoster(ctx, actor, source.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	switch input.Action {
+	case "list":
+		return builtinJSON(roster)
+	case "send":
+		if bindings[input.Target] == "" || input.Target == id {
+			return nil, errors.New("select another bot in this Space")
+		}
+		text := strings.TrimSpace(input.Message)
+		if text == "" || len([]rune(text)) > 4000 {
+			return nil, errors.New("provide 1–4000 characters")
+		}
+		sid, err := h.zakuraBotSession(ctx, actor, input.Target, bindings[input.Target])
+		if err != nil {
+			return nil, err
+		}
+		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: text, Context: &MessageContext{Prefix: "Message from bot " + source.Name}, UserID: actor.UserID, UserName: source.Name, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
+		if err != nil {
+			return nil, err
+		}
+		return builtinJSON(map[string]any{"sessionId": sid, "runId": run.ID, "queued": queued != nil})
+	case "create", "group", "rename":
+		var allowed int
+		err = h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM tenant_memberships WHERE tenant_id=? AND user_id=? AND status='active' AND role IN ('admin','owner')`), tenant, actor.UserID).Scan(&allowed)
+		if err != nil || actor.AgentID != "" {
+			return nil, errors.New("bot management requires a Space administrator")
+		}
+		name := strings.TrimSpace(input.Name)
+		if name == "" || len([]rune(name)) > 100 {
+			return nil, errors.New("provide a name of 1–100 characters")
+		}
+		if input.Action == "rename" {
+			if bindings[input.Target] == "" {
+				return nil, ErrNotFound
+			}
+			a, err := h.store.UpdateAgent(ctx, tenant, input.Target, map[string]any{"name": name})
+			if err != nil {
+				return nil, err
+			}
+			return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
+		}
+		next := Agent{SpaceID: source.SpaceID, Name: name, EnableMemory: true, Slug: "bot-" + h.store.id()}
+		if input.Action == "group" {
+			if len(input.Members) < 2 || len(input.Members) > 8 {
+				return nil, errors.New("choose two to eight members")
+			}
+			seen := map[string]bool{}
+			for _, member := range input.Members {
+				if bindings[member] == "" || seen[member] {
+					return nil, errors.New("group members must be distinct bots in this Space")
+				}
+				seen[member] = true
+			}
+			next.Description = "Bot group"
+			next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": input.Members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(input.Members, ", ")}})
+		}
+		a, err := h.store.CreateAgent(ctx, tenant, next)
+		if err != nil {
+			return nil, err
+		}
+		h.installRecommendedSkills(ctx, tenant, a.ID)
+		return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
+	default:
+		return nil, errors.New("unknown bot action")
+	}
+}

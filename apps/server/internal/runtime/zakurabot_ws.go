@@ -31,6 +31,7 @@ type zakuraBotSocket struct {
 	conn    net.Conn
 	rw      *bufio.ReadWriter
 	writeMu sync.Mutex
+	spaceID string
 	actor   httpx.Principal
 }
 
@@ -107,6 +108,7 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 	}
 	var hello struct {
 		Type     string `json:"type"`
+		SpaceID  string `json:"spaceId"`
 		Protocol int    `json:"protocol"`
 		Token    string `json:"token"`
 		Client   struct {
@@ -127,6 +129,7 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	socket.actor = actor
+	socket.spaceID = hello.SpaceID
 	liveZakuraBotSockets.Lock()
 	liveZakuraBotSockets.items[socket] = actor
 	liveZakuraBotSockets.Unlock()
@@ -136,7 +139,7 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 		liveZakuraBotSockets.Unlock()
 	}()
 	_ = conn.SetReadDeadline(time.Time{})
-	agents, bindings, err := h.zakuraBotRoster(r.Context(), actor)
+	agents, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, socket.spaceID)
 	if err != nil {
 		socket.fail("Zakura Bot is temporarily unavailable", 1011, false, nil)
 		return
@@ -182,7 +185,7 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch frame.Type {
 		case "ping":
-			if nextAgents, nextBindings, err := h.zakuraBotRoster(r.Context(), actor); err == nil {
+			if nextAgents, nextBindings, err := h.zakuraSpaceRoster(r.Context(), actor, socket.spaceID); err == nil {
 				bindings = nextBindings
 				_ = socket.send(map[string]any{"type": "agents", "agents": nextAgents})
 			}
@@ -263,11 +266,36 @@ func (h *handler) authenticateZakuraBot(ctx context.Context, raw string) (httpx.
 	if err != nil || rec.UserStatus != "active" || rec.MembershipStatus != "active" {
 		return httpx.Principal{}, errors.New("inactive OAuth principal")
 	}
+	if exp, err := claims.GetExpirationTime(); err == nil && exp != nil {
+		p.OAuthExpiresAt = exp.Time
+	}
 	p.Email, p.IsPlatformAdmin, p.Role = rec.Email, rec.IsPlatformAdmin, rec.Role
 	return p, nil
 }
 
 func (h *handler) zakuraBotRoster(ctx context.Context, actor httpx.Principal) ([]map[string]any, map[string]string, error) {
+	return h.zakuraSpaceRoster(ctx, actor, "")
+}
+
+func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, space string) ([]map[string]any, map[string]string, error) {
+	if space == "" {
+		space = actor.SpaceID
+	}
+	query := h.deps.Gorm.WithContext(ctx).Table("agents AS a")
+	if space == "" && actor.AgentID == "" {
+		first := h.deps.Gorm.WithContext(ctx).Table("spaces").Select("id").Where("tenant_id = ?", actor.TenantID).Order("CASE WHEN slug = 'default' THEN 0 ELSE 1 END, created_at, id").Limit(1)
+		query = query.Where("a.space_id IN (?)", first)
+	}
+	if space != "" {
+		query = query.Where("a.space_id = ?", space)
+	}
+	if actor.SpaceID != "" {
+		query = query.Where("a.space_id = ?", actor.SpaceID)
+	}
+	if actor.AgentID != "" {
+		query = query.Where("a.id = ?", actor.AgentID)
+	}
+
 	type rosterAgent struct {
 		ID             string  `gorm:"column:id"`
 		Name           string  `gorm:"column:name"`
@@ -280,7 +308,7 @@ func (h *handler) zakuraBotRoster(ctx context.Context, actor httpx.Principal) ([
 		EnableComputer bool    `gorm:"column:enable_computer"`
 	}
 	var loaded []rosterAgent
-	err := h.deps.Gorm.WithContext(ctx).Table("agents AS a").Select("a.id AS id, a.name AS name, a.description AS description, a.space_id AS space_id, s.name AS space_name, a.avatar_color AS avatar_color, a.avatar_shape AS avatar_shape, a.avatar_url AS avatar_url, s.enable_computer AS enable_computer").Joins("JOIN spaces s ON s.id = a.space_id").Where("a.tenant_id = ?", actor.TenantID).Order("a.created_at, a.id").Find(&loaded).Error
+	err := query.Select("a.id AS id, a.name AS name, a.description AS description, a.space_id AS space_id, s.name AS space_name, a.avatar_color AS avatar_color, a.avatar_shape AS avatar_shape, a.avatar_url AS avatar_url, s.enable_computer AS enable_computer").Joins("JOIN spaces s ON s.id = a.space_id").Where("a.tenant_id = ?", actor.TenantID).Order("a.created_at, a.id").Find(&loaded).Error
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,7 +401,7 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 		Prefix: "[Zakura Bot message]\nSender: " + string(sender),
 		Suffix: "[Reply delivery]\nYour final answer is delivered to this bot conversation automatically. Use chat_reply when you need to send a separate message. Do not repeat messages already sent with chat_reply.",
 	}
-	_, _, err = h.service.Start(ctx, TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Context: wrapper, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
+	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Context: wrapper, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
 	if err != nil {
 		return err
 	}
@@ -435,7 +463,7 @@ func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotS
 	for {
 		if time.Since(rosterAt) >= 5*time.Second {
 			var err error
-			_, bindings, err = h.zakuraBotRoster(ctx, actor)
+			_, bindings, err = h.zakuraSpaceRoster(ctx, actor, socket.spaceID)
 			if err != nil {
 				return
 			}

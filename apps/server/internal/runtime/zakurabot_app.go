@@ -48,10 +48,15 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 func zakuraNoStore(w http.ResponseWriter)                      { w.Header().Set("Cache-Control", "no-store") }
 func (h *handler) zakuraActor(r *http.Request) httpx.Principal { return principal(r) }
 func (h *handler) zakuraRoster(r *http.Request) ([]map[string]any, map[string]string, error) {
-	return h.zakuraBotRoster(r.Context(), h.zakuraActor(r))
+	return h.zakuraSpaceRoster(r.Context(), h.zakuraActor(r), r.URL.Query().Get("spaceId"))
 }
 func (h *handler) zakuraAccess(r *http.Request, agentID string) (string, error) {
-	agents, bindings, err := h.zakuraRoster(r)
+	actor := h.zakuraActor(r)
+	agentRow, err := h.store.GetAgent(r.Context(), actor.TenantID, agentID)
+	if err != nil {
+		return "", err
+	}
+	agents, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, agentRow.SpaceID)
 	if err != nil {
 		return "", err
 	}

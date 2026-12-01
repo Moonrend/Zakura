@@ -201,6 +201,8 @@ export function ChatApp() {
     acpModel: undefined as string | undefined,
     acpReasoning: undefined as string | undefined,
   });
+  const [botTab, setBotTab] = useState(false);
+  const [openingBot, setOpeningBot] = useState(false);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
   const [agentId, setAgentId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<CloudSession[]>([]);
@@ -2547,10 +2549,23 @@ export function ChatApp() {
       >
         {/* Agent 切换 */}
         <div className="p-2 pb-0">
-          <AgentSelect agents={agents} value={agentId} label="切换 Agent" onChange={id => {
-            setAgentId(id);
-            closeNavOnMobile();
+          <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={space => {
+            const first = agents.find(item => item.spaceId === space);
+            if (first) setAgentId(first.id);
           }} />
+          <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
+            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => setBotTab(bot)}>{bot ? "Bots" : "对话"}</button>)}
+          </div>
+          {botTab ? <div className="space-y-1">{agents.filter(item => item.spaceId === agent?.spaceId && !item.id.startsWith("gateway:")).map(item => <button type="button" key={item.id} disabled={openingBot} className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-muted" onClick={async () => {
+            setOpeningBot(true);
+            try {
+              const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(item.id)}`, { method: "POST", json: { action: "start" } });
+              if (item.id === agentId) await loadSession(item.id, session.sessionId);
+              else { pendingSessionRef.current = { agentId: item.id, sessionId: session.sessionId }; setAgentId(item.id); }
+              goPane("chat"); closeNavOnMobile();
+            } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
+            finally { setOpeningBot(false); }
+          }}><span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">{item.name.slice(0, 1)}</span><span className="truncate text-sm font-medium">{item.name}</span></button>)}</div> : <AgentSelect agents={agents.filter(item => item.spaceId === agent?.spaceId)} value={agentId} label="切换 Agent" onChange={id => { setAgentId(id); closeNavOnMobile(); }} />}
         </div>
 
         {/* 新对话 + 搜索 */}
