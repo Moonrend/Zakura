@@ -5,7 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -257,9 +258,13 @@ func TestZakuraBotRequiresHelloAndReturnsRoster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := sha256.Sum256(append(append([]byte{}, d.Secret...), []byte("zakura-oauth-eddsa-v1")...))
-	claims := jwt.MapClaims{"iss": d.PublicURL, "sub": "user", "tenantId": "tenant", "scope": "api", "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
-	access, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(ed25519.NewKeyFromSeed(seed[:]))
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.OAuthPublicKey = func(context.Context) (*rsa.PublicKey, error) { return &key.PublicKey, nil }
+	claims := jwt.MapClaims{"iss": d.PublicURL, "sub": "user", "tid": "tenant", "scope": "api openid profile", "exp": now.Add(time.Hour).Unix()}
+	access, err := jwt.NewWithClaims(jwt.SigningMethodRS256, claims).SignedString(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +314,12 @@ func TestZakuraBotRequiresHelloAndReturnsRoster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeMaskedText(t, conn, `{"type":"ping"}`)
+	var all struct{ Agents []struct{ ID string } }
+	if err := json.Unmarshal([]byte(readServerText(t, reader)), &all); err != nil || len(all.Agents) != 2 {
+		t.Fatalf("account roster: %+v %v", all, err)
+	}
+	_ = readServerText(t, reader)
 	second, secondReader := openRawWebSocket(t, server.URL, "/api/zakurabot/ws", "")
 	defer second.Close()
 	writeMaskedText(t, second, fmt.Sprintf(`{"type":"hello","protocol":1,"token":%q,"spaceId":%q,"client":{"name":"phone","version":"1"}}`, access, space.ID))

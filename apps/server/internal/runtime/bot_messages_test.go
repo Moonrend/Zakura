@@ -251,7 +251,7 @@ func TestBotMessageInterruptContinuesQueuedTurn(t *testing.T) {
 	}
 }
 
-func TestChatReplyToolSuppressesFallback(t *testing.T) {
+func TestBotMessageFileReplyIsAtomicAndReplayable(t *testing.T) {
 	s, agent, _ := loopHarness(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, textCompletion("ok")) })
 	h := &handler{store: s.store, service: s, deps: s.store.deps}
 	seedBotUser(t, s.store)
@@ -267,7 +267,7 @@ func TestChatReplyToolSuppressesFallback(t *testing.T) {
 	}
 	ctx := context.WithValue(context.Background(), computerRunKey{}, run.ID)
 	for i := 0; i < 2; i++ {
-		if _, err := h.runChatReply(ctx, "tenant", agent.ID, sid, "call", raw(map[string]any{"text": "Sent separately"})); err != nil {
+		if _, err := h.runChatReply(ctx, "tenant", agent.ID, sid, "call", json.RawMessage(`{"attachments":[{"name":"note.txt","text":"sent separately"},{"name":"photo.png","base64":"iVBORw0KGgo="}]}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -275,5 +275,13 @@ func TestChatReplyToolSuppressesFallback(t *testing.T) {
 	s.store.deps.Gorm.Table("cloud_agent_events").Where("session_id=? AND type='bot_message'", sid).Count(&count)
 	if count != 1 {
 		t.Fatalf("expected one bot message: %d", count)
+	}
+	var files int64
+	if err := h.deps.Gorm.Table("zakurabot_files").Where("agent_id=? AND device_id=?", agent.ID, "user").Count(&files).Error; err != nil || files != 2 {
+		t.Fatalf("retry created %d files: %v", files, err)
+	}
+	var frame string
+	if err := h.deps.Gorm.Table("zakurabot_messages").Where("agent_id=? AND id LIKE 'zbo:%'", agent.ID).Select("frame_json").Take(&frame).Error; err != nil || !strings.Contains(frame, "photo.png") || !strings.Contains(frame, "note.txt") {
+		t.Fatalf("attachment history %q %v", frame, err)
 	}
 }

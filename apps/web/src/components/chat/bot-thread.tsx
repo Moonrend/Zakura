@@ -2,8 +2,9 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { BotFile } from "./bot-file";
 import { BotMessageMenu } from "./bot-message-menu";
-import { ArrowUp, Plus, PanelLeft } from "lucide-react";
+import { ArrowUp, Plus, ChevronLeft } from "lucide-react";
 import type { CloudAgentEvent } from "@zakura/shared";
 
 export function BotThread({ events, value, change, send, attach, attachments, active, pending, openInbox, group, name, avatar, agentId, viewer }: {
@@ -19,8 +20,8 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
   const messages = useMemo(() => events.flatMap(event => {
     const p = event.payload as Record<string, unknown>;
     if (event.type !== "user_message" && !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)) return [];
-    const files = Array.isArray(p.attachments) ? p.attachments.map(file => String(file.name || "附件")) : [];
-    return [{ name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: [typeof p.content === "string" ? p.content : "", ...files].filter(Boolean).join("\n") }];
+    const files = Array.isArray(p.attachments) ? p.attachments.filter(file => file && typeof file.id === "string") : [];
+    return [{ files, name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: typeof p.content === "string" ? p.content : "" }];
   }), [events]);
   const working = new Set<unknown>();
   for (const event of events) {
@@ -31,10 +32,10 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
   }
   useLayoutEffect(() => { if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [messages.length, active]);
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" onTouchStart={e => { const t = e.touches[0]; edge.current = {x: t.clientX, y: t.clientY}; }} onTouchEnd={e => { const t = e.changedTouches[0]; if (edge.current && edge.current.x < 32 && t.clientX - edge.current.x > 70 && Math.abs(t.clientY - edge.current.y) < 40) openInbox(); edge.current = null; }} onKeyDown={e => { if (e.key === "Escape") openInbox(); }}>
-    <header className="relative flex shrink-0 flex-col items-center gap-1 border-b border-border/50 py-2">
-      <Button variant="ghost" size="icon" aria-label="侧边栏" className="absolute left-2 top-1/2 -translate-y-1/2" onClick={openInbox}><PanelLeft /></Button>
-      <Avatar>{avatar && <AvatarImage src={avatar} alt="" />}<AvatarFallback>{Array.from(name)[0]}</AvatarFallback></Avatar>
-      <span className="max-w-[65%] truncate text-xs font-medium">{name}</span>
+    <header className="relative flex shrink-0 flex-col items-center justify-center gap-1.5 border-b border-border/50 bg-background px-16 pb-3 pt-2">
+      <Button variant="ghost" size="icon" aria-label="侧边栏" className="absolute left-3 top-4 size-11 rounded-full bg-muted" onClick={openInbox}><ChevronLeft className="size-6" /></Button>
+      <Avatar className="size-11">{avatar && <AvatarImage src={avatar} alt="" />}<AvatarFallback>{Array.from(name)[0]}</AvatarFallback></Avatar>
+      <span className="max-w-full truncate rounded-full bg-muted px-3 py-1 text-[13px] font-semibold">{name}</span>
     </header>
     <div ref={list} role="log" aria-label="消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
       <div className="mx-auto flex max-w-2xl flex-col px-3 py-3">{messages.map((m, i) => {
@@ -42,7 +43,8 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
         const grouped = previous && previous.mine === m.mine && previous.sender === m.sender;
         return <div key={m.id} className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
           {group && !m.mine && <Avatar size="sm" aria-label={m.name}><AvatarFallback>{Array.from(m.name)[0]}</AvatarFallback></Avatar>}
-          <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />
+          <div className="flex min-w-0 max-w-[85%] flex-col gap-1">{m.files.map(f => <BotFile key={f.id} agentId={agentId} file={f} />)}
+          {m.text && <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}</div>
         </div>;
       })}{(active || pending) && <div role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-2 flex h-8 w-fit items-center gap-1 self-start rounded-xl rounded-bl-sm bg-muted px-3">{[0,1,2].map(i => <span key={i} className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*180}ms`}} />)}</div>}</div>
     </div>

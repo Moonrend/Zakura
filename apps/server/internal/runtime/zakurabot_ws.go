@@ -4,9 +4,7 @@ package runtime
 import (
 	"bufio"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
-	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 )
 
@@ -138,7 +135,7 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 		delete(liveZakuraBotSockets.items, socket)
 		liveZakuraBotSockets.Unlock()
 	}()
-	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetReadDeadline(actor.OAuthExpiresAt)
 	agents, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, socket.spaceID)
 	if err != nil {
 		socket.fail("Zakura Bot is temporarily unavailable", 1011, false, nil)
@@ -234,43 +231,16 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) authenticateZakuraBot(ctx context.Context, raw string) (httpx.Principal, error) {
-	seed := sha256.Sum256(append(append([]byte{}, h.deps.Secret...), []byte("zakura-oauth-eddsa-v1")...))
-	private := ed25519.NewKeyFromSeed(seed[:])
-	claims := jwt.MapClaims{}
-	token, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
-		if token.Method != jwt.SigningMethodEdDSA {
-			return nil, errors.New("invalid signing method")
-		}
-		return private.Public().(ed25519.PublicKey), nil
-	}, jwt.WithIssuer(h.deps.PublicURL), jwt.WithExpirationRequired(), jwt.WithValidMethods([]string{"EdDSA"}))
-	if err != nil || !token.Valid {
-		return httpx.Principal{}, errors.New("invalid OAuth access token")
+	p, err := httpx.AuthenticateOAuthAccess(ctx, h.deps, raw)
+	if err != nil {
+		return httpx.Principal{}, err
 	}
-	claim := func(key string) string { value, _ := claims[key].(string); return value }
-	p := httpx.Principal{UserID: claim("sub"), TenantID: claim("tenantId"), OAuthScope: claim("scope"), OAuth: true}
-	allowed := false
 	for _, scope := range strings.Fields(p.OAuthScope) {
-		allowed = allowed || scope == "api"
+		if scope == "api" {
+			return p, nil
+		}
 	}
-	if p.UserID == "" || p.TenantID == "" || !allowed {
-		return httpx.Principal{}, errors.New("insufficient scope")
-	}
-	var rec struct {
-		Email            string `gorm:"column:email"`
-		IsPlatformAdmin  bool   `gorm:"column:is_platform_admin"`
-		UserStatus       string `gorm:"column:user_status"`
-		Role             string `gorm:"column:role"`
-		MembershipStatus string `gorm:"column:membership_status"`
-	}
-	err = h.deps.Gorm.WithContext(ctx).Table("users AS u").Select("u.email AS email, u.is_platform_admin AS is_platform_admin, u.status AS user_status, m.role AS role, m.status AS membership_status").Joins("JOIN tenant_memberships m ON m.user_id = u.id AND m.tenant_id = ?", p.TenantID).Where("u.id = ?", p.UserID).Take(&rec).Error
-	if err != nil || rec.UserStatus != "active" || rec.MembershipStatus != "active" {
-		return httpx.Principal{}, errors.New("inactive OAuth principal")
-	}
-	if exp, err := claims.GetExpirationTime(); err == nil && exp != nil {
-		p.OAuthExpiresAt = exp.Time
-	}
-	p.Email, p.IsPlatformAdmin, p.Role = rec.Email, rec.IsPlatformAdmin, rec.Role
-	return p, nil
+	return httpx.Principal{}, errors.New("insufficient scope")
 }
 
 func (h *handler) zakuraBotRoster(ctx context.Context, actor httpx.Principal) ([]map[string]any, map[string]string, error) {
@@ -282,10 +252,6 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 		space = actor.SpaceID
 	}
 	query := h.deps.Gorm.WithContext(ctx).Table("agents AS a")
-	if space == "" && actor.AgentID == "" {
-		first := h.deps.Gorm.WithContext(ctx).Table("spaces").Select("id").Where("tenant_id = ?", actor.TenantID).Order("CASE WHEN slug = 'default' THEN 0 ELSE 1 END, created_at, id").Limit(1)
-		query = query.Where("a.space_id IN (?)", first)
-	}
 	if space != "" {
 		query = query.Where("a.space_id = ?", space)
 	}
@@ -312,9 +278,9 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 	if err != nil {
 		return nil, nil, err
 	}
-	deref := func(v *string) any {
+	deref := func(v *string) string {
 		if v == nil {
-			return nil
+			return ""
 		}
 		return *v
 	}
@@ -322,29 +288,28 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 	bindings := map[string]string{}
 	for _, item := range loaded {
 		var bindingID string
-		var enabled bool
+
 		var bindingRow struct {
-			ID      string `gorm:"column:id"`
-			Enabled bool   `gorm:"column:enabled"`
+			ID string `gorm:"column:id"`
 		}
-		err := h.deps.Gorm.WithContext(ctx).Table("agent_channel_bindings").Select("id, enabled").Where("tenant_id = ? AND agent_id = ? AND platform = 'zakurabot'", actor.TenantID, item.ID).Order("created_at").Take(&bindingRow).Error
+		err := h.deps.Gorm.WithContext(ctx).Table("agent_channel_bindings").Select("id").Where("tenant_id = ? AND agent_id = ? AND platform = 'zakurabot'", actor.TenantID, item.ID).Order("created_at, id").Take(&bindingRow).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			bindingID = h.store.id()
+			bindingID = "account-agent:" + item.ID
 			now := runtimeTimeString(h.store.now())
-			err = h.deps.Gorm.WithContext(ctx).Exec(`INSERT INTO agent_channel_bindings(id,tenant_id,space_id,agent_id,platform,profile_key,label,enabled,settings_json,config_enc,created_at,updated_at) VALUES(?,?,?,?,?,'remote-zakurabot','Zakura Bot',TRUE,'{"allowAll":true}','',?,?)`, bindingID, actor.TenantID, item.SpaceID, item.ID, "zakurabot", now, now).Error
-			enabled = err == nil
+			err = h.deps.Gorm.WithContext(ctx).Exec(`INSERT INTO agent_channel_bindings(id,tenant_id,space_id,agent_id,platform,profile_key,label,enabled,settings_json,config_enc,created_at,updated_at) VALUES(?,?,?,?,?,'remote-zakurabot','Zakura Bot',TRUE,'{"allowAll":true}','',?,?) ON CONFLICT(id) DO NOTHING`, bindingID, actor.TenantID, item.SpaceID, item.ID, "zakurabot", now, now).Error
+
 		} else if err == nil {
-			bindingID, enabled = bindingRow.ID, bindingRow.Enabled
+			bindingID = bindingRow.ID
 		}
-		if err != nil || !enabled {
-			continue
+		if err != nil {
+			return nil, nil, err
 		}
 		bindings[item.ID] = bindingID
 		agents = append(agents, map[string]any{
 			"id": item.ID, "name": item.Name, "status": "idle", "color": "#1084fe", "unread": false,
 			"title": "Zakura Bot", "bindingId": bindingID, "description": item.Description, "spaceId": item.SpaceID, "spaceName": item.SpaceName,
 			"avatarColor": deref(item.AvatarColor), "avatarShape": deref(item.AvatarShape), "avatarUrl": deref(item.AvatarURL),
-			"capabilities": map[string]any{"files": item.EnableComputer, "desktop": item.EnableComputer, "interactions": true},
+			"capabilities": map[string]any{"files": true, "desktop": item.EnableComputer, "interactions": true},
 		})
 	}
 	return agents, bindings, nil

@@ -368,9 +368,22 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		}, "url"))
 	}
 	tools = append(tools,
-		directBuiltin("chat_reply", "Send a message to the user in the current bot conversation. Only available for bot sessions. Use this tool for every user-visible reply.", map[string]any{
-			"text": map[string]any{"type": "string", "description": "Message text, with Markdown if useful."},
-		}, "text"),
+		directBuiltin("chat_read_file", "Read an uploaded file in this bot conversation by fileId. Continue at nextOffset for large files.", map[string]any{
+			"fileId": map[string]any{"type": "string"},
+			"offset": map[string]any{"type": "integer", "minimum": 0},
+		}, "fileId"),
+		directBuiltin("chat_reply", "Deliver text and/or files to the user. For an existing attachment use its fileId. For a new file provide name and either text or base64.", map[string]any{
+			"text": map[string]any{"type": "string"},
+			"attachments": map[string]any{
+				"type": "array", "maxItems": 10,
+				"items": map[string]any{"type": "object", "properties": map[string]any{
+					"fileId": map[string]any{"type": "string"},
+					"name":   map[string]any{"type": "string"},
+					"text":   map[string]any{"type": "string"},
+					"base64": map[string]any{"type": "string"},
+				}},
+			},
+		}),
 		directBuiltin("ask_user", "Ask the user a question and wait for their reply. Use when a decision, confirmation, or missing information blocks progress.", map[string]any{
 			"question": map[string]any{"type": "string", "description": "The question to ask the user."},
 			"title":    map[string]any{"type": "string", "description": "Optional short title for the question."},

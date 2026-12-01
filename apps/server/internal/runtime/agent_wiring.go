@@ -50,6 +50,13 @@ func (h *handler) promptSkills(ctx context.Context, tenant, agent string) []prom
 }
 
 func (h *handler) readAgentAttachment(ctx context.Context, tenant, agent, name string, max int64) ([]byte, error) {
+	if strings.HasPrefix(name, botFilePrefix) {
+		origin, ok := ctx.Value(botFileOriginKey{}).(botOrigin)
+		if !ok {
+			return nil, ErrNotFound
+		}
+		return h.store.readBotFile(ctx, tenant, origin.UserID, origin.BindingID, agent, name, max)
+	}
 	if max < 1 {
 		return nil, errors.New("attachment size limit required")
 	}

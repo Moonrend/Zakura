@@ -57,14 +57,15 @@ func (h *handler) zakuraAccess(r *http.Request, agentID string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	agents, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, agentRow.SpaceID)
+	if err := httpx.AuthorizeResource(r.Context(), h.deps, actor, agentRow.SpaceID, agentID); err != nil {
+		return "", ErrNotFound
+	}
+	_, bindings, err := h.zakuraSpaceRoster(r.Context(), actor, agentRow.SpaceID)
 	if err != nil {
 		return "", err
 	}
-	for _, agent := range agents {
-		if agent["id"] == agentID && bindings[agentID] != "" {
-			return bindings[agentID], nil
-		}
+	if binding := bindings[agentID]; binding != "" {
+		return binding, nil
 	}
 	return "", ErrNotFound
 }
@@ -102,10 +103,15 @@ func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 	counts := map[string]int{}
 	for _, a := range agents {
-		counts[a.SpaceID]++
+		if p.AgentID == "" || p.AgentID == a.ID {
+			counts[a.SpaceID]++
+		}
 	}
 	out := []map[string]any{}
 	for _, s := range spaces {
+		if (p.SpaceID != "" && p.SpaceID != s.ID) || (p.AgentID != "" && counts[s.ID] == 0) {
+			continue
+		}
 		out = append(out, map[string]any{"id": s.ID, "name": s.Name, "slug": s.Slug, "agentCount": counts[s.ID]})
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"spaces": out})
@@ -234,18 +240,14 @@ func (h *handler) zakuraBotUpload(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusRequestEntityTooLarge, "Files must be nonempty and at most 16 MiB")
 		return
 	}
-	runner, space, _, err := h.zakuraRunner(r)
+	p := h.zakuraActor(r)
+	agent := chi.URLParam(r, "id")
+	binding, err := h.zakuraAccess(r, agent)
 	if err != nil {
-		httpx.Error(w, http.StatusServiceUnavailable, "File uploads are unavailable")
+		statusErr(w, err)
 		return
 	}
-	id := h.store.id()
 	name := safeUploadName(head.Filename)
-	path := ".zakura/zakurabot/uploads/" + id + "/" + name
-	if err = runner.call(r.Context(), "host.fs.write", map[string]any{"spaceId": space, "path": path, "base64": base64.StdEncoding.EncodeToString(data)}, nil); err != nil {
-		httpx.Error(w, http.StatusServiceUnavailable, "Zakura Bot operation is temporarily unavailable")
-		return
-	}
 	mimeType := head.Header.Get("Content-Type")
 	if mimeType == "" {
 		mimeType = mime.TypeByExtension(filepath.Ext(name))
@@ -253,15 +255,13 @@ func (h *handler) zakuraBotUpload(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	p := h.zakuraActor(r)
-	binding, _ := h.zakuraAccess(r, chi.URLParam(r, "id"))
-	now := h.store.now()
-	f := models.ZakurabotFile{ID: &id, TenantID: p.TenantID, DeviceID: p.UserID, BindingID: binding, AgentID: chi.URLParam(r, "id"), Path: path, Name: name, Mime: mimeType, Size: int32(len(data)), CreatedAt: runtimeTimeString(now)}
-	if err = h.deps.Gorm.WithContext(r.Context()).Create(&f).Error; err != nil {
+	f, err := h.store.storeBotFile(r.Context(), p.TenantID, p.UserID, binding, agent, name, mimeType, data)
+	if err != nil {
 		statusErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"file": map[string]any{"id": id, "name": name, "mime": mimeType, "size": len(data), "type": mediaKind(mimeType), "url": strings.TrimRight(h.deps.PublicURL, "/") + "/api/zakurabot/agents/" + chi.URLParam(r, "id") + "/files/" + id}})
+	id := *f.ID
+	httpx.JSON(w, http.StatusCreated, map[string]any{"file": map[string]any{"id": id, "name": name, "path": f.Path, "mime": mimeType, "size": len(data), "type": mediaKind(mimeType), "url": strings.TrimRight(h.deps.PublicURL, "/") + "/api/zakurabot/agents/" + chi.URLParam(r, "id") + "/files/" + id}})
 }
 func mediaKind(mimeType string) string {
 	for _, kind := range []string{"image", "audio", "video"} {
@@ -290,23 +290,32 @@ func (h *handler) zakuraBotDownload(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	path, name, mimeType, size := file.Path, file.Name, file.Mime, int(file.Size)
-	runner, space, _, err := h.zakuraRunner(r)
-	if err != nil {
-		httpx.Error(w, http.StatusServiceUnavailable, "File downloads are unavailable")
-		return
-	}
-	var result struct {
-		Base64 string `json:"base64"`
-	}
-	if err = runner.call(r.Context(), "host.fs.read", map[string]any{"spaceId": space, "path": path, "max": 16 << 20}, &result); err != nil {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	data, err := base64.StdEncoding.DecodeString(result.Base64)
-	if err != nil {
-		statusErr(w, err)
-		return
+	path, name, mimeType := file.Path, file.Name, file.Mime
+	var data []byte
+	if strings.HasPrefix(path, botFilePrefix) {
+		data, err = h.store.readBotFile(r.Context(), p.TenantID, p.UserID, binding, agent, path, 16<<20)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+	} else {
+		runner, space, _, err := h.zakuraRunner(r)
+		if err != nil {
+			httpx.Error(w, http.StatusServiceUnavailable, "File downloads are unavailable")
+			return
+		}
+		var result struct {
+			Base64 string `json:"base64"`
+		}
+		if err = runner.call(r.Context(), "host.fs.read", map[string]any{"spaceId": space, "path": path, "max": 16 << 20}, &result); err != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+		data, err = base64.StdEncoding.DecodeString(result.Base64)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -315,7 +324,6 @@ func (h *handler) zakuraBotDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
-	_ = size
 }
 func (h *handler) zakuraBotDesktop(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)

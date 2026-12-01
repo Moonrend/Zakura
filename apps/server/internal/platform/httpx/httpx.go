@@ -188,7 +188,7 @@ func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (
 	// OAuth 2.1 access tokens are EdDSA JWTs derived from the same server secret
 	// as the authorization server key. They act as the signing user, but only
 	// the `api` scope may reach ordinary APIs (`mcp` is sufficient for /mcp).
-	if p, err := authenticateOAuthAccess(ctx, deps, raw); err == nil {
+	if p, err := AuthenticateOAuthAccess(ctx, deps, raw); err == nil {
 		return p, nil
 	}
 	claims := jwt.MapClaims{}
@@ -232,7 +232,7 @@ func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (
 	return p, nil
 }
 
-func authenticateOAuthAccess(ctx context.Context, deps *appdeps.Dependencies, raw string) (Principal, error) {
+func AuthenticateOAuthAccess(ctx context.Context, deps *appdeps.Dependencies, raw string) (Principal, error) {
 	claims := jwt.MapClaims{}
 	token, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
 		switch t.Method {

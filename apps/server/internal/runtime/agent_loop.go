@@ -244,7 +244,7 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 }
 
 func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, agent Agent, sess Session) error {
-	ctx = withContextCache(ctx, req.Tenant, req.Session)
+	ctx = withBotFileOrigin(withContextCache(ctx, req.Tenant, req.Session), sess)
 	cloud := parseCloudConfig(agent.Config)
 	space, err := s.store.GetSpace(ctx, req.Tenant, agent.SpaceID)
 	if err != nil {
