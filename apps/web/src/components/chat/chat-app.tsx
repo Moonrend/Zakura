@@ -2771,7 +2771,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(true)} /> : <>
+      {sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (

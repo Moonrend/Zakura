@@ -10,6 +10,7 @@ export type WorkspaceInfo = {
 };
 
 export type AgentListItem = {
+  avatarUrl?: string | null;
   id: string;
   name: string;
   slug: string;
