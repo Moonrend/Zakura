@@ -51,29 +51,18 @@ func TestBotMessageDeliveryPersistsWithoutSocket(t *testing.T) {
 	if err := s.store.deps.Gorm.Table("zakurabot_messages").Select("frame_json").Where("agent_id=?", agent.ID).Order("seq").Find(&frames).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(frames) != 2 {
-		t.Fatalf("expected user and bot deliveries: %#v", frames)
-	}
-	var user, reply map[string]any
-	_ = json.Unmarshal([]byte(frames[0].Frame), &user)
-	_ = json.Unmarshal([]byte(frames[1].Frame), &reply)
-	if user["type"] != "message" || reply["type"] != "chat_reply" {
-		t.Fatalf("wrong order: %#v %#v", user, reply)
+	if len(frames) != 1 || strings.Contains(frames[0].Frame, "Hello from bot") {
+		t.Fatalf("internal answer reached delivery stream: %v", frames)
 	}
 	events, _ := s.store.ListEvents(ctx, "tenant", agent.ID, sid, 0, 100)
 	found := false
-	for _, ev := range events {
-		if ev.Type == "bot_message" {
+	for _, event := range events {
+		if event.Type == "assistant_message" && strings.Contains(string(event.Payload), "Hello from bot") {
 			found = true
-			var p map[string]any
-			_ = json.Unmarshal(ev.Payload, &p)
-			if p["sourceMessageId"] == "" || p["content"] != "Hello from bot" {
-				t.Fatal(p)
-			}
 		}
 	}
 	if !found {
-		t.Fatal("missing bot timeline event")
+		t.Fatal("internal answer missing from system session")
 	}
 	var output bytes.Buffer
 	socket := &zakuraBotSocket{rw: bufio.NewReadWriter(bufio.NewReader(bytes.NewReader(nil)), bufio.NewWriter(&output))}
@@ -88,13 +77,7 @@ func TestBotMessageDeliveryPersistsWithoutSocket(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("duplicate run: %d", count)
 	}
-	if err := s.store.publishBotMessage(ctx, "tenant", agent.ID, sid, run.ID, "bot:"+run.ID, "Hello from bot", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	s.store.deps.Gorm.Table("zakurabot_messages").Where("agent_id=?", agent.ID).Count(&count)
-	if count != 2 {
-		t.Fatalf("duplicate delivery: %d", count)
-	}
+
 }
 
 func TestBotMessageAttachmentsStayScopedAndReplayable(t *testing.T) {
@@ -287,10 +270,6 @@ func TestChatReplyToolSuppressesFallback(t *testing.T) {
 		if _, err := h.runChatReply(ctx, "tenant", agent.ID, sid, "call", raw(map[string]any{"text": "Sent separately"})); err != nil {
 			t.Fatal(err)
 		}
-	}
-	session, _ := s.store.GetSession(ctx, "tenant", agent.ID, sid)
-	if err := s.publishBotFallback(ctx, TurnRequest{Tenant: "tenant", Agent: agent.ID, Session: sid}, session, run.ID, "Sent separately"); err != nil {
-		t.Fatal(err)
 	}
 	var count int64
 	s.store.deps.Gorm.Table("cloud_agent_events").Where("session_id=? AND type='bot_message'", sid).Count(&count)

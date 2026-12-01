@@ -399,7 +399,7 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 	sender, _ := json.Marshal(map[string]string{"id": actor.UserID, "name": user.Name})
 	wrapper := &MessageContext{
 		Prefix: "[Zakura Bot message]\nSender: " + string(sender),
-		Suffix: "[Reply delivery]\nYour final answer is delivered to this bot conversation automatically. Use chat_reply when you need to send a separate message. Do not repeat messages already sent with chat_reply.",
+		Suffix: "[Reply delivery]\nSend user-facing messages with chat_reply.",
 	}
 	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Context: wrapper, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
 	if err != nil {
@@ -429,7 +429,7 @@ func (h *handler) zakuraBotSession(ctx context.Context, actor httpx.Principal, a
 	if actor.APIKey {
 		createdBy = ""
 	}
-	session, err := h.store.CreateSession(ctx, actor.TenantID, createdBy, agentID, Session{Title: "Zakura Bot", Origin: origin})
+	session, err := h.store.CreateSession(ctx, actor.TenantID, createdBy, agentID, Session{Title: "Zakura Bot", Kind: "system", Origin: origin})
 	if err != nil {
 		return "", err
 	}
@@ -456,6 +456,7 @@ func (h *handler) interruptZakuraBot(ctx context.Context, actor httpx.Principal,
 func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotSocket, actor httpx.Principal) {
 	cursors := map[string]int64{}
 	busy := map[string]bool{}
+	executing := map[string]bool{}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var bindings map[string]string
@@ -473,7 +474,7 @@ func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotS
 			key := agent + ":" + binding
 			cursor, initialized := cursors[key]
 			var rows []models.ZakurabotMessage
-			query := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND device_id=? AND binding_id=? AND agent_id=?", actor.TenantID, actor.UserID, binding, agent)
+			query := h.deps.Gorm.WithContext(ctx).Scopes(visibleBotDeliveries).Where("tenant_id=? AND device_id=? AND binding_id=? AND agent_id=?", actor.TenantID, actor.UserID, binding, agent)
 			if initialized {
 				query = query.Where("seq > ?", cursor).Order("seq ASC").Limit(200)
 			} else {
@@ -499,8 +500,16 @@ func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotS
 				continue
 			}
 			active := state["status"] == "running"
-			if len(rows) > 0 || busy[key] != active {
-				if err := socket.send(map[string]any{"type": "typing", "agentId": agent, "active": active}); err != nil {
+			inTool := false
+			if rid, ok := state["activeRunId"].(*string); active && ok && rid != nil {
+				var balance int64
+				if err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("COALESCE(SUM(CASE WHEN type = 'tool_call_start' THEN 1 ELSE -1 END), 0)").Where("session_id=? AND run_id=? AND type IN ?", state["sessionId"], *rid, []string{"tool_call_start", "tool_call_result"}).Scan(&balance).Error; err == nil {
+					inTool = balance > 0
+				}
+			}
+			if len(rows) > 0 || busy[key] != active || executing[key] != inTool {
+				executing[key] = inTool
+				if err := socket.send(map[string]any{"type": "typing", "agentId": agent, "active": active, "executing": inTool}); err != nil {
 					return
 				}
 				busy[key] = active
