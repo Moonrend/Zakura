@@ -508,94 +508,113 @@ func (h *handler) deployPlatformServiceBody(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	var old struct {
-		ContainersJSON string `gorm:"column:containers_json"`
-	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Table("platform_services").Select("containers_json").Where("service_key = ?", key).Take(&old).Error; e == nil {
-		for _, id := range platformContainerIDs(old.ContainersJSON) {
-			short := id
-			if len(short) > 12 {
-				short = short[:12]
-			}
-			logPSProgress(key, "cleanup", "移除旧容器 "+short, "info", 10, "")
-			_, _, _ = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+id+"/stop?t=10", nil)
-			_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+id+"?force=true", nil)
-		}
-	}
-	if listed, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/containers/json?all=true&filters="+url.QueryEscape(`{"label":["com.zakura.platform-service:`+key+`"]}`), nil); e == nil {
-		var containers []struct {
-			ID string `json:"Id"`
-		}
-		if json.Unmarshal(listed, &containers) == nil {
-			for _, c := range containers {
-				_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+c.ID+"?force=true", nil)
-			}
-		}
-	}
-	if force || b.Force {
-		logPSProgress(key, "pull", "拉取镜像 "+image, "info", 15, "pulling")
-		if e := dockerPull(r.Context(), image); e != nil {
-			logPSProgress(key, "pull", e.Error(), "error", -1, "")
-			finishPSProgress(key, e.Error(), "")
-			httpx.Error(w, 502, e.Error())
-			return
-		}
-		logPSProgress(key, "pull", "镜像拉取完成", "ok", 40, "")
-	} else if _, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/images/"+url.PathEscape(image)+"/json", nil); e != nil {
-		logPSProgress(key, "pull", "拉取镜像 "+image, "info", 15, "pulling")
-		if e := dockerPull(r.Context(), image); e != nil {
-			logPSProgress(key, "pull", e.Error(), "error", -1, "")
-			finishPSProgress(key, e.Error(), "")
-			httpx.Error(w, 502, e.Error())
-			return
-		}
-		logPSProgress(key, "pull", "镜像拉取完成", "ok", 40, "")
-	} else {
-		logPSProgress(key, "pull", "镜像已存在本地", "info", 40, "")
-	}
+	mu := h.service.sessionLock("platform-service:" + key)
+	mu.Lock()
+	defer mu.Unlock()
 	name := "zakura-service-" + slugify(key)
-	meta := catalogService(key)
-	containerPort := catalogContainerPort(key)
-	hostPort := platformServiceHostPort(cfg, meta)
 	mode := platformServiceEndpointMode()
 	network := platformServiceNetworkName()
-	if mode == "network" {
-		logPSProgress(key, "network", "确保网络 "+network, "info", 45, "")
-		if e := ensureDockerNetwork(r.Context(), network); e != nil {
-			logPSProgress(key, "network", e.Error(), "error", -1, "")
-			finishPSProgress(key, e.Error(), "")
-			httpx.Error(w, 502, e.Error())
-			return
-		}
-	}
-	body := platformServiceContainerBody(image, stringList(cfg["env"]), key, mode, network, containerPort, hostPort)
-	raw, _, e := dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/create?name="+url.QueryEscape(name), body)
-	if e != nil {
-		logPSProgress(key, "create", e.Error(), "error", -1, "")
-		finishPSProgress(key, e.Error(), "")
-		httpx.Error(w, 502, e.Error())
-		return
-	}
+	containerPort := catalogContainerPort(key)
+	hostPort := platformServiceHostPort(cfg, catalogService(key))
 	var created struct {
 		ID string `json:"Id"`
 	}
-	if json.Unmarshal(raw, &created) != nil || created.ID == "" {
-		logPSProgress(key, "create", "invalid Docker response", "error", -1, "")
-		finishPSProgress(key, "invalid Docker response", "")
-		httpx.Error(w, 502, "invalid Docker response")
+	runner, e := h.platformDockerRunner(r.Context())
+	if e != nil {
+		finishPSProgress(key, e.Error(), "")
+		httpx.Error(w, 503, e.Error())
 		return
+	}
+	if runner != nil {
+		created.ID, e = deployServiceOnRunner(r.Context(), runner, key, name, image, stringList(cfg["env"]), mode, network, containerPort, hostPort, force || b.Force)
+		if e != nil {
+			finishPSProgress(key, e.Error(), "")
+			httpx.Error(w, 502, e.Error())
+			return
+		}
+	} else {
+		if force || b.Force {
+			logPSProgress(key, "pull", "拉取镜像 "+image, "info", 15, "pulling")
+			if e := dockerPull(r.Context(), image); e != nil {
+				logPSProgress(key, "pull", e.Error(), "error", -1, "")
+				finishPSProgress(key, e.Error(), "")
+				httpx.Error(w, 502, e.Error())
+				return
+			}
+			logPSProgress(key, "pull", "镜像拉取完成", "ok", 40, "")
+		} else if _, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/images/"+url.PathEscape(image)+"/json", nil); e != nil {
+			logPSProgress(key, "pull", "拉取镜像 "+image, "info", 15, "pulling")
+			if e := dockerPull(r.Context(), image); e != nil {
+				logPSProgress(key, "pull", e.Error(), "error", -1, "")
+				finishPSProgress(key, e.Error(), "")
+				httpx.Error(w, 502, e.Error())
+				return
+			}
+			logPSProgress(key, "pull", "镜像拉取完成", "ok", 40, "")
+		} else {
+			logPSProgress(key, "pull", "镜像已存在本地", "info", 40, "")
+		}
+		var old struct {
+			ContainersJSON string `gorm:"column:containers_json"`
+		}
+		if e := h.deps.Gorm.WithContext(r.Context()).Table("platform_services").Select("containers_json").Where("service_key = ?", key).Take(&old).Error; e == nil {
+			for _, id := range platformContainerIDs(old.ContainersJSON) {
+				short := id
+				if len(short) > 12 {
+					short = short[:12]
+				}
+				logPSProgress(key, "cleanup", "移除旧容器 "+short, "info", 10, "")
+				_, _, _ = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+id+"/stop?t=10", nil)
+				_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+id+"?force=true", nil)
+			}
+		}
+		if listed, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/containers/json?all=true&filters="+url.QueryEscape(`{"label":["com.zakura.platform-service=`+key+`"]}`), nil); e == nil {
+			var containers []struct {
+				ID string `json:"Id"`
+			}
+			if json.Unmarshal(listed, &containers) == nil {
+				for _, c := range containers {
+					_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+c.ID+"?force=true", nil)
+				}
+			}
+		}
+		if mode == "network" {
+			logPSProgress(key, "network", "确保网络 "+network, "info", 45, "")
+			if e := ensureDockerNetwork(r.Context(), network); e != nil {
+				logPSProgress(key, "network", e.Error(), "error", -1, "")
+				finishPSProgress(key, e.Error(), "")
+				httpx.Error(w, 502, e.Error())
+				return
+			}
+		}
+		body := platformServiceContainerBody(image, stringList(cfg["env"]), key, mode, network, containerPort, hostPort)
+		raw, _, e := dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/create?name="+url.QueryEscape(name), body)
+		if e != nil {
+			logPSProgress(key, "create", e.Error(), "error", -1, "")
+			finishPSProgress(key, e.Error(), "")
+			httpx.Error(w, 502, e.Error())
+			return
+		}
+
+		if json.Unmarshal(raw, &created) != nil || created.ID == "" {
+			logPSProgress(key, "create", "invalid Docker response", "error", -1, "")
+			finishPSProgress(key, "invalid Docker response", "")
+			httpx.Error(w, 502, "invalid Docker response")
+			return
+		}
+		if _, _, e = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+created.ID+"/start", nil); e != nil {
+			logPSProgress(key, "start", e.Error(), "error", -1, "")
+			finishPSProgress(key, e.Error(), "")
+			httpx.Error(w, 502, e.Error())
+			return
+		}
+
 	}
 	short := created.ID
 	if len(short) > 12 {
 		short = short[:12]
 	}
 	logPSProgress(key, "create", "容器已创建 "+short, "ok", 60, "creating")
-	if _, _, e = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+created.ID+"/start", nil); e != nil {
-		logPSProgress(key, "start", e.Error(), "error", -1, "")
-		finishPSProgress(key, e.Error(), "")
-		httpx.Error(w, 502, e.Error())
-		return
-	}
 	logPSProgress(key, "start", "容器已启动", "ok", 80, "starting")
 	containers, _ := json.Marshal([]string{created.ID})
 	endpoint := managedServiceEndpoint(mode, name, containerPort, hostPort)
@@ -704,7 +723,11 @@ func (h *handler) disablePlatformService(w http.ResponseWriter, r *http.Request)
 			short = short[:12]
 		}
 		logPSProgress(key, "stop", "停止容器 "+short, "info", 30, "")
-		_, _, _ = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+id+"/stop?t=10", nil)
+		if _, err := h.platformContainerAction(r.Context(), id, "stop"); err != nil {
+			finishPSProgress(key, err.Error(), "")
+			httpx.Error(w, 502, err.Error())
+			return
+		}
 	}
 	updates := map[string]any{"mode": "disabled", "desired_state": "stopped", "status": "stopped", "health_status": "unknown", "updated_at": runtimeTimeString(h.store.now())}
 	if row.Mode != "external" {
@@ -736,11 +759,11 @@ func (h *handler) platformServiceLogs(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	for _, id := range platformContainerIDs(row.ContainersJSON) {
 		b.WriteString("\n--- " + id + " ---\n")
-		raw, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/containers/"+id+"/logs?stdout=true&stderr=true&tail=500", nil)
+		raw, e := h.platformContainerAction(r.Context(), id, "logs")
 		if e != nil {
 			b.WriteString(e.Error())
 		} else {
-			b.Write(raw)
+			b.WriteString(raw)
 		}
 	}
 	httpx.JSON(w, 200, map[string]any{"logs": b.String()})
@@ -815,7 +838,11 @@ func (h *handler) platformServiceRestart(w http.ResponseWriter, r *http.Request)
 			short = short[:12]
 		}
 		logPSProgress(key, "restart", "重启容器 "+short, "info", 40, "")
-		_, _, _ = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+id+"/restart?t=10", nil)
+		if _, err := h.platformContainerAction(r.Context(), id, "restart"); err != nil {
+			finishPSProgress(key, err.Error(), "")
+			httpx.Error(w, 502, err.Error())
+			return
+		}
 	}
 	h.deps.Gorm.WithContext(r.Context()).Model(&models.PlatformService{}).Where("service_key = ?", key).Updates(map[string]any{"status": "running", "desired_state": "running", "updated_at": runtimeTimeString(h.store.now())})
 	finishPSProgress(key, "", "已重启")
