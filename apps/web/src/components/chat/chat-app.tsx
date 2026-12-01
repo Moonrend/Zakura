@@ -203,6 +203,7 @@ export function ChatApp() {
     acpModel: undefined as string | undefined,
     acpReasoning: undefined as string | undefined,
   });
+  const [botThreadId, setBotThreadId] = useState<string | null>(null);
   const [botTab, setBotTab] = useState(false);
   const botNavigation = useRef(0);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
@@ -958,6 +959,7 @@ export function ChatApp() {
     async (aid: string, sid: string, requestId: number) => {
       const res = await getCloudSession(aid, sid, 0);
       if (requestId !== pendingSessionRequestRef.current) return;
+      setBotThreadId(res.session.origin?.platform === "zakurabot" ? sid : null);
       const prevSid = sessionIdRef.current;
       setSessionId(sid);
       sessionIdRef.current = sid;
@@ -2769,7 +2771,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {activeSession?.origin?.platform === "zakurabot" && mainPane === "chat" ? <BotThread key={sessionId} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(true)} /> : <>
+      {sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(true)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (

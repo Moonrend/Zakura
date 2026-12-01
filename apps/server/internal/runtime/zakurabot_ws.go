@@ -429,7 +429,7 @@ func (h *handler) zakuraBotSession(ctx context.Context, actor httpx.Principal, a
 	if actor.APIKey {
 		createdBy = ""
 	}
-	session, err := h.store.CreateSession(ctx, actor.TenantID, createdBy, agentID, Session{Title: "Zakura Bot", Origin: origin})
+	session, err := h.store.CreateSession(ctx, actor.TenantID, createdBy, agentID, Session{Title: "Zakura Bot", Kind: "system", Origin: origin})
 	if err != nil {
 		return "", err
 	}
