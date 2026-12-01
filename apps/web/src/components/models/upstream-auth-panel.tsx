@@ -25,6 +25,7 @@ type LoginSnap = {
   verificationUrl?: string;
   interval?: number;
   expiresIn?: number;
+  modelSyncFailed?: boolean;
   hint?: string;
   error?: string;
 };
@@ -55,22 +56,27 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
   useEffect(() => {
     if (!snap || snap.status !== "pending" || error) return;
     if (snap.kind === "pkce" || snap.kind === "paste") return;
+    let active = true;
+    const controller = new AbortController();
     const t = window.setTimeout(() => {
       void api<LoginSnap>(`/api/model-upstreams/${upstreamId}/auth/poll`, {
         method: "POST",
         json: { loginId: snap.loginId },
         cacheTtlMs: false,
+        signal: controller.signal,
       })
         .then((next) => {
+          if (!active) return;
           setError(null);
           setSnap(next);
           if (next.status === "complete") onChangedRef.current?.();
         })
         .catch((err) => {
+          if (!active) return;
           setError(err instanceof Error ? err.message : String(err));
         });
     }, Math.max(2, snap.interval || 5) * 1000);
-    return () => window.clearTimeout(t);
+    return () => { active = false; controller.abort(); window.clearTimeout(t); };
   }, [upstreamId, snap, error]);
 
   async function start() {
@@ -146,6 +152,7 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void logout()}>
           退出登录
         </Button>
+        {snap?.modelSyncFailed && <p className="text-xs text-muted-foreground">已登录，模型同步失败。可在模型列表中重试同步。</p>}
       </div>
     );
   }

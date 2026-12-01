@@ -12,10 +12,14 @@ import (
 )
 
 func mcpDiscoveryCatalog(exposed []exposedMCPTool) agentCatalog {
-	catalog := agentCatalog{}
+	catalog := agentCatalog{Tools: make([]agentTool, 0, len(exposed))}
+	configs := make(map[string]map[string]any)
 	for _, item := range exposed {
-		cfg := map[string]any{}
-		_ = json.Unmarshal(item.Instance.Config, &cfg)
+		cfg, ok := configs[item.Instance.ID]
+		if !ok {
+			_ = json.Unmarshal(item.Instance.Config, &cfg)
+			configs[item.Instance.ID] = cfg
+		}
 		description, _ := item.Tool["description"].(string)
 		schema, _ := item.Tool["inputSchema"].(map[string]any)
 		serverDescription, _ := cfg["description"].(string)

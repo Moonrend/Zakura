@@ -36,6 +36,7 @@ type handler struct {
 	acp              *acpRuntimeManager
 	mcpMu            sync.Mutex
 	mcpSessions      map[string]spaceMCPSession
+	mcpNextSweep     time.Time
 	agentToolMu      sync.Mutex
 	agentToolCache   map[string]cachedCatalog
 	loadedToolMu     sync.Mutex

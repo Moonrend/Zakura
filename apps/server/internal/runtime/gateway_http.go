@@ -31,17 +31,7 @@ func (g *Gateway) resolveCandidates(ctx context.Context, tenant, capability, mod
 		}
 		return []ModelCandidate{{Route: route, Upstream: upstream}}, nil
 	}
-	matched := false
-	for _, route := range routes {
-		if route.Status == "ready" && (route.Model == model || route.Slug == model || (route.Alias != nil && *route.Alias == model)) {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		return nil, ErrNotFound
-	}
-	return g.store.ResolveCandidates(ctx, tenant, capability, model)
+	return g.store.candidatesFromRoutes(ctx, tenant, capability, model, routes, false)
 }
 
 func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {

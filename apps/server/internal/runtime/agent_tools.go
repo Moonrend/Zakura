@@ -170,16 +170,16 @@ func (h *handler) agentMCPInstances(ctx context.Context, tenant, agentID, spaceI
 	}
 	seen := map[string]bool{}
 	out := []mcpInstance{}
+	policies, err := h.effectiveMCPPolicies(ctx, tenant, agentID, spaceID)
+	if err != nil {
+		return out
+	}
 	add := func(id string) {
-		if id == "" || seen[id] {
+		if id == "" || seen[id] || !policies.instanceAllowed(id) {
 			return
 		}
 		seen[id] = true
 		if inst, err := h.getMCPInstance(ctx, tenant, id); err == nil {
-			policies, e := h.effectiveMCPPolicies(ctx, tenant, agentID, spaceID)
-			if e != nil || !policies.instanceAllowed(inst.ID) {
-				return
-			}
 			if _, stdio := stdioBodyFromConfig(inst.Config); stdio {
 				owner, e := h.mcpOwnerSpace(ctx, inst)
 				if e != nil || owner != spaceID {
@@ -201,7 +201,8 @@ func (h *handler) agentMCPInstances(ctx context.Context, tenant, agentID, spaceI
 	for _, item := range agentRows {
 		add(item.ID)
 	}
-	return out
+	instances, _ := h.appendImageMCPInstances(ctx, tenant, policies, out)
+	return instances
 }
 
 func (h *handler) agentMCPCatalogTools(ctx context.Context, tenant, agentID, spaceID string) []agentTool {

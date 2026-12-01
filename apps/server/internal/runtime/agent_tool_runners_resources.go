@@ -68,7 +68,11 @@ func (h *handler) runAgentMCPCall(ctx context.Context, tenant, agent string, ins
 		return nil, ErrNotFound
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/internal/mcp", nil)
-	return h.authorizedMCPRPC(req, actor, actor.SpaceID, inst, method, params)
+	result, err := h.authorizedMCPRPC(req, actor, actor.SpaceID, inst, method, params)
+	if err == nil && inst.imageRoute != "" && method == "tools/call" {
+		return h.saveAgentImage(ctx, tenant, agent, result)
+	}
+	return result, err
 }
 
 func (h *handler) mcpResourceInstances(ctx context.Context, tenant, agent string) []mcpInstance {

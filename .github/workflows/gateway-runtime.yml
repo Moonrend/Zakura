@@ -1,0 +1,30 @@
+name: Gateway runtime
+
+on:
+  pull_request:
+    paths:
+      - 'apps/server/internal/runtime/**'
+      - 'apps/server/go.*'
+      - '.github/workflows/gateway-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sessions-and-subscriptions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      - name: Exercise concurrent sessions, subscription refresh and image MCP
+        run: go test ./internal/runtime -run 'Test(AgentConcurrentSessionsThroughGateway|CodexSubscriptionImageMCP|ConcurrentSubscriptionRefresh|OpenAIImageRouteInAgentWorkspace)$' -count=3
+      - name: Measure streaming allocations
+        run: go test ./internal/runtime -run '^$' -bench '^BenchmarkGatewayStreamingDeltas$' -benchmem -count=3

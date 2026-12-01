@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,13 +23,14 @@ const (
 )
 
 type Gateway struct {
-	store          *Store
-	client         *http.Client
-	providerClient *http.Client
-	allowPrivate   bool
-	captureSlots   chan struct{}
-	captureMu      sync.Mutex
-	captureTails   map[*gatewayCapture]gatewayCaptureKey
+	subscriptionRefresh singleflight.Group
+	store               *Store
+	client              *http.Client
+	providerClient      *http.Client
+	allowPrivate        bool
+	captureSlots        chan struct{}
+	captureMu           sync.Mutex
+	captureTails        map[*gatewayCapture]gatewayCaptureKey
 }
 
 func NewGateway(store *Store) *Gateway {
@@ -41,6 +43,10 @@ func NewGateway(store *Store) *Gateway {
 }
 
 type upstreamConfig struct {
+	RefreshToken     string            `json:"refreshToken"`
+	TokenExpiresAt   int64             `json:"tokenExpiresAt"`
+	Plan             string            `json:"chatgptPlan"`
+	AccountID        string            `json:"chatgptAccountId"`
 	BaseURL          string            `json:"baseUrl"`
 	APIKey           string            `json:"apiKey"`
 	AccessToken      string            `json:"accessToken"`
@@ -108,6 +114,7 @@ func loadUpstreamConfig(secret []byte, tenant string, u Upstream) (upstreamConfi
 		}
 		cfg.APIKey = credentials["apiKey"]
 		cfg.AccessToken = credentials["accessToken"]
+		cfg.RefreshToken = credentials["refreshToken"]
 	}
 	if cfg.APIKey == "" {
 		cfg.APIKey = cfg.AccessToken
@@ -116,6 +123,9 @@ func loadUpstreamConfig(secret []byte, tenant string, u Upstream) (upstreamConfi
 }
 
 func applyUpstreamHeaders(req *http.Request, protocol string, cfg upstreamConfig) {
+	if protocol == "codex" && cfg.AccountID != "" {
+		req.Header.Set("ChatGPT-Account-ID", cfg.AccountID)
+	}
 	if isAnthropicProtocol(protocol) {
 		version := strings.TrimSpace(cfg.AnthropicVersion)
 		if version == "" {
@@ -271,7 +281,7 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 	if upstream.Protocol == "typesafe" || route.Capability == "evaluation" {
 		return nil, errors.New("evaluation models cannot be used for chat or generation")
 	}
-	cfg, err := loadUpstreamConfig(g.store.deps.Secret, tenant, upstream)
+	cfg, err := g.upstreamCredentials(ctx, tenant, upstream)
 	if err != nil {
 		return nil, err
 	}
