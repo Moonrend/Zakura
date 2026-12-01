@@ -107,6 +107,7 @@ func (s *Service) CompactSession(ctx context.Context, tenant, agent, session str
 	if err != nil {
 		return compactionResult{}, err
 	}
+	ctx = withBotFileOrigin(ctx, sess)
 	if sess.ActiveRunID != nil {
 		return compactionResult{}, ErrConflict
 	}

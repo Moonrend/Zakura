@@ -55,6 +55,16 @@ func botPublicAttachments(baseURL, agent string, attachments json.RawMessage) []
 	return out
 }
 
+type botFileOriginKey struct{}
+
+func withBotFileOrigin(ctx context.Context, session Session) context.Context {
+	var origin botOrigin
+	if json.Unmarshal(session.Origin, &origin) != nil || origin.Platform != "zakurabot" {
+		return ctx
+	}
+	return context.WithValue(ctx, botFileOriginKey{}, origin)
+}
+
 const botFilePrefix = "chat-files/"
 
 func (s *Store) storeBotFile(ctx context.Context, tenant, user, binding, agent, name, mime string, data []byte) (models.ZakurabotFile, error) {
@@ -74,9 +84,9 @@ func (s *Store) insertBotFile(tx *gorm.DB, tenant, user, binding, agent, name, m
 	}
 	return f, tx.Exec("INSERT INTO zakurabot_file_contents(file_id,data) VALUES(?,?)", id, data).Error
 }
-func (s *Store) readBotFile(ctx context.Context, tenant, agent, path string, max int64) ([]byte, error) {
+func (s *Store) readBotFile(ctx context.Context, tenant, user, binding, agent, path string, max int64) ([]byte, error) {
 	var data []byte
-	err := s.deps.DB.QueryRowContext(ctx, s.deps.Rebind(`SELECT c.data FROM zakurabot_files f JOIN zakurabot_file_contents c ON c.file_id=f.id WHERE f.tenant_id=? AND f.agent_id=? AND f.path=? AND f.size<=?`), tenant, agent, path, max).Scan(&data)
+	err := s.deps.DB.QueryRowContext(ctx, s.deps.Rebind(`SELECT c.data FROM zakurabot_files f JOIN zakurabot_file_contents c ON c.file_id=f.id WHERE f.tenant_id=? AND f.agent_id=? AND f.device_id=? AND f.binding_id=? AND f.path=? AND f.size<=?`), tenant, agent, user, binding, path, max).Scan(&data)
 	return data, err
 }
 
@@ -141,7 +151,7 @@ func (h *handler) readConversationFile(ctx context.Context, tenant, agent, sessi
 	if err := h.deps.Gorm.WithContext(ctx).Where("id=? AND tenant_id=? AND agent_id=? AND device_id=? AND binding_id=?", input.FileID, tenant, agent, origin.UserID, origin.BindingID).Take(&file).Error; err != nil {
 		return nil, ErrNotFound
 	}
-	data, err := h.readAgentAttachment(ctx, tenant, agent, file.Path, 16<<20)
+	data, err := h.readAgentAttachment(context.WithValue(ctx, botFileOriginKey{}, origin), tenant, agent, file.Path, 16<<20)
 	if err != nil {
 		return nil, err
 	}

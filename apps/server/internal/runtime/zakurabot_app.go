@@ -293,7 +293,7 @@ func (h *handler) zakuraBotDownload(w http.ResponseWriter, r *http.Request) {
 	path, name, mimeType := file.Path, file.Name, file.Mime
 	var data []byte
 	if strings.HasPrefix(path, botFilePrefix) {
-		data, err = h.store.readBotFile(r.Context(), p.TenantID, agent, path, 16<<20)
+		data, err = h.store.readBotFile(r.Context(), p.TenantID, p.UserID, binding, agent, path, 16<<20)
 		if err != nil {
 			statusErr(w, err)
 			return

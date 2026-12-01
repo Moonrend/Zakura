@@ -110,7 +110,7 @@ function platformFromRef(ref: string): string {
 }
 
 function isChatSdkConnector(c: ConnectorView): boolean {
-  return c.ref.startsWith("remote-") || c.package.slug === "agent-remote";
+  return c.ref !== "remote-zakurabot" && (c.ref.startsWith("remote-") || c.package.slug === "agent-remote");
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +151,7 @@ export function AgentPlatformsPanel({
   const [saving, setSaving] = useState(false);
 
   const agentBindings = useMemo(
-    () => allBindings.filter((b) => (spaceId ? b.spaceId === spaceId : b.agentId === agentId) && b.platform !== "email"),
+    () => allBindings.filter((b) => (spaceId ? b.spaceId === spaceId : b.agentId === agentId) && b.platform !== "email" && b.platform !== "zakurabot"),
     [allBindings, agentId, spaceId],
   );
   const remotePlatforms = useMemo(() => connectors.filter(isChatSdkConnector), [connectors]);
