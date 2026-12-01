@@ -278,9 +278,9 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 	if err != nil {
 		return nil, nil, err
 	}
-	deref := func(v *string) any {
+	deref := func(v *string) string {
 		if v == nil {
-			return nil
+			return ""
 		}
 		return *v
 	}
