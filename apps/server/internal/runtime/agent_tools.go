@@ -368,7 +368,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		}, "url"))
 	}
 	tools = append(tools,
-		directBuiltin("chat_reply", "Send a message to the user in the current bot conversation. Only available for bot sessions. Ordinary final answers are delivered automatically if this tool was not used.", map[string]any{
+		directBuiltin("chat_reply", "Send a message to the user in the current bot conversation. Only available for bot sessions. Use this tool for every user-visible reply.", map[string]any{
 			"text": map[string]any{"type": "string", "description": "Message text, with Markdown if useful."},
 		}, "text"),
 		directBuiltin("ask_user", "Ask the user a question and wait for their reply. Use when a decision, confirmation, or missing information blocks progress.", map[string]any{

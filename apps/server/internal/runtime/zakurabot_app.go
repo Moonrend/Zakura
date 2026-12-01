@@ -157,7 +157,7 @@ func (h *handler) zakuraBotHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	p := h.zakuraActor(r)
 	var ms []models.ZakurabotMessage
-	if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND device_id = ? AND binding_id = ? AND agent_id = ? AND seq < ?", p.TenantID, p.UserID, binding, agent, before).Order("seq DESC").Limit(limit).Find(&ms).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Scopes(visibleBotDeliveries).Where("tenant_id = ? AND device_id = ? AND binding_id = ? AND agent_id = ? AND seq < ?", p.TenantID, p.UserID, binding, agent, before).Order("seq DESC").Limit(limit).Find(&ms).Error; err != nil {
 		statusErr(w, err)
 		return
 	}

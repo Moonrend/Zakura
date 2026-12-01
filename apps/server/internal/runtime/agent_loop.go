@@ -238,9 +238,6 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 			return
 		}
 		turnErr = s.acpRunner(ctx, req.Tenant, req.Agent, req.Session, live.id, req.Context.render(req.Content))
-		if turnErr == nil {
-			turnErr = s.publishBotFallback(ctx, req, sess, live.id, "")
-		}
 		return
 	}
 	turnErr = s.chatTurn(ctx, live, req, agent, sess)
@@ -300,6 +297,10 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		sort.SliceStable(input.Skills, func(i, j int) bool { return input.Skills[i].Name < input.Skills[j].Name })
 	}
 	system := buildSystemPrompt(input)
+	var origin botOrigin
+	if json.Unmarshal(sess.Origin, &origin) == nil && origin.Platform == "zakurabot" {
+		system += "\nUse chat_reply for every user-visible reply in this bot conversation. Your reasoning, tool output and final completion belong to the internal session."
+	}
 	turnContext := buildTurnContext(input)
 	if s.projectContext != nil {
 		project, err := s.projectContext(ctx, req.Tenant, agent.SpaceID, req.Agent, input.Project, opts.Skills, input.Skills)
@@ -462,9 +463,6 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		}
 		if len(result.ToolCalls) == 0 && steers == 0 {
 			if _, err := s.invokeProjectHooks(ctx, req, live.id, projectHookInput{Event: "Stop"}, true); err != nil {
-				return err
-			}
-			if err := s.publishBotFallback(ctx, req, sess, live.id, result.Text); err != nil {
 				return err
 			}
 			if s.postRun {

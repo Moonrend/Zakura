@@ -75,6 +75,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { api, ApiError } from "@/lib/api";
 import { type AgentListItem } from "@/lib/agents";
+import { BotThread } from "./bot-thread";
 import { SpaceBotInbox } from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
@@ -2768,6 +2769,7 @@ export function ChatApp() {
         </div>
       </aside>
 
+      {activeSession?.origin?.platform === "zakurabot" && mainPane === "chat" ? <BotThread key={sessionId} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(true)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -3375,6 +3377,7 @@ export function ChatApp() {
       ) : null}
       </div>
 
+      </>}
       <Dialog open={newProjectOpen} onOpenChange={setNewProjectOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>

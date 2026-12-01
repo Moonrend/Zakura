@@ -150,37 +150,7 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 	return builtinJSON(map[string]any{"messageId": messageID, "sent": true})
 }
 
-func (s *Service) publishBotFallback(ctx context.Context, req TurnRequest, sess Session, runID, content string) error {
-	var origin struct {
-		Platform string `json:"platform"`
-	}
-	_ = json.Unmarshal(sess.Origin, &origin)
-	if origin.Platform != "zakurabot" {
-		return nil
-	}
-	var count int64
-	if err := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Where("session_id=? AND run_id=? AND type='bot_message'", req.Session, runID).Count(&count).Error; err != nil || count > 0 {
-		return err
-	}
-	var source struct {
-		Payload string `gorm:"column:payload_json"`
-	}
-	if err := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("payload_json").Where("session_id=? AND run_id=? AND type='assistant_message'", req.Session, runID).Order("seq DESC").Take(&source).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		return err
-	}
-	var p struct {
-		MessageID string `json:"messageId"`
-		Content   string `json:"content"`
-	}
-	_ = json.Unmarshal([]byte(source.Payload), &p)
-	if content == "" {
-		content = p.Content
-	}
-	if strings.TrimSpace(content) == "" {
-		return nil
-	}
-	return s.store.publishBotMessage(ctx, req.Tenant, req.Agent, req.Session, runID, "bot:"+runID, content, "", p.MessageID)
+// Legacy automatic final answers and delegated results remain in the system session.
+func visibleBotDeliveries(db *gorm.DB) *gorm.DB {
+	return db.Where("(id NOT LIKE 'zbo:%:bot:%' OR id LIKE 'zbo:%:bot:%:%') AND id NOT LIKE 'zbo:%:member:%'")
 }
