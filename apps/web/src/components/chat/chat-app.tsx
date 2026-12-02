@@ -204,6 +204,7 @@ export function ChatApp() {
     acpReasoning: undefined as string | undefined,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
+  const [botAccountOpen, setBotAccountOpen] = useState(false);
   const [botTab, setBotTab] = useState(false);
   const botNavigation = useRef(0);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
@@ -2569,13 +2570,14 @@ export function ChatApp() {
           "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40",
           "md:transition-[width] md:duration-200",
           "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-xl max-md:transition-transform max-md:duration-200",
+          botTab && "max-md:w-full md:dark:bg-[#141414]",
           sidebarOpen
             ? "w-[264px] max-md:translate-x-0"
             : "w-0 overflow-hidden border-r-0 max-md:-translate-x-full",
         )}
       >
         {/* Agent 切换 */}
-        <div className="p-2 pb-0">
+        <div className={cn("p-2 pb-0", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
           <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={async space => {
             const navigation = ++botNavigation.current;
             try {
@@ -2586,11 +2588,11 @@ export function ChatApp() {
             } catch (cause) { toast.error(cause instanceof Error ? cause.message : String(cause)); }
           }} />
           <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
-            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); }}>{bot ? "Bots" : "对话"}</button>)}
+            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); setBotAccountOpen(false); }}>{bot ? "Bots" : "对话"}</button>)}
           </div>
           {!botTab && <AgentSelect agents={agents.filter(item => item.spaceId === agent?.spaceId)} value={agentId} label="切换 Agent" onChange={id => { setAgentId(id); closeNavOnMobile(); }} />}
         </div>
-        {botTab ? agent?.spaceId && <SpaceBotInbox key={agent.spaceId} space={agent.spaceId} selected={activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async bot => {
+        {botTab ? agent?.spaceId && <SpaceBotInbox key={agent.spaceId} space={agent.spaceId} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async bot => {
           const navigation = ++botNavigation.current;
           const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
           if (navigation !== botNavigation.current) return;
@@ -2749,7 +2751,7 @@ export function ChatApp() {
 
         </>}
         {/* 底部 */}
-        <div className="border-t border-sidebar-border p-2">
+        <div className={cn("border-t border-sidebar-border p-2", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
           {meUser ? (
             <Link
               href="/dashboard/settings/account"
@@ -2776,7 +2778,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
