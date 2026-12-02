@@ -17,6 +17,7 @@ export function BotThread({ events, value, change, send, attach, attachments, re
   const content = useRef<HTMLDivElement>(null);
   const mountedAt = useRef(Date.now());
   const following = useRef(true);
+  const dock = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const edge = useRef<{x: number; y: number} | null>(null);
@@ -69,6 +70,35 @@ export function BotThread({ events, value, change, send, attach, attachments, re
     observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    const bar = dock.current;
+    const body = content.current;
+    const viewport = window.visualViewport;
+    if (!bar || !body) return;
+    const sync = () => {
+      const parent = bar.parentElement;
+      if (!parent) return;
+      const keyboard = viewport && document.activeElement === editor.current && viewport.scale === 1
+        ? Math.max(0, parent.getBoundingClientRect().bottom - viewport.offsetTop - viewport.height) : 0;
+      bar.style.bottom = `${keyboard}px`;
+      body.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height + keyboard) + 12}px`;
+      if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    sync();
+    viewport?.addEventListener("resize", sync);
+    viewport?.addEventListener("scroll", sync);
+    bar.addEventListener("focusin", sync);
+    bar.addEventListener("focusout", sync);
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener("resize", sync);
+      viewport?.removeEventListener("scroll", sync);
+      bar.removeEventListener("focusin", sync);
+      bar.removeEventListener("focusout", sync);
+    };
+  }, []);
   return <section className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background dark:bg-[#141414] md:dark:bg-[#181818]" onTouchStart={e => { const t = e.touches[0]; edge.current = {x: t.clientX, y: t.clientY}; }} onTouchEnd={e => { const t = e.changedTouches[0]; if (edge.current && edge.current.x < 32 && t.clientX - edge.current.x > 70 && Math.abs(t.clientY - edge.current.y) < 40) openInbox(); edge.current = null; }} onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) openInbox(); }}>
     <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-4 py-2 md:pointer-events-auto md:static md:min-h-[51px] md:border-b md:py-0">
       <Button variant="ghost" size="icon" aria-label="侧边栏" className="bot-round pointer-events-auto" onClick={openInbox}><ChevronLeft size={22}/></Button>
@@ -87,8 +117,8 @@ export function BotThread({ events, value, change, send, attach, attachments, re
         </div></div>;
       })}{waiting && <div data-waiting className="flow-root"><div data-bubble role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]">{[0,1,2].map(i => <span key={i} aria-hidden className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*140}ms`}}/>)}</div></div>}</div>
     </div>
-    <div className="mx-auto w-full max-w-2xl px-3 pb-3">
-      <form className="relative flex items-end gap-2 md:rounded-2xl md:border md:bg-muted/60 md:p-2" onSubmit={e => { e.preventDefault(); if (!pending) send(); }}>
+    <div ref={dock} className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto w-full max-w-2xl px-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
+      <form className="pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background/95 md:p-2 md:shadow-md md:backdrop-blur-xl" onSubmit={e => { e.preventDefault(); if (!pending) send(); }}>
         <input ref={picker} type="file" multiple hidden onChange={e => { attach(Array.from(e.target.files || [])); e.target.value = ""; }} />
         <Button variant="ghost" size="icon" type="button" aria-label="选择图片或文件" className="bot-round md:absolute md:bottom-2 md:left-2" onClick={() => picker.current?.click()}><Plus size={20}/></Button>
         <div className="min-w-0 flex-1 rounded-[23px] border border-border/70 bg-muted focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
