@@ -36,6 +36,7 @@ type approvalAIConfig struct {
 }
 
 type toolApprovalConfig struct {
+	BotReview       bool                `json:"-"`
 	Scope           approvalScopeConfig `json:"-"`
 	BypassAlwaysAsk bool                `json:"-"`
 	Policy          string              `json:"policy"`
@@ -152,6 +153,9 @@ func (c toolApprovalConfig) decision(name string, args json.RawMessage) string {
 		if r.Action == "allow" && approvalMatcher(r.Matcher, name, args) {
 			return "allow"
 		}
+	}
+	if c.BotReview && c.Policy == "allow_all" && name != "chat_reply" && name != "chat_read_file" && c.needsAIReview(name, args) {
+		return "ai"
 	}
 	if c.Policy == "allow_all" || c.Policy == "always_ask" && c.BypassAlwaysAsk {
 		return "allow"

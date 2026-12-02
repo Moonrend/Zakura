@@ -102,17 +102,72 @@ func (h *handler) answerBotReview(w http.ResponseWriter, r *http.Request) {
 		if decision != "approved" && decision != "denied" {
 			return ErrConflict
 		}
-		if e := h.store.settleApprovalTx(r.Context(), tx, tenant, agent, sid, id, decision, "user"); e != nil {
-			return e
-		}
-		if remember {
-			return tx.Model(&row).Update("always_allow", true).Error
-		}
-		return nil
+		return h.store.settleScopedApprovalTx(r.Context(), tx, tenant, agent, sid, id, decision, "user", remember)
 	})
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
 	httpx.JSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (h *handler) botReviewPolicy(w http.ResponseWriter, r *http.Request) {
+	zakuraNoStore(w)
+	p := principal(r)
+	agent := chi.URLParam(r, "id")
+	binding, err := h.zakuraAccess(r, agent)
+	if err != nil {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	state, err := h.zakuraSessionStatus(r.Context(), p, agent, binding)
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	sid, _ := state["sessionId"].(string)
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if r.Method == http.MethodPut {
+		if httpx.DecodeJSON(r, &body) != nil || body.Enabled == nil {
+			httpx.Error(w, 400, "enabled required")
+			return
+		}
+		if sid == "" {
+			sid, err = h.zakuraBotSession(r.Context(), p, agent, binding)
+			if err != nil {
+				statusErr(w, err)
+				return
+			}
+		}
+	}
+	enabled := false
+	if sid != "" {
+		sess, err := h.store.GetSession(r.Context(), p.TenantID, agent, sid)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		var origin map[string]any
+		if json.Unmarshal(sess.Origin, &origin) != nil || origin["platform"] != "zakurabot" {
+			statusErr(w, ErrConflict)
+			return
+		}
+		enabled, _ = origin["botAutoReview"].(bool)
+		if body.Enabled != nil && enabled != *body.Enabled {
+			enabled = *body.Enabled
+			origin["botAutoReview"] = enabled
+			res := h.deps.Gorm.WithContext(r.Context()).Table("cloud_agent_sessions").Where("id=? AND tenant_id=? AND agent_id=? AND origin_json=?", sid, p.TenantID, agent, string(sess.Origin)).Update("origin_json", string(rawJSON(origin)))
+			if res.Error != nil {
+				statusErr(w, res.Error)
+				return
+			}
+			if res.RowsAffected != 1 {
+				statusErr(w, ErrConflict)
+				return
+			}
+		}
+	}
+	httpx.JSON(w, 200, map[string]bool{"enabled": enabled})
 }

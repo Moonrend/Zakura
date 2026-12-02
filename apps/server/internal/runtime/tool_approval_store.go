@@ -37,6 +37,10 @@ func (s *Store) settleApproval(ctx context.Context, tenant, agent, session, id, 
 }
 
 func (s *Store) settleApprovalTx(ctx context.Context, tx *gorm.DB, tenant, agent, session, id, decision, by string) error {
+	return s.settleScopedApprovalTx(ctx, tx, tenant, agent, session, id, decision, by, false)
+}
+
+func (s *Store) settleScopedApprovalTx(ctx context.Context, tx *gorm.DB, tenant, agent, session, id, decision, by string, remember bool) error {
 	var row approvalRecord
 	if err := tx.Table("agent_tool_approvals").Where("id=? AND tenant_id=? AND agent_id=? AND session_id=?", id, tenant, agent, session).Take(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -51,14 +55,14 @@ func (s *Store) settleApprovalTx(ctx context.Context, tx *gorm.DB, tenant, agent
 			query = query.Where("EXISTS (SELECT 1 FROM cloud_agent_runs r WHERE r.id=agent_tool_approvals.run_id AND r.session_id=agent_tool_approvals.session_id AND r.status='running' AND r.cancel_requested=FALSE)")
 		}
 	}
-	res := query.Updates(map[string]any{"status": decision, "decided_by": by, "always_allow": false, "resolved_at": runtimeTimeString(s.now())})
+	res := query.Updates(map[string]any{"status": decision, "decided_by": by, "always_allow": remember, "resolved_at": runtimeTimeString(s.now())})
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected != 1 {
 		return ErrConflict
 	}
-	_, err := s.appendEventTx(ctx, tx, session, "tool_approval_resolved", row.RunID, map[string]any{"requestId": id, "toolCallId": row.ToolCallID, "decision": decision, "decidedBy": by, "alwaysAllow": false})
+	_, err := s.appendEventTx(ctx, tx, session, "tool_approval_resolved", row.RunID, map[string]any{"requestId": id, "toolCallId": row.ToolCallID, "decision": decision, "decidedBy": by, "alwaysAllow": remember})
 	return err
 }
 
