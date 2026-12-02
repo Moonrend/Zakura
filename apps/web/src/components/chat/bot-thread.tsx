@@ -13,6 +13,7 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
   attach: (files: File[]) => void; attachments: string[]; active: string | null; pending: boolean; openInbox: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -31,6 +32,15 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
     if (event.type === "tool_call_result") working.delete(p.toolCallId);
   }
   useLayoutEffect(() => { if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [messages.length, active]);
+  useLayoutEffect(() => {
+    const viewport = list.current;
+    if (!viewport || !content.current) return;
+    const observer = new ResizeObserver(() => {
+      if (following.current) viewport.scrollTop = viewport.scrollHeight;
+    });
+    observer.observe(content.current);
+    return () => observer.disconnect();
+  }, []);
   return <section className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background" onTouchStart={e => { const t = e.touches[0]; edge.current = {x: t.clientX, y: t.clientY}; }} onTouchEnd={e => { const t = e.changedTouches[0]; if (edge.current && edge.current.x < 32 && t.clientX - edge.current.x > 70 && Math.abs(t.clientY - edge.current.y) < 40) openInbox(); edge.current = null; }} onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) openInbox(); }}>
     <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-center bg-gradient-to-b from-background via-background/70 to-transparent px-16 pb-3 pt-2">
       <Button variant="ghost" size="icon" aria-label="侧边栏" className="pointer-events-auto absolute left-4 top-3 size-11 rounded-full border border-border/60 bg-background/85 shadow-sm backdrop-blur-xl" onClick={openInbox}><ChevronLeft className="size-6" /></Button>
@@ -38,7 +48,7 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
       <span className="-mt-1 max-w-full truncate rounded-full border border-border/60 bg-background/90 px-3.5 pb-1 pt-1.5 text-[15px] font-semibold leading-5 shadow-sm backdrop-blur-xl">{name}</span>
     </header>
     <div ref={list} role="log" aria-label="消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-      <div className="mx-auto flex max-w-2xl flex-col px-4 pb-3 pt-[104px]">{messages.map((m, i) => {
+      <div ref={content} className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-3 pt-[104px]">{messages.map((m, i) => {
         const previous = messages[i - 1];
         const startsPeriod = !previous || m.at.getTime() - previous.at.getTime() > 3600000 || previous.at.toDateString() !== m.at.toDateString();
         const grouped = !startsPeriod && previous && previous.mine === m.mine && previous.sender === m.sender;
