@@ -267,10 +267,6 @@ func TestSpaceBotSendAfterWorkspaceRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An active session lets the accepted follow-up use the normal durable queue.
-	if _, err = h.store.StartRun(ctx, "tenant", a.ID, sess.ID, "first", nil, nil); err != nil {
-		t.Fatal(err)
-	}
 	lease, err := h.acquireSpaceWorkspace(ctx, "tenant", a.SpaceID, "starting", false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +285,10 @@ func TestSpaceBotSendAfterWorkspaceRecovery(t *testing.T) {
 		t.Fatalf("unexplained admission failure: %d %s", w.Code, w.Body)
 	}
 	if err = lease.finish(ctx, "stopped", map[string]any{"last_error": nil}); err != nil {
+		t.Fatal(err)
+	}
+	// An active session lets the accepted follow-up use the normal durable queue.
+	if _, err = h.store.StartRun(ctx, "tenant", a.ID, sess.ID, "first", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
