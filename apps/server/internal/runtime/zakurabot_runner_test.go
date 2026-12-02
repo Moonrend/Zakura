@@ -168,6 +168,17 @@ func TestZakuraBotRunnerExecDesktopFilesAndPendingInteraction(t *testing.T) {
 	}
 	managed := body["session"].(map[string]any)
 	sessionID := fmt.Sprint(managed["sessionId"])
+	policyURL := server.URL + "/api/zakurabot/agents/" + agent.ID + "/review-policy"
+	for _, enabled := range []bool{true, false} {
+		code, body = doJSON(t, client, http.MethodPut, policyURL, token, map[string]bool{"enabled": enabled})
+		if code != 200 || body["enabled"] != enabled {
+			t.Fatalf("review policy write: %d %#v", code, body)
+		}
+		code, body = doJSON(t, client, http.MethodGet, policyURL, token, nil)
+		if code != 200 || body["enabled"] != enabled {
+			t.Fatalf("review policy read: %d %#v", code, body)
+		}
+	}
 	reviewID, err := store.CreateApproval(context.Background(), "tenant", agent.ID, sessionID, "", "", ApprovalRequest{ToolName: "shell_exec", Args: json.RawMessage(`{"command":"pwd","token":"private"}`)})
 	if err != nil {
 		t.Fatal(err)

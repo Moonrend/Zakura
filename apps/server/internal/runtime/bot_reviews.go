@@ -4,11 +4,12 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
-	"net/http"
 )
 
 func (h *handler) botReviewScope(r *http.Request) (tenant, agent, session string, err error) {
@@ -40,8 +41,17 @@ func botReviewView(row models.AgentToolApproval) map[string]any {
 	}
 	var args any
 	_ = json.Unmarshal([]byte(row.ArgsJSON), &args)
-	details, _ := json.MarshalIndent(redactApprovalInput(args), "", "  ")
-	return map[string]any{"id": row.ID, "action": row.ToolName, "reason": reason, "details": string(details), "status": row.Status, "rememberable": ai.Key != "", "remembered": row.AlwaysAllow, "expiresAt": row.ExpiresAt, "createdAt": row.CreatedAt}
+	redacted := redactApprovalInput(args)
+	details, _ := json.MarshalIndent(redacted, "", "  ")
+	section := "详情"
+	if fields, ok := redacted.(map[string]any); ok && (row.ToolName == "shell_exec" || row.ToolName == "re_shell_exec" || row.ToolName == "Bash") {
+		if command, ok := fields["command"].(string); ok && command != "" && len(fields) == 1 {
+			details = []byte(command)
+			section = "命令"
+		}
+	}
+
+	return map[string]any{"id": row.ID, "action": row.ToolName, "detailLabel": section, "reason": reason, "details": string(details), "status": row.Status, "rememberable": ai.Key != "", "remembered": row.AlwaysAllow, "expiresAt": row.ExpiresAt, "createdAt": row.CreatedAt}
 }
 func (h *handler) botReviews(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
