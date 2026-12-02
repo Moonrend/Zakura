@@ -33,17 +33,59 @@ func (s Store) Cleanup(ctx context.Context, tenant, space, id string) (Cleanup, 
 // Retire atomically transfers remote obligations away from the current slot.
 // It may run while the node is offline; it never declares the disk released.
 func (s Store) Retire(ctx context.Context, target Target, requestID, cleanupID string, deleteDisk bool, now time.Time) (Cleanup, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Cleanup{}, err
+	}
+	defer tx.Rollback()
+	job, err := s.retireTx(ctx, tx, target, requestID, cleanupID, deleteDisk, now)
+	if err != nil {
+		return job, err
+	}
+	return job, tx.Commit()
+}
+
+// RetireLegacy snapshots old ownership and revokes it in the same transaction.
+func (s Store) RetireLegacy(ctx context.Context, tenant, space, expected, requestID, diskID, cleanupID string, now time.Time) (Cleanup, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Cleanup{}, err
+	}
+	defer tx.Rollback()
+	if err = changed(tx.ExecContext(ctx, s.query(`UPDATE spaces SET workspace_generation=workspace_generation WHERE tenant_id=? AND id=? AND deletion_pending=FALSE`), tenant, space)); err != nil {
+		return Cleanup{}, err
+	}
+	i, err := s.instance(ctx, tx, tenant, space, expected)
+	if errors.Is(err, sql.ErrNoRows) {
+		key, e := s.legacyDeletionTarget(ctx, tx, tenant, space)
+		if errors.Is(e, sql.ErrNoRows) || e == nil && key != expected {
+			return Cleanup{}, ErrConflict
+		}
+		if e != nil {
+			return Cleanup{}, e
+		}
+		i, err = s.adoptLegacyTx(ctx, tx, tenant, space, diskID, expected, now)
+	}
+	if err != nil {
+		return Cleanup{}, err
+	}
+	if i.IdentityVersion != 1 {
+		return Cleanup{}, ErrConflict
+	}
+	job, err := s.retireTx(ctx, tx, i.Target, requestID, cleanupID, false, now)
+	if err != nil {
+		return job, err
+	}
+	return job, tx.Commit()
+}
+func (s Store) retireTx(ctx context.Context, tx *sql.Tx, target Target, requestID, cleanupID string, deleteDisk bool, now time.Time) (Cleanup, error) {
 	if err := target.Validate(); err != nil {
 		return Cleanup{}, err
 	}
 	if !identityPattern.MatchString(requestID) || !identityPattern.MatchString(cleanupID) {
 		return Cleanup{}, errors.New("invalid cleanup request identity")
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Cleanup{}, err
-	}
-	defer tx.Rollback()
+	var err error
 	// Lock the owner before testing idempotency, so concurrent requests cannot
 	// snapshot different halves of a create/retire transaction.
 	if err = changed(tx.ExecContext(ctx, s.query(`UPDATE spaces SET workspace_generation=workspace_generation WHERE tenant_id=? AND id=? AND deletion_pending=FALSE`), target.TenantID, target.SpaceID)); err != nil {
@@ -54,7 +96,7 @@ func (s Store) Retire(ctx context.Context, target Target, requestID, cleanupID s
 		if prior.Snapshot.Instance == nil || prior.Snapshot.Instance.Target != target || prior.DeleteDisk != deleteDisk {
 			return Cleanup{}, ErrConflict
 		}
-		return prior, tx.Commit()
+		return prior, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Cleanup{}, err
@@ -168,7 +210,7 @@ func (s Store) Retire(ctx context.Context, target Target, requestID, cleanupID s
 	if err != nil {
 		return c, err
 	}
-	return c, tx.Commit()
+	return c, nil
 }
 
 func snapshotRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]json.RawMessage, error) {

@@ -143,3 +143,48 @@ func TestWorkspaceCreateLostReplyUsesOriginalReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordedWorkspaceRequiresExactAbsence(t *testing.T) {
+	for _, scenario := range []string{"gone", "other-id", "offline", "present"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := testDeps(t)
+			seedTenant(t, d, "tenant")
+			ctx := context.Background()
+			h := builtinToolHarness(t, d, "rnr_recorded", func(method string, p map[string]any) (any, error) {
+				switch method {
+				case "sys.info":
+					return codemodeInfo(), nil
+				case "docker.list":
+					return []computerContainer{}, nil
+				case "docker.inspect":
+					if p["id"] != "original" {
+						return nil, errors.New("unexpected identity")
+					}
+					switch scenario {
+					case "gone":
+						return nil, errors.New("Error response from daemon: No such object: original")
+					case "other-id":
+						return nil, errors.New("Error response from daemon: No such object: another")
+					case "offline":
+						return nil, errors.New("node unavailable")
+					default:
+						return computerContainer{DockerID: "original"}, nil
+					}
+				}
+				return nil, fmt.Errorf("unexpected call %s", method)
+			})
+			node := "node"
+			space, err := h.store.CreateSpace(ctx, "tenant", Space{Name: "legacy", RuntimeNodeID: &node, WorkspaceKind: "container"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = d.Gorm.Exec(`INSERT INTO managed_containers(id,tenant_id,space_id,docker_id,name,image,purpose,status,runtime_node_id,created_at,updated_at) VALUES('row','tenant',?,'original','old','image','workspace','running','node','now','now')`, space.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.observeSpaceWorkspace(ctx, space)
+			if (err == nil) != (scenario == "gone") {
+				t.Fatalf("%s: %v", scenario, err)
+			}
+		})
+	}
+}

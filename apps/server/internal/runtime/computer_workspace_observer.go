@@ -107,7 +107,17 @@ func (h *handler) observeSpaceWorkspace(ctx context.Context, space Space) (works
 		obs.Container = c
 	}
 	for _, r := range obs.Rows {
-		if r.DockerID != nil && *r.DockerID != "" && obs.Container.DockerID != "" && *r.DockerID != obs.Container.DockerID {
+		if r.DockerID == nil || *r.DockerID == "" || *r.DockerID == obs.Container.DockerID {
+			continue
+		}
+		if obs.Container.DockerID != "" {
+			return obs, errors.New("workspace metadata conflicts with observed container")
+		}
+		gone, e := h.workspaceContainerGone(ctx, runner, *r.DockerID)
+		if e != nil {
+			return obs, e
+		}
+		if !gone {
 			return obs, errors.New("workspace metadata conflicts with observed container")
 		}
 	}

@@ -179,6 +179,11 @@ func TestWorkspaceMigrationRemovesStoppedSourceBeforeRebinding(t *testing.T) {
 				return []any{}, nil
 			}
 			return []map[string]any{{"dockerId": "old", "status": "exited", "labels": map[string]string{"zakura.space": space.ID, "zakura.tenant": "tenant", "zakura.purpose": "workspace"}}}, nil
+		case "docker.inspect":
+			if removed.Load() && params["id"] == "old" {
+				return nil, fmt.Errorf("Error response from daemon: No such container: old")
+			}
+			return nil, fmt.Errorf("unexpected inspection before removal")
 		case "docker.stop":
 			if params["id"] != "old" || params["remove"] != true {
 				return nil, fmt.Errorf("wrong cleanup identity")
