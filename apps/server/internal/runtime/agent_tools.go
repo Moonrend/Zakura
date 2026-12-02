@@ -471,7 +471,8 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
 			"target": map[string]any{"type": "string", "description": "Bot id for send or rename"},
 			"name":   map[string]any{"type": "string"}, "message": map[string]any{"type": "string"},
-			"members": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Two to eight distinct bot ids for a group"},
+			"instructions": map[string]any{"type": "string", "description": "For create or group, pass the assigned role, objective and relevant context when known. The new bot cannot see your conversation. Use send for an immediate task."},
+			"members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Two to eight distinct bot ids for a group"},
 		}, "action"),
 		directBuiltin("delegate_agent", "Delegate a task to another agent and wait for its result.", map[string]any{
 			"agent":  map[string]any{"type": "string", "description": "Target agent id, slug or name."},

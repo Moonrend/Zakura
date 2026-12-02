@@ -21,7 +21,7 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
     const p = event.payload as Record<string, unknown>;
     if (event.type !== "user_message" && !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)) return [];
     const files = Array.isArray(p.attachments) ? p.attachments.filter(file => file && typeof file.id === "string") : [];
-    return [{ files, name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: typeof p.content === "string" ? p.content : "" }];
+    return [{ files, at: new Date(event.createdAt), name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: typeof p.content === "string" ? p.content : "" }];
   }), [events]);
   const working = new Set<unknown>();
   for (const event of events) {
@@ -40,14 +40,15 @@ export function BotThread({ events, value, change, send, attach, attachments, ac
     <div ref={list} role="log" aria-label="消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
       <div className="mx-auto flex max-w-2xl flex-col px-4 pb-3 pt-[104px]">{messages.map((m, i) => {
         const previous = messages[i - 1];
-        const grouped = previous && previous.mine === m.mine && previous.sender === m.sender;
+        const startsPeriod = !previous || m.at.getTime() - previous.at.getTime() > 3600000 || previous.at.toDateString() !== m.at.toDateString();
+        const grouped = !startsPeriod && previous && previous.mine === m.mine && previous.sender === m.sender;
         const next = messages[i + 1];
-        const tail = !next || next.mine !== m.mine || next.sender !== m.sender;
-        return <div key={m.id} className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
+        const tail = !next || next.mine !== m.mine || next.sender !== m.sender || next.at.getTime() - m.at.getTime() > 3600000 || next.at.toDateString() !== m.at.toDateString();
+        return <div key={m.id}>{startsPeriod && <time dateTime={m.at.toISOString()} className="mb-1 mt-4 block text-center text-xs font-medium text-muted-foreground">{m.at.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time>}<div className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
           {group && !m.mine && <Avatar size="sm" aria-label={m.name}><AvatarFallback>{Array.from(m.name)[0]}</AvatarFallback></Avatar>}
-          <div className="flex min-w-0 max-w-[78%] flex-col gap-1">{m.files.map(f => <BotFile key={f.id} agentId={agentId} file={f} />)}
+          <div className="flex w-fit min-w-0 max-w-[80%] flex-col gap-1">{group && !m.mine && !grouped && <span className="ml-3 text-xs font-medium text-muted-foreground">{m.name}</span>}{m.files.map(f => <BotFile key={f.id} agentId={agentId} file={f} />)}
           {m.text && <BotMessageMenu tail={tail} mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}</div>
-        </div>;
+        </div></div>;
       })}{(active || pending) && <div role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-2 flex h-8 w-fit items-center gap-1 self-start rounded-xl rounded-bl-sm bg-muted px-3">{[0,1,2].map(i => <span key={i} className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*180}ms`}} />)}</div>}</div>
     </div>
     <div className="mx-auto w-full max-w-2xl px-3 pb-3">

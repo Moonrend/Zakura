@@ -361,12 +361,7 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 		Name string `gorm:"column:name"`
 	}
 	_ = h.deps.Gorm.WithContext(ctx).Table("users").Select("name").Where("id=?", actor.UserID).Take(&user).Error
-	sender, _ := json.Marshal(map[string]string{"id": actor.UserID, "name": user.Name})
-	wrapper := &MessageContext{
-		Prefix: "[Zakura Bot message]\nSender: " + string(sender),
-		Suffix: "[Reply delivery]\nSend user-facing messages with chat_reply.",
-	}
-	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Context: wrapper, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
+	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
 	if err != nil {
 		return err
 	}

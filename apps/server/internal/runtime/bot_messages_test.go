@@ -113,7 +113,7 @@ func TestBotMessageAttachmentsStayScopedAndReplayable(t *testing.T) {
 	}
 	waitForAgentRun(t, s.store, agent.ID, sid, run.ID)
 	body := <-requests
-	if !strings.Contains(body, "note.txt") || !strings.Contains(body, "Sender:") {
+	if !strings.Contains(body, "note.txt") || !strings.Contains(body, "Sender:") || !strings.Contains(body, "carry out the sender's current request") {
 		t.Fatalf("upstream missed attachment or sender: %s", body)
 	}
 	var receipt struct {
