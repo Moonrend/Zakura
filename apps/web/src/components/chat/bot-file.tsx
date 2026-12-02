@@ -29,7 +29,10 @@ export function BotFile({agentId,file}: {agentId:string;file:{id:string;name:str
       const href = preview || await load(url);
       const link = document.createElement("a");
       link.href = href; link.download = file.name; link.click();
-      if (!preview) return <button type="button" onClick={download} aria-label={`下载 ${file.name}`} className="flex w-64 max-w-full items-center gap-3 rounded-2xl border bg-muted px-4 py-3 text-left hover:bg-accent">
+      if (!preview) window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch { toast.error("附件下载失败"); }
+  }
+  if (!preview) return <button type="button" onClick={download} aria-label={`下载 ${file.name}`} className="flex w-64 max-w-full items-center gap-3 rounded-2xl border bg-muted px-4 py-3 text-left hover:bg-accent">
     <FileText aria-hidden className="size-7 shrink-0 text-muted-foreground"/>
     <span className="min-w-0 flex-1"><span className="block break-words text-sm font-medium">{file.name}</span><small className="text-muted-foreground">{file.size == null ? "文件" : file.size < 1024 ? `${file.size} B` : `${Math.ceil(file.size/1024)} KiB`}</small></span><Download aria-hidden size={16}/>
   </button>;
