@@ -413,10 +413,56 @@ func (h *handler) interruptZakuraBot(ctx context.Context, actor httpx.Principal,
 	return err
 }
 
+// Only a coarse visual state crosses the Bot channel. Parallel calls retain their start order.
+type botActivityCall struct{ id, mood string }
+type botActivityTracker struct {
+	run   string
+	seq   int32
+	calls []botActivityCall
+}
+
+func (t *botActivityTracker) apply(event models.CloudAgentEvent) {
+	t.seq = event.Seq
+	var p struct {
+		ToolCallID string `json:"toolCallId"`
+		Name       string `json:"name"`
+	}
+	if json.Unmarshal([]byte(event.PayloadJSON), &p) != nil || p.ToolCallID == "" {
+		return
+	}
+	for i, call := range t.calls {
+		if call.id == p.ToolCallID {
+			t.calls = append(t.calls[:i], t.calls[i+1:]...)
+			break
+		}
+	}
+	if event.Type != "tool_call_start" {
+		return
+	}
+	name := strings.TrimPrefix(strings.ToLower(p.Name), "re_")
+	mood := "working"
+	switch {
+	case strings.Contains(name, "search"), strings.Contains(name, "lookup"), strings.Contains(name, "find"):
+		mood = "searching"
+	case strings.Contains(name, "write"), strings.Contains(name, "patch"), strings.Contains(name, "edit"), strings.Contains(name, "remember"):
+		mood = "writing"
+	case strings.Contains(name, "read"), strings.Contains(name, "list"), strings.Contains(name, "fetch"), strings.HasPrefix(name, "get_"), name == "browser_open":
+		mood = "receiving"
+	case strings.Contains(name, "reply"), strings.Contains(name, "send"):
+		mood = "sending"
+	case strings.Contains(name, "upload"):
+		mood = "uploading"
+	case name == "ask_user":
+		mood = "listening"
+	}
+	t.calls = append(t.calls, botActivityCall{p.ToolCallID, mood})
+}
+
 func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotSocket, actor httpx.Principal) {
 	cursors := map[string]int64{}
 	busy := map[string]bool{}
-	executing := map[string]bool{}
+	activities := map[string]string{}
+	trackers := map[string]*botActivityTracker{}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var bindings map[string]string
@@ -460,16 +506,30 @@ func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotS
 				continue
 			}
 			active := state["status"] == "running"
-			inTool := false
+			activity := ""
 			if rid, ok := state["activeRunId"].(*string); active && ok && rid != nil {
-				var balance int64
-				if err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("COALESCE(SUM(CASE WHEN type = 'tool_call_start' THEN 1 ELSE -1 END), 0)").Where("session_id=? AND run_id=? AND type IN ?", state["sessionId"], *rid, []string{"tool_call_start", "tool_call_result"}).Scan(&balance).Error; err == nil {
-					inTool = balance > 0
+				tracker := trackers[key]
+				if tracker == nil || tracker.run != *rid {
+					tracker = &botActivityTracker{run: *rid}
+					trackers[key] = tracker
 				}
+				var events []models.CloudAgentEvent
+				err := h.deps.Gorm.WithContext(ctx).Select("seq,type,payload_json").Where("session_id=? AND run_id=? AND seq>? AND type IN ?", state["sessionId"], *rid, tracker.seq, []string{"tool_call_start", "tool_call_result"}).Order("seq ASC").Find(&events).Error
+				if err != nil {
+					continue
+				}
+				for _, event := range events {
+					tracker.apply(event)
+				}
+				if n := len(tracker.calls); n > 0 {
+					activity = tracker.calls[n-1].mood
+				}
+			} else {
+				delete(trackers, key)
 			}
-			if len(rows) > 0 || busy[key] != active || executing[key] != inTool {
-				executing[key] = inTool
-				if err := socket.send(map[string]any{"type": "typing", "agentId": agent, "active": active, "executing": inTool}); err != nil {
+			if len(rows) > 0 || busy[key] != active || activities[key] != activity {
+				activities[key] = activity
+				if err := socket.send(map[string]any{"type": "typing", "agentId": agent, "active": active, "executing": activity != "", "activity": activity}); err != nil {
 					return
 				}
 				busy[key] = active

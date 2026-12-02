@@ -2,14 +2,16 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { AgentCharacter } from "./agent-character";
+import type { Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
 import { BotFile } from "./bot-file";
 import { BotMessageMenu } from "./bot-message-menu";
 import { ArrowUp, Plus, ChevronLeft, X, Paperclip } from "lucide-react";
 import type { CloudAgentAttachment, CloudAgentEvent } from "@zakura/shared";
 
-export function BotThread({ events, value, change, send, attach, attachments, removeAttachment, active, pending, openInbox, group, name, avatar, agentId, viewer }: {
-  group: boolean; name: string; avatar?: string | null; agentId: string; viewer?: string;
+export function BotThread({ mood, events, value, change, send, attach, attachments, removeAttachment, active, pending, openInbox, group, name, avatar, agentId, viewer }: {
+  mood: Mood; group: boolean; name: string; avatar?: string | null; agentId: string; viewer?: string;
   events: CloudAgentEvent[]; value: string; change: (value: string) => void; send: () => void;
   attach: (files: File[]) => void; attachments: CloudAgentAttachment[]; removeAttachment: (path: string) => void; active: string | null; pending: boolean; openInbox: () => void;
 }) {
@@ -102,7 +104,7 @@ export function BotThread({ events, value, change, send, attach, attachments, re
   return <section className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background dark:bg-[#141414] md:dark:bg-[#181818]" onTouchStart={e => { const t = e.touches[0]; edge.current = {x: t.clientX, y: t.clientY}; }} onTouchEnd={e => { const t = e.changedTouches[0]; if (edge.current && edge.current.x < 32 && t.clientX - edge.current.x > 70 && Math.abs(t.clientY - edge.current.y) < 40) openInbox(); edge.current = null; }} onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) openInbox(); }}>
     <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-4 py-2 md:pointer-events-auto md:static md:min-h-[51px] md:border-b md:py-0">
       <Button variant="ghost" size="icon" aria-label="侧边栏" className="bot-round pointer-events-auto" onClick={openInbox}><ChevronLeft size={22}/></Button>
-      <span className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted/95 px-3 backdrop-blur-lg md:min-h-0 md:border-0 md:bg-transparent md:px-0"><BotAvatar name={name} url={avatar} className="size-[26px] md:size-7"/><span className="truncate text-base md:text-sm">{name}</span></span>
+      <span className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted/95 px-3 backdrop-blur-lg md:min-h-0 md:border-0 md:bg-transparent md:px-0">{avatar && mood === "idle" ? <BotAvatar name={name} url={avatar} className="size-[26px] md:size-7"/> : <AgentCharacter mood={mood}/>}<span className="truncate text-base md:text-sm">{name}</span></span>
     </header>
     <div ref={list} role="log" aria-label="消息" className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
       <div ref={content} className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-3 pt-[64px] md:pt-7">{messages.map((m, i) => {
