@@ -13,6 +13,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// Only these admission errors carry user-facing details. Other conflicts keep
+// their existing API response.
+type workspaceAdmissionConflict string
+
+func (e workspaceAdmissionConflict) Error() string { return string(e) }
+func (e workspaceAdmissionConflict) Unwrap() error { return ErrConflict }
+
 // The no-op UPDATE is intentional: it locks the same Space row updated by
 // acquireSpaceWorkspace until the caller's transaction commits. A count-only
 // preflight would let migration claim the Space between the check and Run INSERT.
@@ -33,11 +40,11 @@ func (s *Store) guardSpaceWorkspaceTx(tx *gorm.DB, tenant, space string) error {
 		return err
 	}
 	if current.DeletionPending {
-		return fmt.Errorf("%w: Space deletion is pending", ErrConflict)
+		return workspaceAdmissionConflict("Space 正在删除，无法开始新的操作。")
 	}
 	switch current.Status {
 	case "starting", "stopping", "configuring", "migrating", "deleting":
-		return fmt.Errorf("%w: Space workspace is %s", ErrConflict, current.Status)
+		return workspaceAdmissionConflict("工作区正在执行管理操作，请在工作区管理页查看进度，完成后重试。")
 	}
 	var claims int64
 	if err := tx.Table("computer_workspace_leases").Where("tenant_id=? AND space_id=?", tenant, space).Count(&claims).Error; err != nil {
@@ -46,7 +53,7 @@ func (s *Store) guardSpaceWorkspaceTx(tx *gorm.DB, tenant, space string) error {
 	// Expiry does not authorize new effects while an uncertain lifecycle intent
 	// is retained; only explicit recovery may clear or replace that claim.
 	if claims != 0 {
-		return fmt.Errorf("%w: Space workspace has a pending infrastructure operation", ErrConflict)
+		return workspaceAdmissionConflict("工作区操作尚未完成，请在工作区管理页查看节点状态，完成后重试。")
 	}
 	return nil
 }

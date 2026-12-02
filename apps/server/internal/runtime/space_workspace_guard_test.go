@@ -258,3 +258,46 @@ func TestWorkspaceGuardRemoteError400MarkerRetainsClaim(t *testing.T) {
 		t.Fatalf("remote400 cause lost %q", intent)
 	}
 }
+
+func TestSpaceBotSendAfterWorkspaceRecovery(t *testing.T) {
+	h, a := workspaceGuardTestHandler(t)
+	h.service = NewService(h.store)
+	ctx := context.Background()
+	sess, err := h.store.CreateSession(ctx, "tenant", "", a.ID, Session{Kind: "system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An active session lets the accepted follow-up use the normal durable queue.
+	if _, err = h.store.StartRun(ctx, "tenant", a.ID, sess.ID, "first", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := h.acquireSpaceWorkspace(ctx, "tenant", a.SpaceID, "starting", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.uncertain(errors.New("the previously recorded workspace could not be confirmed"))
+	router := chi.NewRouter()
+	router.Post("/agents/{id}/sessions/{sid}/messages", h.sendMessage)
+	send := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/agents/"+a.ID+"/sessions/"+sess.ID+"/messages", strings.NewReader(`{"messageId":"follow-up","content":"hello","followUpMode":"queue"}`))
+		r = r.WithContext(httpx.WithPrincipal(ctx, httpx.Principal{TenantID: "tenant"}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	if w := send(); w.Code != 409 || !strings.Contains(w.Body.String(), "工作区管理页") {
+		t.Fatalf("unexplained admission failure: %d %s", w.Code, w.Body)
+	}
+	if err = lease.finish(ctx, "stopped", map[string]any{"last_error": nil}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if w := send(); w.Code != 202 {
+			t.Fatalf("send after recovery: %d %s", w.Code, w.Body)
+		}
+	}
+	items, err := h.store.PendingQueue(ctx, "tenant", a.ID, sess.ID)
+	if err != nil || len(items) != 1 || items[0].ID != "follow-up" {
+		t.Fatalf("duplicate or lost message: %+v %v", items, err)
+	}
+}

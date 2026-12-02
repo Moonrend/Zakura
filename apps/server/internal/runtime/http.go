@@ -233,7 +233,10 @@ func decodeMap(r *http.Request) (map[string]any, error) {
 	return v, e
 }
 func statusErr(w http.ResponseWriter, e error) {
+	var admission workspaceAdmissionConflict
 	switch {
+	case errors.As(e, &admission):
+		httpx.Error(w, http.StatusConflict, admission.Error())
 	case errors.Is(e, errLocalRunnerForbidden), errors.Is(e, errStdioOCIPlatformAdminRequired):
 		httpx.Error(w, 403, e.Error())
 	case errors.Is(e, ErrNotFound):
