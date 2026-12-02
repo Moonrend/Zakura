@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { BotAvatar } from "./bot-avatar";
@@ -9,7 +9,8 @@ import { cn } from "@/lib/utils";
 
 export type SpaceBot = { id: string; name: string; description?: string; spaceId: string; spaceName: string; avatarUrl?:string; avatarColor?:string; avatarShape?:string; preview?:string };
 
-export function SpaceBotInbox({ space, selected, open }: {
+export function SpaceBotInbox({ space, selected, open, mobileAccount }: {
+  mobileAccount: ReactNode;
   space: string;
   selected: string | null;
   open: (bot: SpaceBot) => Promise<void>;
@@ -43,7 +44,7 @@ export function SpaceBotInbox({ space, selected, open }: {
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [space]);
   return <div className="min-h-0 flex-1 overflow-auto px-2 py-1" aria-label="当前 Space 的 Bots">
-    <div className="flex items-center justify-end gap-2 px-2 py-3 md:justify-between"><span className="mr-auto text-base font-semibold md:text-sm">Bots</span>
+    <div className="flex items-center justify-end gap-2 px-2 py-3 md:justify-between"><div className="mr-auto md:hidden">{mobileAccount}</div><span className="mr-auto hidden font-semibold md:inline md:text-sm">Bots</span>
       <button type="button" aria-label="搜索 Bot" aria-expanded={searching} className="bot-round" onClick={() => {setSearching(!searching);setQuery("");}}><Search size={20}/></button>
       {canManage && bots && bots.length >= 2 && <button type="button" aria-label="发起群聊" className="bot-round" onClick={() => {setError("");setCreating(true);}}><Plus size={22}/></button>}
     </div>

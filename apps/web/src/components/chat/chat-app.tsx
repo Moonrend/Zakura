@@ -204,6 +204,7 @@ export function ChatApp() {
     acpReasoning: undefined as string | undefined,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
+  const [botAccountOpen, setBotAccountOpen] = useState(false);
   const [botTab, setBotTab] = useState(false);
   const botNavigation = useRef(0);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
@@ -2576,7 +2577,7 @@ export function ChatApp() {
         )}
       >
         {/* Agent 切换 */}
-        <div className="p-2 pb-0">
+        <div className={cn("p-2 pb-0", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
           <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={async space => {
             const navigation = ++botNavigation.current;
             try {
@@ -2587,11 +2588,11 @@ export function ChatApp() {
             } catch (cause) { toast.error(cause instanceof Error ? cause.message : String(cause)); }
           }} />
           <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
-            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); }}>{bot ? "Bots" : "对话"}</button>)}
+            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); setBotAccountOpen(false); }}>{bot ? "Bots" : "对话"}</button>)}
           </div>
           {!botTab && <AgentSelect agents={agents.filter(item => item.spaceId === agent?.spaceId)} value={agentId} label="切换 Agent" onChange={id => { setAgentId(id); closeNavOnMobile(); }} />}
         </div>
-        {botTab ? agent?.spaceId && <SpaceBotInbox key={agent.spaceId} space={agent.spaceId} selected={activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async bot => {
+        {botTab ? agent?.spaceId && <SpaceBotInbox key={agent.spaceId} space={agent.spaceId} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async bot => {
           const navigation = ++botNavigation.current;
           const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
           if (navigation !== botNavigation.current) return;
@@ -2750,7 +2751,7 @@ export function ChatApp() {
 
         </>}
         {/* 底部 */}
-        <div className="border-t border-sidebar-border p-2">
+        <div className={cn("border-t border-sidebar-border p-2", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
           {meUser ? (
             <Link
               href="/dashboard/settings/account"
