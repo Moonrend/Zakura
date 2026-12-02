@@ -19,7 +19,7 @@ export function BotThread({ events, value, change, send, attach, attachments, re
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const edge = useRef<{x: number; y: number} | null>(null);
-  const messages = useMemo(() => events.flatMap(event => {
+  const messages = useMemo(() => [...events].sort((a,b) => a.seq-b.seq).flatMap(event => {
     const p = event.payload as Record<string, unknown>;
     if (event.type !== "user_message" && !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)) return [];
     const files = Array.isArray(p.attachments) ? p.attachments.filter(file => file && typeof file.id === "string") : [];
@@ -54,8 +54,9 @@ export function BotThread({ events, value, change, send, attach, attachments, re
         const grouped = !startsPeriod && previous && previous.mine === m.mine && previous.sender === m.sender;
         return <div key={m.id} className="w-full min-w-0">{startsPeriod && <time dateTime={m.at.toISOString()} className="mb-1 mt-4 block text-center text-xs font-medium text-muted-foreground">{m.at.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time>}<div className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
           {group && !m.mine && <Avatar size="sm" aria-label={m.name}><AvatarFallback>{Array.from(m.name)[0]}</AvatarFallback></Avatar>}
-          <div className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}>{group && !m.mine && !grouped && <span className="ml-3 text-xs font-medium text-muted-foreground">{m.name}</span>}{m.files.map(f => <BotFile key={f.id} agentId={agentId} file={f} />)}
-          {m.text && <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}</div>
+          <div className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}>{group && !m.mine && !grouped && <span className="ml-3 text-xs font-medium text-muted-foreground">{m.name}</span>}
+          {m.text && !(m.mine && m.files.length && m.text === `📎 ${m.files.map(f => f.name ?? "File").join(", ")}`) && <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}
+          {m.files.map((file,index) => <BotFile key={`${file.id}:${index}`} agentId={agentId} file={file} />)}</div>
         </div></div>;
       })}{(active || pending) && <div role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-5 flex min-h-8 items-center gap-2 text-sm text-muted-foreground"><BotAvatar name={name} url={avatar} className="size-7"/>{name} 正在工作</div>}</div>
     </div>
