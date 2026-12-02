@@ -15,6 +15,7 @@ import {
   Bot,
   Check,
   AlarmClock,
+  Ellipsis,
   FileClock,
   FolderKanban,
   FolderOpen,
@@ -50,6 +51,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -2821,86 +2826,43 @@ export function ChatApp() {
             </span>
           ) : null}
           <div className="flex-1" />
-          {runActive && !isGatewaySession && mainPane === "chat" && (
-            <Button size="sm" variant="ghost" onClick={() => void handleCancel()}>
-              <Square className="h-3.5 w-3.5" />
-              停止
-            </Button>
-          )}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="项目"
-            disabled={isGatewaySession}
-            className={cn(
-              (mainPane === "projects" || mainPane === "project-settings" || activeProject) &&
-                "bg-muted text-foreground",
-            )}
-            onClick={() => {
-              setSettingsProject(null);
-              goPane(mainPane === "projects" ? "chat" : "projects");
-            }}
-          >
-            <FolderKanban className="h-4 w-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="文件"
-            disabled={isGatewaySession}
-            className={cn(mainPane === "files" && "bg-muted text-foreground")}
-            onClick={() => goPane(mainPane === "files" ? "chat" : "files")}
-          >
-            <FolderOpen className="h-4 w-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="任务"
-            disabled={isGatewaySession}
-            className={cn(mainPane === "tasks" && "bg-muted text-foreground")}
-            onClick={() => goPane(mainPane === "tasks" ? "chat" : "tasks")}
-          >
-            <AlarmClock className="h-4 w-4" />
-          </Button>
-          {agentId && sessionId && !isNewSession && draftRuntimeId !== ZAKURA_RUNTIME_ID && (
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="Agent 进程" title="Agent 进程" />}>
-                <Bot className="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={acpAuthPending}
-                  onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>
-                  刷新进程状态
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending}
-                  onClick={() => void handleAcpReconnect()}>
-                  重新连接
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"}
-                  onClick={() => void handleAcpClose()}>
-                  关闭进程
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="运行日志"
-            onClick={() => setLogOpen(true)}
-          >
-            <FileClock className="h-4 w-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="设置"
-            disabled={isGatewaySession}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings2 className="h-4 w-4" />
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="size-11 rounded-full data-popup-open:bg-muted md:size-9" aria-label="更多操作" title="更多操作" />}>
+              <Ellipsis className="size-5" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={6} aria-label="会话操作" className="w-48 rounded-xl p-1.5 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
+              {([
+                ["projects", "项目", FolderKanban],
+                ["files", "文件", FolderOpen],
+                ["tasks", "任务", AlarmClock],
+              ] as const).map(([pane, label, Icon]) => {
+                const current = mainPane === pane || (pane === "projects" && mainPane === "project-settings");
+                return <DropdownMenuItem key={pane} disabled={isGatewaySession} aria-current={current ? "page" : undefined} onClick={() => {
+                  if (pane === "projects") setSettingsProject(null);
+                  goPane(mainPane === pane ? "chat" : pane);
+                }}>
+                  <Icon />{label}{current && <Check className="ml-auto size-3.5 text-muted-foreground" />}
+                </DropdownMenuItem>;
+              })}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setLogOpen(true)}><FileClock />运行日志</DropdownMenuItem>
+              <DropdownMenuItem disabled={isGatewaySession} onClick={() => setSettingsOpen(true)}><Settings2 />设置</DropdownMenuItem>
+              {agentId && sessionId && !isNewSession && draftRuntimeId !== ZAKURA_RUNTIME_ID && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="min-h-11 md:min-h-9"><Bot />Agent 进程</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="min-w-40 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
+                    <DropdownMenuItem disabled={acpAuthPending} onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>刷新进程状态</DropdownMenuItem>
+                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpReconnect()}>重新连接</DropdownMenuItem>
+                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"} onClick={() => void handleAcpClose()}>关闭进程</DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+              {runActive && !isGatewaySession && mainPane === "chat" && <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => void handleCancel()}><Square />停止生成</DropdownMenuItem>
+              </>}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </header>
 
         <div
