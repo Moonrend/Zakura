@@ -128,6 +128,15 @@ func (h *handler) recoverSpaceWorkspace(ctx context.Context, l *workspaceLease) 
 				// settle the Space as stopped and let its owner start it again.
 				return l.finish(ctx, "stopped", map[string]any{"last_error": nil})
 			}
+		} else if obs.Container.DockerID == "" {
+			for _, r := range obs.Rows {
+				if r.DockerID != nil && *r.DockerID != "" {
+					if err = l.recordObservation(ctx, obs); err != nil {
+						return err
+					}
+					return l.finish(ctx, "stopped", map[string]any{"last_error": nil})
+				}
+			}
 		}
 	}
 	if err = l.recordObservation(ctx, obs); err != nil {

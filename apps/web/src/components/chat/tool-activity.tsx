@@ -673,7 +673,7 @@ function describeCallBody(
         runningLabel: jobArg && !cmd ? "等待命令输出…" : "执行命令…",
         label: (
           <span className="font-mono">
-            $ {truncate(cmd || (jobArg ? `job ${jobArg}` : "(空命令)"), 120)}
+            $ {cmd || (jobArg ? `job ${jobArg}` : "(空命令)")}
           </span>
         ),
         trailing: stillRunning ? (
@@ -712,7 +712,7 @@ function describeCallBody(
         label: (
           <>
             浏览器 · {action || "操作"}
-            {target ? <span className="font-mono"> {truncate(target, 80)}</span> : null}
+            {target ? <span className="font-mono"> {target}</span> : null}
           </>
         ),
         trailing: domain ? (
@@ -746,7 +746,7 @@ function describeCallBody(
     case "computer_type":
       return {
         icon: Monitor,
-        label: <>桌面输入 “{truncate(str(args.text), 40)}”</>,
+        label: <>桌面输入 “{str(args.text)}”</>,
         detail: detailOf(resultBlock),
       };
     case "computer_key":
@@ -762,7 +762,7 @@ function describeCallBody(
         label: (
           <>
             委派 <span className="font-medium">@{str(args.agentSlug)}</span> ·{" "}
-            {truncate(str(args.task), 80)}
+            {str(args.task)}
           </>
         ),
         detail: detailOf(
@@ -775,7 +775,7 @@ function describeCallBody(
       return {
         icon: Bot,
         runningLabel: "子代理执行中…",
-        label: <>子代理 · {truncate(str(args.task), 90)}</>,
+        label: <>子代理 · {str(args.task)}</>,
         detail: detailOf(
           str(args.task).length > 90 ? <Block text={str(args.task)} label="任务" /> : null,
           resultBlock,
@@ -802,7 +802,7 @@ function describeCallBody(
       label: (
         <>
           记忆 · {name.replace(/^memory_/, "").replace(/_memory$|_memories$/, "") || name}
-          {q ? <> “{truncate(q, 60)}”</> : null}
+          {q ? <> “{q}”</> : null}
         </>
       ),
       trailing:
@@ -822,8 +822,8 @@ function describeCallBody(
     const sources = ok ? parseWebSources(result) : [];
     return {
       icon: Search,
-      runningLabel: `搜索 “${truncate(query, 40)}”…`,
-      label: <>搜索 “{truncate(query, 80)}”</>,
+      runningLabel: `搜索 “${query}”…`,
+      label: <>搜索 “{query}”</>,
       trailing: sources.length > 0 ? <FaviconStack sources={sources} /> : undefined,
       detail:
         sources.length > 0
@@ -848,7 +848,7 @@ function describeCallBody(
       runningLabel: `抓取 ${domain || "网页"}…`,
       label: (
         <>
-          抓取 <span className="font-mono">{truncate(url || name, 90)}</span>
+          抓取 <span className="font-mono">{url || name}</span>
         </>
       ),
       trailing:
@@ -1048,7 +1048,7 @@ function ToolRow({
       >
         <StatusIcon running={running || loadingDetail} error={call.isError} Icon={Icon} />
         <span
-          className={cn("min-w-0 truncate", running && runningLabel && "text-shimmer")}
+          className={cn("min-w-0 whitespace-normal [overflow-wrap:anywhere]", running && runningLabel && "text-shimmer")}
         >
           {running && runningLabel ? runningLabel : label}
         </span>
@@ -1445,7 +1445,7 @@ function CompactionStepRow({
         ) : null}
       </button>
       {active ? (
-        <div className="ml-[22px] w-[min(16rem,100%)] py-0.5">
+        <div className="ml-[22px] w-48 max-w-[calc(100%_-_22px)] py-0.5">
           <ProgressLinear
             value={
               typeof step.progress === "number"
@@ -1454,6 +1454,7 @@ function CompactionStepRow({
             }
             indeterminate={step.progress == null}
             className="h-0.5 opacity-60"
+            barClassName={step.progress != null ? "motion-safe:animate-pulse" : undefined}
           />
         </div>
       ) : null}

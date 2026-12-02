@@ -31,6 +31,13 @@ func (h *handler) serverComputerState(ctx context.Context, tenant, spaceID strin
 		return nil, err
 	}
 	state := map[string]any{"computer": computer, "space": map[string]any{"id": space.ID, "runtimeNodeId": space.RuntimeNodeID, "workspaceKind": space.WorkspaceKind, "workspaceImage": space.WorkspaceImage, "enableComputer": space.EnableComputer, "workspaceStatus": space.WorkspaceStatus, "lastError": space.LastError, "currentWorkspaceInstanceId": space.CurrentWorkspaceInstanceID, "workspaceGeneration": space.WorkspaceGeneration}, "workspaceInstance": nil, "workspaceDisk": nil}
+	if space.CurrentWorkspaceInstanceID == nil && space.WorkspaceGeneration == 0 && space.RuntimeNodeID != nil {
+		key, e := h.workspaceStore().LegacyDeletionTarget(ctx, tenant, spaceID)
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return nil, e
+		}
+		state["legacyDeletionTarget"] = key
+	}
 	if space.CurrentWorkspaceInstanceID != nil {
 		instance, err := h.workspaceStore().Instance(ctx, tenant, spaceID, *space.CurrentWorkspaceInstanceID)
 		if err != nil {
@@ -85,6 +92,20 @@ func (h *handler) deleteServerComputer(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.store.GetSpace(r.Context(), p.TenantID, spaceID); err != nil {
 		statusErr(w, err)
+		return
+	}
+	if strings.HasPrefix(in.ExpectedInstanceID, "legacy-") {
+		if in.DeleteDisk {
+			httpx.Error(w, 409, "legacy workspace data must be retained")
+			return
+		}
+		job, e := h.workspaceStore().RetireLegacy(r.Context(), p.TenantID, spaceID, in.ExpectedInstanceID, in.RequestID, h.store.id(), h.store.id(), h.store.now())
+		if e != nil {
+			workspaceStatusError(w, e)
+			return
+		}
+		h.disconnectInstanceWorkspaceBridges(p.TenantID, spaceID, "")
+		httpx.JSON(w, 202, map[string]any{"operationId": job.ID, "operation": job})
 		return
 	}
 	instance, err := h.workspaceStore().Instance(r.Context(), p.TenantID, spaceID, in.ExpectedInstanceID)
@@ -313,12 +334,6 @@ func (h *handler) startSpaceWorkspaceWithLease(ctx context.Context, lease *works
 			// The recorded create effect is gone; the Space has no workspace and
 			// the create path below starts a fresh operation.
 			op = nil
-		}
-	} else if obs.Container.DockerID == "" {
-		for _, row := range obs.Rows {
-			if row.DockerID != nil && *row.DockerID != "" {
-				return lease.uncertain(errors.New("the previously recorded workspace could not be confirmed"))
-			}
 		}
 	}
 	if err = lease.recordObservation(ctx, obs); err != nil {

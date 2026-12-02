@@ -2,9 +2,11 @@ package workspaces
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -12,6 +14,31 @@ import (
 // claim that the node, path or container has been observed. Only an explicit
 // node verification may make the resulting disk usable.
 func (s Store) AdoptLegacy(ctx context.Context, tenant, space, diskID, instanceID string, now time.Time) (Instance, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Instance{}, err
+	}
+	defer tx.Rollback()
+	i, err := s.adoptLegacyTx(ctx, tx, tenant, space, diskID, instanceID, now)
+	if err != nil {
+		return i, err
+	}
+	return i, tx.Commit()
+}
+
+// LegacyDeletionTarget pins a confirmation to the version shown in the management page.
+func (s Store) LegacyDeletionTarget(ctx context.Context, tenant, space string) (string, error) {
+	return s.legacyDeletionTarget(ctx, s.DB, tenant, space)
+}
+func (s Store) legacyDeletionTarget(ctx context.Context, q querier, tenant, space string) (string, error) {
+	var node, computer, updated string
+	err := q.QueryRowContext(ctx, s.query(`SELECT s.runtime_node_id,c.id,s.updated_at FROM spaces s JOIN computers c ON c.space_id=s.id AND c.tenant_id=s.tenant_id AND c.role='server' WHERE s.tenant_id=? AND s.id=? AND s.workspace_generation=0 AND s.current_workspace_instance_id IS NULL AND s.runtime_node_id IS NOT NULL AND s.deletion_pending=FALSE`), tenant, space).Scan(&node, &computer, &updated)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("legacy-%x", sha256.Sum256([]byte(tenant+"\x00"+space+"\x00"+node+"\x00"+computer+"\x00"+updated))), nil
+}
+func (s Store) adoptLegacyTx(ctx context.Context, tx *sql.Tx, tenant, space, diskID, instanceID string, now time.Time) (Instance, error) {
 	for _, id := range []string{tenant, space, diskID, instanceID} {
 		if !identityPattern.MatchString(id) {
 			return Instance{}, errors.New("invalid adoption identity")
@@ -21,11 +48,7 @@ func (s Store) AdoptLegacy(ctx context.Context, tenant, space, diskID, instanceI
 	if err := locator.Validate(); err != nil {
 		return Instance{}, err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Instance{}, err
-	}
-	defer tx.Rollback()
+	var err error
 	// Lock in the same order as current workspace operations. A no-op update
 	// obtains the row lock on both SQLite and PostgreSQL without changing time.
 	if err = changed(tx.ExecContext(ctx, s.query(`UPDATE spaces SET workspace_generation=workspace_generation WHERE tenant_id=? AND id=? AND deletion_pending=FALSE`), tenant, space)); err != nil {
@@ -43,7 +66,7 @@ func (s Store) AdoptLegacy(ctx context.Context, tenant, space, diskID, instanceI
 		if err != nil {
 			return i, err
 		}
-		return i, tx.Commit()
+		return i, nil
 	}
 	if generation != 0 || !node.Valid || node.String == "" {
 		return Instance{}, ErrConflict
@@ -137,5 +160,5 @@ func (s Store) AdoptLegacy(ctx context.Context, tenant, space, diskID, instanceI
 	if err != nil {
 		return i, err
 	}
-	return i, tx.Commit()
+	return i, nil
 }

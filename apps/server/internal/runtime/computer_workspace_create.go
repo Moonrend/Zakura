@@ -151,7 +151,8 @@ func (h *handler) workspaceContainerGone(ctx context.Context, runner *runnerSess
 	}
 	var out computerContainer
 	if err := runner.call(ctx, "docker.inspect", map[string]any{"id": id}, &out); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such object") {
+		message := strings.ToLower(strings.TrimSpace(err.Error()))
+		if strings.HasSuffix(message, "no such object: "+strings.ToLower(id)) || strings.HasSuffix(message, "no such container: "+strings.ToLower(id)) {
 			return true, nil
 		}
 		return false, err
