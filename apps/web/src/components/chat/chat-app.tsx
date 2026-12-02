@@ -1,5 +1,7 @@
 "use client";
 
+import { AgentCharacter } from "./agent-character";
+import { characterMood } from "./agent-character/state";
 import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -576,6 +578,8 @@ export function ChatApp() {
    * 队列只在运行期存在（停止/完成后服务端自动继续出队），
    * 因此「有排队消息」也按运行中展示，避免出队间隙闪成空闲。
    */
+  const mood = useMemo(() => characterMood(events, activeRunId), [events, activeRunId]);
+  const displayMood = realtimeOffline ? "sleeping" : uploads.length ? "uploading" : sending ? "sending" : mood;
   const runActive = Boolean(activeRunId) || queue.length > 0;
   const canContinue =
     Boolean(sessionId) && hasChatRoute && !runActive && !sending && Boolean(lastCancelledRunId(events));
@@ -2783,7 +2787,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread mood={displayMood} key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -2798,6 +2802,7 @@ export function ChatApp() {
           >
             <PanelLeft className="h-4 w-4" />
           </Button>
+          {mainPane === "chat" && <AgentCharacter mood={displayMood} />}
           <span className="min-w-0 truncate text-sm text-foreground/90">
             {mainPane === "files"
               ? "文件"
