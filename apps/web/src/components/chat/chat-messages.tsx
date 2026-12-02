@@ -5,7 +5,6 @@ import {
   BookmarkCheck,
   Bot,
   Info,
-  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -222,7 +221,7 @@ function CopyButton({ text }: { text: string }) {
             size="icon-sm"
             variant="ghost"
             className="size-7 text-muted-foreground"
-            aria-label="复制"
+            aria-label={copied ? "已复制" : "复制"}
             onClick={() => {
               void navigator.clipboard.writeText(text).then(() => {
                 setCopied(true);
@@ -232,7 +231,7 @@ function CopyButton({ text }: { text: string }) {
           />
         }
       >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        <Copy className="size-3.5" />
       </TooltipTrigger>
       <TooltipContent>{copied ? "已复制" : "复制"}</TooltipContent>
     </Tooltip>
