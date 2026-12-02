@@ -102,7 +102,7 @@ const HEAD_ROWS = 3;
 const TAIL_ROWS = 2;
 
 /** 展开区最大宽度：跟正文一样有度量感，不会被一张宽表格撑满整屏 */
-const DETAIL_WIDTH = "w-[min(42rem,100%)]";
+const DETAIL_WIDTH = "w-full";
 
 function tryParseArgs(raw?: string): Record<string, unknown> {
   if (!raw) return {};
@@ -1038,7 +1038,7 @@ function ToolRow({
   }, [open]);
 
   return (
-    <div className="flex max-w-full min-w-0 flex-col items-start">
+    <div className="flex w-full min-w-0 flex-col items-start">
       <button
         type="button"
         disabled={!expandable}
@@ -1050,7 +1050,7 @@ function ToolRow({
           if (!open) void ensureDetail();
         }}
         className={cn(
-          "group/row -ml-1.5 flex max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/85",
+          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/85",
           "transition-colors duration-150 ease-fluid",
           expandable && "hover:text-foreground",
           call.isError && "text-destructive/85 hover:text-destructive",
@@ -1295,7 +1295,7 @@ export function ToolActivity({
     const first = hydratedSteps[0]!;
     const rest = hydratedSteps.length - 1;
     return (
-      <div className="relative flex w-full min-w-0 flex-col items-start">
+      <div data-tool-activity className="relative flex w-full min-w-0 flex-col items-start">
         <span
           aria-hidden
           className="animate-rail pointer-events-none absolute top-[15px] bottom-[15px] left-[9px] w-px bg-border/70"
@@ -1327,7 +1327,7 @@ export function ToolActivity({
     middle.some((s) => s.kind === "tool" && openRows[`c:${s.call.toolCallId}`]);
 
   return (
-    <div className="relative flex w-full min-w-0 flex-col items-start">
+    <div data-tool-activity className="relative flex w-full min-w-0 flex-col items-start">
       <span
         aria-hidden
         className="animate-rail pointer-events-none absolute top-[15px] bottom-[15px] left-[9px] w-px bg-border/70"
@@ -1421,7 +1421,7 @@ function CompactionStepRow({
   }
 
   return (
-    <div className="flex max-w-full min-w-0 flex-col items-start">
+    <div className="flex w-full min-w-0 flex-col items-start">
       <button
         type="button"
         aria-expanded={open}
@@ -1431,7 +1431,7 @@ function CompactionStepRow({
           setOpen((v) => !v);
         }}
         className={cn(
-          "group/row -ml-1.5 flex max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/75",
+          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/75",
           "transition-colors duration-150 ease-fluid hover:text-muted-foreground",
           failed && "text-muted-foreground/65",
         )}
@@ -1519,14 +1519,14 @@ function ReasoningStepRow({
   };
 
   return (
-    <div className="flex max-w-full min-w-0 flex-col items-start">
+    <div className="flex w-full min-w-0 flex-col items-start">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={`reasoning-${id}`}
         onClick={toggle}
         className={cn(
-          "group/row -ml-1.5 flex max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/85",
+          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/85",
           "transition-colors duration-150 ease-fluid hover:text-foreground",
         )}
       >

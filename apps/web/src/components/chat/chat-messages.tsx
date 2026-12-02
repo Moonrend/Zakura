@@ -899,7 +899,7 @@ export function ChatMessages({
 
   return (
     <>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-3 py-5 md:px-5 md:py-7">
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-7 px-3 py-5 md:px-5 md:py-7">
         {turns.map((turn, ti) => {
           const isLast = ti === turns.length - 1;
           // 锚点用户消息单独渲染；运行中注入（steer）的用户消息保留在 runItems 里按序展示
@@ -930,7 +930,7 @@ export function ChatMessages({
               key={turn.message.id}
               id={`turn-${turn.message.id}`}
               data-turn-seq={turn.message.seq}
-              className="animate-rise relative flex flex-col gap-3"
+              className="animate-rise relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
               style={{ contentVisibility: "auto", containIntrinsicSize: "auto 200px" }}
             >
               {turn.message.continue ? null : (
