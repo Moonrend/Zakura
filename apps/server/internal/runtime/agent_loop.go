@@ -102,6 +102,13 @@ func (s *Service) startLocked(ctx context.Context, req TurnRequest) (Run, *Queue
 		}
 		req.SkipUserMessage = true
 	}
+	if req.Context == nil && !req.SkipUserMessage && !req.Continue {
+		var origin botOrigin
+		if json.Unmarshal(sess.Origin, &origin) == nil && origin.Platform == "zakurabot" {
+			sender, _ := json.Marshal(map[string]string{"id": req.UserID, "name": req.UserName})
+			req.Context = &MessageContext{Prefix: "[Zakura Bot message]\nSender: " + string(sender), Suffix: "Use the request above and its attachments as your task. Deliver the answer with chat_reply."}
+		}
+	}
 	if !req.SkipUserMessage && strings.TrimSpace(req.Content) == "" && !hasAttachments(req.Attachments) {
 		return Run{}, nil, errors.New("content or attachments required")
 	}
@@ -298,8 +305,20 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	}
 	system := buildSystemPrompt(input)
 	var origin botOrigin
-	if json.Unmarshal(sess.Origin, &origin) == nil && (origin.Platform == "zakurabot" || origin.Platform == "group-member" || origin.Platform == "agent-peer") {
-		system += "\nUse chat_reply for every user-visible reply in this bot conversation. You may send several complete messages during a run and keep working after each. Your reasoning, tool output and final completion belong to the internal session."
+	if json.Unmarshal(sess.Origin, &origin) == nil {
+		switch origin.Platform {
+		case "zakurabot":
+			system += "\nYou are the recipient of this Zakura Bot conversation. Follow your configured role and carry out the sender's current request. Use chat_reply to deliver each complete answer or attachment. For an ambiguous request ask one specific question through chat_reply. The final model completion and tool activity stay in the internal history."
+		case "group-member":
+			system += "\nYou are a member of a group conversation. Work on the coordinator's delegated task. Call chat_reply to contribute a complete message to the group under your own identity; your final completion returns to the coordinator."
+		case "agent-peer":
+			system += "\nThis is a private conversation with the sending agent. Use its message as the task and the supplied context as your starting point."
+			if !disabledToolsFromContext(ctx)["chat_reply"] {
+				system += " Use chat_reply to send your result directly to the sending agent."
+			} else {
+				system += " This is a returned peer result. Use it to finish the task in this session."
+			}
+		}
 	}
 	turnContext := buildTurnContext(input)
 	if s.projectContext != nil {

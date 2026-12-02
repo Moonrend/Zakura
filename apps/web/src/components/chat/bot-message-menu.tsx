@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 
 type Reaction = { userId: string; emoji: string };
-export function BotMessageMenu({ text, mine, path, viewer, reply }: {
-  text: string; mine: boolean; path: string; viewer?: string; reply: () => void;
+export function BotMessageMenu({ text, mine, tail, path, viewer, reply }: {
+  text: string; mine: boolean; tail: boolean; path: string; viewer?: string; reply: () => void;
 }) {
   const [reactions, setReactions] = useState<Reaction[]>([]);
   const mouseHold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -24,7 +24,7 @@ export function BotMessageMenu({ text, mine, path, viewer, reply }: {
     } catch { toast.error("未能保存反应"); }
   }
   const item = "cursor-default rounded-md px-3 py-2 text-sm outline-none data-highlighted:bg-muted";
-  return <div className="min-w-0 max-w-[85%]">
+  return <div className="min-w-0">
     <ContextMenu.Root onOpenChange={open => { if (open) void refresh().catch(() => toast.error("未能读取反应")); }}>
       <ContextMenu.Trigger tabIndex={0}
         onPointerDown={event => {
@@ -33,7 +33,7 @@ export function BotMessageMenu({ text, mine, path, viewer, reply }: {
           const {clientX, clientY} = event;
           cancelHold();
           mouseHold.current = setTimeout(() => target.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true, clientX, clientY, button:2})), 450);
-        }} onPointerMove={event => { if (event.movementX || event.movementY) cancelHold(); }} onPointerUp={cancelHold} onPointerCancel={cancelHold} onPointerLeave={cancelHold} className={`whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl px-3 py-1.5 text-[15px] leading-5 ${mine ? "rounded-br-sm bg-secondary" : "rounded-bl-sm bg-muted"}`}>{text}</ContextMenu.Trigger>
+        }} onPointerMove={event => { if (event.movementX || event.movementY) cancelHold(); }} onPointerUp={cancelHold} onPointerCancel={cancelHold} onPointerLeave={cancelHold} className={`relative block whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] rounded-[20px] px-3.5 py-2 text-[17px] leading-[22px] ${mine ? "bg-[#0874d3] text-white" : "bg-[#e9e9eb] text-black dark:bg-[#29292d] dark:text-white"} ${tail ? "before:absolute before:bottom-0 before:h-3 before:w-3 before:bg-inherit after:absolute after:bottom-0 after:h-4 after:w-2 after:bg-background" : ""} ${mine ? "before:-right-1 before:rounded-bl-full after:-right-2 after:rounded-bl-full" : "before:-left-1 before:rounded-br-full after:-left-2 after:rounded-br-full"}`}>{text}</ContextMenu.Trigger>
       <ContextMenu.Portal><ContextMenu.Positioner className="z-50"><ContextMenu.Popup className="rounded-lg bg-popover p-1 text-popover-foreground shadow-surface-4 outline-none">
         <div className="flex">{["👍","❤️","😂","😮","🎉"].map(emoji => <ContextMenu.Item key={emoji} aria-label={`反应 ${emoji}`} className={item} onClick={() => void react(emoji)}>{emoji}</ContextMenu.Item>)}</div>
         <ContextMenu.Item className={item} onClick={() => { if (navigator.clipboard) void navigator.clipboard.writeText(text).catch(() => toast.error("未能复制消息")); else toast.error("当前浏览器不支持剪贴板"); }}>复制</ContextMenu.Item>

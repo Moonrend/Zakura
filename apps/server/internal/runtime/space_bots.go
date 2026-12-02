@@ -17,8 +17,8 @@ import (
 
 func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, raw json.RawMessage) (json.RawMessage, error) {
 	var input struct {
-		Action, Target, Name, Message string
-		Members                       []string
+		Action, Target, Name, Message, Instructions string
+		Members                                     []string
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, err
@@ -81,14 +81,21 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			}
 			return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
 		}
-		return h.createSpaceBot(ctx, tenant, source.SpaceID, name, input.Members, input.Action == "group", bindings)
+		return h.createSpaceBot(ctx, tenant, source.SpaceID, name, input.Instructions, input.Members, input.Action == "group", bindings)
 	default:
 		return nil, errors.New("unknown bot action")
 	}
 }
 
-func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name string, members []string, group bool, bindings map[string]string) (json.RawMessage, error) {
+func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instructions string, members []string, group bool, bindings map[string]string) (json.RawMessage, error) {
 	next := Agent{SpaceID: space, Name: name, EnableMemory: true, Slug: "bot-" + h.store.id()}
+	if len([]rune(instructions)) > 4000 {
+		return nil, errors.New("instructions exceed 4000 characters")
+	}
+	instructions = strings.TrimSpace(instructions)
+	if instructions != "" {
+		next.Config, _ = json.Marshal(map[string]any{"cloud": map[string]any{"systemPrompt": instructions}})
+	}
 	if group {
 		if len(members) < 2 || len(members) > 8 {
 			return nil, errors.New("choose two to eight members")
@@ -101,7 +108,7 @@ func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name string
 			seen[member] = true
 		}
 		next.Description = "Bot group"
-		next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(members, ", ")}})
+		next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(members, ", ") + "\n" + instructions}})
 	}
 	a, err := h.store.CreateAgent(ctx, tenant, next)
 	if err != nil {
@@ -135,7 +142,7 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	result, err := h.createSpaceBot(r.Context(), actor.TenantID, input.SpaceID, input.Name, input.Members, true, bindings)
+	result, err := h.createSpaceBot(r.Context(), actor.TenantID, input.SpaceID, input.Name, "", input.Members, true, bindings)
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
 		return

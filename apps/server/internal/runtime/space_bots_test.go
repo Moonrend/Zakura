@@ -56,6 +56,15 @@ func TestSpaceBotDirectoryAndGroupBoundaries(t *testing.T) {
 			t.Fatalf("cross-space operation allowed: %v", action)
 		}
 	}
+	created, err := call(map[string]any{"action": "create", "name": "Editor", "instructions": "Review drafts for clarity."})
+	var editor struct{ ID string }
+	if err != nil || json.Unmarshal(created, &editor) != nil {
+		t.Fatalf("create editor: %s %v", created, err)
+	}
+	saved, err := store.GetAgent(ctx, "tenant", editor.ID)
+	if err != nil || parseCloudConfig(saved.Config).SystemPrompt != "Review drafts for clarity." {
+		t.Fatal("missing bot assignment", err)
+	}
 	result, err := call(map[string]any{"action": "group", "name": "Design team", "members": []string{a.ID, b.ID}})
 	if err != nil {
 		t.Fatal(err)
