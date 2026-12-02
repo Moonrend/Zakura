@@ -2569,6 +2569,7 @@ export function ChatApp() {
           "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40",
           "md:transition-[width] md:duration-200",
           "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-xl max-md:transition-transform max-md:duration-200",
+          botTab && "max-md:w-full md:dark:bg-[#141414]",
           sidebarOpen
             ? "w-[264px] max-md:translate-x-0"
             : "w-0 overflow-hidden border-r-0 max-md:-translate-x-full",
@@ -2776,7 +2777,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments.map(file => file.name)} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (

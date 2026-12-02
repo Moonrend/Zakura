@@ -1314,3 +1314,19 @@
   }
 }
 
+
+.chat-shell .bot-round {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background-color: var(--muted);
+}
+.chat-shell .bot-round:hover { background-color: var(--accent); }
+@media (min-width: 768px) {
+  .chat-shell .bot-round { width: 32px; height: 32px; }
+}
