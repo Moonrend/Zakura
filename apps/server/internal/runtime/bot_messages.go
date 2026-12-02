@@ -122,16 +122,17 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 	})
 }
 
-func (s *Store) insertBotFrame(ctx context.Context, tx *gorm.DB, id, tenant, user, binding, agent, clientID string, frame any) error {
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
+func (s *Store) insertBotFrame(ctx context.Context, tx *gorm.DB, id, tenant, user, binding, agent, clientID string, frame map[string]any) error {
 	if err := tx.Exec("UPDATE agent_channel_bindings SET updated_at=updated_at WHERE id=? AND tenant_id=?", binding, tenant).Error; err != nil {
 		return err
 	}
 	var seq int64
 	if err := tx.Table("zakurabot_messages").Select("COALESCE(MAX(seq),0)+1").Where("tenant_id=? AND device_id=? AND binding_id=? AND agent_id=?", tenant, user, binding, agent).Scan(&seq).Error; err != nil {
+		return err
+	}
+	frame["seq"] = seq
+	raw, err := json.Marshal(frame)
+	if err != nil {
 		return err
 	}
 	return tx.Table("zakurabot_messages").Create(map[string]any{"id": id, "seq": seq, "tenant_id": tenant, "device_id": user, "binding_id": binding, "agent_id": agent, "client_message_id": nullString(clientID), "frame_json": string(raw), "created_at": runtimeTimeString(s.now())}).Error

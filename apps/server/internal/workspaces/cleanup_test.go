@@ -174,3 +174,40 @@ func TestCleanupWorkerFencingAndDeleteDiskPhase(t *testing.T) {
 		t.Fatalf("container release prematurely completed disk deletion: %+v %v", c, err)
 	}
 }
+
+func TestRetireLegacyPinsConfirmationAndRollsBackAdoption(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	key, err := s.LegacyDeletionTarget(ctx, "tenant", "space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, s, `UPDATE spaces SET updated_at='changed' WHERE id='space'`)
+	retire := func(target string) (Cleanup, error) {
+		return s.RetireLegacy(ctx, "tenant", "space", target, "request", "disk", "cleanup", now)
+	}
+	if _, err = retire(key); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale confirmation: %v", err)
+	}
+	key, err = s.LegacyDeletionTarget(ctx, "tenant", "space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, s, `UPDATE computer_workspace_leases SET operation='migrating'`)
+	if _, err = retire(key); !errors.Is(err, ErrConflict) {
+		t.Fatalf("migration: %v", err)
+	}
+	if _, err = s.Disk(ctx, "tenant", "space", "disk"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("partial adoption: %v", err)
+	}
+	execTest(t, s, `UPDATE computer_workspace_leases SET operation='starting'`)
+	job, err := retire(key)
+	if err != nil || !job.Pending || job.DeleteDisk {
+		t.Fatalf("legacy retirement: %+v %v", job, err)
+	}
+	again, err := retire(key)
+	if err != nil || job.ID != again.ID {
+		t.Fatalf("replayed retirement: %+v %v", again, err)
+	}
+}

@@ -47,6 +47,9 @@ jobs:
         run: |
           go test -race ./...
           go vet ./...
+      - name: Workspace lifecycle and retirement regressions
+        working-directory: apps/server
+        run: go test -race ./internal/workspaces ./internal/runtime -run 'Test(RetireLegacy|RecordedWorkspace|WorkspaceRetirementHTTP|WorkspaceCreateLostReply)'
       - name: Prepare sandbox test image
         run: |
           docker build -t zakura-sandbox-ci:local - <<'DOCKERFILE'

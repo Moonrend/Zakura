@@ -1,14 +1,15 @@
 "use client";
 import { useEffect, useState } from "react";
 import { getSession } from "@/lib/api";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { Download } from "lucide-react";
+import Lightbox from "yet-another-react-lightbox";
+import Zoom from "yet-another-react-lightbox/plugins/zoom";
+import "yet-another-react-lightbox/styles.css";
+import { Download, FileText } from "lucide-react";
 import { toast } from "sonner";
 
-export function BotFile({agentId,file}: {agentId:string;file:{id:string;name:string;mime?:string}}) {
+export function BotFile({agentId,file}: {agentId:string;file:{id:string;name:string;mime?:string;size?:number}}) {
   const [preview,setPreview] = useState("");
-  const [zoomed,setZoomed] = useState(false);
+  const [open,setOpen] = useState(false);
   const url = `/api/zakurabot/agents/${encodeURIComponent(agentId)}/files/${encodeURIComponent(file.id)}`;
   async function load(url:string,signal?:AbortSignal) {
     const token = getSession();
@@ -31,15 +32,11 @@ export function BotFile({agentId,file}: {agentId:string;file:{id:string;name:str
       if (!preview) window.setTimeout(() => URL.revokeObjectURL(href), 1000);
     } catch { toast.error("附件下载失败"); }
   }
-  if (!preview) return <Button type="button" variant="secondary" className="max-w-full select-none" onClick={download}><Download/><span className="truncate">{file.name}</span></Button>;
-  return <Dialog onOpenChange={() => setZoomed(false)}>
-    <DialogTrigger aria-label={`查看大图 ${file.name}`} className="block w-fit max-w-full cursor-zoom-in select-none overflow-hidden rounded-2xl">
-      <img draggable={false} src={preview} alt={file.name} className="block h-auto max-h-64 w-auto max-w-[min(100%,20rem)] object-contain" />
-    </DialogTrigger>
-    <DialogContent className="max-h-[95dvh] w-fit max-w-[96vw] gap-2 bg-neutral-950 p-3 text-white sm:max-w-[96vw]">
-      <DialogTitle className="max-w-full truncate pr-10">{file.name}</DialogTitle>
-      <div className="min-w-0 overflow-auto"><button type="button" aria-label={zoomed ? "适应窗口" : "查看原始尺寸"} aria-pressed={zoomed} onClick={() => setZoomed(!zoomed)} className={zoomed ? "block cursor-zoom-out" : "block max-w-full cursor-zoom-in"}><img draggable={false} src={preview} alt={file.name} className={zoomed ? "block max-w-none" : "block max-h-[76dvh] max-w-full object-contain"} /></button></div>
-      <Button type="button" variant="ghost" className="justify-self-end" onClick={download}><Download/>下载原图</Button>
-    </DialogContent>
-  </Dialog>;
+  if (!preview) return <button type="button" onClick={download} aria-label={`下载 ${file.name}`} className="flex w-64 max-w-full items-center gap-3 rounded-2xl border bg-muted px-4 py-3 text-left hover:bg-accent">
+    <FileText aria-hidden className="size-7 shrink-0 text-muted-foreground"/>
+    <span className="min-w-0 flex-1"><span className="block break-words text-sm font-medium">{file.name}</span><small className="text-muted-foreground">{file.size == null ? "文件" : file.size < 1024 ? `${file.size} B` : `${Math.ceil(file.size/1024)} KiB`}</small></span><Download aria-hidden size={16}/>
+  </button>;
+  return <><button type="button" aria-label={`查看大图 ${file.name}`} onClick={() => setOpen(true)} className="block max-w-full cursor-zoom-in overflow-hidden rounded-2xl">
+    <img draggable={false} src={preview} alt={file.name} className="block h-auto max-h-64 max-w-full object-contain"/>
+  </button><Lightbox open={open} close={() => setOpen(false)} slides={[{src:preview,alt:file.name}]} plugins={[Zoom]} carousel={{finite:true}} render={{buttonPrev:()=>null,buttonNext:()=>null}} labels={{Close:"关闭大图","Zoom in":"放大","Zoom out":"缩小"}} toolbar={{buttons:[<button key="download" type="button" className="yarl__button" onClick={download} aria-label="下载原图"><Download/></button>,"zoom","close"]}}/></>;
 }

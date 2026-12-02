@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -119,8 +121,11 @@ func (h *handler) executeWorkspaceCleanup(ctx context.Context, runner *runnerSes
 		return h.workspaceStore().CompleteDiskDeletion(ctx, job, result.Disk, h.store.now())
 	}
 	instance := job.Snapshot.Instance
+	if instance != nil && instance.IdentityVersion == 1 {
+		return h.removeLegacyWorkspaceContainer(ctx, runner, job)
+	}
 	if instance == nil || instance.IdentityVersion != 2 {
-		return errors.New("legacy workspace writers require reconciliation")
+		return workspaces.ErrUnverified
 	}
 	binding := protocol.Binding{Target: instance.Target, Disk: disk}
 	if err := binding.Validate(); err != nil {
@@ -137,4 +142,49 @@ func (h *handler) executeWorkspaceCleanup(ctx context.Context, runner *runnerSes
 		return workspaces.ErrUnverified
 	}
 	return h.workspaceStore().CompleteRelease(ctx, job, released.Target, h.store.now())
+}
+
+// A legacy bind directory may also have host writers. Removing its recorded
+// container is safe with pinned identity; releasing its disk requires more evidence.
+func (h *handler) removeLegacyWorkspaceContainer(ctx context.Context, runner *runnerSession, job workspaces.Cleanup) error {
+	i := job.Snapshot.Instance
+	if i.DockerID != nil && *i.DockerID != "" {
+		id := *i.DockerID
+		raw, e := hex.DecodeString(id)
+		if e != nil || len(raw) != 32 || hex.EncodeToString(raw) != id {
+			return workspaces.ErrUnverified
+		}
+		var recorded bool
+		for _, row := range job.Snapshot.Containers {
+			var meta struct {
+				ID      string `json:"docker_id"`
+				Node    string `json:"runtime_node_id"`
+				Purpose string `json:"purpose"`
+			}
+			if json.Unmarshal(row, &meta) != nil {
+				return workspaces.ErrUnverified
+			}
+			if meta.ID == id && meta.Node == runner.nodeID && meta.Purpose == "workspace" {
+				recorded = true
+			}
+		}
+		if !recorded {
+			return workspaces.ErrUnverified
+		}
+		var c computerContainer
+		err := runner.call(ctx, "docker.inspect", map[string]any{"id": id}, &c)
+		if err != nil {
+			if !workspaceInspectAbsent(err, id) {
+				return err
+			}
+		} else {
+			if c.DockerID != id || c.Labels["zakura.space"] != job.SpaceID || c.Labels["zakura.workspace-instance"] != "" || c.Labels["zakura.tenant"] != "" && c.Labels["zakura.tenant"] != job.TenantID || c.Labels["zakura.purpose"] != "" && c.Labels["zakura.purpose"] != "workspace" || c.Labels["zakura.computer"] != "" && c.Labels["zakura.computer"] != i.ComputerID {
+				return workspaces.ErrUnverified
+			}
+			if err = runner.call(ctx, "docker.stop", map[string]any{"id": id, "remove": true}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return errors.New("旧工作区已撤销访问，数据盘保留；需核对原节点的进程和挂载后才能重新使用")
 }
