@@ -2,15 +2,27 @@
 package runtime
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
+
+//go:embed builtin_labels.json
+var builtinLabelData []byte
+var builtinToolLabels = func() map[string]string {
+	var labels map[string]string
+	if err := json.Unmarshal(builtinLabelData, &labels); err != nil {
+		panic(err)
+	}
+	return labels
+}()
 
 func (h *handler) botReviewScope(r *http.Request) (tenant, agent, session string, err error) {
 	actor := principal(r)
@@ -51,7 +63,7 @@ func botReviewView(row models.AgentToolApproval) map[string]any {
 		}
 	}
 
-	return map[string]any{"id": row.ID, "action": row.ToolName, "detailLabel": section, "reason": reason, "details": string(details), "status": row.Status, "rememberable": ai.Key != "", "remembered": row.AlwaysAllow, "expiresAt": row.ExpiresAt, "createdAt": row.CreatedAt}
+	return map[string]any{"id": row.ID, "action": row.ToolName, "actionLabel": builtinToolLabels[strings.TrimPrefix(row.ToolName, "re_")], "detailLabel": section, "reason": reason, "details": string(details), "status": row.Status, "rememberable": ai.Key != "", "remembered": row.AlwaysAllow, "expiresAt": row.ExpiresAt, "createdAt": row.CreatedAt}
 }
 func (h *handler) botReviews(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)

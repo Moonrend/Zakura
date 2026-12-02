@@ -27,6 +27,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { builtinToolLabel } from "@/lib/builtin-tool-label";
+import { BuiltinToolDetail, toolFields } from "@/components/chat/builtin-tool-detail";
 import { cn } from "@/lib/utils";
 
 export type ToolCallItem = {
@@ -163,6 +165,7 @@ function CallRow({
   spaceId?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const label = builtinToolLabel(item.qualifiedName);
 
   return (
     <div
@@ -188,7 +191,7 @@ function CallRow({
         </span>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <code className="truncate text-[12px] font-medium">{item.qualifiedName}</code>
+            <code className="truncate text-[12px] font-medium">{label ?? item.qualifiedName}</code>
             {item.providerId ? (
               <Badge variant="secondary">{item.providerId}</Badge>
             ) : null}
@@ -230,7 +233,7 @@ function CallRow({
           </div>
         </div>
       </button>
-      {open ? (
+      {open && label ? <div className="border-t p-3"><BuiltinToolDetail name={item.qualifiedName.replace(/^re_/, "")} args={toolFields(item.argsJson)} result={prettyResultJson(item.resultJson)} failed={item.isError}/></div> : open ? (
         <div className="grid gap-2 border-t bg-muted/30 px-3 py-3 md:grid-cols-2">
           <div className="space-y-1">
             <div className="text-[11px] font-medium text-muted-foreground">参数</div>
@@ -412,7 +415,7 @@ export function ToolCallsPanel({
                     }}
                   >
                     <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px]">
-                      <code className="truncate">{t.qualifiedName}</code>
+                      <code className="truncate">{builtinToolLabel(t.qualifiedName) ?? t.qualifiedName}</code>
                       <span className="shrink-0 text-muted-foreground">
                         {t.count}
                         {t.errors ? ` · ${t.errors} 错` : ""}

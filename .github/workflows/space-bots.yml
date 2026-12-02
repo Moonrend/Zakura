@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'apps/server/internal/runtime/*bot*.go'
+      - 'apps/server/internal/runtime/builtin_labels.json'
+      - 'apps/server/internal/runtime/agent_tools.go'
+      - 'apps/server/internal/runtime/agent_tool_runners_skills.go'
       - 'apps/server/internal/runtime/agent_tool_runners_sessions.go'
       - '.github/workflows/space-bots.yml'
 permissions:

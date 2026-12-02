@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import type { PendingToolApproval } from "@/lib/tool-approvals";
 
 type ApprovalDecision = { requestId: string; decision: "approved" | "denied"; alwaysAllow?: boolean };
@@ -59,7 +60,7 @@ export function ToolApprovalCard({ item, onResolve }: {
   }
   if (item.resolved || expired) return null;
   return <div className="max-h-[min(26rem,55dvh)] space-y-2.5 overflow-y-auto p-3 text-sm">
-    <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{item.title || item.qualifiedName || item.toolName || "工具调用"}</span></div>
+    <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{builtinToolLabel(item.qualifiedName || item.toolName) || item.title || item.qualifiedName || item.toolName || "工具调用"}</span></div>
     {summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
     {item.ai?.degraded ? <p className="text-xs text-muted-foreground">AI 审批不可用，请人工确认。</p> : item.ai?.decision === "deny" ? <p className="text-xs text-muted-foreground">AI 建议拒绝{item.ai.rationale ? `：${item.ai.rationale}` : ""}</p> : item.reason === "ai_low_confidence" ? <p className="text-xs text-muted-foreground">AI 置信度不足，请人工确认。</p> : null}
     {argumentsText || item.ai ? <details className="text-xs text-muted-foreground"><summary className="cursor-pointer weight-hover">调用详情</summary>{argumentsText ? <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2 font-mono text-[11px] text-foreground">{argumentsText}</pre> : null}{item.ai ? <div className="mt-2 space-y-1"><p>{item.ai.model}</p>{Number.isFinite(item.ai.confidence) ? <p>置信度 {Math.round(item.ai.confidence * 100)}%</p> : null}{item.ai.rationale ? <p className="break-words">{item.ai.rationale}</p> : null}</div> : null}</details> : null}

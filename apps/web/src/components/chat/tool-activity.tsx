@@ -10,6 +10,8 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { builtinToolLabel } from "@/lib/builtin-tool-label";
+import { BuiltinToolDetail } from "./builtin-tool-detail";
 import { ChatMarkdown } from "@/components/markdown/chat-markdown";
 
 import {
@@ -448,6 +450,8 @@ function describeCall(
   onOpenFile?: (path: string) => void,
 ): Described {
   const inner = describeCallBody(call, onOpenFile);
+  const title = builtinToolLabel(call.name);
+  if (title && !inner.runningLabel) inner.runningLabel = `正在${title}…`;
   if (!call.diffs?.length) return inner;
   return {
     ...inner,
@@ -473,6 +477,7 @@ function describeCallBody(
   onOpenFile?: (path: string) => void,
 ): Described {
   const name = call.name.replace(/^re_/, "");
+  const title = builtinToolLabel(name);
   const args = tryParseArgs(call.arguments);
   const result = call.resultText ?? "";
   const done = call.status === "done";
@@ -754,7 +759,7 @@ function describeCallBody(
     case "computer_scroll":
     case "computer_move":
     case "desktop_info":
-      return { icon: Monitor, label: <>桌面操作 · {name}</>, detail: detailOf(resultBlock) };
+      return { icon: Monitor, label: <>{title ?? (name === "computer_scroll" ? "滚动桌面" : "移动指针")}</>, detail: detailOf(resultBlock) };
     case "delegate_to_agent":
       return {
         icon: Users,
@@ -785,7 +790,7 @@ function describeCallBody(
     case "agent_info":
     case "list_exposers":
     case "list_exposures":
-      return { icon: Info, label: <>{name}</>, detail: detailOf(resultBlock) };
+      return { icon: Info, label: <>{title ?? name}</>, detail: detailOf(resultBlock) };
   }
 
   // 记忆工具族
@@ -798,10 +803,10 @@ function describeCallBody(
     const items = ok ? parseMemoryItems(result) : [];
     return {
       icon: Brain,
-      runningLabel: "检索记忆…",
+      runningLabel: `${title ?? "处理记忆"}…`,
       label: (
         <>
-          记忆 · {name.replace(/^memory_/, "").replace(/_memory$|_memories$/, "") || name}
+          {title ?? "处理记忆"}
           {q ? <> “{truncate(q, 60)}”</> : null}
         </>
       ),
@@ -816,6 +821,11 @@ function describeCallBody(
     };
   }
 
+  if (title && name !== "web_search" && name !== "web_fetch") {
+    const icon = /session|messages|chat_|ask_user/.test(name) ? MessagesSquare : /routine|automation/.test(name) ? Layers : /browser/.test(name) ? Globe : /skill|resource/.test(name) ? FileText : /computer|desktop/.test(name) ? Monitor : /agent|bots/.test(name) ? Users : /patch|codemode/.test(name) ? Terminal : Wrench;
+    const target = args.query ?? args.name ?? args.agent ?? args.url ?? args.selector;
+    return {icon, runningLabel: `正在${title}…`, label: <>{title}{typeof target === "string" && target && <span className="ml-1 text-muted-foreground">{target}</span>}</>, detail: detailOf(<BuiltinToolDetail name={name} args={args} result={result} failed={!!call.isError}/>, call.childSessionId ? <ChildSessionLink call={call}/> : null)};
+  }
   // 搜索族：把返回值解析成网页来源，行尾显示站点图标堆，展开是来源 chip
   const query = str(args.query) || str(args.q) || str(args.keyword) || str(args.search);
   if (query && isSearchTool(name)) {
@@ -867,7 +877,7 @@ function describeCallBody(
   }
 
   // 通用回退：工具名 + 参数/结果
-  const displayName = call.title?.trim() || name;
+  const displayName = title || call.title?.trim() || name;
   const argsText = call.arguments && call.arguments !== "{}" ? pretty(call.arguments) : "";
   const genericDocs = ok ? parseMarkdownDocs(result, 1) : [];
   return {
