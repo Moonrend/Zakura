@@ -168,6 +168,39 @@ func TestZakuraBotRunnerExecDesktopFilesAndPendingInteraction(t *testing.T) {
 	}
 	managed := body["session"].(map[string]any)
 	sessionID := fmt.Sprint(managed["sessionId"])
+	policyURL := server.URL + "/api/zakurabot/agents/" + agent.ID + "/review-policy"
+	for _, enabled := range []bool{true, false} {
+		code, body = doJSON(t, client, http.MethodPut, policyURL, token, map[string]bool{"enabled": enabled})
+		if code != 200 || body["enabled"] != enabled {
+			t.Fatalf("review policy write: %d %#v", code, body)
+		}
+		code, body = doJSON(t, client, http.MethodGet, policyURL, token, nil)
+		if code != 200 || body["enabled"] != enabled {
+			t.Fatalf("review policy read: %d %#v", code, body)
+		}
+	}
+	reviewID, err := store.CreateApproval(context.Background(), "tenant", agent.ID, sessionID, "", "", ApprovalRequest{ToolName: "shell_exec", Args: json.RawMessage(`{"command":"pwd","token":"private"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewsURL := server.URL + "/api/zakurabot/agents/" + agent.ID + "/reviews"
+	code, body = doJSON(t, client, http.MethodGet, reviewsURL, token, nil)
+	if code != 200 || len(body["reviews"].([]any)) != 1 {
+		t.Fatalf("list reviews: %d %#v", code, body)
+	}
+	review := body["reviews"].([]any)[0].(map[string]any)
+	if review["rememberable"] != false || strings.Contains(fmt.Sprint(review["details"]), "private") {
+		t.Fatalf("unexpected review %#v", review)
+	}
+	for _, step := range []struct {
+		choice string
+		code   int
+	}{{"always", 409}, {"approved", 200}, {"denied", 409}} {
+		code, _ = doJSON(t, client, http.MethodPost, reviewsURL+"/"+reviewID, token, map[string]any{"decision": step.choice})
+		if code != step.code {
+			t.Fatalf("%s: got %d want %d", step.choice, code, step.code)
+		}
+	}
 	questionID, err := store.CreateQuestion(context.Background(), "tenant", agent.ID, sessionID, "", "", QuestionRequest{Question: "Continue?", Mode: "async"})
 	if err != nil {
 		t.Fatal(err)

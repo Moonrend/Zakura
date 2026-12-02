@@ -36,6 +36,7 @@ type approvalAIConfig struct {
 }
 
 type toolApprovalConfig struct {
+	BotReview       bool                `json:"-"`
 	Scope           approvalScopeConfig `json:"-"`
 	BypassAlwaysAsk bool                `json:"-"`
 	Policy          string              `json:"policy"`
@@ -153,6 +154,9 @@ func (c toolApprovalConfig) decision(name string, args json.RawMessage) string {
 			return "allow"
 		}
 	}
+	if c.BotReview && c.Policy == "allow_all" && name != "chat_reply" && name != "chat_read_file" && c.needsAIReview(name, args) {
+		return "ai"
+	}
 	if c.Policy == "allow_all" || c.Policy == "always_ask" && c.BypassAlwaysAsk {
 		return "allow"
 	}
@@ -163,9 +167,10 @@ func (c toolApprovalConfig) decision(name string, args json.RawMessage) string {
 }
 
 type toolApprovalTargetSnapshot struct {
-	SpaceID string
-	Digest  string
-	Review  map[string]any
+	StableDigest string
+	SpaceID      string
+	Digest       string
+	Review       map[string]any
 }
 
 // approvalTarget snapshots identity without provisioning a computer or contacting a runner.
@@ -251,9 +256,11 @@ func (s *Service) snapshotApprovalTarget(ctx context.Context, tenant, agent, run
 	if review["kind"] == "space_workspace" {
 		review["containers"] = workspace
 	}
-	encoded, _ := json.Marshal([]any{space.ID, space.RuntimeNodeID, space.WorkspaceKind, space.WorkspaceImage, space.EnableComputer, computer, selection.ComputerID, runtimes, workspace, run, args})
+	identity := []any{space.ID, space.RuntimeNodeID, space.WorkspaceKind, space.WorkspaceImage, space.EnableComputer, computer, selection.ComputerID, runtimes, workspace}
+	stable := sha256.Sum256(rawJSON(identity))
+	encoded, _ := json.Marshal(append(identity, run, args))
 	digest := sha256.Sum256(encoded)
-	return toolApprovalTargetSnapshot{SpaceID: space.ID, Digest: hex.EncodeToString(digest[:]), Review: review}, nil
+	return toolApprovalTargetSnapshot{StableDigest: hex.EncodeToString(stable[:]), SpaceID: space.ID, Digest: hex.EncodeToString(digest[:]), Review: review}, nil
 }
 
 type toolApprovalAccessCheckKey struct{}
@@ -373,6 +380,31 @@ func (s *Service) approveTool(ctx context.Context, tenant, agent, session, run, 
 				provider = "llm"
 			}
 			ai = rawJSON(map[string]any{"provider": provider, "degraded": true})
+		}
+	}
+	// An explicit ask/deny rule or a fresh reviewer denial always takes precedence.
+	if source == "standard" && decision == "ai" && reason == "ai_low_confidence" && !cfg.dangerousTool(name, args) {
+		var evidence map[string]any
+		if json.Unmarshal(ai, &evidence) == nil && evidence != nil && evidence["degraded"] != true && evidence["decision"] != "deny" {
+			key := sha256.Sum256(rawJSON([]any{tenant, agent, session, source, name, args, bound.StableDigest, cfg, cfg.Scope, cfg.BypassAlwaysAsk}))
+			fingerprint := hex.EncodeToString(key[:])
+			var prior []struct {
+				AI string `gorm:"column:ai_json"`
+			}
+			if err := s.store.deps.Gorm.WithContext(ctx).Table("agent_tool_approvals").Select("ai_json").Where("tenant_id=? AND agent_id=? AND session_id=? AND space_id=? AND tool_name=? AND always_allow=TRUE AND status='approved' AND decided_by='user'", tenant, agent, session, space, name).Find(&prior).Error; err != nil {
+				return err
+			}
+			for _, row := range prior {
+				var saved struct {
+					Key string `json:"botGrantKey"`
+				}
+				_ = json.Unmarshal([]byte(row.AI), &saved)
+				if saved.Key == fingerprint {
+					return s.recheckToolApproval(ctx, tenant, agent, session, run, name, args, fallback, target, source, cfg)
+				}
+			}
+			evidence["botGrantKey"] = fingerprint
+			ai = rawJSON(evidence)
 		}
 	}
 	timeout := 300

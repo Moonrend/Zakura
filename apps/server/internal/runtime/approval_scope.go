@@ -98,6 +98,18 @@ func (s *Service) effectiveApprovalConfig(ctx context.Context, a Agent, session,
 		return cfg, err
 	}
 	cfg.Scope, err = parseApprovalScope(space.Config)
+	if err == nil && cfg.Policy == "allow_all" && session != "" {
+		sess, e := s.store.GetSession(ctx, a.TenantID, a.ID, session)
+		if e != nil {
+			return cfg, e
+		}
+		var origin struct {
+			Platform string `json:"platform"`
+			Review   bool   `json:"botAutoReview"`
+		}
+		_ = json.Unmarshal(sess.Origin, &origin)
+		cfg.BotReview = origin.Platform == "zakurabot" && origin.Review
+	}
 	if bypass, ok := ctx.Value(automationApprovalBypassKey{}).(automationApprovalBypass); ok {
 		cfg.BypassAlwaysAsk = bypass == (automationApprovalBypass{a.TenantID, a.ID, session, run}) && run != ""
 	}
