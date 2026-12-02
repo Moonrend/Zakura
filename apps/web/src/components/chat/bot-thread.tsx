@@ -15,6 +15,7 @@ export function BotThread({ events, value, change, send, attach, attachments, re
 }) {
   const list = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const mountedAt = useRef(Date.now());
   const following = useRef(true);
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -23,7 +24,7 @@ export function BotThread({ events, value, change, send, attach, attachments, re
     const p = event.payload as Record<string, unknown>;
     if (event.type !== "user_message" && !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)) return [];
     const files = Array.isArray(p.attachments) ? p.attachments.filter(file => file && typeof file.id === "string") : [];
-    return [{ files, at: new Date(event.createdAt), name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: typeof p.content === "string" ? p.content : "" }];
+    return [{ files, at: new Date(event.createdAt), name: typeof p.botName === "string" ? p.botName : "Bot", sender: p.senderAgentId ?? p.botName, id: event.id, runId: event.runId, messageId: String(p.messageId ?? event.id), mine: event.type === "user_message", text: typeof p.content === "string" ? p.content : "" }];
   }), [events]);
   const working = new Set<unknown>();
   for (const event of events) {
@@ -32,6 +33,32 @@ export function BotThread({ events, value, change, send, attach, attachments, re
     if (event.type === "tool_call_start") working.add(p.toolCallId);
     if (event.type === "tool_call_result") working.delete(p.toolCallId);
   }
+  const waiting = Boolean(active || pending) && !messages.some(m => !m.mine && active && m.runId === active);
+  const previous = useRef<{ids: Set<string>; last?: string; waitingHeight: number} | null>(null);
+  useLayoutEffect(() => {
+    const container = content.current;
+    if (!container) return;
+    const prior = previous.current;
+    const indicator = container.querySelector<HTMLElement>("[data-waiting]");
+    previous.current = {ids: new Set(messages.map(m => m.id)), last: messages.at(-1)?.id, waitingHeight: indicator?.offsetHeight ?? 0};
+    if (!prior || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const anchor = messages.findIndex(m => m.id === prior.last);
+    const pop = (row: HTMLElement, startHeight: number, mine: boolean) => {
+      const opts = {duration: 240, easing: "cubic-bezier(.2,.75,.25,1)"};
+      row.animate([{height: `${startHeight}px`, overflow: "clip"}, {height: `${row.offsetHeight}px`, overflow: "clip"}], opts);
+      const bubble = row.querySelector<HTMLElement>("[data-bubble]");
+      if (bubble) bubble.animate([{opacity: .25, transform: `translateY(5px) scale(${startHeight ? .94 : .8})`, transformOrigin: mine ? "bottom right" : "bottom left"}, {opacity: 1, transform: "none", transformOrigin: mine ? "bottom right" : "bottom left"}], opts);
+    };
+    let handoff = prior.waitingHeight;
+    for (const row of container.querySelectorAll<HTMLElement>("[data-message-index]")) {
+      const index = Number(row.dataset.messageIndex);
+      const message = messages[index];
+      if (index <= anchor || prior.ids.has(message.id) || (anchor < 0 && !prior.waitingHeight && message.at.getTime() < mountedAt.current)) continue;
+      pop(row, message.mine ? 0 : handoff, message.mine);
+      if (!message.mine) handoff = 0;
+    }
+    if (indicator && !prior.waitingHeight) pop(indicator, 0, false);
+  }, [messages, waiting]);
   useLayoutEffect(() => { if (following.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [messages.length, active]);
   useLayoutEffect(() => {
     const viewport = list.current;
@@ -52,13 +79,13 @@ export function BotThread({ events, value, change, send, attach, attachments, re
         const previous = messages[i - 1];
         const startsPeriod = !previous || m.at.getTime() - previous.at.getTime() > 3600000 || previous.at.toDateString() !== m.at.toDateString();
         const grouped = !startsPeriod && previous && previous.mine === m.mine && previous.sender === m.sender;
-        return <div key={m.id} className="w-full min-w-0">{startsPeriod && <time dateTime={m.at.toISOString()} className="mb-1 mt-4 block text-center text-xs font-medium text-muted-foreground">{m.at.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time>}<div className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
+        return <div key={m.id} data-message-index={i} className="flow-root w-full min-w-0">{startsPeriod && <time dateTime={m.at.toISOString()} className="mb-1 mt-4 block text-center text-xs font-medium text-muted-foreground">{m.at.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time>}<div className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
           {group && !m.mine && <Avatar size="sm" aria-label={m.name}><AvatarFallback>{Array.from(m.name)[0]}</AvatarFallback></Avatar>}
-          <div className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}>{group && !m.mine && !grouped && <span className="ml-3 text-xs font-medium text-muted-foreground">{m.name}</span>}
+          <div data-bubble className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}>{group && !m.mine && !grouped && <span className="ml-3 text-xs font-medium text-muted-foreground">{m.name}</span>}
           {m.text && !(m.mine && m.files.length && m.text === `📎 ${m.files.map(f => f.name ?? "File").join(", ")}`) && <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}
           {m.files.map((file,index) => <BotFile key={`${file.id}:${index}`} agentId={agentId} file={file} />)}</div>
         </div></div>;
-      })}{(active || pending) && <div role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-5 flex min-h-8 items-center gap-2 text-sm text-muted-foreground"><BotAvatar name={name} url={avatar} className="size-7"/>{name} 正在工作</div>}</div>
+      })}{waiting && <div data-waiting className="flow-root"><div data-bubble role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]">{[0,1,2].map(i => <span key={i} aria-hidden className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*140}ms`}}/>)}</div></div>}</div>
     </div>
     <div className="mx-auto w-full max-w-2xl px-3 pb-3">
       <form className="relative flex items-end gap-2 md:rounded-2xl md:border md:bg-muted/60 md:p-2" onSubmit={e => { e.preventDefault(); if (!pending) send(); }}>
