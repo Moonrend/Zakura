@@ -53,7 +53,7 @@ func (h *handler) botReviews(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	if sid != "" {
 		var rows []models.AgentToolApproval
-		err = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND agent_id=? AND session_id=?", tenant, agent, sid).Order("CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC").Limit(100).Find(&rows).Error
+		err = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND agent_id=? AND session_id=? AND reason<>?", tenant, agent, sid, "ai_decision").Order("CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC").Limit(100).Find(&rows).Error
 		if err != nil {
 			statusErr(w, err)
 			return
