@@ -151,13 +151,18 @@ func (h *handler) workspaceContainerGone(ctx context.Context, runner *runnerSess
 	}
 	var out computerContainer
 	if err := runner.call(ctx, "docker.inspect", map[string]any{"id": id}, &out); err != nil {
-		message := strings.ToLower(strings.TrimSpace(err.Error()))
-		if strings.HasSuffix(message, "no such object: "+strings.ToLower(id)) || strings.HasSuffix(message, "no such container: "+strings.ToLower(id)) {
+		if workspaceInspectAbsent(err, id) {
 			return true, nil
 		}
 		return false, err
 	}
 	return false, nil
+}
+
+func workspaceInspectAbsent(err error, id string) bool {
+	message := strings.ToLower(strings.TrimSpace(err.Error()))
+	id = strings.ToLower(id)
+	return strings.HasSuffix(message, "no such object: "+id) || strings.HasSuffix(message, "no such container: "+id)
 }
 
 func (h *handler) reconcileWorkspaceCreate(ctx context.Context, lease *workspaceLease, runner *runnerSession, op *workspaceCreateOperation, obs workspaceObservation) error {
