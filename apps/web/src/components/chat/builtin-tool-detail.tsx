@@ -1,3 +1,4 @@
+import React from "react";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
 
 type Fields = Record<string, unknown>;
@@ -27,7 +28,10 @@ export function BuiltinToolDetail({name,args,result,failed}: {name:string;args:F
   const groups = Array.isArray(parsed) ? [["results",parsed] as const] : Object.entries(output).filter((entry): entry is [string,unknown[]] => Object.hasOwn(collections,entry[0]) && Array.isArray(entry[1]));
   const files = name === "chat_reply" && Array.isArray(args.attachments) ? args.attachments : [];
   return <div className="max-h-80 space-y-2 overflow-auto rounded-lg border border-border/60 bg-muted/20 p-3">
-    <FieldList data={args}/>
+    {name === "chat_reply" ? <>
+      {typeof args.text === "string" && args.text && <blockquote className="w-fit max-w-full whitespace-pre-wrap rounded-2xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]">{args.text}</blockquote>}
+      {output.sent === true && !failed && <span className="text-xs text-muted-foreground">已发送</span>}
+    </> : <FieldList data={args}/>}
     {Array.isArray(args.options) && <ul className="list-inside list-disc text-xs">{args.options.map((option,index) => <li key={index}>{scalar(object(option).label) || scalar(option)}</li>)}</ul>}
     {files.map((file,i) => <div className="rounded-md border bg-background px-2 py-1 text-xs" key={i}>附件 {i+1} · {scalar(object(file).name) || scalar(object(file).fileId) || "文件"}</div>)}
     {groups.map(([key,items]) => <details open key={key}><summary className="text-xs font-medium">{collections[key]}（{items.length}）</summary><ol className="mt-1 divide-y">{items.slice(0,50).map((item,i) => {
@@ -35,7 +39,7 @@ export function BuiltinToolDetail({name,args,result,failed}: {name:string;args:F
       return <li key={i} className="py-1.5 text-xs"><span className="font-medium">{roles[role] ?? (title ? builtinToolLabel(title) ?? title : role || scalar(item))}</span>{typeof row.seq === "number" && <small className="ml-2 text-muted-foreground">#{row.seq}</small>}<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{scalar(row.content ?? row.text ?? row.snippet ?? row.description ?? row.schedule ?? row.status)}</p></li>;
     })}</ol>{items.length>50 && <small>其余 {items.length-50} 项见完整结果</small>}</details>)}
     {Object.keys(args).length > 0 && name !== "chat_reply" && <details><summary className="text-xs text-muted-foreground">完整参数</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(args,null,2)}</pre></details>}
-    {!failed && <FieldList data={output}/>}
+    {!failed && name !== "chat_reply" && <FieldList data={output}/>}
     {result && (failed || parsed === undefined ? <pre className={`whitespace-pre-wrap break-all text-xs ${failed ? "text-destructive" : ""}`}>{result}</pre> : <details><summary className="text-xs text-muted-foreground">完整结果</summary><pre className="whitespace-pre-wrap break-all text-xs">{result}</pre></details>)}
   </div>;
 }
