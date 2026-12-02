@@ -37,6 +37,8 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/agents/{id}/desktop", h.zakuraBotDesktop)
 	r.Get("/zakurabot/agents/{id}/desktop/frame", h.zakuraBotDesktopFrame)
 	r.Post("/zakurabot/agents/{id}/exec", h.zakuraBotExec)
+	r.Get("/zakurabot/agents/{id}/reviews", h.botReviews)
+	r.Post("/zakurabot/agents/{id}/reviews/{reviewId}", h.answerBotReview)
 	r.Get("/zakurabot/agents/{id}/interactions", h.zakuraBotInteractions)
 	r.Get("/zakurabot/agents/{id}/interactions/{messageId}", h.zakuraBotInteraction)
 	r.Post("/zakurabot/agents/{id}/interactions/{messageId}", h.answerZakuraBotInteraction)
