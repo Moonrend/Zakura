@@ -410,3 +410,13 @@ func TestDelegateAgentEndToEnd(t *testing.T) {
 		t.Fatalf("unknown delegate should fail: %v", err)
 	}
 }
+
+func TestAgentToolCatalogSessionsAutomationDelegateLabels(t *testing.T) {
+	tools := builtinToolDefinitions(Agent{EnableMemory: true}, true, true, defaultPlatformWebToolDefaults())
+	tools = append(tools, sandboxAgentCatalog().Tools...)
+	for _, tool := range tools {
+		if strings.TrimSpace(builtinToolLabels[tool.Name]) == "" {
+			t.Errorf("missing built-in tool label for %s", tool.Name)
+		}
+	}
+}

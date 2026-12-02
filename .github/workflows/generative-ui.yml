@@ -36,6 +36,8 @@ jobs:
       - run: pnpm --filter @zakura/shared build
       - run: pnpm ui:catalog:check
       - run: pnpm --filter @zakura/web typecheck
+      - name: Verify built-in tool presentation
+        run: pnpm --filter @zakura/shared exec tsx --tsconfig ../../apps/web/tsconfig.json --test ../../apps/web/src/lib/builtin-tool-detail.test.ts
       - name: Verify client connection examples
         run: pnpm --filter @zakura/shared exec tsx --tsconfig ../../apps/web/tsconfig.json --test ../../apps/web/src/lib/space-connect.test.ts
       - name: Build dashboard

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { CloudAgentEvent } from "@zakura/shared";
+import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { isSilentAgentTool } from "@zakura/shared";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -44,13 +45,13 @@ function summarize(ev: CloudAgentEvent): string {
     case "assistant_delta":
       return String(p.delta ?? "").slice(0, 120);
     case "tool_call_start":
-      return String(p.title ?? p.name ?? "");
+      return String(builtinToolLabel(p.name) ?? p.title ?? p.name ?? "");
     case "tool_call_args":
       return String(p.arguments ?? "").slice(0, 120);
     case "tool_call_result": {
       const err = p.isError === true ? "失败 · " : "";
       const ms = typeof p.durationMs === "number" ? ` (${p.durationMs}ms)` : "";
-      return `${err}${String(p.name ?? "")}${ms}: ${String(p.resultText ?? "").slice(0, 100)}`;
+      return `${err}${String(builtinToolLabel(p.name) ?? p.name ?? "")}${ms}: ${String(p.resultText ?? "").slice(0, 100)}`;
     }
     case "run_status":
       return `${String(p.status ?? "")}${p.detail ? ` · ${String(p.detail)}` : ""}`;
