@@ -1,6 +1,5 @@
 "use client";
 
-import { AgentCharacter } from "./agent-character";
 import { characterMood } from "./agent-character/state";
 import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -2802,7 +2801,6 @@ export function ChatApp() {
           >
             <PanelLeft className="h-4 w-4" />
           </Button>
-          {mainPane === "chat" && <AgentCharacter mood={displayMood} />}
           <span className="min-w-0 truncate text-sm text-foreground/90">
             {mainPane === "files"
               ? "文件"
