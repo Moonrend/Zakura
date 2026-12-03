@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { AgentCharacter } from "./agent-character";
-import type { Mood } from "./agent-character/state";
+import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
 import { BotFile } from "./bot-file";
 import { BotMessageMenu } from "./bot-message-menu";
@@ -36,7 +36,7 @@ export function BotThread({ mood, events, value, change, send, attach, attachmen
     if (event.type === "tool_call_start") working.add(p.toolCallId);
     if (event.type === "tool_call_result") working.delete(p.toolCallId);
   }
-  const waiting = Boolean(active || pending) && !messages.some(m => !m.mine && active && m.runId === active);
+  const waiting = Boolean(active || pending) && (working.size > 0 || !messages.some(m => !m.mine && active && m.runId === active));
   const previous = useRef<{ids: Set<string>; last?: string; waitingHeight: number} | null>(null);
   useLayoutEffect(() => {
     const container = content.current;
@@ -117,7 +117,7 @@ export function BotThread({ mood, events, value, change, send, attach, attachmen
           {m.text && !(m.mine && m.files.length && m.text === `📎 ${m.files.map(f => f.name ?? "File").join(", ")}`) && <BotMessageMenu mine={m.mine} text={m.text} viewer={viewer} path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`} reply={() => { change(`${m.text.split("\n").map(line => `> ${line}`).join("\n")}\n\n${value}`); editor.current?.focus(); }} />}
           {m.files.map((file,index) => <BotFile key={`${file.id}:${index}`} agentId={agentId} file={file} />)}</div>
         </div></div>;
-      })}{waiting && <div data-waiting className="flow-root"><div data-bubble role="status" aria-label={working.size ? "正在执行…" : "正在思考…"} className="mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]">{[0,1,2].map(i => <span key={i} aria-hidden className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*140}ms`}}/>)}</div></div>}</div>
+      })}{waiting && <div data-waiting className="flow-root"><div data-bubble role="status" aria-label={labels[mood]} className="mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]">{mood !== "thinking" && <span className="mr-1 text-xs text-muted-foreground">{labels[mood]}</span>}{[0,1,2].map(i => <span key={i} aria-hidden className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse" style={{animationDelay:`${i*140}ms`}}/>)}</div></div>}</div>
     </div>
     <div ref={dock} className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto w-full max-w-2xl px-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
       <form className="pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background/95 md:p-2 md:shadow-md md:backdrop-blur-xl" onSubmit={e => { e.preventDefault(); if (!pending) send(); }}>

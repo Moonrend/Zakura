@@ -84,10 +84,32 @@ func (h *handler) zakuraBotAgents(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
-	agents, _, err := h.zakuraRoster(r)
+	agents, bindings, err := h.zakuraRoster(r)
 	if err != nil {
 		statusErr(w, err)
 		return
+	}
+	viewer := h.zakuraActor(r)
+	keys := make([]string, 0, len(bindings))
+	for id, binding := range bindings {
+		keys = append(keys, "zakurabot:"+viewer.TenantID+":"+viewer.UserID+":"+binding+":"+id)
+	}
+	if len(keys) > 0 {
+		var ids []string
+		err = h.deps.Gorm.WithContext(r.Context()).Table("agent_channel_threads t").Joins("JOIN cloud_agent_sessions s ON s.id=t.session_id AND s.tenant_id=t.tenant_id").Where("t.tenant_id=? AND t.external_thread_key IN ? AND s.active_run_id IS NOT NULL", viewer.TenantID, keys).Pluck("s.agent_id", &ids).Error
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		busy := map[string]bool{}
+		for _, id := range ids {
+			busy[id] = true
+		}
+		for _, agent := range agents {
+			if id, _ := agent["id"].(string); busy[id] {
+				agent["status"] = "busy"
+			}
+		}
 	}
 	actor := principal(r)
 	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && actor.AgentID == "" && (actor.Role == "admin" || actor.Role == "owner")})

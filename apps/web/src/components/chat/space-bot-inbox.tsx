@@ -3,16 +3,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { labels, type Mood } from "./agent-character/state";
+import { AgentCharacter } from "./agent-character";
 import { BotAvatar } from "./bot-avatar";
 import { Plus, Search, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type SpaceBot = { id: string; name: string; description?: string; spaceId: string; spaceName: string; avatarUrl?:string; avatarColor?:string; avatarShape?:string; preview?:string };
+export type SpaceBot = { id: string; name: string; description?: string; spaceId: string; spaceName: string; avatarUrl?:string; avatarColor?:string; avatarShape?:string; status?:string; preview?:string };
 
-export function SpaceBotInbox({ space, selected, open, mobileAccount }: {
+export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccount }: {
   mobileAccount: ReactNode;
   space: string;
   selected: string | null;
+  selectedMood: Mood;
   open: (bot: SpaceBot) => Promise<void>;
 }) {
   const [searching,setSearching] = useState(false);
@@ -68,11 +71,14 @@ export function SpaceBotInbox({ space, selected, open, mobileAccount }: {
     {!error && !bots?.length && <p role="status" className="px-2 py-3 text-sm text-muted-foreground">{bots ? "这个 Space 还没有 Bot" : "正在载入 Bots…"}</p>}
     {!!bots?.length && <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)} className="flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground">{bots[0].spaceName || "当前 Space"}{collapsed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}</button>}
     {!!query && bots?.every(bot => !bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())) && <p role="status" className="px-3 text-sm text-muted-foreground">没有匹配的 Bot</p>}
-    {!creating && !collapsed && bots?.filter(bot => bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(bot => <button type="button" key={bot.id} disabled={opening !== null} aria-busy={opening === bot.id} aria-pressed={selected === bot.id} className={cn("flex min-h-20 w-full items-center gap-4 rounded-lg px-3 py-2 md:min-h-[58px] md:gap-[9px] md:px-2 text-left hover:bg-muted", selected === bot.id && "bg-muted")} onClick={async () => {
+    {!creating && !collapsed && bots?.filter(bot => bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(bot => {
+      const mood = selected === bot.id ? selectedMood : bot.status === "busy" ? "working" : "idle";
+      const subtitle = mood === "idle" ? bot.preview || bot.description : labels[mood];
+      return <button type="button" key={bot.id} disabled={opening !== null} aria-busy={opening === bot.id} aria-pressed={selected === bot.id} className={cn("flex min-h-20 w-full items-center gap-4 rounded-lg px-3 py-2 md:min-h-[58px] md:gap-[9px] md:px-2 text-left hover:bg-muted", selected === bot.id && "bg-muted")} onClick={async () => {
       setOpening(bot.id);
       try { await open(bot); }
       catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
       finally { setOpening(null); }
-    }}><BotAvatar name={bot.name} color={bot.avatarColor} url={bot.avatarUrl} shape={bot.avatarShape} className="size-11 md:size-[34px]"/><span className="min-w-0"><span className="block truncate text-[17px] font-medium md:text-[13px]">{bot.name}</span>{(bot.preview || bot.description) && <span className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs">{bot.preview || bot.description}</span>}</span></button>)}
+    }}>{mood === "idle" ? <BotAvatar name={bot.name} color={bot.avatarColor} url={bot.avatarUrl} shape={bot.avatarShape} className="size-11 md:size-[34px]"/> : <span className="grid size-11 shrink-0 place-items-center md:size-[34px]"><AgentCharacter mood={mood}/></span>}<span className="min-w-0"><span className="block truncate text-[17px] font-medium md:text-[13px]">{bot.name}</span>{subtitle && <span className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs">{subtitle}</span>}</span></button>})}
   </div>;
 }
