@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { labels, type Mood } from "./agent-character/state";
+import { useBotInboxActivity } from "./use-bot-inbox-activity";
 import { AgentCharacter } from "./agent-character";
 import { BotAvatar } from "./bot-avatar";
 import { Plus, Search, ChevronDown, ChevronRight } from "lucide-react";
@@ -18,6 +19,7 @@ export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccou
   selectedMood: Mood;
   open: (bot: SpaceBot) => Promise<void>;
 }) {
+  const activity = useBotInboxActivity(space);
   const [searching,setSearching] = useState(false);
   const [query,setQuery] = useState("");
   const [collapsed,setCollapsed] = useState(false);
@@ -72,8 +74,8 @@ export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccou
     {!!bots?.length && <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)} className="flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground">{bots[0].spaceName || "当前 Space"}{collapsed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}</button>}
     {!!query && bots?.every(bot => !bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())) && <p role="status" className="px-3 text-sm text-muted-foreground">没有匹配的 Bot</p>}
     {!creating && !collapsed && bots?.filter(bot => bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(bot => {
-      const mood = selected === bot.id ? selectedMood : bot.status === "busy" ? "working" : "idle";
-      const subtitle = mood === "idle" ? bot.preview || bot.description : labels[mood];
+      const mood = selected === bot.id && selectedMood !== "idle" ? selectedMood : activity ? activity[bot.id] ?? "idle" : bot.status === "busy" ? "working" : "idle";
+      const subtitle = mood === "idle" || mood === "sending" ? bot.preview || bot.description : labels[mood];
       return <button type="button" key={bot.id} disabled={opening !== null} aria-busy={opening === bot.id} aria-pressed={selected === bot.id} className={cn("flex min-h-20 w-full items-center gap-4 rounded-lg px-3 py-2 md:min-h-[58px] md:gap-[9px] md:px-2 text-left hover:bg-muted", selected === bot.id && "bg-muted")} onClick={async () => {
       setOpening(bot.id);
       try { await open(bot); }

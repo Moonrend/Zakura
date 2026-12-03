@@ -28,6 +28,7 @@ import (
 func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/agents", h.zakuraBotAgents)
 	r.Get("/zakurabot/bots", h.zakuraBotBots)
+	r.Get("/zakurabot/bots/activity", h.streamBotInboxActivity)
 	r.Post("/zakurabot/groups", h.createBotGroup)
 	r.Get("/zakurabot/spaces", h.zakuraBotSpaces)
 	r.Get("/zakurabot/agents/{id}", h.zakuraBotAgent)
