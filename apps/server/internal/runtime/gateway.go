@@ -205,6 +205,20 @@ func retrySameUpstream(status int) bool {
 	return status == http.StatusTooManyRequests || status >= 500
 }
 
+// A positive Retry-After reserves this upstream for a later call. The current
+// request can still use another candidate without waiting for the cooldown.
+func gatewayRetryDeferred(header string, now time.Time) bool {
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return false
+	}
+	if strings.Trim(value, "0123456789") == "" {
+		return strings.Trim(value, "0") != ""
+	}
+	date, err := http.ParseTime(value)
+	return err == nil && date.After(now)
+}
+
 func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model string, payload []byte) (*ProviderResponse, error) {
 	candidates, err := g.resolveCandidates(ctx, tenant, capability, model)
 	if err != nil {
@@ -327,7 +341,7 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 			}
 			continue
 		}
-		if retrySameUpstream(resp.StatusCode) && attempt < 2 {
+		if retrySameUpstream(resp.StatusCode) && attempt < 2 && !gatewayRetryDeferred(resp.Header.Get("Retry-After"), time.Now()) {
 			resp.Body.Close()
 			continue
 		}
@@ -388,6 +402,9 @@ func commitStream(body io.ReadCloser) (io.ReadCloser, error) {
 func firstEventError(raw []byte) (string, bool) {
 	ev, _ := gwNewSSEReader(bytes.NewReader(raw)).Next()
 	data := strings.TrimSpace(ev.Data)
+	if data == "[DONE]" || ev.Event == "message_stop" {
+		return "stream ended before a completion", true
+	}
 	if ev.Event == "error" {
 		return gwOr(gwErrorMessage([]byte(data)), "error event"), true
 	}
@@ -401,6 +418,9 @@ func firstEventError(raw []byte) (string, bool) {
 	}
 	if json.Unmarshal([]byte(data), &probe) != nil {
 		return "", false
+	}
+	if probe.Type == "message_stop" {
+		return "stream ended before a completion", true
 	}
 	if probe.Type == "error" || (len(probe.Error) > 0 && string(probe.Error) != "null" && len(probe.Choices) == 0) {
 		return gwOr(gwErrorMessage([]byte(data)), "error event"), true

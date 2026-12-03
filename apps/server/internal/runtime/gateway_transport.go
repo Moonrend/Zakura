@@ -39,7 +39,7 @@ func (w *gatewayResponseWriter) Write(p []byte) (int, error) {
 func readStreamCommit(body *bufio.Reader) ([]byte, error) {
 	var out bytes.Buffer
 	atLineStart := true
-	sawField := false
+	sawData := false
 	for out.Len() < 64<<10 {
 		line, err := body.ReadSlice('\n')
 		if out.Len()+len(line) > 64<<10 {
@@ -47,10 +47,10 @@ func readStreamCommit(body *bufio.Reader) ([]byte, error) {
 		}
 		out.Write(line)
 		blank := atLineStart && err == nil && (bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n")))
-		if !blank && len(line) > 0 {
-			sawField = true
+		if atLineStart && (bytes.HasPrefix(line, []byte("data:")) || bytes.Equal(bytes.TrimRight(line, "\r\n"), []byte("data"))) {
+			sawData = true
 		}
-		if blank && sawField {
+		if blank && sawData {
 			return out.Bytes(), nil
 		}
 		atLineStart = err != bufio.ErrBufferFull

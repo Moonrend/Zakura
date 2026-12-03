@@ -71,11 +71,30 @@ func TestGatewayFailoverAndStreamingCommitBarrier(t *testing.T) {
 	if !strings.Contains(string(body), `"ok"`) || badCalls.Load() != 3 {
 		t.Fatalf("failover response=%s badCalls=%d", body, badCalls.Load())
 	}
+	rateLimited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badCalls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(429)
+	}))
+	defer rateLimited.Close()
+	if err := d.Gorm.Table("model_upstreams").Where("id=?", u1.ID).Update("config_json", string(raw(map[string]any{"baseUrl": rateLimited.URL}))).Error; err != nil {
+		t.Fatal(err)
+	}
+	badCalls.Store(0)
+	resp, e = NewGateway(store).Do(context.Background(), "tenant", "chat", "chat", "", []byte(`{"messages":[]}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if badCalls.Load() != 1 || !strings.Contains(string(body), `"ok"`) {
+		t.Fatalf("rate limit failover: calls=%d response=%s", badCalls.Load(), body)
+	}
 	_, _ = d.DB.Exec(`DELETE FROM model_routes`)
 	_, _ = d.DB.Exec(`DELETE FROM model_upstreams`)
 	partial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: incomplete\n")
+		_, _ = io.WriteString(w, ": keepalive\r\n\r\ndata: incomplete\n")
 	}))
 	defer partial.Close()
 	streamOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
