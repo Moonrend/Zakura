@@ -43,7 +43,9 @@ func TestPullStreamsBeforeExitAndPreservesErrors(t *testing.T) {
 	release := filepath.Join(dir, "release")
 	script := `#!/bin/sh
 if [ "$1" = version ]; then echo 28.0.0; exit 0; fi
-if [ "$2" = denied ]; then echo 'pull access denied' >&2; exit 1; fi
+if [ "$1" = image ] && [ "$5" = local-only ]; then echo sha256:local; exit 0; fi
+if [ "$1" = image ]; then echo 'No such image' >&2; exit 1; fi
+if [ "$2" = denied ] || [ "$2" = local-only ]; then echo 'pull access denied' >&2; exit 1; fi
 if ! [ -t 1 ]; then echo 'expected a terminal' >&2; exit 2; fi
 printf '\033[2K\r0123456789ab: Downloading [==> ] 1MB/4MB\r\n' >&2
 while [ ! -f "$ZAKURA_TEST_PULL_RELEASE" ]; do sleep 0.01; done
@@ -82,6 +84,9 @@ printf '0123456789ab: Download complete\n0123456789ab: Pull complete\n'
 	}
 	if err := PullWithProgress(ctx, "denied", func(PullEvent) {}); err == nil || !strings.Contains(err.Error(), "pull access denied") {
 		t.Fatalf("lost Docker error: %v", err)
+	}
+	if err := PullWithProgress(ctx, "local-only", func(PullEvent) {}); err != nil {
+		t.Fatalf("locally present image must survive a failed pull: %v", err)
 	}
 	// Legacy callers still use the same CLI and receive its failure.
 	if err := Pull(ctx, "denied"); err == nil || !strings.Contains(err.Error(), "pull access denied") {

@@ -114,6 +114,10 @@ func PullWithProgress(ctx context.Context, image string, onProgress func(PullEve
 	}
 	out.emit(out.pending)
 	if err != nil {
+		// 本地构建或离线预载的镜像无法从仓库拉取，但已存在时可直接使用。
+		if inspect := exec.CommandContext(ctx, dockerBin(), "image", "inspect", "--format", "{{.Id}}", image); inspect.Run() == nil {
+			return nil
+		}
 		return fmt.Errorf("docker pull: %s: %w", strings.TrimSpace(pullANSI.ReplaceAllString(string(out.tail), "")), err)
 	}
 	return nil

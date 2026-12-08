@@ -51,10 +51,12 @@ usage() {
   --build                从当前源码构建镜像，而不是拉取
   --pull                 恢复为拉取预构建镜像
   --no-backup            upgrade 时跳过备份
+  --skip-runtime-images  跳过运行时镜像（workspace / ACP sidecar / stdio MCP）的预拉取
   -h, --help             显示帮助
 
 环境变量:
   ZAKURA_HEALTH_TIMEOUT  等待 server 健康的秒数（默认 300）
+  ZAKURA_RUNTIME_IMAGES  设为 false 时与 --skip-runtime-images 等效
 USAGE
 }
 
@@ -130,6 +132,7 @@ OPT_VERSION=""
 OPT_CHANNEL=""
 OPT_BUILD=""
 OPT_BACKUP=1
+OPT_RUNTIME_IMAGES=1
 
 configure() {
   local created=0
@@ -334,12 +337,68 @@ summary() {
   echo "  查看状态: scripts/deploy.sh status    日志: scripts/deploy.sh logs"
 }
 
+# ---------- runtime images ----------
+
+# server 按需在 node 上启动这些容器；提前准备好，首次创建工作区 / ACP / stdio MCP
+# 时就不必等待拉取。格式：镜像|Dockerfile|构建上下文|target（无 Dockerfile 则只拉取）。
+runtime_images() {
+  local stdio="apps/server/Dockerfile.stdio|."
+  printf '%s\n' \
+    "sunwuyuan/zakura-workspace-dev:latest|||" \
+    "sunwuyuan/zakura-acp-sidecar-dev:latest|docker/acp-sidecar/Dockerfile|docker/acp-sidecar|" \
+    "$(stdio_image NODE node)|${stdio}|npm" \
+    "$(stdio_image PYTHON python)|${stdio}|pypi" \
+    "$(stdio_image OCI oci)|${stdio}|oci" \
+    "$(stdio_image BINARY binary)|${stdio}|binary"
+}
+
+stdio_image() { env_get "ZAKURA_STDIO_${1}_IMAGE" | grep . || echo "sunwuyuan/zakura-stdio-${2}-dev:latest"; }
+
+# Docker Hub 限流或不可达时回退到 CI 同步推送的 GHCR 镜像。
+pull_runtime_image() {
+  local image="$1" mirror
+  docker pull -q "${image}" </dev/null >/dev/null 2>&1 && return 0
+  [[ "${image}" == sunwuyuan/* ]] || return 1
+  mirror="ghcr.io/moonrend/${image#sunwuyuan/}"
+  docker pull -q "${mirror}" </dev/null >/dev/null 2>&1 && docker tag "${mirror}" "${image}"
+}
+
+prepare_runtime_images() {
+  if (( ! OPT_RUNTIME_IMAGES )) || [[ "$(env_get ZAKURA_RUNTIME_IMAGES)" == "false" ]]; then
+    return 0
+  fi
+  info "准备运行时镜像（workspace / ACP sidecar / stdio MCP）"
+  local image file ctx target missing=0
+  while IFS='|' read -r image file ctx target; do
+    if ! is_build_mode || [[ -z "${file}" ]]; then
+      if pull_runtime_image "${image}"; then
+        ok "${image}"
+        continue
+      fi
+    fi
+    if [[ -n "${file}" && -f "${ROOT}/${file}" ]]; then
+      info "从源码构建 ${image}"
+      if docker build ${target:+--target "${target}"} -f "${ROOT}/${file}" -t "${image}" "${ROOT}/${ctx}" </dev/null; then
+        ok "${image}"
+        continue
+      fi
+    elif docker image inspect "${image}" >/dev/null 2>&1; then
+      warn "拉取 ${image} 失败，沿用本地已有版本"
+      continue
+    fi
+    warn "${image} 不可用，相关功能首次使用时会再次尝试拉取"
+    missing=1
+  done < <(runtime_images)
+  (( missing )) || ok "运行时镜像已就绪"
+}
+
 do_up() {
   configure
   fetch_images
   info "启动服务"
   compose up -d --remove-orphans || die "启动失败（如端口被占用），修正 .env 后重新运行；日志：scripts/deploy.sh logs"
   wait_healthy
+  prepare_runtime_images
   summary
 }
 
@@ -379,6 +438,7 @@ do_upgrade() {
   info "重建并重启服务"
   compose up -d --remove-orphans || die "启动失败（如端口被占用），修正 .env 后重新运行；日志：scripts/deploy.sh logs"
   wait_healthy
+  prepare_runtime_images
   docker image prune -f >/dev/null 2>&1 || true
   summary
 }
@@ -409,6 +469,7 @@ while [[ $# -gt 0 ]]; do
     --build) OPT_BUILD="true" ;;
     --pull) OPT_BUILD="false" ;;
     --no-backup) OPT_BACKUP=0 ;;
+    --skip-runtime-images) OPT_RUNTIME_IMAGES=0 ;;
     -h|--help) usage; exit 0 ;;
     -*) die "未知参数：$1（--help 查看用法）" ;;
     *) ARGS+=("$1") ;;

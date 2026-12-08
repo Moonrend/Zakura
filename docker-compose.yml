@@ -42,6 +42,11 @@ services:
       ZAKURA_NODE_BOOTSTRAP_DIR: /node-bootstrap
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      # stdio MCP 桥接镜像（scripts/deploy.sh 会预拉取，拉取失败时本地构建）
+      ZAKURA_STDIO_NODE_IMAGE: ${ZAKURA_STDIO_NODE_IMAGE:-sunwuyuan/zakura-stdio-node-dev:latest}
+      ZAKURA_STDIO_PYTHON_IMAGE: ${ZAKURA_STDIO_PYTHON_IMAGE:-sunwuyuan/zakura-stdio-python-dev:latest}
+      ZAKURA_STDIO_OCI_IMAGE: ${ZAKURA_STDIO_OCI_IMAGE:-sunwuyuan/zakura-stdio-oci-dev:latest}
+      ZAKURA_STDIO_BINARY_IMAGE: ${ZAKURA_STDIO_BINARY_IMAGE:-sunwuyuan/zakura-stdio-binary-dev:latest}
     volumes:
       - zakura-data:/data
       - node-bootstrap:/node-bootstrap
@@ -70,6 +75,9 @@ services:
       ZAKURA_AGENT_DATA_DIR: /workspace-data
       ZAKURA_NODE_BOOTSTRAP_DIR: /node-bootstrap
       ZAKURA_WORKSPACE_VOLUME: ${COMPOSE_PROJECT_NAME:-recloud}_workspace-data
+      # 可选：主机命令沙箱，需同时提供不声明 VOLUME 的镜像
+      ZAKURA_SANDBOX_ENABLED: ${ZAKURA_SANDBOX_ENABLED:-}
+      ZAKURA_SANDBOX_IMAGE: ${ZAKURA_SANDBOX_IMAGE:-}
     volumes:
       - node-state:/state
       - workspace-data:/workspace-data

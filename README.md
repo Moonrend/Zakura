@@ -24,6 +24,8 @@ git clone https://github.com/Moonrend/Zakura.git && cd Zakura
 | `./scripts/deploy.sh status` / `logs [服务]` | 查看状态 / 日志 |
 | `./scripts/deploy.sh down` | 停止服务（保留数据卷） |
 
+启动后脚本还会准备 server 按需启动的运行时镜像：工作区 `zakura-workspace-dev`（约 700 MB）、ACP sidecar 和 4 个 stdio MCP 桥接镜像；无法拉取时从源码构建，可用 `--skip-runtime-images` 跳过。SearXNG 等平台服务在 Web 中启用时才拉取；Headscale 仅用于 SaaS，见 [docker/headscale](./docker/headscale/README.md)。
+
 `make deploy` / `make upgrade` / `make logs` 等价。`.env` 中的 `ZAKURA_SECRET` 用于加密数据，请备份且不要更换；全部可配置项见 [`.env.example`](./.env.example)，运维与恢复见 [apps/server/docs/OPERATIONS.md](./apps/server/docs/OPERATIONS.md)。
 
 ## License
