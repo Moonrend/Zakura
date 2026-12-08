@@ -1,0 +1,47 @@
+# Zakura — docker-compose.https.yml 使用的通用 Caddyfile
+# Web：{$ZAKURA_DOMAIN}（同源 /api、/v1 转发到 server）
+# API：{$ZAKURA_API_DOMAIN}
+
+(zakura_api) {
+	reverse_proxy server:8787 {
+		header_up X-Real-IP {remote_host}
+		# SSE / 流式响应禁缓冲
+		flush_interval -1
+		transport http {
+			read_timeout 3600s
+			write_timeout 3600s
+		}
+	}
+}
+
+(zakura_common) {
+	request_body {
+		max_size 100MB
+	}
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}
+
+{$ZAKURA_API_DOMAIN} {
+	import zakura_common
+	import zakura_api
+}
+
+{$ZAKURA_DOMAIN} {
+	import zakura_common
+
+	handle /api/* {
+		import zakura_api
+	}
+
+	# /v1 与 /v1/*（裸路径也要进 API）
+	handle /v1* {
+		import zakura_api
+	}
+
+	handle {
+		reverse_proxy web:3001
+	}
+}

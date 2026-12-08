@@ -13,6 +13,7 @@ dist
 
 # Local data & secrets
 data
+backups
 *.db
 *.db-journal
 **/.env

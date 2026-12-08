@@ -6,16 +6,16 @@ services:
     build:
       context: .
       dockerfile: docker/server/Dockerfile
-    image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
+    image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
 
   node:
     build:
       context: .
       dockerfile: docker/agent/Dockerfile
-    image: ${ZAKURA_NODE_IMAGE:-sunwuyuan/zakura-agent:latest}
+    image: ${ZAKURA_NODE_IMAGE:-sunwuyuan/zakura-agent${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
 
   web:
     build:
       context: .
       dockerfile: docker/web/Dockerfile
-    image: ${ZAKURA_WEB_IMAGE:-sunwuyuan/zakura-web:latest}
+    image: ${ZAKURA_WEB_IMAGE:-sunwuyuan/zakura-web${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
