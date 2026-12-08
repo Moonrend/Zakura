@@ -1,0 +1,31 @@
+# Zakura — HTTPS overlay（Caddy + Let's Encrypt 自动证书）
+#   ./scripts/deploy.sh --domain zakura.example.com
+# 或手动：在 .env 中设置 ZAKURA_DOMAIN / ZAKURA_API_DOMAIN 后
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+# 需要两个域名的 DNS 都解析到本机，且 80/443 端口可从公网访问。
+
+services:
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    container_name: zakura-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ZAKURA_DOMAIN: ${ZAKURA_DOMAIN:?Set ZAKURA_DOMAIN to the public web domain}
+      ZAKURA_API_DOMAIN: ${ZAKURA_API_DOMAIN:?Set ZAKURA_API_DOMAIN to the public API domain}
+    volumes:
+      - ./docker/caddy/Caddyfile.compose:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+      - web
+    restart: unless-stopped
+    networks:
+      - zakura
+
+volumes:
+  caddy-data:
+  caddy-config:

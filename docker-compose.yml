@@ -1,11 +1,16 @@
 # Zakura — OSS quickstart（server + web + 独立 node）
 #
-# 默认 SQLite（持久化到命名卷），完成管理员初始化后 node 自动登记：
-#   export ZAKURA_SECRET="$(openssl rand -hex 32)"  # 将该值保存到受保护的部署配置
+# 一键部署（推荐）：自动生成 .env / 密钥、拉取镜像、等待健康检查：
+#   ./scripts/deploy.sh                       # SQLite
+#   ./scripts/deploy.sh --postgres            # 内置 Postgres
+#   ./scripts/deploy.sh --domain example.com  # Caddy 自动 HTTPS
+#
+# 手动部署：默认 SQLite（持久化到命名卷），完成管理员初始化后 node 自动登记：
+#   cp .env.example .env && 在 .env 中填写 ZAKURA_SECRET（openssl rand -hex 32）
 #   docker compose up -d
 #
 # 使用 Postgres（内置 pgvector 服务，需把 DATABASE_URL 指过去）：
-#   DATABASE_URL=postgresql://zakura:zakura@postgres:5432/zakura \
+#   DATABASE_URL=postgresql://zakura:zakura@postgres:5432/zakura?sslmode=disable \
 #     docker compose --profile postgres up -d
 #
 # 本地源码构建：
@@ -17,13 +22,13 @@
 
 services:
   server:
-    image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
+    image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
     container_name: zakura-server
     ports:
-      - "8787:8787"
+      - "${ZAKURA_BIND_ADDR:-0.0.0.0}:${ZAKURA_SERVER_PORT:-8787}:8787"
     environment:
       LISTEN_ADDR: ":8787"
-      # 默认 SQLite；改用 Postgres：postgresql://zakura:zakura@postgres:5432/zakura
+      # 默认 SQLite；改用 Postgres：postgresql://zakura:zakura@postgres:5432/zakura?sslmode=disable
       DATABASE_URL: ${DATABASE_URL:-file:/data/zakura.db}
       DATA_DIR: /data
       # 必填（>=32 字节）；使用持久保存的唯一随机值，缺失时 Compose 拒绝启动
@@ -37,6 +42,11 @@ services:
       ZAKURA_NODE_BOOTSTRAP_DIR: /node-bootstrap
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      # stdio MCP 桥接镜像（scripts/deploy.sh 会预拉取，拉取失败时本地构建）
+      ZAKURA_STDIO_NODE_IMAGE: ${ZAKURA_STDIO_NODE_IMAGE:-sunwuyuan/zakura-stdio-node-dev:latest}
+      ZAKURA_STDIO_PYTHON_IMAGE: ${ZAKURA_STDIO_PYTHON_IMAGE:-sunwuyuan/zakura-stdio-python-dev:latest}
+      ZAKURA_STDIO_OCI_IMAGE: ${ZAKURA_STDIO_OCI_IMAGE:-sunwuyuan/zakura-stdio-oci-dev:latest}
+      ZAKURA_STDIO_BINARY_IMAGE: ${ZAKURA_STDIO_BINARY_IMAGE:-sunwuyuan/zakura-stdio-binary-dev:latest}
     volumes:
       - zakura-data:/data
       - node-bootstrap:/node-bootstrap
@@ -57,7 +67,7 @@ services:
       - zakura
 
   node:
-    image: ${ZAKURA_NODE_IMAGE:-sunwuyuan/zakura-agent:latest}
+    image: ${ZAKURA_NODE_IMAGE:-sunwuyuan/zakura-agent${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
     environment:
       ZAKURA_AGENT_SERVER: http://server:8787
       ZAKURA_AGENT_KIND: server
@@ -65,6 +75,9 @@ services:
       ZAKURA_AGENT_DATA_DIR: /workspace-data
       ZAKURA_NODE_BOOTSTRAP_DIR: /node-bootstrap
       ZAKURA_WORKSPACE_VOLUME: ${COMPOSE_PROJECT_NAME:-recloud}_workspace-data
+      # 可选：主机命令沙箱，需同时提供不声明 VOLUME 的镜像
+      ZAKURA_SANDBOX_ENABLED: ${ZAKURA_SANDBOX_ENABLED:-}
+      ZAKURA_SANDBOX_IMAGE: ${ZAKURA_SANDBOX_IMAGE:-}
     volumes:
       - node-state:/state
       - workspace-data:/workspace-data
@@ -90,10 +103,10 @@ services:
       - zakura
 
   web:
-    image: ${ZAKURA_WEB_IMAGE:-sunwuyuan/zakura-web:latest}
+    image: ${ZAKURA_WEB_IMAGE:-sunwuyuan/zakura-web${ZAKURA_IMAGE_SUFFIX:-}:${ZAKURA_VERSION:-latest}}
     container_name: zakura-web
     ports:
-      - "3001:3001"
+      - "${ZAKURA_BIND_ADDR:-0.0.0.0}:${ZAKURA_WEB_PORT:-3001}:3001"
     environment:
       PORT: 3001
       HOSTNAME: 0.0.0.0
@@ -111,11 +124,11 @@ services:
     container_name: zakura-postgres
     environment:
       POSTGRES_USER: zakura
-      POSTGRES_PASSWORD: zakura
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zakura}
       POSTGRES_DB: zakura
     # 仅本机调试用；容器间走 zakura 网络
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:

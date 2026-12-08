@@ -24,6 +24,8 @@ on:
           - web
           - workspace
           - workspace-lite
+          - acp-sidecar
+          - stdio
 
 concurrency:
   group: dev-containers-${{ github.ref }}
@@ -124,6 +126,46 @@ jobs:
             workspace_tags: "false"
             build_args: "APT_MIRROR=http://deb.debian.org"
             target: base
+          - name: acp-sidecar
+            image: zakura-acp-sidecar-dev
+            dockerfile: docker/acp-sidecar/Dockerfile
+            context: docker/acp-sidecar
+            timeout: 60
+            workspace_tags: "false"
+            build_args: ""
+            target: ""
+          - name: stdio-node
+            image: zakura-stdio-node-dev
+            dockerfile: apps/server/Dockerfile.stdio
+            context: .
+            timeout: 60
+            workspace_tags: "false"
+            build_args: ""
+            target: npm
+          - name: stdio-python
+            image: zakura-stdio-python-dev
+            dockerfile: apps/server/Dockerfile.stdio
+            context: .
+            timeout: 60
+            workspace_tags: "false"
+            build_args: ""
+            target: pypi
+          - name: stdio-oci
+            image: zakura-stdio-oci-dev
+            dockerfile: apps/server/Dockerfile.stdio
+            context: .
+            timeout: 60
+            workspace_tags: "false"
+            build_args: ""
+            target: oci
+          - name: stdio-binary
+            image: zakura-stdio-binary-dev
+            dockerfile: apps/server/Dockerfile.stdio
+            context: .
+            timeout: 60
+            workspace_tags: "false"
+            build_args: ""
+            target: binary
     steps:
       - name: Decide whether to build
         id: gate
@@ -131,7 +173,7 @@ jobs:
         run: |
           IMAGES="${{ needs.meta.outputs.images }}"
           NAME="${{ matrix.name }}"
-          if [[ "${IMAGES}" == "all" || "${IMAGES}" == "${NAME}" ]]; then
+          if [[ "${IMAGES}" == "all" || "${IMAGES}" == "${NAME}" || ( "${IMAGES}" == "stdio" && "${NAME}" == stdio-* ) ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

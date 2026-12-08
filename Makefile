@@ -1,7 +1,7 @@
 SERVER_DIR := apps/server
 AGENT_DIR := apps/agent
 
-.PHONY: dev fmt test build agent images stdio-images
+.PHONY: dev fmt test build agent images stdio-images deploy upgrade down logs status backup
 
 dev:
 	pnpm dev
@@ -28,3 +28,21 @@ images:
 
 stdio-images:
 	./$(SERVER_DIR)/scripts/build-stdio-images.sh
+
+deploy:
+	./scripts/deploy.sh up
+
+upgrade:
+	./scripts/deploy.sh upgrade
+
+down:
+	./scripts/deploy.sh down
+
+logs:
+	./scripts/deploy.sh logs
+
+status:
+	./scripts/deploy.sh status
+
+backup:
+	./scripts/deploy.sh backup
