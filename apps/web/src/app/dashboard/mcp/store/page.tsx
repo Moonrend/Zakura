@@ -29,7 +29,7 @@ function McpStorePageInner() {
   );
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="MCP 商店" />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList variant="line" className="w-full justify-start sm:max-w-md">

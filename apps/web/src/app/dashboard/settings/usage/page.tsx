@@ -42,7 +42,7 @@ export default function TenantUsagePage() {
 
   if (!isAdmin) {
     return (
-      <div className="space-y-4">
+      <div className="settings-page">
         <SettingsHeader title="我的用量" description="近 30 天" />
         <UserUsagePanel scope="me" />
       </div>
@@ -50,7 +50,7 @@ export default function TenantUsagePage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader
         title="成员用量"
         description="近 30 天成员用量"

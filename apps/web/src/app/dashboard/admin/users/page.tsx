@@ -199,7 +199,7 @@ export default function AdminUsersPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <SettingsHeader
         title="用户"
         description="平台全部登录账号"

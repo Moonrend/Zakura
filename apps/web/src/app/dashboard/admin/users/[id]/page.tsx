@@ -13,7 +13,7 @@ import {
   type AdminUserDetail,
 } from "@/lib/admin";
 import { formatAbsolute, formatRelative } from "@/lib/format";
-import { SettingsHeader, SettingsSection, SettingsField } from "@/components/settings-shell";
+import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
 import { Badge } from "@/components/ui/badge";
@@ -179,33 +179,33 @@ export default function AdminUserDetailPage() {
 
       <SettingsSection title="账号">
         <div className="divide-y">
-          <SettingsField label="平台管理员">
+          <SettingsRow label="平台管理员">
             <Switch
               checked={user.isPlatformAdmin}
               disabled={busy || user.suspended}
               onCheckedChange={(v) => void patch({ isPlatformAdmin: v })}
             />
-          </SettingsField>
-          <SettingsField label="允许使用 Local Runner">
+          </SettingsRow>
+          <SettingsRow label="允许使用 Local Runner">
             <Switch
               checked={user.canUseLocalRunner}
               disabled={busy || user.isPlatformAdmin || user.suspended}
               onCheckedChange={(v) => void patch({ canUseLocalRunner: v })}
             />
-          </SettingsField>
-          <SettingsField label="登录方式">
+          </SettingsRow>
+          <SettingsRow label="登录方式">
             <span className="text-xs text-muted-foreground">
               {user.hasPassword ? "邮箱密码" : "仅 OAuth"}
               {data.identities.length
                 ? ` · ${data.identities.map((i) => i.provider).join("、")}`
                 : ""}
             </span>
-          </SettingsField>
-          <SettingsField label="注册时间">
+          </SettingsRow>
+          <SettingsRow label="注册时间">
             <span className="text-xs text-muted-foreground" title={formatAbsolute(user.createdAt)}>
               {formatRelative(user.createdAt)}
             </span>
-          </SettingsField>
+          </SettingsRow>
         </div>
       </SettingsSection>
 

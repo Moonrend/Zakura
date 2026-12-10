@@ -210,7 +210,7 @@ export default function NetworkMeshPage() {
 
   if (!data) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="Runner 组网" />
         <PageLoading />
       </div>
@@ -224,7 +224,7 @@ export default function NetworkMeshPage() {
   if (platformMode) {
     const tailnet = data.tailnetDevices ?? [];
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader
           title="Runner 组网"
           actions={
@@ -305,7 +305,7 @@ export default function NetworkMeshPage() {
 
   // ── Tailscale cloud (self-hosted / no platform Headscale) ──────────────
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="Runner 组网"
         actions={

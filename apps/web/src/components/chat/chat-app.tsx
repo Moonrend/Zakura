@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
@@ -13,7 +14,6 @@ import {
   ArrowLeft,
   Bot,
   Check,
-  ChevronsUpDown,
   AlarmClock,
   FileClock,
   FolderKanban,
@@ -140,8 +140,6 @@ import { useTenantPresence } from "@/lib/sync/presence";
 import { useSessionDoc } from "@/lib/sync/session-doc";
 import {
   activeSessionIds,
-  othersOnProject,
-  othersOnSession,
   type PresenceLocation,
   type PresencePane,
 } from "@zakura/shared";
@@ -526,7 +524,7 @@ export function ChatApp() {
     [peers, meUser?.id],
   );
   const agent = agents.find((a) => a.id === agentId) ?? null;
-  const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
+  const activeSession = useMemo(() => sessions.find((s) => s.id === sessionId) ?? null, [sessions, sessionId]);
   // Older cloud sessions may have a null/undefined origin after schema
   // migrations. Treat those as ordinary sessions instead of crashing render.
   const isGatewaySession = Boolean(agentId && gatewaySpaceId(agentId)) || activeSession?.origin?.channel === "openai-gateway";
@@ -603,15 +601,16 @@ export function ChatApp() {
       list.push(s);
       by.set(s.project, list);
     }
-    const slugs = new Set([...projects.map((p) => p.slug), ...by.keys()]);
+    const records = new Map(projects.map((p) => [p.slug, p]));
+    const slugs = new Set([...records.keys(), ...by.keys()]);
     return [...slugs]
       .sort((a, b) => {
-        const an = projects.find((p) => p.slug === a)?.name ?? a;
-        const bn = projects.find((p) => p.slug === b)?.name ?? b;
+        const an = records.get(a)?.name ?? a;
+        const bn = records.get(b)?.name ?? b;
         return an.localeCompare(bn);
       })
       .map((slug) => {
-        const rec = projects.find((p) => p.slug === slug);
+        const rec = records.get(slug);
         return {
           slug,
           name: rec?.name ?? slug,
@@ -649,12 +648,21 @@ export function ChatApp() {
     () => groupSessions(listedForSidebar, workingIds),
     [listedForSidebar, workingIds],
   );
-  const peersByProject = useMemo(() => {
-    const m = new Map<string, PresenceLocation[]>();
-    const self = meUser?.id ?? "";
-    for (const row of projectRows) m.set(row.slug, othersOnProject(peers, row.slug, self));
-    return m;
-  }, [meUser?.id, peers, projectRows]);
+  const { peersByProject, peersBySession } = useMemo(() => {
+    const peersByProject = new Map<string, PresenceLocation[]>();
+    const peersBySession = new Map<string, PresenceLocation[]>();
+    function add(index: Map<string, PresenceLocation[]>, key: string, peer: PresenceLocation) {
+      const group = index.get(key);
+      if (group) group.push(peer);
+      else index.set(key, [peer]);
+    }
+    for (const peer of peers) {
+      if (peer.idle || peer.userId === (meUser?.id ?? "")) continue;
+      if (peer.project) add(peersByProject, peer.project, peer);
+      if (peer.sessionId) add(peersBySession, peer.sessionId, peer);
+    }
+    return { peersByProject, peersBySession };
+  }, [meUser?.id, peers]);
   /** 尚未开始的对话：输入框上浮到视觉中线，首条消息发出后再流动回底部 */
   const emptyConversation = turns.length === 0;
   /**
@@ -2518,7 +2526,7 @@ export function ChatApp() {
         onMove={handleMoveSession}
         onArchive={handleArchiveSession}
         onDelete={handleDeleteSession}
-        peers={othersOnSession(peers, s.id, meUser?.id ?? "")}
+        peers={peersBySession.get(s.id)}
         onPickUser={goToPeer}
         listProject={activeProject}
       />
@@ -2547,41 +2555,10 @@ export function ChatApp() {
       >
         {/* Agent 切换 */}
         <div className="p-2 pb-0">
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-hover"
-                />
-              }
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold text-foreground">
-                {agent?.name?.slice(0, 1) ?? <Bot className="h-4 w-4" />}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {agent?.name ?? "选择 Agent"}
-              </span>
-              <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-56">
-              {agents.map((a) => (
-                <DropdownMenuItem
-                  key={a.id}
-                  onClick={() => {
-                    setAgentId(a.id);
-                    closeNavOnMobile();
-                  }}
-                >
-                  <span className="flex h-5 w-5 items-center justify-center rounded bg-muted text-[10px] font-semibold text-foreground">
-                    {a.name.slice(0, 1)}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  {a.id === agentId && <Check className="h-3.5 w-3.5" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AgentSelect agents={agents} value={agentId} label="切换 Agent" onChange={id => {
+            setAgentId(id);
+            closeNavOnMobile();
+          }} />
         </div>
 
         {/* 新对话 + 搜索 */}
@@ -2701,7 +2678,7 @@ export function ChatApp() {
                             slug={row.slug}
                             name={row.name}
                             sessionCount={row.sessions.length}
-                            peers={othersOnProject(peers, row.slug, meUser?.id ?? "")}
+                            peers={peersByProject.get(row.slug) ?? []}
                             onOpen={enterProject}
                             onPickUser={goToPeer}
                           />
@@ -2785,7 +2762,7 @@ export function ChatApp() {
                       : agent?.name}
           </span>
           <PresenceAvatars
-            peers={othersOnSession(peers, sessionId, meUser?.id ?? "")}
+            peers={peersBySession.get(sessionId ?? "") ?? []}
             onPick={goToPeer}
           />
           {realtimeOffline ? (

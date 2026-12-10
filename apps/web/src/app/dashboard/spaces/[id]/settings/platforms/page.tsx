@@ -24,7 +24,7 @@ export default function SpacePlatformsPage() {
   }, [spaceId]);
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="消息平台"
         description="渠道保存在这个空间里，只存一份。每条渠道指定由哪个 Agent 回复。"

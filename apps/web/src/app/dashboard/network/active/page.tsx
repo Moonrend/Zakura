@@ -61,7 +61,7 @@ export default function NetworkActiveExposuresPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="活跃暴露"
         actions={

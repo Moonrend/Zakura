@@ -329,7 +329,7 @@ export default function SpaceAcpPage() {
   if (!config) {
     if (loadError) {
       return (
-        <div className="space-y-4">
+        <div className="settings-page">
           <SettingsHeader title="ACP Agent" description="配置加载失败" />
           <div className="flex items-center justify-between gap-4 rounded-lg border bg-card p-4">
             <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{loadError}</p>
@@ -622,7 +622,7 @@ export default function SpaceAcpPage() {
     }));
 
   return (
-    <div className="space-y-6">
+    <div className="settings-page">
       <SettingsHeader
         title="ACP Agent"
         description="第三方编码 Agent 配置"

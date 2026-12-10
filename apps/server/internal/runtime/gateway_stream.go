@@ -73,10 +73,18 @@ type gwStreamDelta struct {
 	arguments                string
 }
 type gwStreamDecoder struct {
-	result   gwResult
-	tools    map[int]*gwStreamTool
-	blocks   map[int]string
-	complete bool
+	text, reasoning, refusal strings.Builder
+	result                   gwResult
+	tools                    map[int]*gwStreamTool
+	blocks                   map[int]string
+	complete                 bool
+}
+
+// String returns a view of the current bytes. Appending another token keeps
+// earlier snapshots valid without copying the entire answer each time.
+func appendStreamText(b *strings.Builder, delta string) string {
+	b.WriteString(delta)
+	return b.String()
 }
 
 func (d *gwStreamDecoder) consume(protocol string, ev gwSSEEvent) ([]gwStreamDelta, error) {
@@ -101,10 +109,10 @@ func (d *gwStreamDecoder) consume(protocol string, ev gwSSEEvent) ([]gwStreamDel
 			return
 		}
 		if reasoning {
-			d.result.Reasoning += value
+			d.result.Reasoning = appendStreamText(&d.reasoning, value)
 			deltas = append(deltas, gwStreamDelta{reasoning: value})
 		} else {
-			d.result.Text += value
+			d.result.Text = appendStreamText(&d.text, value)
 			deltas = append(deltas, gwStreamDelta{text: value})
 		}
 	}
@@ -124,12 +132,12 @@ func (d *gwStreamDecoder) consume(protocol string, ev gwSSEEvent) ([]gwStreamDel
 			delta := gwMap(choice["delta"])
 			if content := gwContentText(delta["content"]); content != "" {
 				probs := gwSlice(gwMap(choice["logprobs"])["content"])
-				d.result.Text += content
+				d.result.Text = appendStreamText(&d.text, content)
 				d.result.Logprobs = append(d.result.Logprobs, probs...)
 				deltas = append(deltas, gwStreamDelta{text: content, logprobs: probs})
 			}
 			if refusal := gwStr(delta["refusal"]); refusal != "" {
-				d.result.Refusal += refusal
+				d.result.Refusal = appendStreamText(&d.refusal, refusal)
 				deltas = append(deltas, gwStreamDelta{refusal: refusal})
 			}
 			text(gwOr(gwStr(delta["reasoning_content"]), gwStr(delta["reasoning"])), true)
@@ -218,6 +226,7 @@ func (d *gwStreamDecoder) consume(protocol string, ev gwSSEEvent) ([]gwStreamDel
 func gwInt(v any) int { n, _ := gwNum(v); return int(n) }
 
 type gwStreamItem struct {
+	buffer          strings.Builder
 	index           int
 	kind, id, text  string
 	logprobs        []any
@@ -399,7 +408,7 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 		if fresh {
 			args = tool.Arguments
 		}
-		item.text += args
+		item.text = appendStreamText(&item.buffer, args)
 		switch e.operation {
 		case "messages":
 			return e.anthropicItemDelta(item, args)
@@ -456,7 +465,7 @@ func (e *gwStreamEncoder) delta(delta gwStreamDelta) error {
 			e.reasoningItem = item
 		}
 	}
-	item.text += value
+	item.text = appendStreamText(&item.buffer, value)
 	item.logprobs = append(item.logprobs, delta.logprobs...)
 	if e.operation == "messages" {
 		return e.anthropicItemDelta(item, value)

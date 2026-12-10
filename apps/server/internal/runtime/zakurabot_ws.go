@@ -328,9 +328,8 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 		return err
 	}
 	// Serialize admission and acknowledgement separately from the run lock.
-	mu := h.service.sessionLock("bot-send:" + sessionID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := h.service.lockSession("bot-send:" + sessionID)
+	defer unlock()
 	var existing struct {
 		FrameJSON string `gorm:"column:frame_json"`
 	}
@@ -385,9 +384,8 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 
 func (h *handler) zakuraBotSession(ctx context.Context, actor httpx.Principal, agentID, bindingID string) (string, error) {
 	key := "zakurabot:" + actor.TenantID + ":" + actor.UserID + ":" + bindingID + ":" + agentID
-	mu := h.service.sessionLock("bot-thread:" + key)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := h.service.lockSession("bot-thread:" + key)
+	defer unlock()
 	var thread models.AgentChannelThread
 	err := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND binding_id = ? AND external_thread_key = ?", actor.TenantID, bindingID, key).Take(&thread).Error
 	if err == nil {

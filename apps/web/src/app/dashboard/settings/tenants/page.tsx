@@ -120,7 +120,7 @@ export default function TeamsSettingsPage() {
   if (!multiTenant) return null;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="所有团队"
         actions={

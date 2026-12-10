@@ -489,15 +489,15 @@ func (d *gwStreamDecoder) consumeResponses(ev gwSSEEvent) ([]gwStreamDelta, erro
 		d.result.Model = gwStr(gwMap(m["response"])["model"])
 	case "response.refusal.delta":
 		text := gwStr(m["delta"])
-		d.result.Refusal += text
+		d.result.Refusal = appendStreamText(&d.refusal, text)
 		return []gwStreamDelta{{refusal: text}}, nil
 	case "response.output_text.delta":
 		text := gwStr(m["delta"])
-		d.result.Text += text
+		d.result.Text = appendStreamText(&d.text, text)
 		return []gwStreamDelta{{text: text}}, nil
 	case "response.reasoning_summary_text.delta":
 		text := gwStr(m["delta"])
-		d.result.Reasoning += text
+		d.result.Reasoning = appendStreamText(&d.reasoning, text)
 		return []gwStreamDelta{{reasoning: text}}, nil
 	case "response.output_item.added":
 		item := gwMap(m["item"])

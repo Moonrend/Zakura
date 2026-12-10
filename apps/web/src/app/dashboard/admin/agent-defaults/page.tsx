@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { SettingsHeader, SettingsSection, SettingsField } from "@/components/settings-shell";
+import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
@@ -112,7 +112,7 @@ export default function AdminAgentDefaultsPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="Agent 默认网页工具"
         description="新建 Agent 默认继承此配置"
@@ -120,20 +120,20 @@ export default function AdminAgentDefaultsPage() {
 
       <SettingsSection title="默认开关">
         <div className="divide-y">
-          <SettingsField label="默认启用网页搜索">
+          <SettingsRow label="默认启用网页搜索">
             <Switch
               checked={defaults.webSearchEnabled}
               onCheckedChange={(v) =>
                 setDefaults((d) => d && { ...d, webSearchEnabled: v })
               }
             />
-          </SettingsField>
-          <SettingsField label="默认启用网页抓取">
+          </SettingsRow>
+          <SettingsRow label="默认启用网页抓取">
             <Switch
               checked={defaults.webFetchEnabled}
               onCheckedChange={(v) => setDefaults((d) => d && { ...d, webFetchEnabled: v })}
             />
-          </SettingsField>
+          </SettingsRow>
         </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2">

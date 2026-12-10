@@ -1219,6 +1219,10 @@ func (s *Store) ResolveCandidates(ctx context.Context, tenant, capability, model
 	if e != nil {
 		return nil, e
 	}
+	return s.candidatesFromRoutes(ctx, tenant, capability, model, routes, true)
+}
+
+func (s *Store) candidatesFromRoutes(ctx context.Context, tenant, capability, model string, routes []ModelRoute, fallback bool) ([]ModelCandidate, error) {
 	var candidates []ModelRoute
 	for _, r := range routes {
 		if r.Status != "ready" {
@@ -1238,7 +1242,7 @@ func (s *Store) ResolveCandidates(ctx context.Context, tenant, capability, model
 			candidates = append(candidates, r)
 		}
 	}
-	if len(candidates) == 0 && model != "" {
+	if fallback && len(candidates) == 0 && model != "" {
 		for _, r := range routes {
 			if r.Status == "ready" {
 				candidates = append(candidates, r)

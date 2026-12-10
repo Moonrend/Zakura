@@ -68,7 +68,7 @@ export default function SpaceDisksPage() {
     await perform(() => deleteWorkspaceDisk(spaceId, disk.id, requestId));
   }
   const eligible = nodes.filter(node => !diskNodeUnavailableReason(node));
-  return <section className="space-y-6">
+  return <section className="settings-page">
     <SettingsHeader title="数据盘" description="文件保存在盘中。删除工作区后，释放完成的数据盘可以用于重建。" actions={<><Button size="sm" variant="outline" disabled={busy} onClick={() => void perform(load)}>刷新</Button><Button size="sm" disabled={busy} onClick={() => setCreating(value => !value)}>新建数据盘</Button></>} />
     {creating ? <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); void perform(async () => { await createWorkspaceDisk(spaceId, name.trim(), nodeId); setCreating(false); setName(""); }); }}>
       <div className="min-w-48 flex-1 space-y-2"><Label htmlFor="disk-name">名称</Label><Input id="disk-name" value={name} onChange={event => setName(event.target.value)} maxLength={100} required /></div>

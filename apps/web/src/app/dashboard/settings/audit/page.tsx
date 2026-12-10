@@ -44,7 +44,7 @@ export default function AuditSettingsPage() {
 
   if (!admin) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="合规审计" description="仅管理员可查看。" />
       </div>
     );
@@ -52,7 +52,7 @@ export default function AuditSettingsPage() {
   if (loading) return <PageLoading />;
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="合规审计"
         description="登录、成员、SSO、SCIM 与域名变更记录"

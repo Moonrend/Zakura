@@ -177,7 +177,7 @@ export default function ConnectorsHub() {
   const visiblePackages = filtered;
 
   return (
-    <div className="space-y-6">
+    <div className="settings-page">
       <SettingsHeader title="平台连接器" />
 
       <p className="text-xs text-muted-foreground">

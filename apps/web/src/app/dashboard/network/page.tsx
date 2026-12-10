@@ -54,7 +54,7 @@ export default function NetworkOverviewPage() {
 
   if (!data) {
     return (
-      <div className="space-y-5">
+      <div className="settings-page">
         <SettingsHeader title="网络与隧道" />
         <PageLoading />
       </div>
@@ -62,7 +62,7 @@ export default function NetworkOverviewPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="网络与隧道"
         actions={

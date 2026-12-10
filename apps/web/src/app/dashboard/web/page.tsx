@@ -482,7 +482,7 @@ export default function WebPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title="网页"
         description="配置搜索引擎与网页抓取"

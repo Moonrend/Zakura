@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SettingsField, SettingsSection } from "@/components/settings-shell";
+import { SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -138,12 +138,12 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
         )}
       </div>
       <div className="space-y-3">
-        <SettingsField label="启用系统发信">
+        <SettingsRow label="启用系统发信">
           <Switch
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />
-        </SettingsField>
+        </SettingsRow>
         <div className="space-y-1.5">
           <Label htmlFor="tx-email-from">发件地址</Label>
           <Input

@@ -466,12 +466,15 @@ func (h *handler) createSpaceMCPSession(owner mcpSessionOwner, elicit bool) stri
 		h.mcpSessions = map[string]spaceMCPSession{}
 	}
 	now := h.store.now()
-	for id, session := range h.mcpSessions {
-		if session.Expires.Before(now) {
-			if s, ok := h.mcpSessions[id]; ok && s.Done != nil {
-				close(s.Done)
+	if !now.Before(h.mcpNextSweep) {
+		h.mcpNextSweep = now.Add(time.Minute)
+		for id, session := range h.mcpSessions {
+			if session.Expires.Before(now) {
+				if session.Done != nil {
+					close(session.Done)
+				}
+				delete(h.mcpSessions, id)
 			}
-			delete(h.mcpSessions, id)
 		}
 	}
 	id := h.store.id()
@@ -697,7 +700,7 @@ func (h *handler) accessibleMCPInstances(r *http.Request, p httpx.Principal, spa
 			out = append(out, instance)
 		}
 	}
-	return out, nil
+	return h.appendImageMCPInstances(r.Context(), p.TenantID, policies, out)
 }
 
 func encodeMCPResourceURI(instanceID, upstream string) string {

@@ -19,7 +19,7 @@ type Service struct {
 	gateway           *Gateway
 	mu                sync.Mutex
 	runs              map[string]*liveRun
-	sessionLocks      map[string]*sync.Mutex
+	sessionLocks      map[string]*sessionMutex
 	toolRunner        func(context.Context, string, string, string, string, string, json.RawMessage) (json.RawMessage, error)
 	toolAuthorizer    func(context.Context, string, string, string, string, json.RawMessage) error
 	acpRunner         func(context.Context, string, string, string, string, string) error
@@ -53,7 +53,7 @@ type liveRun struct {
 }
 
 func NewService(store *Store) *Service {
-	return &Service{store: store, gateway: NewGateway(store), runs: map[string]*liveRun{}, sessionLocks: map[string]*sync.Mutex{}, retryBackoff: 1500 * time.Millisecond, cancelGrace: 5 * time.Second}
+	return &Service{store: store, gateway: NewGateway(store), runs: map[string]*liveRun{}, sessionLocks: map[string]*sessionMutex{}, retryBackoff: 1500 * time.Millisecond, cancelGrace: 5 * time.Second}
 }
 
 func (s *Service) StartTurn(ctx context.Context, tenant, agent, session, content string, attachments, options json.RawMessage, queueOnConflict bool) (Run, *QueueMessage, error) {
@@ -84,15 +84,30 @@ func (s *Service) lookupRun(runID string) *liveRun {
 	return s.runs[runID]
 }
 
-func (s *Service) sessionLock(session string) *sync.Mutex {
+type sessionMutex struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (s *Service) lockSession(session string) func() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	mu := s.sessionLocks[session]
 	if mu == nil {
-		mu = &sync.Mutex{}
+		mu = &sessionMutex{}
 		s.sessionLocks[session] = mu
 	}
-	return mu
+	mu.users++
+	s.mu.Unlock()
+	mu.mu.Lock()
+	return func() {
+		mu.mu.Unlock()
+		s.mu.Lock()
+		mu.users--
+		if mu.users == 0 {
+			delete(s.sessionLocks, session)
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (s *Service) recordToolUsage(ctx context.Context, sess Session, tenant, agent, session, callID, name, status string, duration int64) {
@@ -110,9 +125,8 @@ func (s *Service) fail(ctx context.Context, tenant, agent, session, runID string
 // startNext starts the next queued message when the session is idle. Stopping
 // a run only ends that turn; queued follow-ups keep draining in order.
 func (s *Service) startNext(ctx context.Context, tenant, agent, session string) {
-	mu := s.sessionLock(session)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockSession(session)
+	defer unlock()
 	sess, err := s.store.GetSession(ctx, tenant, agent, session)
 	if err != nil || sess.ActiveRunID != nil {
 		return

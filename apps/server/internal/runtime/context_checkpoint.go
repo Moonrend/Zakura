@@ -100,9 +100,8 @@ func clonePayload(payload map[string]any) map[string]any {
 
 func (s *Service) CompactSession(ctx context.Context, tenant, agent, session string, selectedRun ...string) (compactionResult, error) {
 	ctx = withContextCache(ctx, tenant, session)
-	mu := s.sessionLock(session)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockSession(session)
+	defer unlock()
 	sess, err := s.store.GetSession(ctx, tenant, agent, session)
 	if err != nil {
 		return compactionResult{}, err

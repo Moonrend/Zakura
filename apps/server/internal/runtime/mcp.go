@@ -27,6 +27,7 @@ import (
 )
 
 type mcpInstance struct {
+	imageRoute            string
 	ID, Name, Ref, Status string
 	TenantID              string
 	AgentID               *string
@@ -210,6 +211,9 @@ func (h *handler) getMCPInstance(ctx context.Context, tenant, id string) (mcpIns
 	return x, e
 }
 func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, params any) (json.RawMessage, error) {
+	if inst.imageRoute != "" {
+		return h.imageMCPRPC(ctx, inst, method, params)
+	}
 	if err := requireStdioOCIConfigApproval(inst.Config); err != nil {
 		return nil, err
 	}

@@ -22,10 +22,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var modelAuthPolls sync.Map
 var modelAuthLogins sync.Map
 
 type modelAuthLogin struct {
+	ctx                                                  context.Context
+	cancel                                               context.CancelFunc
+	updatedAt                                            time.Time
+	mu                                                   sync.Mutex
+	UserCode, VerificationURL, Protocol                  string
+	Interval                                             int
+	NextPoll                                             time.Time
 	TenantID, UpstreamID, DeviceCode, TokenURL, ClientID string
 	ExpiresAt                                            time.Time
 }
@@ -403,6 +409,9 @@ func (h *handler) modelAuthConfig(ctx context.Context, tenant, id string) (Upstr
 	return u, cfg, nil
 }
 func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	u, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if e != nil {
@@ -410,6 +419,24 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceURL, _ := cfg["deviceAuthorizationUrl"].(string)
+	if u.Protocol == "codex" && deviceURL == "" {
+		var challenge struct {
+			ID       string      `json:"device_auth_id"`
+			Code     string      `json:"user_code"`
+			Interval json.Number `json:"interval"`
+		}
+		status, err := h.codexDeviceHTTP(r.Context(), "/api/accounts/deviceauth/usercode", rawJSON(map[string]string{"client_id": codexDeviceClientID}), false, &challenge)
+		if err != nil || status != 200 || challenge.ID == "" || challenge.Code == "" {
+			httpx.Error(w, 502, "unable to start Codex device login")
+			return
+		}
+		interval, _ := challenge.Interval.Int64()
+		if interval < 1 || interval > 60 {
+			interval = 5
+		}
+		h.startModelLogin(w, &modelAuthLogin{updatedAt: u.UpdatedAt, TenantID: p.TenantID, UpstreamID: u.ID, Protocol: "codex", DeviceCode: challenge.ID, UserCode: challenge.Code, VerificationURL: codexDeviceIssuer + "/codex/device", Interval: int(interval)}, codexDeviceTTL)
+		return
+	}
 	clientID, _ := cfg["clientId"].(string)
 	if deviceURL == "" || clientID == "" {
 		httpx.Error(w, 400, "deviceAuthorizationUrl and clientId required in upstream config")
@@ -419,7 +446,16 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	if scope, _ := cfg["scope"].(string); scope != "" {
 		form.Set("scope", scope)
 	}
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, deviceURL, strings.NewReader(form.Encode()))
+	tokenURL, _ := cfg["tokenUrl"].(string)
+	if _, err := h.providerURL(tokenURL, ""); err != nil {
+		httpx.Error(w, 400, "invalid token endpoint")
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, deviceURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		httpx.Error(w, 400, "invalid device authorization endpoint")
+		return
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, e := h.service.gateway.providerHTTPClient().Do(req)
 	if e != nil {
@@ -454,22 +490,33 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	if device.ExpiresIn <= 0 {
 		device.ExpiresIn = 600
 	}
-	loginID := h.store.id()
-	modelAuthLogins.Store(loginID, modelAuthLogin{TenantID: p.TenantID, UpstreamID: u.ID, DeviceCode: device.DeviceCode, TokenURL: fmt.Sprint(cfg["tokenUrl"]), ClientID: clientID, ExpiresAt: h.store.now().Add(time.Duration(device.ExpiresIn) * time.Second)})
 	verification := device.VerificationURIComplete
 	if verification == "" {
 		verification = device.VerificationURI
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": "device", "status": "pending", "userCode": device.UserCode, "verificationUrl": verification, "interval": device.Interval, "expiresIn": device.ExpiresIn})
+	h.startModelLogin(w, &modelAuthLogin{updatedAt: u.UpdatedAt, TenantID: p.TenantID, UpstreamID: u.ID, DeviceCode: device.DeviceCode, TokenURL: tokenURL, ClientID: clientID, UserCode: device.UserCode, VerificationURL: verification, Interval: device.Interval}, time.Duration(min(device.ExpiresIn, 86400))*time.Second)
+}
+
+func (h *handler) startModelLogin(w http.ResponseWriter, login *modelAuthLogin, ttl time.Duration) {
+	id := h.store.id()
+	now := h.store.now()
+	login.ExpiresAt = now.Add(ttl)
+	login.NextPoll = now.Add(time.Duration(login.Interval) * time.Second)
+	login.ctx, login.cancel = context.WithTimeout(h.deps.RunContext(), ttl)
+	modelAuthLogins.Store(id, login)
+	context.AfterFunc(login.ctx, func() { modelAuthLogins.CompareAndDelete(id, login) })
+	login.pending(w, id, now)
+}
+
+func (login *modelAuthLogin) pending(w http.ResponseWriter, id string, now time.Time) {
+	httpx.JSON(w, 200, map[string]any{"loginId": id, "kind": "device", "status": "pending", "userCode": login.UserCode, "verificationUrl": login.VerificationURL, "interval": login.Interval, "expiresIn": int(login.ExpiresAt.Sub(now).Seconds())})
 }
 func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	id := chi.URLParam(r, "id")
-	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
-	if e != nil {
-		statusErr(w, e)
+	if !requireProviderAdmin(w, r) {
 		return
 	}
+	p := principal(r)
+	id := chi.URLParam(r, "id")
 	var b struct {
 		LoginID string `json:"loginId"`
 	}
@@ -482,49 +529,110 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "login not found")
 		return
 	}
-	login := rawLogin.(modelAuthLogin)
-	if login.TenantID != p.TenantID || login.UpstreamID != id || h.store.now().After(login.ExpiresAt) {
+	login := rawLogin.(*modelAuthLogin)
+	if login.TenantID != p.TenantID || login.UpstreamID != id {
+		httpx.Error(w, 404, "login not found")
+		return
+	}
+	login.mu.Lock()
+	defer login.mu.Unlock()
+	current, _ := modelAuthLogins.Load(b.LoginID)
+	if current != login || !h.store.now().Before(login.ExpiresAt) {
 		modelAuthLogins.Delete(b.LoginID)
 		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": "login expired"})
 		return
 	}
-	tokenURL, clientID := login.TokenURL, login.ClientID
-	if tokenURL == "" || clientID == "" {
-		httpx.Error(w, 400, "token endpoint is not configured")
+	if h.store.now().Before(login.NextPoll) {
+		login.pending(w, b.LoginID, h.store.now())
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	key := p.TenantID + ":" + id
-	modelAuthPolls.Store(key, cancel)
-	defer modelAuthPolls.Delete(key)
-	form := url.Values{"grant_type": []string{"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": []string{login.DeviceCode}, "client_id": []string{clientID}}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, e := h.service.gateway.providerHTTPClient().Do(req)
+	login.NextPoll = h.store.now().Add(time.Duration(login.Interval) * time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(login.ctx, cancel)
+	defer stop()
+	u, cfg, e := h.modelAuthConfig(ctx, p.TenantID, id)
 	if e != nil {
-		if errors.Is(e, context.Canceled) {
-			httpx.Error(w, 409, "poll cancelled")
-			return
-		}
-		httpx.Error(w, 502, e.Error())
+		statusErr(w, e)
 		return
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var oauthErr map[string]any
-		_ = json.Unmarshal(raw, &oauthErr)
-		errCode := fmt.Sprint(oauthErr["error"])
-		if errCode == "authorization_pending" || errCode == "slow_down" {
-			httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "pending", "interval": 5})
-			return
-		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": errCode})
+	if !u.UpdatedAt.Equal(login.updatedAt) {
+		login.cancel()
+		httpx.Error(w, 409, "upstream changed; start login again")
 		return
 	}
 	var token map[string]any
-	if json.Unmarshal(raw, &token) != nil {
-		httpx.Error(w, 502, "invalid token response")
+	if login.Protocol == "codex" {
+		var grant struct {
+			Code     string `json:"authorization_code"`
+			Verifier string `json:"code_verifier"`
+		}
+		status, err := h.codexDeviceHTTP(ctx, "/api/accounts/deviceauth/token", rawJSON(map[string]string{"device_auth_id": login.DeviceCode, "user_code": login.UserCode}), false, &grant)
+		if status == 403 || status == 404 || status == 429 {
+			login.pending(w, b.LoginID, h.store.now())
+			return
+		}
+		if err != nil || status != 200 || grant.Code == "" || grant.Verifier == "" {
+			httpx.Error(w, 502, "Codex device authorization failed")
+			return
+		}
+		form := url.Values{"grant_type": {"authorization_code"}, "client_id": {codexDeviceClientID}, "code": {grant.Code}, "code_verifier": {grant.Verifier}, "redirect_uri": {codexDeviceIssuer + "/deviceauth/callback"}}
+		status, err = h.codexDeviceHTTP(ctx, "/oauth/token", []byte(form.Encode()), true, &token)
+		if err != nil || status != 200 {
+			httpx.Error(w, 502, "Codex token exchange failed")
+			return
+		}
+		cfg["baseUrl"] = "https://chatgpt.com"
+		setSubscriptionExpiry(cfg, token, h.store.now())
+		cfg["clearApiKey"] = true
+		delete(cfg, "chatgptAccountId")
+		delete(cfg, "chatgptPlan")
+		if auth, err := codexAuthClaims(gwStr(token["id_token"])); err == nil {
+			cfg["chatgptAccountId"] = gwStr(auth["chatgpt_account_id"])
+			cfg["chatgptPlan"] = gwStr(auth["chatgpt_plan_type"])
+		}
+	} else {
+		tokenURL, clientID := login.TokenURL, login.ClientID
+		if tokenURL == "" || clientID == "" {
+			httpx.Error(w, 400, "token endpoint is not configured")
+			return
+		}
+		form := url.Values{"grant_type": []string{"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": []string{login.DeviceCode}, "client_id": []string{clientID}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, e := h.service.gateway.providerHTTPClient().Do(req)
+		if e != nil {
+			if errors.Is(e, context.Canceled) {
+				httpx.Error(w, 409, "poll cancelled")
+				return
+			}
+			httpx.Error(w, 502, e.Error())
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			var oauthErr map[string]any
+			_ = json.Unmarshal(raw, &oauthErr)
+			errCode := fmt.Sprint(oauthErr["error"])
+			if errCode == "authorization_pending" || errCode == "slow_down" {
+				if errCode == "slow_down" {
+					login.Interval += 5
+					login.NextPoll = h.store.now().Add(time.Duration(login.Interval) * time.Second)
+				}
+				login.pending(w, b.LoginID, h.store.now())
+				return
+			}
+			httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": errCode})
+			return
+		}
+		if json.Unmarshal(raw, &token) != nil {
+			httpx.Error(w, 502, "invalid token response")
+			return
+		}
+	}
+	if gwStr(token["access_token"]) == "" {
+		httpx.Error(w, 502, "missing access token")
 		return
 	}
 	for _, k := range []string{"access_token", "refresh_token"} {
@@ -537,15 +645,41 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfgRaw, _ := json.Marshal(cfg)
-	e = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=?", p.TenantID, id).Updates(map[string]any{"config_json": string(cfgRaw), "status": "ready", "last_error": nil, "updated_at": runtimeTimeString(h.store.now())}).Error
-	if e != nil {
-		statusErr(w, e)
+	err := h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=? AND config_json=? AND status=? AND updated_at=?", p.TenantID, id, string(u.Config), u.Status, runtimeTimeString(u.UpdatedAt)).Updates(map[string]any{"config_json": string(cfgRaw), "status": "ready", "last_error": nil, "updated_at": runtimeTimeString(h.store.now())})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrConflict
+		}
+		if u.Protocol == "codex" {
+			return tx.Table("upstream_models").Where("tenant_id=? AND upstream_id=? AND capability='image' AND status='ready' AND synced_at IS NOT NULL", p.TenantID, id).Update("status", "unavailable").Error
+		}
+		return nil
+	})
+	if err != nil {
+		statusErr(w, err)
 		return
 	}
 	modelAuthLogins.Delete(b.LoginID)
-	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "complete"})
+	login.cancel()
+	reply := map[string]any{"loginId": b.LoginID, "kind": "device", "status": "complete"}
+	if u.Protocol == "codex" {
+		discoveryCtx, done := context.WithTimeout(r.Context(), 20*time.Second)
+		defer done()
+		if _, err := h.discoverUpstreamCapability(discoveryCtx, p.TenantID, id, "image"); err != nil {
+			reply["modelSyncFailed"] = true
+		} else {
+			h.invalidateTenantToolCatalogs(discoveryCtx, p.TenantID)
+		}
+	}
+	httpx.JSON(w, http.StatusOK, reply)
 }
 func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
@@ -566,6 +700,11 @@ func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		for key, value := range supplied {
 			b[key] = value
+		}
+		for from, to := range map[string]string{"access_token": "accessToken", "refresh_token": "refreshToken"} {
+			if v, ok := supplied[from].(string); ok && v != "" {
+				b[to] = v
+			}
 		}
 	}
 	if token, ok := b["setupToken"].(string); ok && token != "" {
@@ -597,20 +736,28 @@ func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": kind, "status": "complete"})
 }
 func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
-	key := principal(r).TenantID + ":" + chi.URLParam(r, "id")
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var b struct {
 		LoginID string `json:"loginId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
-	if b.LoginID != "" {
-		modelAuthLogins.Delete(b.LoginID)
-	}
-	if v, ok := modelAuthPolls.Load(key); ok {
-		v.(context.CancelFunc)()
+	if v, ok := modelAuthLogins.Load(b.LoginID); ok {
+		login := v.(*modelAuthLogin)
+		if login.TenantID == principal(r).TenantID && login.UpstreamID == chi.URLParam(r, "id") {
+			login.cancel()
+			login.mu.Lock()
+			modelAuthLogins.CompareAndDelete(b.LoginID, login)
+			login.mu.Unlock()
+		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "cancelled"})
 }
 func (h *handler) modelAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
@@ -619,6 +766,9 @@ func (h *handler) modelAuthLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(cfg, "credentialEnc")
+	delete(cfg, "chatgptAccountId")
+	delete(cfg, "tokenExpiresAt")
+	delete(cfg, "chatgptPlan")
 	for _, key := range modelCredentialKeys {
 		delete(cfg, key)
 		cfg["has"+strings.ToUpper(key[:1])+key[1:]] = false

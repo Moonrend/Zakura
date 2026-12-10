@@ -270,7 +270,7 @@ export default function UpgradesPage() {
   }, 0);
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader
         title={
           <span className="inline-flex items-center gap-2">

@@ -463,6 +463,18 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 }
 
 func codexTokenAccount(token string) (any, error) {
+	auth, err := codexAuthClaims(token)
+	if err != nil {
+		return nil, err
+	}
+	account, _ := auth["chatgpt_account_id"].(string)
+	if account == "" {
+		return nil, nil
+	}
+	return account, nil
+}
+
+func codexAuthClaims(token string) (map[string]any, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
 		return nil, errors.New("invalid identity token")
@@ -476,11 +488,7 @@ func codexTokenAccount(token string) (any, error) {
 		return nil, errors.New("invalid identity claims")
 	}
 	auth, _ := claims["https://api.openai.com/auth"].(map[string]any)
-	account, _ := auth["chatgpt_account_id"].(string)
-	if account == "" {
-		return nil, nil
-	}
-	return account, nil
+	return auth, nil
 }
 
 func (h *handler) cancelACPDeviceAttempt(ctx context.Context, principal, tenant, space, profile, id string) error {

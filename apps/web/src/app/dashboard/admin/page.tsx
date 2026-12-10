@@ -102,7 +102,7 @@ export default function AdminOverviewPage() {
   const suspendedTotal = (stats?.users.suspended ?? 0) + (stats?.tenants.suspended ?? 0);
 
   return (
-    <div className="space-y-5">
+    <div className="settings-page">
       <SettingsHeader title="概览" />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

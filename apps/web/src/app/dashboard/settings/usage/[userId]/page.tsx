@@ -23,7 +23,7 @@ export default function TenantUserUsagePage() {
   if (!saas) return null;
 
   return (
-    <div className="space-y-4">
+    <div className="settings-page">
       <Button
         size="sm"
         variant="ghost"

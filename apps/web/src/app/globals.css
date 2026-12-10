@@ -315,6 +315,10 @@
 }
 
 @layer utilities {
+  .settings-page {
+    @apply space-y-5;
+  }
+
   .page-shell {
     margin-inline: auto;
     width: 100%;

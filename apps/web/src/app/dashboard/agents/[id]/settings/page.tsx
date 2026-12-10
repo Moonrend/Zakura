@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { getCloudConfig, listChatModels, saveCloudConfig, type ChatModelOption } from "@/lib/cloud-agent";
 import { useAgentDetail } from "@/components/agent-detail-context";
 import { ModelRouteSelector, type ModelRouteSelectorItem } from "@/components/models/model-route-selector";
-import { SettingsHeader, SettingsLinks, SettingsSaveIndicator, SettingsSection } from "@/components/settings-shell";
+import { SettingsHeader, SettingsLinks, SettingsRow, SettingsSaveIndicator, SettingsSection } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -70,20 +70,26 @@ export default function AgentSettingsPage() {
     schedule({ [key]: value });
   }
   if (!agent || !state) return loadError ? <div className="space-y-3"><p role="alert" className="text-sm text-destructive">{loadError}</p><Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button></div> : <PageLoading />;
-  return <div className="space-y-5">
+  return <div className="settings-page">
     <SettingsHeader title="Agent 设置" actions={<SettingsSaveIndicator status={status} error={error} />} />
     <SettingsSection title="基本">
-      <div className="space-y-4">
-        <div className="space-y-1.5"><label htmlFor="agent-name" className="text-sm font-medium">名称</label><Input id="agent-name" value={state.name} onChange={event => update("name", event.target.value)} /></div>
-        <div className="space-y-1.5"><label htmlFor="agent-description" className="text-sm font-medium">描述</label><Textarea id="agent-description" rows={2} value={state.description} onChange={event => update("description", event.target.value)} /></div>
-        <div className="space-y-1.5"><label htmlFor="agent-system-prompt" className="text-sm font-medium">系统提示词</label><Textarea id="agent-system-prompt" rows={5} value={state.systemPrompt} onChange={event => update("systemPrompt", event.target.value)} /></div>
-        <div className="space-y-1.5"><label className="text-sm font-medium">模型</label>
+      <div>
+        <SettingsRow stacked label="名称" htmlFor="agent-name">
+          <Input id="agent-name" value={state.name} onChange={event => update("name", event.target.value)} />
+        </SettingsRow>
+        <SettingsRow stacked label="描述" htmlFor="agent-description">
+          <Textarea id="agent-description" rows={2} value={state.description} onChange={event => update("description", event.target.value)} />
+        </SettingsRow>
+        <SettingsRow stacked label="系统提示词" htmlFor="agent-system-prompt">
+          <Textarea id="agent-system-prompt" rows={5} value={state.systemPrompt} onChange={event => update("systemPrompt", event.target.value)} />
+        </SettingsRow>
+        <SettingsRow stacked label="模型">
           <ModelRouteSelector items={items} value={state.model || models.find(m => m.isDefault)?.alias || ""} routeId={state.modelRouteId} onSelectionChange={(model, modelRouteId) => {
             if (!model) return;
             setState(current => current ? { ...current, model, modelRouteId } : current);
             saveNow({ model, modelRouteId });
           }} disabled={!models.length} placeholder={!models.length ? "暂无模型" : "选择模型"} className="h-9 w-full max-w-none justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground" />
-        </div>
+        </SettingsRow>
       </div>
     </SettingsSection>
     <SettingsLinks title="能力与权限" base={`/dashboard/agents/${encodeURIComponent(id)}`} items={[["memory", "记忆"], ["skills", "技能"], ["approvals", "审批"]]} />

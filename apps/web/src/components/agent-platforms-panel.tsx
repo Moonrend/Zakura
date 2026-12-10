@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronRight,
@@ -520,10 +521,11 @@ export function AgentPlatformsPanel({
 
                 <div className="space-y-2">
                   <Label htmlFor="channel-reply-agent">回复 Agent</Label>
-                  <select id="channel-reply-agent" className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={replyAgentId} onChange={(event) => { setReplyAgentId(event.target.value); if (!event.target.value) setEnabled(false); }}>
-                    <option value="">暂不指定</option>
-                    {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-                  </select>
+                  <AgentSelect id="channel-reply-agent" label="回复 Agent" agents={agents} value={replyAgentId}
+                    extraOption={{ value: "", label: "暂不指定" }} onChange={id => {
+                      setReplyAgentId(id);
+                      if (!id) setEnabled(false);
+                    }} />
                   {agents.length === 0 ? <p className="text-xs text-muted-foreground">这个 Space 还没有 Agent。可以先保存平台凭据，之后再指定回复 Agent。</p> : null}
                   <div className="flex items-center justify-between gap-3">
                     <Label htmlFor="channel-enabled">启用渠道</Label>

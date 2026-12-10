@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentSelect } from "@/components/agent-select";
 import { createContext, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -95,18 +96,8 @@ export default function SpaceSettingsLayout({
           <label htmlFor="space-record-agent" className="text-xs text-muted-foreground">
             当前 Agent
           </label>
-          <select
-            id="space-record-agent"
-            value={host.id}
-            onChange={(event) => setPickedId(event.target.value)}
-            className="h-8 rounded-md border bg-background px-2 text-sm"
-          >
-            {agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
-            ))}
-          </select>
+          <AgentSelect id="space-record-agent" label="当前 Agent" agents={agents} value={host.id}
+            onChange={setPickedId} className="w-48" />
         </div>
       ) : null}
       {host && !spaceScoped ? (
