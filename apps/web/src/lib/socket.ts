@@ -16,6 +16,7 @@
  * onopen 时重新求值，因此 token 轮换、首帧尚无 token 的场景都能自愈。
  */
 import { io, type Socket } from "socket.io-client";
+import { getApiBaseUrl } from "@/lib/api";
 
 /** 最后一个持有者归还后的宽限期：避免路由切换 / StrictMode 双挂载反复重连 */
 const IDLE_GRACE_MS = 5_000;
@@ -70,18 +71,19 @@ export function acquireSocket(): { socket: Socket; release: () => void } {
   }
 
   if (!socket) {
-    socket = io({
+    const apiBase = getApiBaseUrl();
+    const opts = {
       path: "/api/socket.io",
       // 必须与服务端一致关闭尾斜杠：默认会请求 `/api/socket.io/?EIO=4`，
-      // 而 Next.js（trailingSlash: false）会 308 重定向掉尾斜杠，导致服务端
-      // 前缀匹配失败、请求落到 Hono 返回 401，实时功能整体失效。
+      // 服务端前缀匹配需要无尾斜杠路径。
       addTrailingSlash: false,
       // 每次连接尝试重新求值，token 轮换自动生效
       auth: (cb: (data: Record<string, unknown>) => void) => cb({ token: getToken() }),
       // transports 刻意不设，见文件头注释
       rememberUpgrade: true,
       withCredentials: false,
-    });
+    };
+    socket = apiBase ? io(apiBase, opts) : io(opts);
   }
 
   refCount += 1;

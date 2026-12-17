@@ -1,4 +1,4 @@
-import { api } from "@/lib/api";
+import { api, apiUrl } from "@/lib/api";
 
 export type WorkspaceTarget = string | { spaceId: string };
 function workspaceAPI(target: WorkspaceTarget): string {
@@ -97,7 +97,7 @@ export async function fsUpload(agentId: WorkspaceTarget, path: string, file: Fil
   const form = new FormData();
   form.set("path", path);
   form.set("file", file);
-  const res = await fetch(`${workspaceAPI(agentId)}/fs/upload`, {
+  const res = await fetch(apiUrl(`${workspaceAPI(agentId)}/fs/upload`), {
     method: "POST",
     headers: sessionHeader(),
     body: form,
@@ -131,7 +131,7 @@ export function fsUploadWithProgress(
     form.set("file", file);
 
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${workspaceAPI(agentId)}/fs/upload`);
+    xhr.open("POST", apiUrl(`${workspaceAPI(agentId)}/fs/upload`));
     for (const [key, value] of Object.entries(sessionHeader())) {
       xhr.setRequestHeader(key, value);
     }
@@ -163,7 +163,7 @@ export function fsUploadWithProgress(
 }
 
 async function downloadBlob(url: string, init?: RequestInit, fallbackName = "download") {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     ...init,
     headers: { ...sessionHeader(), ...(init?.headers ?? {}) },
   });
@@ -189,7 +189,7 @@ export async function fsDownload(agentId: WorkspaceTarget, path: string) {
 
 /** 读取文件内容为 Blob（预览用，不触发浏览器下载） */
 export async function fsFetchBlob(agentId: WorkspaceTarget, path: string): Promise<Blob> {
-  const res = await fetch(`${workspaceAPI(agentId)}/fs/download?${qs(path)}`, {
+  const res = await fetch(apiUrl(`${workspaceAPI(agentId)}/fs/download?${qs(path)}`), {
     headers: sessionHeader(),
   });
   if (!res.ok) {

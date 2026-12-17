@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, apiUrl } from "@/lib/api";
 import { describeUserAgent, formatWhen } from "@/lib/device-from-ua";
 import { EmailMfaDisableDialog, EmailMfaEnrollDialog, MfaDisableConfirmDialog } from "@/components/account/mfa-email-dialogs";
 import { PasskeyManagerDialog } from "@/components/account/passkey-manager";
@@ -163,7 +163,7 @@ export default function AccountSettingsPage() {
     try {
       const blob = await compressAvatarFile(file);
       const token = localStorage.getItem("zakura_session");
-      const res = await fetch("/api/me/avatar", {
+      const res = await fetch(apiUrl("/api/me/avatar"), {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: blob,

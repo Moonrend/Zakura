@@ -9,7 +9,7 @@ import {
   AvatarGroupCount,
   AvatarImage,
 } from "@/components/ui/avatar";
-import { getSession } from "@/lib/api";
+import { apiUrl, getSession } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const blobCache = new Map<string, string>();
@@ -28,7 +28,7 @@ function loadAvatarUrl(userId: string, rev: number): Promise<string | null> {
   const job = (async () => {
     try {
       const token = getSession();
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/avatar${rev ? `?v=${rev}` : ""}`, {
+      const res = await fetch(apiUrl(`/api/users/${encodeURIComponent(userId)}/avatar${rev ? `?v=${rev}` : ""}`), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) return null;

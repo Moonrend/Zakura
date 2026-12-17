@@ -11,20 +11,24 @@ RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install
 FROM deps AS build
 WORKDIR /app
 COPY . .
-ARG ZAKURA_API_URL=http://server:8787
-ENV ZAKURA_API_URL=$ZAKURA_API_URL
+ARG VITE_API_BASE_URL=""
+ARG NEXT_PUBLIC_API_BASE_URL=""
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \
+    NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
 RUN pnpm --filter @zakura/shared build \
  && pnpm --filter @zakura/web build
 
-FROM node:22-bookworm-slim AS runner
-WORKDIR /app
-ENV NODE_ENV=production \
-    PORT=3001 \
-    HOSTNAME=0.0.0.0
-RUN useradd --system --uid 10001 --create-home nextjs
-COPY --from=build /app/apps/web/.next/standalone ./
-COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
-COPY --from=build /app/apps/web/public ./apps/web/public
-USER nextjs
+FROM nginx:1.27-alpine AS runner
+ARG ZAKURA_API_URL=http://server:8787
+ENV PORT=3001 \
+    ZAKURA_API_URL=$ZAKURA_API_URL \
+    ZAKURA_PUBLIC_API_URL=""
+RUN sed -i 's|/var/run/nginx.pid|/tmp/nginx.pid|g; s|/run/nginx.pid|/tmp/nginx.pid|g' /etc/nginx/nginx.conf \
+ && rm -f /etc/nginx/conf.d/default.conf
+COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+COPY docker/web/docker-entrypoint.sh /usr/local/bin/zakura-web-entrypoint.sh
+RUN chmod +x /usr/local/bin/zakura-web-entrypoint.sh \
+ && chown -R nginx:nginx /usr/share/nginx/html /var/cache/nginx /var/log/nginx /etc/nginx/conf.d
+USER nginx
 EXPOSE 3001
-CMD ["node", "apps/web/server.js"]
+ENTRYPOINT ["/usr/local/bin/zakura-web-entrypoint.sh"]

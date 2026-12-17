@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getSession } from "@/lib/api";
+import { apiUrl, getSession } from "@/lib/api";
 import { labels, type Mood } from "./agent-character/state";
 
 export function useBotInboxActivity(space: string) {
@@ -15,7 +15,7 @@ export function useBotInboxActivity(space: string) {
       request = controller;
       let delay = 0;
       try {
-        const response = await fetch(`/api/zakurabot/bots/activity?spaceId=${encodeURIComponent(space)}`, {headers:{Authorization:`Bearer ${token}`}, signal:controller.signal, cache:"no-store"});
+        const response = await fetch(apiUrl(`/api/zakurabot/bots/activity?spaceId=${encodeURIComponent(space)}`), {headers:{Authorization:`Bearer ${token}`}, signal:controller.signal, cache:"no-store"});
         if (!response.ok || !response.body) throw new Error("Activity stream unavailable");
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = "";

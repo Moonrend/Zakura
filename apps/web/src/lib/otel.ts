@@ -1,5 +1,7 @@
 "use client";
 
+import { apiUrl } from "@/lib/api";
+
 const PLATFORM_ID = "0";
 const INGEST = "/api/otel/v1/logs";
 
@@ -94,7 +96,7 @@ function postError(
   const headers: Record<string, string> = { "content-type": "application/json" };
   const token = sessionToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  void fetch(INGEST, {
+  void fetch(apiUrl(INGEST), {
     method: "POST",
     headers,
     body: JSON.stringify(otlpErrorPayload(event, message.slice(0, 240), extra)),
@@ -140,7 +142,7 @@ async function hydrateIdentity(): Promise<void> {
     return;
   }
   try {
-    const res = await fetch("/api/me", {
+    const res = await fetch(apiUrl("/api/me"), {
       headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return;

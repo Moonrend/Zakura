@@ -22,6 +22,7 @@ type Config struct {
 	Secret                string
 	PublicURL             string
 	WebURL                string
+	CORSAllowedOrigins    []string
 	Edition               string
 	MultiTenant           bool
 	AllowPrivateUpstreams bool
@@ -52,6 +53,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	corsAllowedOrigins, err := originListEnv("CORS_ALLOWED_ORIGINS")
+	if err != nil {
+		return Config{}, err
+	}
 	edition := env("ZAKURA_EDITION", "oss")
 	publicURL := strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8787"), "/")
 	webURL := strings.TrimRight(env("WEB_PUBLIC_URL", "http://localhost:3000"), "/")
@@ -67,6 +72,7 @@ func Load() (Config, error) {
 		Secret:                os.Getenv("ZAKURA_SECRET"),
 		PublicURL:             publicURL,
 		WebURL:                webURL,
+		CORSAllowedOrigins:    corsAllowedOrigins,
 		Edition:               edition,
 		MultiTenant:           multiTenant,
 		AllowPrivateUpstreams: allowPrivateUpstreams,
@@ -147,6 +153,24 @@ func prefixListEnv(k string) ([]netip.Prefix, error) {
 		prefixes = append(prefixes, prefix.Masked())
 	}
 	return prefixes, nil
+}
+func originListEnv(k string) ([]string, error) {
+	raw := strings.TrimSpace(os.Getenv(k))
+	if raw == "" {
+		return nil, nil
+	}
+	origins := make([]string, 0, strings.Count(raw, ",")+1)
+	for _, value := range strings.Split(raw, ",") {
+		trimmed := strings.TrimRight(strings.TrimSpace(value), "/")
+		if trimmed == "" {
+			continue
+		}
+		if err := validBaseURL(trimmed); err != nil {
+			return nil, errors.New(k + " must be a comma-separated list of http(s) origins")
+		}
+		origins = append(origins, trimmed)
+	}
+	return origins, nil
 }
 func validBaseURL(raw string) error {
 	u, err := url.ParseRequestURI(raw)

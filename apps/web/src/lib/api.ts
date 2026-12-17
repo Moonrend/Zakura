@@ -1,6 +1,37 @@
 "use client";
 
-const API_BASE = "";
+declare global {
+  interface Window {
+    __ZAKURA_CONFIG__?: {
+      apiBaseUrl?: string;
+    };
+  }
+}
+
+function normalizeBaseUrl(raw: string | undefined | null): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  return trimmed.replace(/\/+$/, "");
+}
+
+export function getApiBaseUrl(): string {
+  if (typeof window !== "undefined" && window.__ZAKURA_CONFIG__?.apiBaseUrl !== undefined) {
+    return normalizeBaseUrl(window.__ZAKURA_CONFIG__.apiBaseUrl);
+  }
+  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const fromMeta = metaEnv?.VITE_API_BASE_URL ?? metaEnv?.NEXT_PUBLIC_API_BASE_URL;
+  if (fromMeta) return normalizeBaseUrl(fromMeta);
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  const fromProc = proc?.env?.VITE_API_BASE_URL ?? proc?.env?.NEXT_PUBLIC_API_BASE_URL;
+  return normalizeBaseUrl(fromProc);
+}
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
 
 export type PlatformInfo = {
   setupCompleted: boolean;
@@ -36,14 +67,16 @@ const responseCache = new Map<string, CacheEntry>();
 const DEFAULT_GET_TTL_MS = 2000;
 
 export function getSession(): string | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || typeof localStorage === "undefined") return null;
   return localStorage.getItem("zakura_session");
 }
 
 export function setSession(token: string | null) {
-  if (token) localStorage.setItem("zakura_session", token);
-  else localStorage.removeItem("zakura_session");
-  if (typeof window !== "undefined") {
+  if (typeof localStorage !== "undefined") {
+    if (token) localStorage.setItem("zakura_session", token);
+    else localStorage.removeItem("zakura_session");
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new Event("zakura_session_changed"));
   }
 }
@@ -85,7 +118,12 @@ async function executeRequest<T>(path: string, init?: ApiInit): Promise<T> {
     body = JSON.stringify(init.json);
   }
   const { json: _json, cacheTtlMs: _ttl, ...fetchInit } = init ?? {};
-  const res = await fetch(`${API_BASE}${path}`, { ...fetchInit, headers, body });
+  const res = await fetch(apiUrl(path), {
+    credentials: "include",
+    ...fetchInit,
+    headers,
+    body,
+  });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     // 封号后旧会话仍能过签名校验，但中间件会回 403；清掉本地 token 并踢回登录页。

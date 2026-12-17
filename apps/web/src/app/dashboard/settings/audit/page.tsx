@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, apiUrl, getSession } from "@/lib/api";
 import { useMe } from "@/components/me-context";
 import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
@@ -104,9 +104,8 @@ export default function AuditSettingsPage() {
               size="sm"
               variant="outline"
               onClick={async () => {
-                const { getSession } = await import("@/lib/api");
                 const res = await fetch(
-                  `/api/tenant/audit?format=csv${action ? `&action=${encodeURIComponent(action)}` : ""}`,
+                  apiUrl(`/api/tenant/audit?format=csv${action ? `&action=${encodeURIComponent(action)}` : ""}`),
                   {
                     headers: { Authorization: `Bearer ${getSession() ?? ""}` },
                   },

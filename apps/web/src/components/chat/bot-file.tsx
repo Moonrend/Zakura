@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getSession } from "@/lib/api";
+import { apiUrl, getSession } from "@/lib/api";
 import Lightbox from "yet-another-react-lightbox";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
 import "yet-another-react-lightbox/styles.css";
@@ -13,7 +13,7 @@ export function BotFile({agentId,file}: {agentId:string;file:{id:string;name:str
   const url = `/api/zakurabot/agents/${encodeURIComponent(agentId)}/files/${encodeURIComponent(file.id)}`;
   async function load(url:string,signal?:AbortSignal) {
     const token = getSession();
-    const response = await fetch(url,{headers:token ? {Authorization:`Bearer ${token}`} : {},signal});
+    const response = await fetch(apiUrl(url),{headers:token ? {Authorization:`Bearer ${token}`} : {},signal});
     if (!response.ok) throw new Error("附件下载失败");
     return URL.createObjectURL(await response.blob());
   }

@@ -28,7 +28,7 @@ func Router(cfg config.Config, d *appdeps.Dependencies, log *slog.Logger) http.H
 	r := chi.NewRouter()
 	r.Use(httpx.Recoverer(log))
 	r.Use(httpx.SecurityHeaders)
-	r.Use(httpx.CORS(cfg.WebURL))
+	r.Use(httpx.CORS(append([]string{cfg.WebURL}, cfg.CORSAllowedOrigins...)...))
 	r.Use(httpx.RequestLog(log))
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]any{"name": "Zakura", "backend": "go", "version": "go-rewrite"})

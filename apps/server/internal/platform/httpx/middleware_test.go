@@ -45,3 +45,31 @@ func TestSafeLogPathRedactsBearerURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestCORSAllowsConfiguredSplitDomainOrigins(t *testing.T) {
+	handler := CORS("https://app.moonrend.com/", "https://preview.moonrend.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
+	req.Header.Set("Origin", "https://app.moonrend.com")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("preflight status=%d", res.Code)
+	}
+	if got := res.Header().Get("Access-Control-Allow-Origin"); got != "https://app.moonrend.com" {
+		t.Fatalf("allow-origin=%q", got)
+	}
+	if got := res.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("allow-credentials=%q", got)
+	}
+
+	untrusted := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	untrusted.Header.Set("Origin", "https://evil.example.com")
+	resUntrusted := httptest.NewRecorder()
+	handler.ServeHTTP(resUntrusted, untrusted)
+	if got := resUntrusted.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("untrusted origin allowed: %q", got)
+	}
+}

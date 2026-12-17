@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { api, invalidateApiCache } from "./api.ts";
+import { api, apiUrl, invalidateApiCache } from "./api.ts";
 
 function abortableFetch(handler: (signal: AbortSignal | null | undefined, call: number) => Promise<Response>) {
   let calls = 0;
@@ -112,4 +112,30 @@ test("GET requests without signal still deduplicate in-flight requests", async (
   assert.equal(calls, 1);
   assert.deepEqual(a, { value: 42 });
   assert.deepEqual(b, { value: 42 });
+});
+
+test("api resolves split-domain runtime apiBaseUrl and sends credentials include", async (t) => {
+  invalidateApiCache();
+  const g = globalThis as unknown as { window?: { __ZAKURA_CONFIG__?: { apiBaseUrl?: string } } };
+  const prevWindow = g.window;
+  g.window = { __ZAKURA_CONFIG__: { apiBaseUrl: "https://api.moonrend.com/" } };
+  t.after(() => {
+    invalidateApiCache();
+    if (prevWindow === undefined) delete g.window;
+    else g.window = prevWindow;
+  });
+
+  assert.equal(apiUrl("/api/me"), "https://api.moonrend.com/api/me");
+
+  let seenUrl = "";
+  let seenCredentials: RequestCredentials | undefined;
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    seenUrl = String(input);
+    seenCredentials = init?.credentials;
+    return Response.json({ ok: true });
+  });
+
+  await api("/api/mcp/upstream-oauth/start", { method: "POST", json: { instanceId: "i1" } });
+  assert.equal(seenUrl, "https://api.moonrend.com/api/mcp/upstream-oauth/start");
+  assert.equal(seenCredentials, "include");
 });

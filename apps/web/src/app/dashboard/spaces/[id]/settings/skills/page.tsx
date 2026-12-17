@@ -1,10 +1,8 @@
-import { redirect } from "next/navigation";
+"use client";
 
-export default async function SpaceSkillsRedirectPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
+import { redirect, useParams } from "next/navigation";
+
+export default function SpaceSkillsRedirectPage() {
+  const { id } = useParams<{ id: string }>();
   redirect(`/dashboard/spaces/${encodeURIComponent(id)}/settings/plugins?category=skills`);
 }
