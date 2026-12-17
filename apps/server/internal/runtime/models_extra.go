@@ -174,6 +174,9 @@ func (h *handler) getModelRoute(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, x)
 }
 func (h *handler) patchModelRoute(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	m, e := decodeMap(r)
 	if e != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -263,6 +266,9 @@ func (h *handler) loadModelRouteForTenant(ctx context.Context, tenant, id string
 }
 
 func (h *handler) setDefaultModelRoute(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var b struct {
 		Capability string `json:"capability"`
 		ModelID    string `json:"modelId"`

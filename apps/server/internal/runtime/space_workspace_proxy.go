@@ -212,7 +212,50 @@ func (h *handler) issueSpaceWorkspaceTicket(w http.ResponseWriter, r *http.Reque
 	if kind == "terminal" {
 		path = "/api/spaces/" + url.PathEscape(space) + "/workspace-terminal-proxy"
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"ticket": token, "url": strings.TrimRight(h.deps.PublicURL, "/") + path + "?token=" + url.QueryEscape(token)})
+	resp := map[string]any{"ticket": token, "url": strings.TrimRight(h.deps.PublicURL, "/") + path + "?token=" + url.QueryEscape(token)}
+	if kind == "desktop" && target.container != "" {
+		if pw := h.readDesktopVNCPassword(ctx, target); pw != "" {
+			resp["vncPassword"] = pw
+		}
+	}
+	httpx.JSON(w, http.StatusOK, resp)
+}
+
+func (h *handler) readDesktopVNCPassword(ctx context.Context, target *spaceWorkspaceTarget) string {
+	if target == nil || target.runner == nil || target.container == "" {
+		return ""
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	params := map[string]any{
+		"id":             target.container,
+		"command":        []string{"cat", "/tmp/zakura-display/vnc.pass"},
+		"workingDir":     "/workspace",
+		"maxOutputBytes": 256,
+	}
+	var out struct {
+		ExitCode int    `json:"exitCode"`
+		Stdout   string `json:"stdout"`
+	}
+	var err error
+	if target.remote != nil {
+		err = target.remote.call(readCtx, "docker.exec", params, &out)
+	} else {
+		err = target.runner.call(readCtx, "docker.exec", params, &out)
+	}
+	if err != nil || out.ExitCode != 0 {
+		return ""
+	}
+	pw := strings.TrimSpace(out.Stdout)
+	if len(pw) != 8 {
+		return ""
+	}
+	for _, r := range pw {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return ""
+		}
+	}
+	return pw
 }
 
 // The lease spans verification, the single-use CAS, registration and stream

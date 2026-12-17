@@ -67,6 +67,22 @@ func ScrubHostPathsInMessage(root, message string) string {
 	return message
 }
 
+// ValidateSpaceID rejects empty, traversal, separator, and control-character space IDs.
+func ValidateSpaceID(spaceID string) error {
+	if spaceID == "" || spaceID == "." || spaceID == ".." || len(spaceID) > 128 {
+		return fmt.Errorf("invalid spaceId")
+	}
+	if strings.ContainsAny(spaceID, `/\`) || strings.Contains(spaceID, "..") {
+		return fmt.Errorf("invalid spaceId")
+	}
+	for _, r := range spaceID {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid spaceId")
+		}
+	}
+	return nil
+}
+
 func SpaceWorkspace(storageRoot, spaceID string) string {
 	return filepath.Join(storageRoot, "spaces", spaceID, "workspace")
 }

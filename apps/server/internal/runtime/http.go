@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -371,10 +372,10 @@ func (h *handler) listSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(x))
 	for _, space := range x {
-		if p.APIKey && p.AgentID != "" {
+		if p.IsAgentBound() {
 			continue
 		}
-		if p.APIKey && p.SpaceID != "" && p.SpaceID != space.ID {
+		if p.IsResourceBound() && p.SpaceID != "" && p.SpaceID != space.ID {
 			continue
 		}
 		out = append(out, h.spaceDTO(r.Context(), p.TenantID, space))
@@ -422,20 +423,43 @@ func (h *handler) patchSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	x, e := h.store.UpdateSpace(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), p)
+	actor := principal(r)
+	spaceID := chi.URLParam(r, "id")
+	if rawCfg, hasConfig := p["config"]; hasConfig {
+		current, err := h.store.GetSpace(r.Context(), actor.TenantID, spaceID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		var incoming map[string]any
+		encoded, err := json.Marshal(rawCfg)
+		if err != nil || json.Unmarshal(encoded, &incoming) != nil || incoming == nil {
+			httpx.Error(w, http.StatusBadRequest, "invalid space configuration")
+			return
+		}
+		existing := configMap(current.Config)
+		if !reflect.DeepEqual(existing["approvals"], incoming["approvals"]) && !spaceAdminAllowed(actor) {
+			httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
+			return
+		}
+	}
+	x, e := h.store.UpdateSpace(r.Context(), actor.TenantID, spaceID, p)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	if _, hasConfig := p["config"]; hasConfig {
-		if e = h.acp.enforceApprovalPolicies(principal(r).TenantID, "", x.ID); e != nil {
+		if e = h.acp.enforceApprovalPolicies(actor.TenantID, "", x.ID); e != nil {
 			statusErr(w, e)
 			return
 		}
 	}
-	httpx.JSON(w, 200, h.spaceDTO(r.Context(), principal(r).TenantID, x))
+	httpx.JSON(w, 200, h.spaceDTO(r.Context(), actor.TenantID, x))
 }
 func (h *handler) deleteSpace(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	space := chi.URLParam(r, "id")
 	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, space, ""); err != nil {
@@ -465,7 +489,7 @@ func (h *handler) listAgents(w http.ResponseWriter, r *http.Request) {
 	spaceFilter := strings.TrimSpace(r.URL.Query().Get("spaceId"))
 	out := make([]map[string]any, 0, len(x))
 	for _, a := range x {
-		if p.APIKey && (p.AgentID != "" && p.AgentID != a.ID || p.SpaceID != "" && p.SpaceID != a.SpaceID) {
+		if p.IsResourceBound() && (p.AgentID != "" && p.AgentID != a.ID || p.SpaceID != "" && p.SpaceID != a.SpaceID) {
 			continue
 		}
 		if (spaceFilter != "" && a.SpaceID != spaceFilter) || (ref != "" && ref != a.ID && ref != a.Slug) {
@@ -494,6 +518,15 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
+	var workspaceImage *string
+	if b.WorkspaceImage != nil && strings.TrimSpace(*b.WorkspaceImage) != "" {
+		candidate := strings.TrimSpace(*b.WorkspaceImage)
+		if !p.IsPlatformAdmin && !isAllowedWorkspaceImage(candidate) {
+			httpx.Error(w, http.StatusForbidden, "custom workspace images require platform administrator")
+			return
+		}
+		workspaceImage = &candidate
+	}
 	if b.SpaceID == "" {
 		spaces, e := h.store.ListSpaces(r.Context(), p.TenantID)
 		if e != nil {
@@ -501,7 +534,7 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(spaces) == 0 {
-			space, e := h.store.CreateSpace(r.Context(), p.TenantID, Space{Name: "Default", Slug: "default", EnableComputer: b.EnableComputer == nil || *b.EnableComputer, WorkspaceImage: b.WorkspaceImage, WorkspaceKind: "container", WorkspaceStatus: "ready"})
+			space, e := h.store.CreateSpace(r.Context(), p.TenantID, Space{Name: "Default", Slug: "default", EnableComputer: b.EnableComputer == nil || *b.EnableComputer, WorkspaceImage: workspaceImage, WorkspaceKind: "container", WorkspaceStatus: "ready"})
 			if e != nil {
 				statusErr(w, e)
 				return
@@ -815,12 +848,17 @@ func (h *handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
+	agentID, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
+	if sess, err := h.store.GetSession(r.Context(), p.TenantID, agentID, sid); err != nil || !canAccessSession(p, string(sess.Origin)) {
+		statusErr(w, ErrNotFound)
+		return
+	}
 	mode := b.FollowUp
 	if mode == "" {
 		mode = b.FollowUpMode
 	}
 	run, q, e := h.service.Start(r.Context(), TurnRequest{
-		Tenant: p.TenantID, Agent: chi.URLParam(r, "id"), Session: chi.URLParam(r, "sid"),
+		Tenant: p.TenantID, Agent: agentID, Session: sid,
 		Content: b.Content, Context: b.Context, MessageID: b.MessageID, Attachments: b.Attachments, Options: b.Options,
 		FollowUpMode: mode, QueueOnConflict: mode != "interrupt",
 		ParentRunID: b.ParentRunID, HasParent: b.hasParent, UserID: p.UserID,
@@ -1251,6 +1289,9 @@ func (h *handler) getUpstream(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, redactUpstream(x))
 }
 func (h *handler) deleteUpstream(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	e := h.store.DeleteUpstream(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
 	if e != nil {
 		statusErr(w, e)
@@ -1289,6 +1330,9 @@ func (h *handler) listModelRoutes(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"routes": routes, "capabilities": []string{"chat", "embedding", "rerank", "image", "evaluation"}})
 }
 func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var in ModelRoute
 	if httpx.DecodeJSON(r, &in) != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -1302,6 +1346,9 @@ func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 201, x)
 }
 func (h *handler) deleteModelRoute(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	e := h.store.DeleteRoute(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
 	if e != nil {
 		statusErr(w, e)

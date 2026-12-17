@@ -183,16 +183,25 @@ func (s *Service) authorizeInfo(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request", err.Error())
 		return
 	}
+	requestedScope := r.URL.Query().Get("scope")
+	if scopeContains(requestedScope, "api") && !scopeContains(c.Scope, "api") {
+		oauthError(w, 400, "invalid_scope", "client is not authorized for api scope")
+		return
+	}
 	var registered []string
 	_ = json.Unmarshal([]byte(c.Redirects), &registered)
 	httpx.JSON(w, 200, map[string]any{
 		"issuer":      s.deps.PublicURL,
 		"client":      map[string]any{"clientId": c.ID, "clientName": defaultString(c.Name, "MCP Client"), "registrationType": c.Registration},
-		"redirectUri": r.URL.Query().Get("redirect_uri"), "scope": defaultString(r.URL.Query().Get("scope"), "mcp"), "resource": nullIfEmpty(r.URL.Query().Get("resource")), "agent": nullIfEmpty(r.URL.Query().Get("agent")), "codeChallengeMethod": defaultString(r.URL.Query().Get("code_challenge_method"), "S256"), "registeredRedirectUris": registered,
+		"redirectUri": r.URL.Query().Get("redirect_uri"), "scope": normalizeOAuthScope(defaultString(requestedScope, c.Scope), c.Scope, c.ID), "resource": nullIfEmpty(r.URL.Query().Get("resource")), "agent": nullIfEmpty(r.URL.Query().Get("agent")), "codeChallengeMethod": defaultString(r.URL.Query().Get("code_challenge_method"), "S256"), "registeredRedirectUris": registered,
 	})
 }
 func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		oauthError(w, 403, "access_denied", "interactive session required for OAuth consent")
+		return
+	}
 	var b struct {
 		ClientID, ClientIDSnake                       string
 		RedirectURI, RedirectURISnake                 string
@@ -292,7 +301,11 @@ func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 	if binding.AgentID != "" {
 		agentID = &binding.AgentID
 	}
-	scope := normalizeOAuthScope(defaultString(b.Scope, c.Scope), c.ID)
+	if scopeContains(b.Scope, "api") && !scopeContains(c.Scope, "api") {
+		oauthError(w, 400, "invalid_scope", "client is not authorized for api scope")
+		return
+	}
+	scope := normalizeOAuthScope(defaultString(b.Scope, c.Scope), c.Scope, c.ID)
 	resourcePtr := oauthStoredResource(binding)
 	challenge := b.CodeChallenge
 	methodS256 := "S256"
@@ -313,10 +326,20 @@ func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"redirect": redirect.String(), "redirectUrl": redirect.String()})
 }
 
-func normalizeOAuthScope(scope, clientID string) string {
+func normalizeOAuthScope(scope, clientScope, clientID string) string {
+	allowAPI := scopeContains(clientScope, "api")
 	seen := map[string]bool{}
 	out := []string{}
 	for _, item := range strings.Fields(scope) {
+		switch item {
+		case "mcp", "openid", "email", "profile", "offline_access":
+		case "api":
+			if !allowAPI {
+				continue
+			}
+		default:
+			continue
+		}
 		if !seen[item] {
 			seen[item] = true
 			out = append(out, item)

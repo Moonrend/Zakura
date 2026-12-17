@@ -224,6 +224,10 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
+	if b.BypassToolApproval && !spaceAdminAllowed(p) {
+		httpx.Error(w, http.StatusForbidden, "bypassToolApproval requires an owner or administrator")
+		return
+	}
 	in := Schedule{Name: b.Name, Description: b.Description, TriggerKind: b.TriggerKind, Pattern: b.Pattern, Listener: b.Listener, Prompt: b.Prompt, Project: b.Project, MaxRuns: b.MaxRuns, Timezone: b.Timezone, Enabled: true, BypassToolApproval: b.BypassToolApproval}
 	if b.Enabled != nil {
 		in.Enabled = *b.Enabled
@@ -314,6 +318,12 @@ func (h *handler) patchSchedule(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		httpx.Error(w, 400, "invalid JSON")
 		return
+	}
+	if v, ok := m["bypassToolApproval"]; ok {
+		if on, isBool := v.(bool); isBool && on && !spaceAdminAllowed(p) {
+			httpx.Error(w, http.StatusForbidden, "bypassToolApproval requires an owner or administrator")
+			return
+		}
 	}
 	x, e := h.patchScheduleInternal(r.Context(), p.TenantID, agent, id, m)
 	if e != nil {
@@ -505,6 +515,10 @@ func (h *handler) getHeartbeat(w http.ResponseWriter, r *http.Request) {
 func (h *handler) patchHeartbeat(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	agent := chi.URLParam(r, "id")
+	if _, err := h.store.GetAgent(r.Context(), p.TenantID, agent); err != nil {
+		statusErr(w, err)
+		return
+	}
 	var b struct {
 		Enabled         bool   `json:"enabled"`
 		IntervalMinutes int    `json:"intervalMinutes"`
@@ -527,6 +541,7 @@ func (h *handler) patchHeartbeat(w http.ResponseWriter, r *http.Request) {
 	e := h.deps.Gorm.WithContext(r.Context()).
 		Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "agent_id"}},
+			Where:     clause.Where{Exprs: []clause.Expression{clause.Eq{Column: clause.Column{Table: "agent_heartbeats", Name: "tenant_id"}, Value: p.TenantID}}},
 			DoUpdates: clause.AssignmentColumns([]string{"enabled", "interval_minutes", "prompt", "next_run_at", "updated_at"}),
 		}).
 		Table("agent_heartbeats").

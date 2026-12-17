@@ -36,6 +36,7 @@ import {
   fsDelete,
   fsDownload,
   fsExtract,
+  fsFetchBlob,
   fsList,
   fsMkdir,
   fsRead,
@@ -162,13 +163,7 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
 
     if (isImageFile(entry.name)) {
       try {
-        const token = localStorage.getItem("zakura_session");
-        const res = await fetch(
-          `/api/agents/${agentId}/fs/download?path=${encodeURIComponent(entry.path)}`,
-          { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
+        const blob = await fsFetchBlob(agentId, entry.path);
         setPreviewUrl(URL.createObjectURL(blob));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));

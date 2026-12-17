@@ -40,10 +40,11 @@ func main() {
 		path = "/mcp"
 	}
 	bridge, err := integrations.NewStdioBridge(integrations.StdioBridgeOptions{
-		Command: command,
-		Args:    args,
-		Dir:     strings.TrimSpace(os.Getenv("MCP_CWD")),
-		Path:    path,
+		Command:     command,
+		Args:        args,
+		Dir:         strings.TrimSpace(os.Getenv("MCP_CWD")),
+		Path:        path,
+		BearerToken: strings.TrimSpace(os.Getenv("MCP_BRIDGE_TOKEN")),
 	})
 	if err != nil {
 		log.Error("invalid configuration", "error", err)

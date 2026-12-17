@@ -182,10 +182,13 @@ func TestRunBuiltinToolAutomationGroup(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	createdRaw, createdErr := h.runBuiltinTool(ctx, "tenant", agent.ID, "create_routine", raw(map[string]any{"name": "Daily", "prompt": "summarize", "schedule": "@daily", "bypassToolApproval": true}))
+	if _, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "create_routine", raw(map[string]any{"name": "Bypass", "prompt": "summarize", "schedule": "@daily", "bypassToolApproval": true})); err == nil {
+		t.Fatal("create_routine with bypassToolApproval=true must be rejected")
+	}
+	createdRaw, createdErr := h.runBuiltinTool(ctx, "tenant", agent.ID, "create_routine", raw(map[string]any{"name": "Daily", "prompt": "summarize", "schedule": "@daily"}))
 	created := decodeBuiltinResult(t, createdRaw, createdErr)
 	id, _ := created["id"].(string)
-	if id == "" || created["schedule"] != "@daily" || created["nextRunAt"] == nil || created["bypassToolApproval"] != true {
+	if id == "" || created["schedule"] != "@daily" || created["nextRunAt"] == nil || created["bypassToolApproval"] != false {
 		t.Fatalf("create_routine: %#v", created)
 	}
 	if _, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "create_routine", raw(map[string]any{"name": "Bad", "prompt": "x", "schedule": "not a cron"})); err == nil {
@@ -202,6 +205,9 @@ func TestRunBuiltinToolAutomationGroup(t *testing.T) {
 		t.Fatalf("list_routines: %#v", routines)
 	}
 
+	if _, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "update_routine", raw(map[string]any{"id": id, "bypassToolApproval": true})); err == nil {
+		t.Fatal("update_routine with bypassToolApproval=true must be rejected")
+	}
 	updateRaw, updateErr := h.runBuiltinTool(ctx, "tenant", agent.ID, "update_routine", raw(map[string]any{"id": id, "schedule": "@hourly", "name": "Hourly", "bypassToolApproval": false}))
 	updated := decodeBuiltinResult(t, updateRaw, updateErr)
 	if updated["enabled"] != true || updated["schedule"] != "@hourly" || updated["bypassToolApproval"] != false {

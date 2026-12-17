@@ -83,18 +83,13 @@ func (h *handler) createFileShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resolved, e := f.resolve(b.Path, true)
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	info, e := os.Stat(resolved)
-	if e != nil || info.IsDir() {
+	info, e := f.statLocal(b.Path)
+	if e != nil || info.IsDir() || !info.Mode().IsRegular() {
 		httpx.Error(w, 400, "path must be a file")
 		return
 	}
 	if b.FileName == "" {
-		b.FileName = filepath.Base(resolved)
+		b.FileName = filepath.Base(strings.ReplaceAll(b.Path, "\\", "/"))
 	}
 	token, hash, e := newShareToken()
 	if e != nil {
@@ -154,19 +149,18 @@ func (h *handler) downloadSharedFile(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "Share unavailable")
 		return
 	}
-	resolved, e := f.resolve(row.Path, true)
+	file, e := f.openLocal(row.Path)
 	if e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			httpx.Error(w, 404, "File no longer exists in workspace")
+			return
+		}
 		httpx.Error(w, 403, "Forbidden")
-		return
-	}
-	file, e := os.Open(resolved)
-	if e != nil {
-		httpx.Error(w, 404, "File no longer exists in workspace")
 		return
 	}
 	defer file.Close()
 	info, e := file.Stat()
-	if e != nil || info.IsDir() {
+	if e != nil || info.IsDir() || !info.Mode().IsRegular() {
 		httpx.Error(w, 404, "File no longer exists in workspace")
 		return
 	}

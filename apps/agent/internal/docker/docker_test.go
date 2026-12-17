@@ -65,3 +65,31 @@ func TestVolumeMountFlagNamed(t *testing.T) {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
+
+func TestValidateRunSpecAndArgTokensRejectUnsafeInputs(t *testing.T) {
+	for _, spec := range []RunSpec{
+		{Name: "ok", Image: "--evil"},
+		{Name: "-bad", Image: "alpine:latest"},
+		{Name: "ok", Image: "alpine:latest", Privileged: true},
+		{Name: "ok", Image: "alpine:latest", Network: "host"},
+		{Name: "ok", Image: "alpine:latest", Network: "container:other"},
+		{Name: "ok", Image: "alpine:latest", Env: map[string]string{"BAD=KEY": "1"}},
+		{Name: "ok", Image: "alpine:latest", Labels: map[string]string{"": "1"}},
+	} {
+		if err := validateRunSpec(spec); err == nil {
+			t.Fatalf("expected unsafe RunSpec to be rejected: %+v", spec)
+		}
+	}
+	if err := Copy(context.Background(), "-flag", "dest"); err == nil {
+		t.Fatal("docker.Copy accepted leading dash src")
+	}
+	if err := Copy(context.Background(), "src", "-flag"); err == nil {
+		t.Fatal("docker.Copy accepted leading dash dest")
+	}
+	if err := PullWithProgressPlatform(context.Background(), "-bad", "", nil); err == nil {
+		t.Fatal("Pull accepted leading dash image")
+	}
+	if err := PullWithProgressPlatform(context.Background(), "alpine:latest", "--platform-inject", nil); err == nil {
+		t.Fatal("Pull accepted leading dash platform")
+	}
+}

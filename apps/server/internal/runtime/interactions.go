@@ -144,8 +144,13 @@ func nullString(v string) any {
 func (h *handler) resolveQuestion(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	agent, session := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
-	if _, e := h.store.GetSession(r.Context(), p.TenantID, agent, session); e != nil {
+	sess, e := h.store.GetSession(r.Context(), p.TenantID, agent, session)
+	if e != nil {
 		statusErr(w, e)
+		return
+	}
+	if !canAccessSession(p, string(sess.Origin)) {
+		statusErr(w, ErrNotFound)
 		return
 	}
 	var b struct {
@@ -178,13 +183,22 @@ func (h *handler) resolveQuestion(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) resolveApproval(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	if p.APIKey || p.IsResourceBound() {
+		httpx.Error(w, http.StatusForbidden, "tool approval resolution requires a user session")
+		return
+	}
 	agent, session := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
 	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", agent); err != nil {
 		statusErr(w, err)
 		return
 	}
-	if _, err := h.store.GetSession(r.Context(), p.TenantID, agent, session); err != nil {
+	sess, err := h.store.GetSession(r.Context(), p.TenantID, agent, session)
+	if err != nil {
 		statusErr(w, err)
+		return
+	}
+	if !canAccessSession(p, string(sess.Origin)) {
+		statusErr(w, ErrNotFound)
 		return
 	}
 	var b struct {

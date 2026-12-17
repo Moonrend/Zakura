@@ -105,7 +105,7 @@ func (h *handler) authorizeSkillSpace(w http.ResponseWriter, r *http.Request) (s
 	space := chi.URLParam(r, "spaceId")
 	if space == "" {
 		p := principal(r)
-		if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			httpx.Error(w, 404, "Not found")
 			return "", false
 		}
@@ -438,6 +438,10 @@ func (h *handler) patchSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	now := runtimeTimeString(h.store.now())
 	if scope == "tenant" {
+		if b.AutoUpdate != nil && !spaceAdminAllowed(principal(r)) {
+			httpx.Error(w, http.StatusForbidden, "modifying tenant skill autoUpdate requires an owner or administrator")
+			return
+		}
 		if b.Enabled != nil {
 			if err := h.upsertScopedPluginOverride(ctx, tenant, "skill", tRow.SkillID, "space", space, *b.Enabled); err != nil {
 				statusErr(w, err)
@@ -502,6 +506,10 @@ func (h *handler) patchSpaceSkillAutoUpdate(w http.ResponseWriter, r *http.Reque
 	tenant := principal(r).TenantID
 	paramID := chi.URLParam(r, "skillId")
 	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
+		if !spaceAdminAllowed(principal(r)) {
+			httpx.Error(w, http.StatusForbidden, "modifying tenant skill autoUpdate requires an owner or administrator")
+			return
+		}
 		if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id=?", tRow.ID).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
 			skillHTTPError(w, err)
 			return
@@ -528,6 +536,10 @@ func (h *handler) updateSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	tenant := principal(r).TenantID
 	paramID := chi.URLParam(r, "skillId")
 	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
+		if !spaceAdminAllowed(principal(r)) {
+			httpx.Error(w, http.StatusForbidden, "updating tenant skills requires an owner or administrator")
+			return
+		}
 		if _, err := h.updateSkillFromCache(ctx, tenant, tRow.SkillID); err != nil {
 			skillHTTPError(w, err)
 			return

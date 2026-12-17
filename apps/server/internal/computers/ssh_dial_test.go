@@ -89,6 +89,7 @@ func TestSSHDialHandshake(t *testing.T) {
 		Host: host, Port: port, User: "railway",
 		PrivateKey:         sshTestPrivateKeyPEM(t),
 		HostKeyFingerprint: SSHFingerprint(signer.PublicKey()),
+		AllowPrivate:       true,
 	})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -107,6 +108,7 @@ func TestSSHDialFingerprintMismatch(t *testing.T) {
 		Host: host, Port: port, User: "railway",
 		PrivateKey:         sshTestPrivateKeyPEM(t),
 		HostKeyFingerprint: SSHFingerprint(other.PublicKey()),
+		AllowPrivate:       true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "host key fingerprint mismatch") {
 		t.Fatalf("expected fingerprint mismatch, got %v", err)
@@ -120,6 +122,7 @@ func TestSSHDialBadPrivateKey(t *testing.T) {
 		Host: host, Port: port, User: "railway",
 		PrivateKey:         "secret-not-a-key",
 		HostKeyFingerprint: SSHFingerprint(signer.PublicKey()),
+		AllowPrivate:       true,
 	})
 	if err == nil || strings.Contains(err.Error(), "secret-not-a-key") {
 		t.Fatalf("bad private key error: %v", err)
@@ -138,5 +141,21 @@ func TestSSHFingerprintFormat(t *testing.T) {
 	body := strings.TrimPrefix(got, "SHA256:")
 	if len(body) != 43 || strings.ContainsRune(body, '=') {
 		t.Fatalf("fingerprint body = %q", body)
+	}
+}
+
+func TestSSHDialBlocksPrivateAndLinkLocalAddressesByDefault(t *testing.T) {
+	signer := sshTestSigner(t)
+	_, port, _ := startSSHTestServer(t, signer)
+	key := sshTestPrivateKeyPEM(t)
+	fp := SSHFingerprint(signer.PublicKey())
+	for _, host := range []string{"127.0.0.1", "localhost", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1"} {
+		_, err := DialSSH(context.Background(), SSHDialConfig{
+			Host: host, Port: port, User: "runner",
+			PrivateKey: key, HostKeyFingerprint: fp,
+		})
+		if err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("host %q: expected SSRF block, got %v", host, err)
+		}
 	}
 }

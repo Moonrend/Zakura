@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"crypto/rsa"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,10 +13,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-const clientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+const (
+	clientAssertionType   = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+	maxClientAssertionTTL = 10 * time.Minute
+	maxJWTReplayEntries   = 4096
+)
 
 type rsaJWK struct {
 	Kty string `json:"kty"`
@@ -34,11 +40,7 @@ func (s *Service) fetchJWKS(ctx context.Context, rawURL string, skipSSRF bool) (
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Zakura-MCP-OAuth/1.0 (private_key_jwt)")
-	client := s.deps.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
-	resp, err := client.Do(req)
+	resp, err := s.publicOAuthHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -149,5 +151,70 @@ func (s *Service) verifyClientAssertion(ctx context.Context, c oauthClient, asse
 	if !validAudience {
 		return errors.New("client_assertion aud must be the token endpoint")
 	}
+	now := s.deps.Clock().UTC()
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return errors.New("client_assertion is missing exp")
+	}
+	if exp.Time.Sub(now) > maxClientAssertionTTL {
+		return errors.New("client_assertion lifetime exceeds maximum allowed TTL")
+	}
+	if iat, iatErr := claims.GetIssuedAt(); iatErr == nil && iat != nil {
+		if iat.Time.After(now.Add(2 * time.Minute)) {
+			return errors.New("client_assertion iat is in the future")
+		}
+		if exp.Time.Sub(iat.Time) > maxClientAssertionTTL {
+			return errors.New("client_assertion lifetime exceeds maximum allowed TTL")
+		}
+	}
+	jti, _ := claims["jti"].(string)
+	jti = strings.TrimSpace(jti)
+	if jti == "" || len(jti) > 256 {
+		return errors.New("client_assertion requires a valid jti")
+	}
+	if err := s.recordOAuthJWTReplay(ctx, c.ID, jti, exp.Time); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) recordOAuthJWTReplay(ctx context.Context, clientID, jti string, expiresAt time.Time) error {
+	now := s.deps.Clock().UTC()
+	if s.deps != nil && s.deps.DB != nil {
+		nowStr := now.Format(time.RFC3339Nano)
+		expStr := expiresAt.UTC().Format(time.RFC3339Nano)
+		return appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM oauth_jwt_replays WHERE expires_at <= ?`), nowStr); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO oauth_jwt_replays(client_id,jti,expires_at,created_at) VALUES(?,?,?,?)`), clientID, jti, expStr, nowStr); err != nil {
+				return classifyUnique(err, "client_assertion replay detected")
+			}
+			return nil
+		})
+	}
+	key := clientID + "\x00" + jti
+	s.jwtReplayMu.Lock()
+	defer s.jwtReplayMu.Unlock()
+	if s.jwtReplayCache == nil {
+		s.jwtReplayCache = map[string]time.Time{}
+	}
+	for k, exp := range s.jwtReplayCache {
+		if !exp.After(now) {
+			delete(s.jwtReplayCache, k)
+		}
+	}
+	if exp, exists := s.jwtReplayCache[key]; exists && exp.After(now) {
+		return errors.New("client_assertion replay detected")
+	}
+	if len(s.jwtReplayCache) >= maxJWTReplayEntries {
+		for k := range s.jwtReplayCache {
+			delete(s.jwtReplayCache, k)
+			if len(s.jwtReplayCache) < maxJWTReplayEntries {
+				break
+			}
+		}
+	}
+	s.jwtReplayCache[key] = expiresAt
 	return nil
 }

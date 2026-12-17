@@ -5,11 +5,19 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	defaultJobMaxOutputBytes = 4 << 20 // 4 MiB combined stdout/stderr cap for background jobs
+	maxRetainedCompletedJobs = 256
+	completedJobTTL          = 15 * time.Minute
 )
 
 type ExecParams struct {
@@ -86,9 +94,35 @@ func RunContext(ctx context.Context, root string, p ExecParams) (ExecResult, err
 	return ExecResult{ExitCode: code, Stdout: outB.String(), Stderr: errB.String()}, nil
 }
 
+func isSensitiveAgentEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "ZAKURA_AGENT_TOKEN" || upper == "ZAKURA_SECRET" || upper == "ZAKURA_SESSION_SECRET" {
+		return true
+	}
+	return strings.HasPrefix(upper, "ZAKURA_") && (strings.HasSuffix(upper, "_SECRET") || strings.HasSuffix(upper, "_TOKEN"))
+}
+
+func filteredBaseEnv() []string {
+	raw := os.Environ()
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		k, _, _ := strings.Cut(entry, "=")
+		if isSensitiveAgentEnvKey(k) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func buildCmd(ctx context.Context, root string, p ExecParams) (*exec.Cmd, error) {
 	if len(p.Command) == 0 {
 		return nil, os.ErrInvalid
+	}
+	for k, v := range p.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n") || strings.ContainsRune(v, '\x00') {
+			return nil, fmt.Errorf("invalid environment variable")
+		}
 	}
 	wd := root
 	if p.WorkingDir != "" {
@@ -105,7 +139,7 @@ func buildCmd(ctx context.Context, root string, p ExecParams) (*exec.Cmd, error)
 		cmd = exec.CommandContext(ctx, p.Command[0], p.Command[1:]...)
 	}
 	cmd.Dir = wd
-	cmd.Env = os.Environ()
+	cmd.Env = filteredBaseEnv()
 	for k, v := range p.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -128,13 +162,31 @@ func windowsCmd(ctx context.Context, command []string) *exec.Cmd {
 
 // Job 后台 exec，供终端轮询。
 type Job struct {
-	ID       string
-	mu       sync.Mutex
-	stdout   bytes.Buffer
-	stderr   bytes.Buffer
-	exitCode *int
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
+	ID              string
+	mu              sync.Mutex
+	stdout          bytes.Buffer
+	stderr          bytes.Buffer
+	remainingOutput int
+	exitCode        *int
+	finishedAt      time.Time
+	cmd             *exec.Cmd
+	cancel          context.CancelFunc
+}
+
+type jobOutputWriter struct {
+	job *Job
+	dst *bytes.Buffer
+}
+
+func (w *jobOutputWriter) Write(p []byte) (int, error) {
+	w.job.mu.Lock()
+	defer w.job.mu.Unlock()
+	n := min(len(p), w.job.remainingOutput)
+	if n > 0 {
+		_, _ = w.dst.Write(p[:n])
+		w.job.remainingOutput -= n
+	}
+	return len(p), nil
 }
 
 type JobSnap struct {
@@ -154,7 +206,47 @@ func NewRegistry() *Registry {
 	return &Registry{jobs: map[string]*Job{}}
 }
 
+func (r *Registry) evictCompletedLocked(now time.Time) {
+	type doneEntry struct {
+		id         string
+		finishedAt time.Time
+	}
+	var done []doneEntry
+	for id, j := range r.jobs {
+		j.mu.Lock()
+		fin := j.finishedAt
+		isDone := j.exitCode != nil
+		j.mu.Unlock()
+		if !isDone {
+			continue
+		}
+		if !fin.IsZero() && now.Sub(fin) > completedJobTTL {
+			delete(r.jobs, id)
+			continue
+		}
+		done = append(done, doneEntry{id: id, finishedAt: fin})
+	}
+	for len(done) > maxRetainedCompletedJobs {
+		oldestIdx := 0
+		for i := 1; i < len(done); i++ {
+			if done[i].finishedAt.Before(done[oldestIdx].finishedAt) {
+				oldestIdx = i
+			}
+		}
+		delete(r.jobs, done[oldestIdx].id)
+		done[oldestIdx] = done[len(done)-1]
+		done = done[:len(done)-1]
+	}
+}
+
 func (r *Registry) Start(root string, p ExecParams) (*JobSnap, error) {
+	if p.MaxOutputBytes < 0 || p.MaxOutputBytes > 16<<20 {
+		return nil, os.ErrInvalid
+	}
+	limit := p.MaxOutputBytes
+	if limit == 0 {
+		limit = defaultJobMaxOutputBytes
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if p.TimeoutMs > 0 {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMs)*time.Millisecond)
@@ -164,9 +256,9 @@ func (r *Registry) Start(root string, p ExecParams) (*JobSnap, error) {
 		cancel()
 		return nil, err
 	}
-	j := &Job{ID: newID(), cmd: cmd, cancel: cancel}
-	cmd.Stdout = &j.stdout
-	cmd.Stderr = &j.stderr
+	j := &Job{ID: newID(), cmd: cmd, cancel: cancel, remainingOutput: limit}
+	cmd.Stdout = &jobOutputWriter{job: j, dst: &j.stdout}
+	cmd.Stderr = &jobOutputWriter{job: j, dst: &j.stderr}
 	if p.Stdin != "" {
 		cmd.Stdin = bytes.NewBufferString(p.Stdin)
 	}
@@ -175,6 +267,7 @@ func (r *Registry) Start(root string, p ExecParams) (*JobSnap, error) {
 		return nil, err
 	}
 	r.mu.Lock()
+	r.evictCompletedLocked(time.Now())
 	r.jobs[j.ID] = j
 	r.mu.Unlock()
 	go func() {
@@ -189,6 +282,7 @@ func (r *Registry) Start(root string, p ExecParams) (*JobSnap, error) {
 		}
 		j.mu.Lock()
 		j.exitCode = &code
+		j.finishedAt = time.Now()
 		j.mu.Unlock()
 		cancel()
 	}()

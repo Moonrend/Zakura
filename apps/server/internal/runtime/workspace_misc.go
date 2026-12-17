@@ -491,12 +491,33 @@ func (h *handler) createWorkspaceMigration(w http.ResponseWriter, r *http.Reques
 }
 func (h *handler) createInstanceMigration(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	if p.APIKey || p.OAuth || p.IsResourceBound() || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+		httpx.Error(w, http.StatusForbidden, "migration permission required")
+		return
+	}
 	instanceID := chi.URLParam(r, "id")
+	if instanceID == "" || strings.ContainsAny(instanceID, "/\\\x00") || instanceID == "." || instanceID == ".." {
+		httpx.Error(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
 	var request struct {
 		TargetRuntimeNodeID string `json:"targetRuntimeNodeId"`
 	}
 	if httpx.DecodeJSON(r, &request) != nil || request.TargetRuntimeNodeID == "" {
 		httpx.Error(w, http.StatusBadRequest, "targetRuntimeNodeId required")
+		return
+	}
+	instance, err := h.getInstance(r.Context(), p.TenantID, instanceID)
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	if instance.Type != "mcp" {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	if err = h.authorizeInstanceOwner(r.Context(), p, instance); err != nil {
+		statusErr(w, err)
 		return
 	}
 	var ci models.ComponentInstance
@@ -540,11 +561,23 @@ func (h *handler) createInstanceMigration(w http.ResponseWriter, r *http.Request
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "runtimeNodeId": sourceNode})
 		return
 	}
+	for _, nodeID := range []string{sourceNode, request.TargetRuntimeNodeID} {
+		if e = h.authorizeLocalNode(r.Context(), p, nodeID); e != nil {
+			statusErr(w, e)
+			return
+		}
+	}
 	var targetCount int64
-	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = TRUE)", request.TargetRuntimeNodeID, p.TenantID).Count(&targetCount).Error; e != nil || targetCount == 0 {
+	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = TRUE) AND kind IN ('server','computer')", request.TargetRuntimeNodeID, p.TenantID).Count(&targetCount).Error; e != nil || targetCount == 0 {
 		statusErr(w, ErrNotFound)
 		return
 	}
+	lease, e := h.acquireSpaceWorkspace(r.Context(), p.TenantID, dataSpaceID, "migrating", false, nil)
+	if e != nil {
+		h.serverComputerLifecycleError(w, e)
+		return
+	}
+	defer lease.release()
 	sourceRunner, e := h.hub.get(sourceNode)
 	if e != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, "source runtime node is offline")
@@ -577,14 +610,7 @@ func (h *handler) createInstanceMigration(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.deps.Gorm.WithContext(r.Context()).Model(&models.ManagedContainer{}).Where("id = ? AND tenant_id = ?", containerID, p.TenantID).Updates(map[string]any{"status": "removed", "docker_id": nil, "updated_at": runtimeTimeString(h.store.now())})
-	dataPath := ""
-	var storedConfig map[string]any
-	_ = json.Unmarshal([]byte(configRaw), &storedConfig)
-	if configuredPath, _ := storedConfig["dataPath"].(string); configuredPath != "" {
-		dataPath = configuredPath
-	} else {
-		dataPath = "/.zakura/components/" + instanceID
-	}
+	dataPath := "/.zakura/components/" + instanceID
 	archive, e := (&remoteWorkspace{runner: sourceRunner, spaceID: dataSpaceID}).archive(r.Context(), []string{dataPath})
 	if e != nil {
 		rollback(e)

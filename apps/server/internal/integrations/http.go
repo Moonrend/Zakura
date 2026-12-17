@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -361,12 +363,25 @@ func (h *handler) listProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, 200, map[string]any{"profiles": items})
 }
+func requireTenantIntegrationAdmin(w http.ResponseWriter, r *http.Request) bool {
+	p := principal(r)
+	if p.APIKey || p.OAuth || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin") {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return false
+	}
+	return true
+}
+
 func (h *handler) putProfile(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	key := chi.URLParam(r, "profileKey")
 	scope := r.URL.Query().Get("scope")
-	if scope == "platform" && !p.IsPlatformAdmin {
-		httpx.Error(w, 403, "platform admin only")
+	if scope == "platform" {
+		if p.APIKey || p.OAuth || !p.IsPlatformAdmin {
+			httpx.Error(w, 403, "platform admin only")
+			return
+		}
+	} else if !requireTenantIntegrationAdmin(w, r) {
 		return
 	}
 	var b struct {
@@ -413,8 +428,12 @@ func (h *handler) putProfile(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	scope := r.URL.Query().Get("scope")
-	if scope == "platform" && !p.IsPlatformAdmin {
-		httpx.Error(w, 403, "platform admin only")
+	if scope == "platform" {
+		if p.APIKey || p.OAuth || !p.IsPlatformAdmin {
+			httpx.Error(w, 403, "platform admin only")
+			return
+		}
+	} else if !requireTenantIntegrationAdmin(w, r) {
 		return
 	}
 	scopeKey := p.TenantID
@@ -458,6 +477,8 @@ type connectorOAuthState struct {
 
 func (connectorOAuthState) TableName() string { return "connector_oauth_states" }
 
+const connectorOAuthNonceCookie = "zakura_connector_oauth_nonce"
+
 type connectorOAuthStatePayload struct {
 	StateID              string `json:"stateId"`
 	TenantID             string `json:"tenantId"`
@@ -471,7 +492,63 @@ type connectorOAuthStatePayload struct {
 	DestinationScope     string `json:"destinationScope"`
 	DestinationProfileID string `json:"destinationProfileId"`
 	RedirectURI          string `json:"redirectUri"`
+	NonceHash            string `json:"nonceHash,omitempty"`
 	Exp                  int64  `json:"exp"`
+}
+
+func connectorOAuthOrigin(raw string) (string, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil || u.Host == "" {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	return scheme, strings.ToLower(u.Host), true
+}
+
+func validateConnectorRedirectURI(raw, webURL, publicURL string) error {
+	scheme, host, ok := connectorOAuthOrigin(raw)
+	if !ok {
+		return errors.New("invalid redirectURI")
+	}
+	for _, allowed := range []string{webURL, publicURL} {
+		if strings.TrimSpace(allowed) == "" {
+			continue
+		}
+		aScheme, aHost, aOK := connectorOAuthOrigin(allowed)
+		if aOK && scheme == aScheme && host == aHost {
+			return nil
+		}
+	}
+	return errors.New("redirectURI origin is not allowed")
+}
+
+func validateConnectorAuthURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("invalid authorizationUrl")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return u, nil
+	}
+	if scheme == "http" {
+		host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+		if host == "localhost" {
+			return u, nil
+		}
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil && addr.Unmap().IsLoopback() {
+			return u, nil
+		}
+	}
+	return nil, errors.New("authorizationUrl must use https")
+}
+
+func connectorOAuthNonceHash(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return hex.EncodeToString(sum[:])
 }
 
 func (h *handler) profileConfigRow(ctx context.Context, tenant, key string) (models.ConnectorAuthProfile, map[string]any, error) {
@@ -508,6 +585,10 @@ func (h *handler) oauthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "profileKey required")
 		return
 	}
+	if e := validateConnectorRedirectURI(b.RedirectURI, h.deps.WebURL, h.deps.PublicURL); e != nil {
+		httpx.Error(w, 400, e.Error())
+		return
+	}
 	if b.SpaceID != "" || b.AgentID != "" {
 		space, e := h.resourceSpace(r, b.SpaceID, b.AgentID)
 		if e != nil {
@@ -527,7 +608,7 @@ func (h *handler) oauthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "OAuth profile is incomplete")
 		return
 	}
-	u, e := url.Parse(authURL)
+	u, e := validateConnectorAuthURL(authURL)
 	if e != nil {
 		writeErr(w, e)
 		return
@@ -536,6 +617,12 @@ func (h *handler) oauthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "profile unavailable")
 		return
 	}
+	nonceBytes := make([]byte, 32)
+	if _, e = rand.Read(nonceBytes); e != nil {
+		httpx.Error(w, 500, "failed to initialize OAuth session")
+		return
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes)
 	now := h.now()
 	destinationProfileID := *row.ID
 	if row.ScopeKey == "platform" {
@@ -545,7 +632,8 @@ func (h *handler) oauthStart(w http.ResponseWriter, r *http.Request) {
 		StateID: h.id(), TenantID: p.TenantID, UserID: p.UserID, AgentID: b.AgentID, SpaceID: b.SpaceID,
 		Ref: ref, ProfileKey: b.ProfileKey, SourceScope: row.ScopeKey, SourceProfileID: *row.ID,
 		DestinationScope: p.TenantID, DestinationProfileID: destinationProfileID, RedirectURI: b.RedirectURI,
-		Exp: now.Add(10 * time.Minute).Unix(),
+		NonceHash: connectorOAuthNonceHash(nonce),
+		Exp:       now.Add(10 * time.Minute).Unix(),
 	}
 	_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND expires_at < ?", p.TenantID, now.Unix()).Delete(&connectorOAuthState{}).Error
 	issued := connectorOAuthState{
@@ -576,6 +664,15 @@ func (h *handler) oauthStart(w http.ResponseWriter, r *http.Request) {
 		q.Set("scope", strings.Join(vals, " "))
 	}
 	u.RawQuery = q.Encode()
+	http.SetCookie(w, &http.Cookie{
+		Name:     connectorOAuthNonceCookie,
+		Value:    nonce,
+		Path:     "/api/connectors/oauth/complete",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.deps.PublicURL)), "https://"),
+		MaxAge:   600,
+	})
 	httpx.JSON(w, 200, map[string]any{"authorizeUrl": u.String(), "state": state, "expiresAt": time.Unix(sp.Exp, 0).UTC()})
 }
 func (h *handler) oauthComplete(w http.ResponseWriter, r *http.Request) {
@@ -618,6 +715,13 @@ func (h *handler) oauthComplete(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "state expired")
 		return
 	}
+	if sp.NonceHash != "" {
+		cookie, cErr := r.Cookie(connectorOAuthNonceCookie)
+		if cErr != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" || !hmac.Equal([]byte(connectorOAuthNonceHash(cookie.Value)), []byte(sp.NonceHash)) {
+			httpx.Error(w, 400, "invalid OAuth session binding")
+			return
+		}
+	}
 	consumed := h.deps.Gorm.WithContext(r.Context()).
 		Where("id = ? AND tenant_id = ? AND source_scope = ? AND source_profile_id = ? AND destination_scope = ? AND destination_profile_id = ? AND expires_at = ?", sp.StateID, sp.TenantID, sp.SourceScope, sp.SourceProfileID, sp.DestinationScope, sp.DestinationProfileID, sp.Exp).
 		Delete(&connectorOAuthState{})
@@ -625,6 +729,15 @@ func (h *handler) oauthComplete(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid or already used state")
 		return
 	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     connectorOAuthNonceCookie,
+		Value:    "",
+		Path:     "/api/connectors/oauth/complete",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.deps.PublicURL)), "https://"),
+		MaxAge:   -1,
+	})
 	var row models.ConnectorAuthProfile
 	e = h.deps.Gorm.WithContext(r.Context()).
 		Where("id = ? AND scope_key = ? AND profile_key = ? AND enabled = true", sp.SourceProfileID, sp.SourceScope, sp.ProfileKey).
@@ -692,6 +805,7 @@ func (h *handler) oauthComplete(w http.ResponseWriter, r *http.Request) {
 	if row.ScopeKey == "platform" {
 		delete(cfg, "accessToken")
 		delete(cfg, "refreshToken")
+		delete(cfg, "clientSecret")
 	}
 	cfg["accessToken"] = accessToken
 	if refreshToken, _ := tr["refresh_token"].(string); refreshToken != "" {

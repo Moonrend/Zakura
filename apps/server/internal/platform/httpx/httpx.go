@@ -37,6 +37,14 @@ type Principal struct {
 	OAuthExpiresAt  time.Time `json:"-"`
 }
 
+func (p Principal) IsResourceBound() bool {
+	return (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "")
+}
+
+func (p Principal) IsAgentBound() bool {
+	return (p.APIKey || p.OAuth) && p.AgentID != ""
+}
+
 type principalKey struct{}
 
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
@@ -172,6 +180,18 @@ func bearerToken(v string) string {
 		return ""
 	}
 	return parts[1]
+}
+
+func AuthenticateToken(ctx context.Context, deps *appdeps.Dependencies, raw string) (Principal, error) {
+	return authenticate(ctx, deps, raw)
+}
+
+func APIKeyHasScope(raw, expected string) bool {
+	return apiKeyAllows(raw, expected)
+}
+
+func OAuthScopeAllowsPath(scope, path string) bool {
+	return oauthScopeAllows(scope, path)
 }
 
 func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (Principal, error) {

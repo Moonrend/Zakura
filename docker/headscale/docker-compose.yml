@@ -21,9 +21,10 @@ services:
     labels:
       me.tale.headplane.target: headscale
     ports:
-      - "${HEADSCALE_HTTP_PORT:-8080}:8080"
-      - "${HEADSCALE_METRICS_PORT:-9090}:9090"
-      - "${HEADSCALE_GRPC_PORT:-50443}:50443"
+      - "127.0.0.1:${HEADSCALE_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${HEADSCALE_METRICS_PORT:-9090}:9090"
+      # gRPC is disabled over insecure cleartext by default; keep unpublished unless TLS is configured
+      # - "127.0.0.1:${HEADSCALE_GRPC_PORT:-50443}:50443"
       - "${HEADSCALE_STUN_PORT:-3478}:3478/udp"
     volumes:
       - ./config/headscale.yaml:/etc/headscale/config.yaml:ro
@@ -47,14 +48,13 @@ services:
       headscale:
         condition: service_healthy
     ports:
-      - "${HEADPLANE_HTTP_PORT:-3000}:3000"
+      - "127.0.0.1:${HEADPLANE_HTTP_PORT:-3000}:3000"
     environment:
       TZ: ${TZ:-UTC}
     volumes:
       - ./config/headplane.yaml:/etc/headplane/config.yaml:ro
       - ./config/headscale.yaml:/etc/headscale/config.yaml:ro
       - headplane-data:/var/lib/headplane
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - headscale
 
@@ -67,7 +67,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-headscale}
       POSTGRES_USER: ${POSTGRES_USER:-headscale}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
       - headscale-pg:/var/lib/postgresql/data
     networks:

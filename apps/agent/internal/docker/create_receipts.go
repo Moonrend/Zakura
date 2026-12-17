@@ -95,10 +95,8 @@ func ValidateCreate(spec RunSpec, op CreateOperation) error {
 	if _, _, err := prepareCreate(spec, op); err != nil {
 		return err
 	}
-	for _, volume := range spec.Volumes {
-		if err := volume.validate(); err != nil {
-			return err
-		}
+	if err := validateRunSpec(spec); err != nil {
+		return err
 	}
 	return nil
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -83,11 +82,7 @@ func (h *handler) readAgentAttachment(ctx context.Context, tenant, agent, name s
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := workspace.resolve(name, true)
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.Open(resolved)
+	file, err := workspace.openLocal(name)
 	if err != nil {
 		return nil, err
 	}

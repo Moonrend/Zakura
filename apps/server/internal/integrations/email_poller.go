@@ -201,7 +201,7 @@ func (h *handler) deliverEmailPoll(ctx context.Context, tenant, agentID string, 
 		"subject": mail.Subject,
 	})
 	event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: "email", ExternalID: externalID, PayloadJSON: string(payload), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
-	_ = h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
+	_ = h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
 }
 
 func emailMailContent(mail bettermailMail) string {

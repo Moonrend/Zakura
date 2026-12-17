@@ -91,7 +91,7 @@ func (h *handler) installSkill(w http.ResponseWriter, r *http.Request) {
 			targetAgentID = p.AgentID
 		}
 		if targetAgentID == "" {
-			if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+			if p.IsResourceBound() {
 				httpx.Error(w, 404, "Not found")
 				return
 			}
@@ -115,7 +115,7 @@ func (h *handler) installSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if routeSpace == "" && space == "" && strings.TrimSpace(b.Scope) == "tenant" {
-		if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			httpx.Error(w, 404, "Not found")
 			return
 		}
@@ -123,7 +123,7 @@ func (h *handler) installSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if space == "" {
-		if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			httpx.Error(w, 404, "Not found")
 			return
 		}

@@ -26,11 +26,14 @@ func TestSecretBoxReadsPinnedTypeScriptVectorsAndWritesCompatibleFormat(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.HasPrefix(encoded, "v1.") {
-		t.Fatalf("new writes must use pinned TS format: %s", encoded)
+	if !strings.HasPrefix(encoded, "v2:") {
+		t.Fatalf("new writes must use versioned scope-bound v2 format: %s", encoded)
 	}
-	decoded, err := openSecretBox(secret, "different-scope", encoded)
+	decoded, err := openSecretBox(secret, "model:any", encoded)
 	if err != nil || !bytes.Equal(decoded, []byte("token-value")) {
 		t.Fatalf("round trip: %q %v", decoded, err)
+	}
+	if _, err := openSecretBox(secret, "different-scope", encoded); err == nil {
+		t.Fatal("v2 ciphertext decrypted under mismatched scope")
 	}
 }

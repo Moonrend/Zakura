@@ -181,7 +181,15 @@ func TestMCPRPCNegotiatesStreamableHTTPSession(t *testing.T) {
 
 func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 	var bridgeInit, bridgeList, bridgeDelete atomic.Int64
+	var expectedBridgeToken atomic.Value
+	expectedBridgeToken.Store("")
 	bridgeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if want, _ := expectedBridgeToken.Load().(string); want != "" {
+			if r.Header.Get("Authorization") != "Bearer "+want {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/health" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "ready": false})
 			return
@@ -288,6 +296,11 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 				}
 				result = map[string]any{"ok": true, "path": frame.Params["path"], "abs": "/srv/zakura/workspaces/" + space.ID + "/.zakura/components/id-000003"}
 			case "docker.create":
+				if env, ok := frame.Params["env"].(map[string]any); ok {
+					if tok, _ := env["MCP_BRIDGE_TOKEN"].(string); tok != "" {
+						expectedBridgeToken.Store(tok)
+					}
+				}
 				runRequest <- frame.Params
 				container = map[string]any{"dockerId": "docker-1", "name": frame.Params["name"], "image": frame.Params["image"], "labels": frame.Params["labels"], "status": "running", "ports": []map[string]any{{"containerPort": 3100, "hostPort": bridgePort, "protocol": "tcp"}}}
 				result = container
@@ -339,8 +352,13 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 			t.Fatalf("native bridge launch: %#v", params)
 		}
 		env, _ := params["env"].(map[string]any)
-		if env["MCP_COMMAND"] != "docker" || env["MCP_ARGS"] != `["run","-i","server"]` || env["DEMO"] != "yes" || env["DOCKER_HOST"] != "unix:///var/run/docker.sock" {
+		bridgeTok, _ := env["MCP_BRIDGE_TOKEN"].(string)
+		if env["MCP_COMMAND"] != "docker" || env["MCP_ARGS"] != `["run","-i","server"]` || env["DEMO"] != "yes" || env["DOCKER_HOST"] != "unix:///var/run/docker.sock" || len(bridgeTok) != 64 {
 			t.Fatalf("bridge environment: %#v", env)
+		}
+		ports, _ := params["ports"].([]any)
+		if len(ports) != 1 || ports[0].(map[string]any)["hostIp"] != "127.0.0.1" {
+			t.Fatalf("loopback runner should bind bridge to 127.0.0.1: %#v", params["ports"])
 		}
 		volumes, _ := params["volumes"].([]any)
 		if len(volumes) != 2 || volumes[0].(map[string]any)["containerPath"] != "/data" || volumes[1].(map[string]any)["hostPath"] != "/var/run/docker.sock" || volumes[1].(map[string]any)["containerPath"] != "/var/run/docker.sock" {

@@ -6,6 +6,7 @@ import "@wterm/react/css";
 import { Loader2, Maximize2, RotateCcw, Unplug } from "lucide-react";
 import { acpAdapterLoginBootScript } from "@zakura/shared";
 import { api } from "@/lib/api";
+import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,12 +21,7 @@ type State = "idle" | "connecting" | "connected" | "error" | "closed";
 type Ticket = { url: string; ticket: string };
 
 function runtimeSocketUrl(url: string): string {
-  const target = new URL(url, window.location.href);
-  if (target.hostname === "127.0.0.1" || target.hostname === "localhost") {
-    target.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    target.host = window.location.host;
-  }
-  return target.toString();
+  return workspaceSocketUrl(url, window.location.href);
 }
 
 export function WorkspaceTerminalDialogInner({
@@ -88,8 +84,8 @@ export function WorkspaceTerminalDialogInner({
       const path = ticketPath
         ? ticketPath
         : request?.profileId
-          ? `/api/agents/${agentId}/terminal-ticket?adapterId=${encodeURIComponent(request.profileId)}`
-          : `/api/agents/${agentId}/terminal-ticket`;
+          ? `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket?adapterId=${encodeURIComponent(request.profileId)}`
+          : `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket`;
       const ticket = await api<Ticket>(path, {
         method: "POST",
         ...(ticketMethodId ? { json: { methodId: ticketMethodId } } : {}),

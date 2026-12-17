@@ -38,8 +38,14 @@ func (w *execOutput) Write(p []byte) (int, error) {
 }
 
 func ExecWithOptions(ctx context.Context, id string, command []string, workdir string, env map[string]string, options ExecOptions) (stdout, stderr string, code int, err error) {
-	if id == "" || len(command) == 0 || options.MaxOutputBytes < 0 || options.MaxOutputBytes > 16<<20 || len(options.Stdin) > 1<<20 {
+	if !ValidateArgToken(id) || len(command) == 0 || options.MaxOutputBytes < 0 || options.MaxOutputBytes > 16<<20 || len(options.Stdin) > 1<<20 {
 		return "", "", 1, fmt.Errorf("invalid container execution options")
+	}
+	if workdir != "" && (strings.HasPrefix(workdir, "-") || hasControlChar(workdir)) {
+		return "", "", 1, fmt.Errorf("invalid container working directory")
+	}
+	if err := validateEnvMap(env); err != nil {
+		return "", "", 1, err
 	}
 	if err := Require(); err != nil {
 		return "", "", 1, err

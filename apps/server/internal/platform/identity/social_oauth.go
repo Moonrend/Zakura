@@ -208,9 +208,17 @@ func (s *Service) completeOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, def.Name+" did not return a usable identity")
 		return
 	}
+	if s.passwordLoginBlockedBySSO(r.Context(), email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
+		return
+	}
 	user, tenant, role, err := s.linkSocialIdentity(r.Context(), id, subject, email, name, verified, cfg.AllowRegistration, profileRaw)
 	if err != nil {
 		httpx.Error(w, 403, err.Error())
+		return
+	}
+	if s.passwordLoginBlockedBySSO(r.Context(), user.Email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
 		return
 	}
 	result, err := s.socialAuthResult(r.Context(), user, tenant, role, s.requestIP(r), r.UserAgent())
@@ -257,7 +265,9 @@ func normalizeSocialProfile(provider string, profile map[string]any) (subject, e
 		if email == "" {
 			email = strings.ToLower(strings.TrimSpace(stringAny(profile["userPrincipalName"])))
 		}
-		verified = email != ""
+		// Microsoft /common Graph mail/userPrincipalName is not guaranteed verified;
+		// only treat as verified when explicitly asserted by email_verified=true.
+		verified, _ = profile["email_verified"].(bool)
 		name = firstText(stringAny(profile["displayName"]), strings.Split(email, "@")[0], "Microsoft User")
 	default:
 		subject = firstText(stringAny(profile["sub"]), stringAny(profile["id"]))
@@ -323,8 +333,11 @@ func (s *Service) linkSocialIdentity(ctx context.Context, provider, subject, ema
 		}
 		if !syntheticEmail {
 			var existing models.User
-			lookupErr := s.gdb(ctx).Select("id").Where("email = ?", email).Take(&existing).Error
+			lookupErr := s.gdb(ctx).Select("id,email_verified_at").Where("email = ?", email).Take(&existing).Error
 			if lookupErr == nil {
+				if existing.EmailVerifiedAt == nil {
+					return User{}, Tenant{}, "", errors.New("verify your existing account email before linking OAuth")
+				}
 				uid = derefString(existing.ID)
 			} else if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 				return User{}, Tenant{}, "", lookupErr

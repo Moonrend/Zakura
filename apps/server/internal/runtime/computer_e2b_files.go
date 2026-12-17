@@ -118,7 +118,7 @@ func (h *handler) e2bFilesDo(ctx context.Context, exec *resolvedExecution, creds
 	if token := strings.TrimSpace(creds.EnvdAccessToken); token != "" {
 		req.Header.Set("X-Access-Token", token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e2bHTTPClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

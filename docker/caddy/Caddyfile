@@ -16,10 +16,14 @@ zakura-local-api.190823.xyz {
 
 	header {
 		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
 		-Server
 	}
 
 	reverse_proxy zakura:8787 {
+		header_up X-Real-IP {remote_host}
+		header_up -CF-Connecting-IP
 		flush_interval -1
 		transport http {
 			read_timeout 3600s
@@ -35,6 +39,8 @@ zakura-local.190823.xyz {
 
 	header {
 		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
 		-Server
 	}
 
@@ -42,6 +48,8 @@ zakura-local.190823.xyz {
 	# flush_interval -1：SSE 禁缓冲（见 docs/deployment.md）
 	handle /api/* {
 		reverse_proxy zakura:8787 {
+			header_up X-Real-IP {remote_host}
+			header_up -CF-Connecting-IP
 			flush_interval -1
 			transport http {
 				read_timeout 3600s
@@ -53,6 +61,8 @@ zakura-local.190823.xyz {
 	# /v1 与 /v1/*（裸路径也要进 API；勿只写 /v1/*）
 	handle /v1* {
 		reverse_proxy zakura:8787 {
+			header_up X-Real-IP {remote_host}
+			header_up -CF-Connecting-IP
 			flush_interval -1
 			transport http {
 				read_timeout 3600s
@@ -72,12 +82,24 @@ zakura-network.moonrend.com {
 		max_size 32MB
 	}
 
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+	}
+
 	handle /admin* {
-		reverse_proxy headplane:3000
+		reverse_proxy headplane:3000 {
+			header_up X-Real-IP {remote_host}
+			header_up -CF-Connecting-IP
+		}
 	}
 
 	handle {
 		reverse_proxy headscale:8080 {
+			header_up X-Real-IP {remote_host}
+			header_up -CF-Connecting-IP
 			flush_interval -1
 			transport http {
 				read_timeout 3600s

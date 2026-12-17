@@ -25,8 +25,64 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/scrypt"
 )
+
+const maxMFALoginTicketAttempts = 5
+
+func (s *Service) verifyUserPassword(ctx context.Context, userID, password string) bool {
+	if password == "" {
+		return false
+	}
+	var account models.User
+	if err := s.gdb(ctx).Select("password_hash").Where("id = ? AND status = 'active'", userID).Take(&account).Error; err != nil {
+		return false
+	}
+	hash := derefString(account.PasswordHash)
+	if hash == "" {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+}
+
+func (s *Service) recordMFATicketFailure(ctx context.Context, tokenID string) error {
+	var exhaustedErr error
+	txErr := appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
+		query := `SELECT meta_json, consumed_at, expires_at FROM auth_tokens WHERE id = ?`
+		if s.deps.Dialect == "postgres" {
+			query += ` FOR UPDATE`
+		}
+		var metaRaw, expiresAt string
+		var consumedAt sql.NullString
+		if err := tx.QueryRowContext(ctx, s.q(query), tokenID).Scan(&metaRaw, &consumedAt, &expiresAt); err != nil {
+			return nil
+		}
+		nowStr := s.now()
+		if consumedAt.Valid || expiresAt <= nowStr {
+			exhaustedErr = errors.New("invalid or expired ticket")
+			return nil
+		}
+		meta := decodeObject(metaRaw)
+		attempts := intAny(meta["mfaAttempts"]) + 1
+		meta["mfaAttempts"] = attempts
+		if attempts >= maxMFALoginTicketAttempts {
+			if _, err := tx.ExecContext(ctx, s.q(`UPDATE auth_tokens SET consumed_at=?, meta_json=? WHERE id=? AND consumed_at IS NULL`), nowStr, encodeJSON(meta), tokenID); err != nil {
+				return err
+			}
+			exhaustedErr = errors.New("too many failed MFA attempts")
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`UPDATE auth_tokens SET meta_json=? WHERE id=? AND consumed_at IS NULL`), encodeJSON(meta), tokenID); err != nil {
+			return err
+		}
+		return nil
+	})
+	if txErr != nil {
+		return txErr
+	}
+	return exhaustedErr
+}
 
 func (s *Service) myMFA(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
@@ -100,11 +156,17 @@ func methodsIncludes(methods []string, name string) bool {
 }
 func (s *Service) setMFAEnabled(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
-		Enabled      bool   `json:"enabled"`
-		TOTP         string `json:"totp"`
-		RecoveryCode string `json:"recoveryCode"`
-		EmailCode    string `json:"emailCode"`
+		Enabled         bool   `json:"enabled"`
+		TOTP            string `json:"totp"`
+		RecoveryCode    string `json:"recoveryCode"`
+		EmailCode       string `json:"emailCode"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if httpx.DecodeJSON(r, &b) != nil {
 		httpx.Error(w, 400, "invalid request")
@@ -147,6 +209,12 @@ func (s *Service) setMFAEnabled(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, err.Error())
 			return
 		}
+	} else {
+		pw := firstText(b.CurrentPassword, b.Password)
+		if pw == "" || !s.verifyUserPassword(r.Context(), p.UserID, pw) {
+			httpx.Error(w, 400, "verification required")
+			return
+		}
 	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"mfa_enabled": false, "updated_at": s.now()}).Error
 	_ = s.Audit(r.Context(), p.TenantID, "auth.mfa_disabled", p.UserID, "user", p.UserID, nil)
@@ -154,6 +222,10 @@ func (s *Service) setMFAEnabled(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Service) startMyTOTP(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	s.startTOTPFor(w, r, p.UserID)
 }
 func (s *Service) startTOTPFor(w http.ResponseWriter, r *http.Request, userID string) {
@@ -186,11 +258,19 @@ func (s *Service) startTOTPFor(w http.ResponseWriter, r *http.Request, userID st
 }
 func (s *Service) cancelMyTOTP(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"totp_pending_secret": nil, "updated_at": s.now()}).Error
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (s *Service) enableMyTOTP(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Code string `json:"code"`
 	}
@@ -245,6 +325,10 @@ func (s *Service) enableTOTP(ctx context.Context, userID, code string) ([]string
 }
 func (s *Service) disableMyTOTP(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Code         string `json:"code"`
 		RecoveryCode string `json:"recoveryCode"`
@@ -273,6 +357,10 @@ func (s *Service) disableMyTOTP(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Service) rotateRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Code string `json:"code"`
 	}
@@ -346,16 +434,26 @@ func (s *Service) completeMFALogin(w http.ResponseWriter, r *http.Request) {
 		code = b.Code
 	}
 	if b.EmailCode != "" {
-		var token models.AuthToken
-		if err = s.gdb(r.Context()).Where("id = ?", t.ID).Take(&token).Error; err != nil {
-			httpx.Error(w, 400, "invalid or expired ticket")
+		var account models.User
+		if err = s.gdb(r.Context()).Select("email_mfa_enabled_at").Where("id = ? AND status = 'active'", t.UserID).Take(&account).Error; err != nil || account.EmailMfaEnabledAt == nil {
+			httpx.Error(w, 400, "email MFA is not enabled")
 			return
 		}
-		err = s.verifyEmailCodeMeta(r.Context(), t.ID, decodeObject(token.MetaJSON), "emailCodeHash", "emailCodeExpiresAt", b.EmailCode)
+		err = s.verifyEmailCodeMeta(r.Context(), t.ID, nil, "emailCodeHash", "emailCodeExpiresAt", b.EmailCode)
 	} else if len(b.WebAuthn) > 0 {
 		err = s.verifyWebAuthnLogin(r.Context(), t.UserID, b.Ticket, b.WebAuthn)
+		if err != nil {
+			if capErr := s.recordMFATicketFailure(r.Context(), t.ID); capErr != nil {
+				err = capErr
+			}
+		}
 	} else {
 		err = s.verifySecondFactor(r.Context(), t.UserID, code, b.RecoveryCode)
+		if err != nil {
+			if capErr := s.recordMFATicketFailure(r.Context(), t.ID); capErr != nil {
+				err = capErr
+			}
+		}
 	}
 	if err != nil {
 		httpx.Error(w, 400, err.Error())

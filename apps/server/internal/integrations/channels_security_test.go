@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func signedWebhookRequest(t *testing.T, client *http.Client, target string, body
 }
 
 func slackWebhookSignature(secret string, body []byte) map[string]string {
-	timestamp := "1700000000"
+	timestamp := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte("v0:" + timestamp + ":" + string(body)))
 	return map[string]string{

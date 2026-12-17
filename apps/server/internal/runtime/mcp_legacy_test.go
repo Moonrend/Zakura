@@ -17,7 +17,7 @@ func TestLegacyComponentConfigIsDecryptedAndSplit(t *testing.T) {
 		}
 	}
 	plain := []byte(`{"url":"https://mcp.example.test","headers":{"Authorization":"Bearer secret"},"token":"token-value"}`)
-	encrypted, err := secretBox(d.Secret, "legacy", plain)
+	encrypted, err := secretBox(d.Secret, "component:legacy", plain)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,15 @@ var exposureProviderRegistry = []exposureProviderSpec{
 	{Provider: "frp", Name: "FRP", Description: "连接自建 frp server 进行端口转发", RequiresConfig: true, PublicExposure: true},
 }
 
+func lookupExposureProvider(provider string) (exposureProviderSpec, bool) {
+	for _, spec := range exposureProviderRegistry {
+		if spec.Provider == provider {
+			return spec, true
+		}
+	}
+	return exposureProviderSpec{}, false
+}
+
 func (h *handler) tunnelProviderConfig(tenantID, provider, configEnc string) map[string]any {
 	cfg := map[string]any{}
 	if raw, e := openSecretBox(h.deps.Secret, "tunnel:"+tenantID+":"+provider, configEnc); e == nil {
@@ -63,9 +72,12 @@ func (h *handler) testProviderFallback(r *http.Request, provider string, cfg map
 }
 
 func (h *handler) verifyCloudflareToken(r *http.Request, apiToken string) (bool, string) {
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.cloudflare.com/client/v4/user/tokens/verify", nil)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.cloudflare.com/client/v4/user/tokens/verify", nil)
+	if err != nil {
+		return false, "API Token 验证失败"
+	}
 	req.Header.Set("Authorization", "Bearer "+apiToken)
-	resp, e := h.service.gateway.client.Do(req)
+	resp, e := h.egressHTTPClient().Do(req)
 	if e != nil {
 		return false, "API Token 验证失败"
 	}

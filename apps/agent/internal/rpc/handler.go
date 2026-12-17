@@ -91,7 +91,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 	// Do not let an explicit isolation request silently use an unsupported
 	// execution transport. Docker management is not the sandbox backend API.
 	switch msg.Method {
-	case "docker.create", "docker.run", "docker.start", "docker.exec", "docker.exec.start", "docker.attach", "docker.recreate":
+	case "docker.create", "docker.run", "docker.start", "docker.exec", "docker.exec.start", "docker.attach", "docker.recreate", "docker.copy":
 		requested, policyErr := h.sandboxRequested(msg.Params)
 		if policyErr != nil {
 			send(Err(msg.ID, policyErr.Error()))
@@ -99,6 +99,11 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		if requested {
 			send(Err(msg.ID, "this execution method is unavailable in sandbox mode; use host.exec or host.exec.start"))
+			return
+		}
+	case "sys.update", "host.fs.migration":
+		if h.sandboxEnforced {
+			send(Err(msg.ID, msg.Method+" is unavailable in sandbox mode"))
 			return
 		}
 	}
@@ -306,7 +311,10 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		if strings.HasPrefix(msg.Method, "host.fs.") {
 			var p spacePath
 			_ = json.Unmarshal(msg.Params, &p)
-			message = host.ScrubHostPathsInMessage(h.rootOf(p), message)
+			if root, rootErr := h.resolveRoot(p); rootErr == nil {
+				message = host.ScrubHostPathsInMessage(root, message)
+			}
+			message = host.ScrubHostPathsInMessage(h.StorageRoot, message)
 		}
 		if strings.HasPrefix(msg.Method, "host.exec") {
 			message = host.ScrubHostPathsInMessage(h.StorageRoot, message)
@@ -326,19 +334,30 @@ type spacePath struct {
 	Root    string `json:"root,omitempty"`
 }
 
-func (h *Handler) rootOf(p spacePath) string {
+func (h *Handler) resolveRoot(p spacePath) (string, error) {
 	if p.Root != "" {
-		return p.Root
+		if h.Kind == "server" || h.sandboxEnforced {
+			return "", fmt.Errorf("custom root is not allowed")
+		}
+		if strings.ContainsRune(p.Root, '\x00') {
+			return "", fmt.Errorf("invalid root")
+		}
+		return p.Root, nil
+	}
+	if h.sandboxEnforced {
+		return h.sandboxRoot(p.SpaceID)
 	}
 	if p.SpaceID != "" {
-		return h.workspace(p.SpaceID)
+		if err := host.ValidateSpaceID(p.SpaceID); err != nil {
+			return "", err
+		}
+		return h.workspace(p.SpaceID), nil
 	}
-	return h.StorageRoot
+	return h.StorageRoot, nil
 }
 
 // Called after the filesystem operation has validated the path with Jail.
-func (h *Handler) apiPath(p spacePath, path string) string {
-	root := h.rootOf(p)
+func (h *Handler) apiPathFor(root, path string) string {
 	abs, err := host.Jail(root, path)
 	if err != nil {
 		return path
@@ -354,11 +373,15 @@ func (h *Handler) fsStat(raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
+	root, err := h.resolveRoot(p.spacePath)
+	if err != nil {
+		return nil, err
+	}
 	switch strings.TrimSpace(string(p.NoFollow)) {
 	case "true":
-		return host.Lstat(h.rootOf(p.spacePath), p.Path)
+		return host.Lstat(root, p.Path)
 	case "", "false":
-		return host.Stat(h.rootOf(p.spacePath), p.Path)
+		return host.Stat(root, p.Path)
 	default:
 		return nil, fmt.Errorf("noFollow must be a boolean")
 	}
@@ -366,12 +389,18 @@ func (h *Handler) fsStat(raw json.RawMessage) (any, error) {
 
 func (h *Handler) fsList(raw json.RawMessage) (any, error) {
 	var p spacePath
-	_ = json.Unmarshal(raw, &p)
-	ents, err := host.List(h.rootOf(p), p.Path)
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	root, err := h.resolveRoot(p)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": h.apiPath(p, p.Path), "entries": ents}, nil
+	ents, err := host.List(root, p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"path": h.apiPathFor(root, p.Path), "entries": ents}, nil
 }
 
 func (h *Handler) fsRead(raw json.RawMessage) (any, error) {
@@ -379,16 +408,22 @@ func (h *Handler) fsRead(raw json.RawMessage) (any, error) {
 		spacePath
 		Max int64 `json:"max"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	root, err := h.resolveRoot(p.spacePath)
+	if err != nil {
+		return nil, err
+	}
 	if p.Max == 0 {
 		p.Max = 8 << 20
 	}
-	b, err := host.ReadFile(h.rootOf(p.spacePath), p.Path, p.Max)
+	b, err := host.ReadFile(root, p.Path, p.Max)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"path":    h.apiPath(p.spacePath, p.Path),
+		"path":    h.apiPathFor(root, p.Path),
 		"content": string(b),
 		"base64":  base64.StdEncoding.EncodeToString(b),
 		"size":    len(b),
@@ -404,6 +439,10 @@ func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
 		Atomic  *bool   `json:"atomic"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	root, err := h.resolveRoot(p.spacePath)
+	if err != nil {
 		return nil, err
 	}
 	var options map[string]json.RawMessage
@@ -428,11 +467,11 @@ func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
 	if secure {
 		write = host.WritePrivateFile
 	}
-	rev, err := write(h.rootOf(p.spacePath), p.Path, data)
+	rev, err := write(root, p.Path, data)
 	if err != nil {
 		return nil, err
 	}
-	result := map[string]any{"path": h.apiPath(p.spacePath, p.Path), "ok": true, "revision": rev}
+	result := map[string]any{"path": h.apiPathFor(root, p.Path), "ok": true, "revision": rev}
 	if secure {
 		result["mode"], result["atomic"] = 0o600, true
 	}
@@ -441,8 +480,13 @@ func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
 
 func (h *Handler) fsMkdir(raw json.RawMessage) (any, error) {
 	var p spacePath
-	_ = json.Unmarshal(raw, &p)
-	root := h.rootOf(p)
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	root, err := h.resolveRoot(p)
+	if err != nil {
+		return nil, err
+	}
 	if err := host.Mkdir(root, p.Path); err != nil {
 		return nil, err
 	}
@@ -450,7 +494,7 @@ func (h *Handler) fsMkdir(raw json.RawMessage) (any, error) {
 	if err != nil {
 		abs = root
 	}
-	return map[string]any{"path": h.apiPath(p, p.Path), "ok": true, "abs": abs}, nil
+	return map[string]any{"path": h.apiPathFor(root, p.Path), "ok": true, "abs": abs}, nil
 }
 
 func (h *Handler) fsRemove(raw json.RawMessage) (any, error) {
@@ -458,11 +502,17 @@ func (h *Handler) fsRemove(raw json.RawMessage) (any, error) {
 		spacePath
 		Recursive bool `json:"recursive"`
 	}
-	_ = json.Unmarshal(raw, &p)
-	if err := host.Remove(h.rootOf(p.spacePath), p.Path, p.Recursive); err != nil {
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": h.apiPath(p.spacePath, p.Path), "ok": true}, nil
+	root, err := h.resolveRoot(p.spacePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := host.Remove(root, p.Path, p.Recursive); err != nil {
+		return nil, err
+	}
+	return map[string]any{"path": h.apiPathFor(root, p.Path), "ok": true}, nil
 }
 
 func (h *Handler) fsRename(raw json.RawMessage) (any, error) {
@@ -471,11 +521,17 @@ func (h *Handler) fsRename(raw json.RawMessage) (any, error) {
 		OldPath string `json:"oldPath"`
 		NewPath string `json:"newPath"`
 	}
-	_ = json.Unmarshal(raw, &p)
-	if err := host.Rename(h.rootOf(p.spacePath), p.OldPath, p.NewPath); err != nil {
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "path": h.apiPath(p.spacePath, p.NewPath)}, nil
+	root, err := h.resolveRoot(p.spacePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := host.Rename(root, p.OldPath, p.NewPath); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "path": h.apiPathFor(root, p.NewPath)}, nil
 }
 
 func (h *Handler) hostExec(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -483,9 +539,14 @@ func (h *Handler) hostExec(ctx context.Context, raw json.RawMessage) (any, error
 		host.ExecParams
 		SpaceID string `json:"spaceId"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
 	root := h.StorageRoot
 	if p.SpaceID != "" {
+		if err := host.ValidateSpaceID(p.SpaceID); err != nil {
+			return nil, err
+		}
 		root = h.workspace(p.SpaceID)
 		_ = host.EnsureDir(root)
 	}
@@ -497,9 +558,14 @@ func (h *Handler) hostExecStart(raw json.RawMessage) (any, error) {
 		host.ExecParams
 		SpaceID string `json:"spaceId"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
 	root := h.StorageRoot
 	if p.SpaceID != "" {
+		if err := host.ValidateSpaceID(p.SpaceID); err != nil {
+			return nil, err
+		}
 		root = h.workspace(p.SpaceID)
 		_ = host.EnsureDir(root)
 	}
@@ -544,6 +610,9 @@ func (h *Handler) ptyStart(raw json.RawMessage, send func(Msg)) (any, error) {
 	}
 	root := h.StorageRoot
 	if p.SpaceID != "" {
+		if err := host.ValidateSpaceID(p.SpaceID); err != nil {
+			return nil, err
+		}
 		root = h.workspace(p.SpaceID)
 		_ = host.EnsureDir(root)
 	}

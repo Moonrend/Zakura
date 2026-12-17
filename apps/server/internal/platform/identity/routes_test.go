@@ -313,7 +313,7 @@ func TestOAuthCodeAndRefreshAreSingleUse(t *testing.T) {
 	r := chi.NewRouter()
 	identity.RegisterRoutes(r, deps)
 	session := setupUser(t, r, "oauth@example.com", "OAuth Team")
-	clientResp := call(t, r, http.MethodPost, "/oauth/register", map[string]any{"client_name": "test", "redirect_uris": []string{"http://localhost/callback"}, "token_endpoint_auth_method": "none"}, "")
+	clientResp := call(t, r, http.MethodPost, "/oauth/register", map[string]any{"client_name": "test", "redirect_uris": []string{"http://localhost/callback"}, "token_endpoint_auth_method": "none", "scope": "openid profile email mcp api"}, "")
 	if clientResp.Code != 201 {
 		t.Fatalf("register client: %d %s", clientResp.Code, clientResp.Body.String())
 	}
@@ -655,9 +655,13 @@ func TestMFADecisionPasskeyDoesNotChallenge(t *testing.T) {
 		t.Fatalf("enabling 2FA must challenge: %s", login.Body.String())
 	}
 
-	disabled := call(t, r, http.MethodPut, "/api/me/mfa/enabled", map[string]any{"enabled": false}, session)
+	unverifiedDisable := call(t, r, http.MethodPut, "/api/me/mfa/enabled", map[string]any{"enabled": false}, session)
+	if unverifiedDisable.Code != http.StatusBadRequest {
+		t.Fatalf("disable 2FA without verification must fail: %d %s", unverifiedDisable.Code, unverifiedDisable.Body.String())
+	}
+	disabled := call(t, r, http.MethodPut, "/api/me/mfa/enabled", map[string]any{"enabled": false, "password": "setup-password-123"}, session)
 	if disabled.Code != 200 {
-		t.Fatalf("disable 2FA with only a passkey needs no second factor: %d %s", disabled.Code, disabled.Body.String())
+		t.Fatalf("disable 2FA with password verification: %d %s", disabled.Code, disabled.Body.String())
 	}
 }
 
@@ -857,14 +861,14 @@ func TestDiscoverSSOHasPassword(t *testing.T) {
 	withPassword := call(t, r, http.MethodPost, "/api/auth/sso/discover", map[string]any{"email": "with-pass@example.com"}, "")
 	var withBody discoverBody
 	decode(t, withPassword, &withBody)
-	if withBody.HasPassword == nil || !*withBody.HasPassword {
-		t.Fatalf("account with password: %s", withPassword.Body.String())
+	if withBody.HasPassword != nil {
+		t.Fatalf("discoverSSO must not leak hasPassword for account with password: %s", withPassword.Body.String())
 	}
 	withoutPassword := call(t, r, http.MethodPost, "/api/auth/sso/discover", map[string]any{"email": "without-pass@example.com"}, "")
 	var withoutBody discoverBody
 	decode(t, withoutPassword, &withoutBody)
-	if withoutBody.HasPassword == nil || *withoutBody.HasPassword {
-		t.Fatalf("account without password: %s", withoutPassword.Body.String())
+	if withoutBody.HasPassword != nil {
+		t.Fatalf("discoverSSO must not leak hasPassword for account without password: %s", withoutPassword.Body.String())
 	}
 	unknown := call(t, r, http.MethodPost, "/api/auth/sso/discover", map[string]any{"email": "ghost@example.com"}, "")
 	var unknownBody discoverBody
@@ -1116,26 +1120,35 @@ func TestOIDCSSOWithDeterministicFakeIdP(t *testing.T) {
 	var claimedSubject atomic.Value
 	claimedEmail.Store("member@corp.example")
 	claimedSubject.Store("subject-1")
-	var idp *httptest.Server
-	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	const idpURL = "https://idp.example"
+	idpHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/.well-known/openid-configuration":
-			json.NewEncoder(w).Encode(map[string]any{"issuer": idp.URL, "authorization_endpoint": idp.URL + "/authorize", "token_endpoint": idp.URL + "/token", "jwks_uri": idp.URL + "/jwks", "userinfo_endpoint": idp.URL + "/userinfo"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": idpURL, "authorization_endpoint": idpURL + "/authorize", "token_endpoint": idpURL + "/token", "jwks_uri": idpURL + "/jwks", "userinfo_endpoint": idpURL + "/userinfo"})
 		case "/jwks":
 			kid := sha256.Sum256(pub)
-			json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{"kty": "OKP", "crv": "Ed25519", "kid": fmt.Sprintf("%x", kid[:8]), "x": base64.RawURLEncoding.EncodeToString(pub)}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{"kty": "OKP", "crv": "Ed25519", "kid": fmt.Sprintf("%x", kid[:8]), "x": base64.RawURLEncoding.EncodeToString(pub)}}})
 		case "/token":
-			claims := jwt.MapClaims{"iss": idp.URL, "aud": "sso-client", "sub": claimedSubject.Load().(string), "email": claimedEmail.Load().(string), "name": "Member", "nonce": nonce.Load().(string), "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix()}
+			claims := jwt.MapClaims{"iss": idpURL, "aud": "sso-client", "sub": claimedSubject.Load().(string), "email": claimedEmail.Load().(string), "name": "Member", "nonce": nonce.Load().(string), "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix()}
 			tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 			kid := sha256.Sum256(pub)
 			tok.Header["kid"] = fmt.Sprintf("%x", kid[:8])
 			raw, _ := tok.SignedString(priv)
-			json.NewEncoder(w).Encode(map[string]string{"id_token": raw})
+			_ = json.NewEncoder(w).Encode(map[string]string{"id_token": raw})
 		default:
 			http.NotFound(w, req)
 		}
-	}))
-	defer idp.Close()
+	})
+	deps.HTTPClient = &http.Client{Transport: identityRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		idpHandler.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})}
+	sentTokens := map[string]string{}
+	deps.SendTransactionalEmail = func(_ context.Context, recipient, _, _, text string) error {
+		sentTokens[recipient] = verificationTokenFromEmail(t, text)
+		return nil
+	}
 	domain := call(t, r, http.MethodPost, "/api/tenant/identity/domains", map[string]any{"domain": "corp.example"}, admin)
 	if domain.Code != 201 {
 		t.Fatalf("domain: %d %s", domain.Code, domain.Body.String())
@@ -1164,7 +1177,7 @@ func TestOIDCSSOWithDeterministicFakeIdP(t *testing.T) {
 	if passwordUser.Code != http.StatusCreated {
 		t.Fatalf("pre-policy registration: %d %s", passwordUser.Code, passwordUser.Body.String())
 	}
-	config := call(t, r, http.MethodPut, "/api/tenant/identity/sso", map[string]any{"protocol": "oidc", "enabled": true, "issuer": idp.URL, "clientId": "sso-client", "scopes": "openid email profile", "jitEnabled": true, "defaultRole": "member"}, admin)
+	config := call(t, r, http.MethodPut, "/api/tenant/identity/sso", map[string]any{"protocol": "oidc", "enabled": true, "issuer": idpURL, "clientId": "sso-client", "scopes": "openid email profile", "jitEnabled": true, "defaultRole": "member"}, admin)
 	if config.Code != 200 {
 		t.Fatalf("sso config: %d %s", config.Code, config.Body.String())
 	}
@@ -1216,8 +1229,16 @@ func TestOIDCSSOWithDeterministicFakeIdP(t *testing.T) {
 	_ = deps.DB.QueryRow(`SELECT tenant_id FROM tenant_domains WHERE id=?`, d.Domain.ID).Scan(&expectedTenant)
 	var joinedMemberships int
 	_ = deps.DB.QueryRow(`SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=? AND user_id=(SELECT id FROM users WHERE email='joiner@corp.example') AND role='member'`, expectedTenant).Scan(&joinedMemberships)
-	if joinedResult.Tenant.ID != expectedTenant || joinedMemberships != 1 {
-		t.Fatalf("auto-join registration: tenant=%q expected=%q memberships=%d body=%s", joinedResult.Tenant.ID, expectedTenant, joinedMemberships, joinedRegister.Body.String())
+	if joinedResult.Tenant.ID == expectedTenant || joinedMemberships != 0 {
+		t.Fatalf("unverified registration must not auto-join: tenant=%q expected=%q memberships=%d body=%s", joinedResult.Tenant.ID, expectedTenant, joinedMemberships, joinedRegister.Body.String())
+	}
+	verifyJoiner := call(t, r, http.MethodPost, "/api/auth/verify-email", map[string]any{"token": sentTokens["joiner@corp.example"]}, "")
+	if verifyJoiner.Code != http.StatusOK {
+		t.Fatalf("verify joiner email: %d %s", verifyJoiner.Code, verifyJoiner.Body.String())
+	}
+	_ = deps.DB.QueryRow(`SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=? AND user_id=(SELECT id FROM users WHERE email='joiner@corp.example') AND role='member'`, expectedTenant).Scan(&joinedMemberships)
+	if joinedMemberships != 1 {
+		t.Fatalf("verified email did not auto-join tenant: memberships=%d", joinedMemberships)
 	}
 	requireSSO := call(t, r, http.MethodPatch, "/api/tenant/identity/domains/"+d.Domain.ID, map[string]any{"joinMode": "sso_required"}, admin)
 	if requireSSO.Code != http.StatusOK {
@@ -1305,7 +1326,8 @@ func TestSocialOAuthWithDeterministicFakeProvider(t *testing.T) {
 	profileEmail.Store("")
 	githubEmail.Store("social@example.com")
 	providerVerified.Store(true)
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const idpURL = "https://oauth-idp.example"
+	idpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
 			tokenCalls.Add(1)
@@ -1329,16 +1351,20 @@ func TestSocialOAuthWithDeterministicFakeProvider(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer idp.Close()
+	})
+	deps.HTTPClient = &http.Client{Transport: identityRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		idpHandler.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})}
 	r := chi.NewRouter()
 	identity.RegisterRoutes(r, deps)
 	admin.RegisterRoutes(r, deps)
 	adminSession := setupUser(t, r, "owner@example.com", "Owner")
 	configured := call(t, r, http.MethodPut, "/api/admin/oauth/github", map[string]any{
 		"enabled": true, "clientId": "provider-client", "clientSecret": "provider-secret",
-		"authorizeUrl": idp.URL + "/authorize", "tokenUrl": idp.URL + "/token",
-		"userinfoUrl": idp.URL + "/userinfo", "scope": "read:user user:email", "allowRegistration": true,
+		"authorizeUrl": idpURL + "/authorize", "tokenUrl": idpURL + "/token",
+		"userinfoUrl": idpURL + "/userinfo", "scope": "read:user user:email", "allowRegistration": true,
 	}, adminSession)
 	if configured.Code != http.StatusOK {
 		t.Fatalf("configure social provider: %d %s", configured.Code, configured.Body.String())
@@ -1429,6 +1455,13 @@ func TestSocialOAuthWithDeterministicFakeProvider(t *testing.T) {
 		t.Fatalf("unverified GitHub identity was persisted: bindings=%d err=%v", unverifiedGitHubBindings, err)
 	}
 
+	unverifiedTarget := githubLogin("github-owner-preverify", true)
+	if unverifiedTarget.Code != http.StatusForbidden {
+		t.Fatalf("linking to existing account with unverified email must fail: %d %s", unverifiedTarget.Code, unverifiedTarget.Body.String())
+	}
+	if _, err := deps.DB.Exec(`UPDATE users SET email_verified_at=? WHERE email='owner@example.com'`, deps.Clock().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
 	verifiedGitHub := githubLogin("github-owner", true)
 	if verifiedGitHub.Code != http.StatusOK {
 		t.Fatalf("verified GitHub email did not link: %d %s", verifiedGitHub.Code, verifiedGitHub.Body.String())

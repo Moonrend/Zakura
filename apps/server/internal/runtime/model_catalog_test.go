@@ -154,7 +154,7 @@ func readCatalogModel(t *testing.T, d *appdeps.Dependencies, id string) map[stri
 
 func TestRefreshModelCatalogEndToEnd(t *testing.T) {
 	d := testDeps(t)
-	token := seedTenant(t, d, "tenant")
+	token := seedProviderAdmin(t, d, "tenant")
 	seedTenant(t, d, "other")
 	fixture := &catalogFixture{context: 200000, fail: map[string]bool{}}
 	d.HTTPClient = fixture.client(t)

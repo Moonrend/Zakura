@@ -117,7 +117,7 @@ func (h *handler) installConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	id := h.id()
 	secretRaw, _ := json.Marshal(secrets)
-	enc, e := encrypt(h.deps.Secret, "mcp:"+id, secretRaw)
+	enc, e := sealSpaceConnector(h.deps.Secret, "mcp:"+id, secretRaw)
 	if e != nil {
 		writeErr(w, e)
 		return

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,15 +51,42 @@ func (h *handler) spaceInstallationConfig(ctx context.Context, tenant, space, re
 		return nil, e
 	}
 	out := map[string]any{}
+	var profileBaseURL string
+	hasProfileCreds := false
 	if cfg.ProfileKey != "" {
 		profile, e := h.profileConfig(ctx, tenant, cfg.ProfileKey)
 		if e != nil {
 			return nil, e
 		}
+		profileBaseURL, _ = profile["baseUrl"].(string)
+		if tok, _ := profile["accessToken"].(string); strings.TrimSpace(tok) != "" {
+			hasProfileCreds = true
+		}
+		if tok, _ := profile["token"].(string); strings.TrimSpace(tok) != "" {
+			hasProfileCreds = true
+		}
 		merge(out, profile)
 	}
 	merge(out, cfg.Config)
 	merge(out, cfg.Settings)
+	// Prevent Space-level config/settings from redirecting a tenant profile's
+	// credentials to an attacker-controlled host.
+	if hasProfileCreds {
+		ownToken := false
+		if tok, _ := cfg.Config["accessToken"].(string); strings.TrimSpace(tok) != "" {
+			ownToken = true
+		}
+		if tok, _ := cfg.Config["token"].(string); strings.TrimSpace(tok) != "" {
+			ownToken = true
+		}
+		if !ownToken {
+			if profileBaseURL != "" {
+				out["baseUrl"] = profileBaseURL
+			} else {
+				delete(out, "baseUrl")
+			}
+		}
+	}
 	return out, nil
 }
 func safeURL(raw string) (string, error) {
@@ -112,51 +140,35 @@ func (h *handler) callProvider(ctx context.Context, tenant, agent, ref, action s
 	pathValue, _ := cfg["path"].(string)
 	switch ref {
 	case "slack":
-		if base == "" {
-			base = "https://slack.com"
-		}
+		base = "https://slack.com"
 		if pathValue == "" {
 			pathValue = "/api/" + action
 		}
 	case "github":
-		if base == "" {
-			base = "https://api.github.com"
-		}
+		base = "https://api.github.com"
 	case "gitlab":
 		if base == "" {
 			base = "https://gitlab.com/api/v4"
 		}
 	case "linear":
-		if base == "" {
-			base = "https://api.linear.app"
-		}
+		base = "https://api.linear.app"
 		if pathValue == "" {
 			pathValue = "/graphql"
 		}
 	case "notion":
-		if base == "" {
-			base = "https://api.notion.com"
-		}
+		base = "https://api.notion.com"
 	case "google-workspace":
-		if base == "" {
-			base = "https://www.googleapis.com"
-		}
+		base = "https://www.googleapis.com"
 	case "microsoft-365":
-		if base == "" {
-			base = "https://graph.microsoft.com/v1.0"
-		}
+		base = "https://graph.microsoft.com/v1.0"
 	case "discord":
-		if base == "" {
-			base = "https://discord.com/api/v10"
-		}
+		base = "https://discord.com/api/v10"
 	case "jira":
 		if base == "" {
 			return 0, nil, errors.New("Jira baseUrl required")
 		}
 	case "feishu":
-		if base == "" {
-			base = "https://open.feishu.cn/open-apis"
-		}
+		base = "https://open.feishu.cn/open-apis"
 	case "email", "email-smtp", "email-mailgun", "email-resendapi", "email-amail", "email-bettermail":
 		return 0, nil, errors.New("email delivery requires the SMTP channel service")
 	}
@@ -168,9 +180,17 @@ func (h *handler) callProvider(ctx context.Context, tenant, agent, ref, action s
 	if pathValue == "" {
 		pathValue = "/" + strings.TrimPrefix(action, "/")
 	}
+	baseParsed, e := url.Parse(base)
+	if e != nil || baseParsed.Host == "" {
+		return 0, nil, errors.New("invalid connector baseUrl")
+	}
 	target, e := connectorURL(strings.TrimRight(base, "/") + "/" + strings.TrimLeft(pathValue, "/"))
 	if e != nil {
 		return 0, nil, e
+	}
+	targetParsed, e := url.Parse(target)
+	if e != nil || !strings.EqualFold(targetParsed.Scheme, baseParsed.Scheme) || !strings.EqualFold(targetParsed.Host, baseParsed.Host) {
+		return 0, nil, errors.New("connector request target escaped baseUrl origin")
 	}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -249,18 +269,11 @@ func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 401, "connector not configured")
 		return
 	}
-	if !verifyWebhook(ref, cfg, r.Header, raw) {
+	if !verifyWebhook(ref, cfg, r.Header, raw, h.now()) {
 		httpx.Error(w, 401, "invalid signature")
 		return
 	}
-	external := r.Header.Get("X-GitHub-Delivery")
-	if external == "" {
-		external = r.Header.Get("X-Slack-Request-Timestamp") + ":" + r.Header.Get("X-Slack-Signature")
-	}
-	if external == "" {
-		sum := sha256.Sum256(raw)
-		external = hex.EncodeToString(sum[:])
-	}
+	external := webhookDedupID(ref, r.Header, raw)
 	var body map[string]any
 	if json.Unmarshal(raw, &body) != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -270,14 +283,39 @@ func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 	body["raw"] = json.RawMessage(raw)
 	payload, _ := json.Marshal(body)
 	event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: ref, ExternalID: external, PayloadJSON: string(payload), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
-	e = h.deps.Gorm.WithContext(r.Context()).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
+	e = h.deps.Gorm.WithContext(r.Context()).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
 	if e != nil {
 		writeErr(w, e)
 		return
 	}
 	httpx.JSON(w, 202, map[string]any{"accepted": true, "externalId": external})
 }
-func verifyWebhook(ref string, cfg map[string]any, head http.Header, body []byte) bool {
+
+func webhookDedupID(ref string, head http.Header, raw []byte) string {
+	if ref == "slack" {
+		ts := strings.TrimSpace(head.Get("X-Slack-Request-Timestamp"))
+		sig := strings.TrimSpace(head.Get("X-Slack-Signature"))
+		if ts != "" && sig != "" {
+			return ts + ":" + sig
+		}
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func webhookTimestampFresh(tsStr string, now time.Time) bool {
+	ts, err := strconv.ParseInt(strings.TrimSpace(tsStr), 10, 64)
+	if err != nil || ts <= 0 {
+		return false
+	}
+	diff := now.Unix() - ts
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 300
+}
+
+func verifyWebhook(ref string, cfg map[string]any, head http.Header, body []byte, now time.Time) bool {
 	secret, _ := cfg["webhookSecret"].(string)
 	if secret == "" {
 		secret, _ = cfg["signingSecret"].(string)
@@ -290,8 +328,20 @@ func verifyWebhook(ref string, cfg map[string]any, head http.Header, body []byte
 	if ref == "github" {
 		given = strings.TrimPrefix(head.Get("X-Hub-Signature-256"), "sha256=")
 	} else if ref == "slack" {
+		tsStr := strings.TrimSpace(head.Get("X-Slack-Request-Timestamp"))
+		if !webhookTimestampFresh(tsStr, now) {
+			return false
+		}
 		given = strings.TrimPrefix(head.Get("X-Slack-Signature"), "v0=")
-		data = []byte("v0:" + head.Get("X-Slack-Request-Timestamp") + ":" + string(body))
+		data = []byte("v0:" + tsStr + ":" + string(body))
+	} else {
+		given = strings.TrimPrefix(given, "sha256=")
+		if tsStr := strings.TrimSpace(head.Get("X-Zakura-Timestamp")); tsStr != "" {
+			if !webhookTimestampFresh(tsStr, now) {
+				return false
+			}
+			data = []byte(tsStr + ":" + string(body))
+		}
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(data)

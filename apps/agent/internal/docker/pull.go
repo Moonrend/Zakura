@@ -134,6 +134,13 @@ func PullWithProgress(ctx context.Context, image string, onProgress func(PullEve
 }
 
 func PullWithProgressPlatform(ctx context.Context, image, platform string, onProgress func(PullEvent)) error {
+	if !ValidateArgToken(image) {
+		return fmt.Errorf("invalid image reference")
+	}
+	platform = strings.TrimSpace(platform)
+	if platform != "" && !ValidateArgToken(platform) {
+		return fmt.Errorf("invalid image platform")
+	}
 	if err := Require(); err != nil {
 		return err
 	}

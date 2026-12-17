@@ -38,3 +38,53 @@ func TestBoundedExecOutputDefaultCompatibility(t *testing.T) {
 		t.Fatal("default command output was truncated")
 	}
 }
+
+func TestFilteredBaseEnvStripsAgentSecrets(t *testing.T) {
+	t.Setenv("ZAKURA_AGENT_TOKEN", "rnr_secret_token")
+	t.Setenv("ZAKURA_CUSTOM_SECRET", "top_secret")
+	t.Setenv("ZAKURA_SAFE_VAR", "keep_me")
+	env := filteredBaseEnv()
+	foundSafe := false
+	for _, entry := range env {
+		if entry == "ZAKURA_SAFE_VAR=keep_me" {
+			foundSafe = true
+		}
+		if entry == "ZAKURA_AGENT_TOKEN=rnr_secret_token" || entry == "ZAKURA_CUSTOM_SECRET=top_secret" {
+			t.Fatalf("sensitive env leaked to child process: %s", entry)
+		}
+	}
+	if !foundSafe {
+		t.Fatal("non-sensitive env var was unexpectedly stripped")
+	}
+}
+
+func TestJobOutputWriterIsBoundedAndRaceFree(t *testing.T) {
+	j := &Job{ID: "job1", remainingOutput: 1024}
+	wOut := &jobOutputWriter{job: j, dst: &j.stdout}
+	wErr := &jobOutputWriter{job: j, dst: &j.stderr}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_, _ = wOut.Write(bytes.Repeat([]byte("a"), 50))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_, _ = wErr.Write(bytes.Repeat([]byte("b"), 50))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_ = j.Snapshot()
+		}
+	}()
+	wg.Wait()
+	snap := j.Snapshot()
+	if len(snap.Stdout)+len(snap.Stderr) != 1024 {
+		t.Fatalf("expected combined job output to cap at 1024, got %d", len(snap.Stdout)+len(snap.Stderr))
+	}
+}

@@ -4,7 +4,9 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -237,6 +239,7 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		APIKey           string            `json:"apiKey"`
 		AccessToken      string            `json:"access_token"`
 		AccessTokenCamel string            `json:"accessToken"`
+		BridgeToken      string            `json:"bridgeToken"`
 		Enc              string            `json:"enc"`
 	}
 	if json.Unmarshal(inst.Config, &cfg) != nil || cfg.URL == "" {
@@ -372,6 +375,9 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		if token == "" {
 			token = sec.APIKey
 		}
+		if cfg.RuntimeNodeID != "" && sec.BridgeToken != "" {
+			token = sec.BridgeToken
+		}
 		if token != "" {
 			authVal := strings.TrimSpace(token)
 			lower := strings.ToLower(authVal)
@@ -467,6 +473,9 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		if token == "" {
 			token = sec.APIKey
 		}
+		if cfg.RuntimeNodeID != "" && sec.BridgeToken != "" {
+			token = sec.BridgeToken
+		}
 		if token != "" {
 			authVal := strings.TrimSpace(token)
 			lower := strings.ToLower(authVal)
@@ -557,9 +566,9 @@ func (h *handler) listMCPPolicies(w http.ResponseWriter, r *http.Request) {
 	var policyRows []policyRow
 	query := h.deps.Gorm.WithContext(r.Context()).Table("mcp_policies").Select("id,agent_id,space_id,name,policy_json,created_at,updated_at").Where("tenant_id=?", principal(r).TenantID)
 	p := principal(r)
-	if p.APIKey && p.AgentID != "" {
+	if p.IsAgentBound() {
 		query = query.Where("agent_id=?", p.AgentID)
-	} else if p.APIKey && p.SpaceID != "" {
+	} else if p.IsResourceBound() {
 		query = query.Where("space_id=?", p.SpaceID)
 	}
 	if e := query.Order("created_at").Find(&policyRows).Error; e != nil {
@@ -887,7 +896,7 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 	isTenantScope := installScope == "tenant"
 	isAgentScope := installScope == "agent"
 	if isTenantScope {
-		if (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			return nil, ErrNotFound
 		}
 		if body.Command != "" {
@@ -907,7 +916,7 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 		}
 		body.OCIPlatformApproved = approved
 	}
-	if body.Command != "" && body.Image != "" && !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
+	if body.Command != "" && body.Image != "" && (p.APIKey || p.IsResourceBound() || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin")) {
 		return nil, errors.New("custom stdio images require an administrator")
 	}
 	agents := append([]string{}, body.AgentIDs...)
@@ -1278,10 +1287,20 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	capabilities := map[string]any{}
 	_ = json.Unmarshal([]byte(hostInfo), &host)
 	_ = json.Unmarshal([]byte(capabilitiesRaw), &capabilities)
+	primary, _ := host["primaryIp"].(string)
+	primaryIP, parseErr := netip.ParseAddr(strings.Trim(strings.TrimSpace(primary), "[]"))
+	if parseErr != nil || primaryIP.Zone() != "" || !primaryIP.IsValid() || primaryIP.IsUnspecified() || primaryIP.IsMulticast() {
+		return errors.New("runtime node did not report a usable primary address")
+	}
 	if err = runner.call(ctx, "docker.pull", map[string]any{"image": image}, nil); err != nil {
 		return err
 	}
-	env := map[string]string{"MCP_COMMAND": body.Command, "MCP_CWD": body.WorkingDir, "MCP_PORT": "3100", "MCP_PATH": "/mcp"}
+	tokenBytes := make([]byte, 32)
+	if _, err = rand.Read(tokenBytes); err != nil {
+		return fmt.Errorf("generate stdio bridge token: %w", err)
+	}
+	bridgeToken := hex.EncodeToString(tokenBytes)
+	env := map[string]string{"MCP_COMMAND": body.Command, "MCP_CWD": body.WorkingDir, "MCP_PORT": "3100", "MCP_PATH": "/mcp", "MCP_BRIDGE_TOKEN": bridgeToken}
 	args, _ := json.Marshal(body.Args)
 	env["MCP_ARGS"] = string(args)
 	for key, value := range body.Env {
@@ -1322,7 +1341,11 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	if err = lease.check(ctx); err != nil {
 		return err
 	}
-	createParams := map[string]any{"name": "zakura-stdio-" + instanceID, "image": image, "command": []string{"/usr/local/bin/zakura-stdio-bridge"}, "env": env, "labels": map[string]string{"zakura.instance": instanceID, "zakura.purpose": "component", "zakura.space": owner, "zakura.computer": exec.computer.ID, "zakura.tenant": tenant}, "ports": []map[string]any{{"containerPort": 3100, "protocol": "tcp"}}, "volumes": volumes, "workingDir": body.WorkingDir, "restart": "unless-stopped"}
+	portMapping := map[string]any{"containerPort": 3100, "protocol": "tcp"}
+	if primaryIP.Unmap().IsLoopback() {
+		portMapping["hostIp"] = "127.0.0.1"
+	}
+	createParams := map[string]any{"name": "zakura-stdio-" + instanceID, "image": image, "command": []string{"/usr/local/bin/zakura-stdio-bridge"}, "env": env, "labels": map[string]string{"zakura.instance": instanceID, "zakura.purpose": "component", "zakura.space": owner, "zakura.computer": exec.computer.ID, "zakura.tenant": tenant}, "ports": []map[string]any{portMapping}, "volumes": volumes, "workingDir": body.WorkingDir, "restart": "unless-stopped"}
 	if exec.workspace != nil {
 		createParams["name"] = "zakura-stdio-" + h.store.id()
 		err = h.createWorkspaceSidecar(ctx, runner, exec, createParams, &running)
@@ -1378,13 +1401,8 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	if port == 0 {
 		return cleanup(errors.New("runner did not publish stdio bridge port"))
 	}
-	primary, _ := host["primaryIp"].(string)
-	primaryIP, parseErr := netip.ParseAddr(strings.Trim(strings.TrimSpace(primary), "[]"))
-	if parseErr != nil || primaryIP.Zone() != "" || !primaryIP.IsValid() || primaryIP.IsUnspecified() || primaryIP.IsMulticast() {
-		return cleanup(errors.New("runtime node did not report a usable primary address"))
-	}
 	endpoint := "http://" + net.JoinHostPort(primaryIP.Unmap().String(), strconv.Itoa(port)) + "/mcp"
-	if err = h.probeStdioBridge(ctx, endpoint, newPinnedProviderHTTPClient(primaryIP)); err != nil {
+	if err = h.probeStdioBridge(ctx, endpoint, newPinnedProviderHTTPClient(primaryIP), bridgeToken); err != nil {
 		return cleanup(fmt.Errorf("stdio bridge readiness failed: %w", err))
 	}
 	envKeys := make([]string, 0, len(body.Env))
@@ -1394,10 +1412,30 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	slices.Sort(envKeys)
 	installScope := "space"
 	ownerAgentID := ""
+	secMap := map[string]any{"env": body.Env}
 	if existingInst, instErr := h.getMCPInstance(ctx, tenant, instanceID); instErr == nil {
 		installScope = canonicalMCPInstallScope(existingInst.InstallScope, existingInst.Config, existingInst.AgentID, existingInst.OwnerAgentID)
 		ownerAgentID = canonicalMCPOwnerAgentID(existingInst.OwnerAgentID, existingInst.Config, existingInst.AgentID)
+		var existingEnvelope struct {
+			Enc string `json:"enc"`
+		}
+		_ = json.Unmarshal(existingInst.Secret, &existingEnvelope)
+		if existingEnvelope.Enc != "" {
+			if plain, decErr := openSecretBox(h.deps.Secret, "mcp:"+instanceID, existingEnvelope.Enc); decErr == nil {
+				var parsed map[string]any
+				if json.Unmarshal(plain, &parsed) == nil && parsed != nil {
+					secMap = parsed
+				}
+			}
+		}
 	}
+	secMap["bridgeToken"] = bridgeToken
+	secPayload, _ := json.Marshal(secMap)
+	secEnc, encErr := secretBox(h.deps.Secret, "mcp:"+instanceID, secPayload)
+	if encErr != nil {
+		return cleanup(encErr)
+	}
+	secJSON, _ := json.Marshal(map[string]any{"enc": secEnc, "configured": true, "environmentVariables": envKeys})
 	config := map[string]any{"url": endpoint, "installScope": installScope, "ownerSpaceId": owner, "serverComputerId": exec.computer.ID, "runtimeNodeId": nodeID, "dataSpaceId": dataSpaceID, "dataPath": dataPath, "command": body.Command, "args": body.Args, "environmentVariables": envKeys, "workingDir": body.WorkingDir, "packageManager": packageManager, "bridgeImage": image}
 	if ownerAgentID != "" {
 		config["ownerAgentId"] = ownerAgentID
@@ -1413,7 +1451,7 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	labels, _ := json.Marshal(map[string]string{"zakura.instance": instanceID, "zakura.purpose": "component"})
 	ports, _ := json.Marshal(running.Ports)
 	err = lease.fenced(ctx, func(tx *gorm.DB) error {
-		if e := tx.Exec(`UPDATE component_instances SET config_json=?,install_scope=?,owner_space_id=?,owner_agent_id=?,status='running',last_error=NULL,updated_at=? WHERE id=? AND tenant_id=?`, string(cfg), installScope, nullString(owner), nullString(ownerAgentID), runtimeTimeString(now), instanceID, tenant).Error; e != nil {
+		if e := tx.Exec(`UPDATE component_instances SET config_json=?,secret_json=?,install_scope=?,owner_space_id=?,owner_agent_id=?,status='running',last_error=NULL,updated_at=? WHERE id=? AND tenant_id=?`, string(cfg), string(secJSON), installScope, nullString(owner), nullString(ownerAgentID), runtimeTimeString(now), instanceID, tenant).Error; e != nil {
 			return e
 		}
 		row := map[string]any{"id": h.store.id(), "tenant_id": tenant, "instance_id": instanceID, "space_id": dataSpaceID, "docker_id": running.DockerID, "name": running.Name, "image": image, "purpose": "component", "status": "running", "labels_json": string(labels), "ports_json": string(ports), "runtime_node_id": nodeID, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}
@@ -1428,7 +1466,7 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	return nil
 }
 
-func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client *http.Client) error {
+func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client *http.Client, bridgeToken string) error {
 	base := strings.TrimSuffix(endpoint, "/mcp")
 	var last error
 	for attempt := 0; attempt < 20; attempt++ {
@@ -1441,6 +1479,9 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		req, _ := http.NewRequestWithContext(callCtx, http.MethodGet, base+"/health", nil)
+		if bridgeToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bridgeToken)
+		}
 		resp, err := client.Do(req)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -1468,6 +1509,9 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		if bridgeToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bridgeToken)
+		}
 		if sid != "" {
 			req.Header.Set("Mcp-Session-Id", sid)
 		}
@@ -1507,6 +1551,9 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 			defer cancel()
 			req, _ := http.NewRequestWithContext(cleanupCtx, http.MethodDelete, endpoint, nil)
 			req.Header.Set("Mcp-Session-Id", sid)
+			if bridgeToken != "" {
+				req.Header.Set("Authorization", "Bearer "+bridgeToken)
+			}
 			if resp, err := client.Do(req); err == nil {
 				_ = resp.Body.Close()
 			}

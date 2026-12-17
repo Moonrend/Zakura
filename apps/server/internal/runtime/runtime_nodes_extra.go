@@ -631,6 +631,10 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 	if body.Image == "" {
 		body.Image = "sunwuyuan/zakura-workspace-dev:latest"
 	}
+	if !isValidOCIImageRef(body.Image) {
+		httpx.Error(w, http.StatusBadRequest, "invalid workspace image")
+		return
+	}
 	session, err := h.hub.get(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, err.Error())
@@ -660,7 +664,21 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 }
 func (h *handler) runtimeImageUpdates(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	rows, err := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT DISTINCT workspace_image FROM spaces WHERE tenant_id=? AND runtime_node_id=? AND workspace_image IS NOT NULL`, p.TenantID, chi.URLParam(r, "id")).Rows()
+	nodeID := chi.URLParam(r, "id")
+	var nodeCount int64
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE)", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
+		statusErr(w, err)
+		return
+	}
+	if nodeCount == 0 {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	if err := h.authorizeLocalNode(r.Context(), p, nodeID); err != nil {
+		statusErr(w, err)
+		return
+	}
+	rows, err := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT DISTINCT workspace_image FROM spaces WHERE tenant_id=? AND runtime_node_id=? AND workspace_image IS NOT NULL`, p.TenantID, nodeID).Rows()
 	if err != nil {
 		statusErr(w, err)
 		return
@@ -673,7 +691,7 @@ func (h *handler) runtimeImageUpdates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
-	session, err := h.hub.get(chi.URLParam(r, "id"))
+	session, err := h.hub.get(nodeID)
 	if err != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -754,21 +772,88 @@ func (h *handler) runtimeNodeAllocate(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) deleteWorkspaceResidual(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	var nodeSpaceRow struct {
-		Storage string `gorm:"column:storage_root"`
-		SpaceID string `gorm:"column:space_id"`
+	if p.APIKey || p.OAuth || p.IsResourceBound() || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+		httpx.Error(w, http.StatusForbidden, "workspace management permission required")
+		return
 	}
-	e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT n.storage_root AS storage_root,a.space_id AS space_id FROM runtime_nodes n JOIN agents a ON a.tenant_id=n.tenant_id WHERE n.tenant_id=? AND n.id=? AND a.id=?`, p.TenantID, chi.URLParam(r, "nodeId"), chi.URLParam(r, "agentId")).Take(&nodeSpaceRow).Error
+	nodeID := chi.URLParam(r, "nodeId")
+	agentID := chi.URLParam(r, "agentId")
+	var nodeSpaceRow struct {
+		Storage         string  `gorm:"column:storage_root"`
+		SpaceID         string  `gorm:"column:space_id"`
+		RuntimeNodeID   *string `gorm:"column:runtime_node_id"`
+		WorkspaceStatus string  `gorm:"column:workspace_status"`
+	}
+	e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT n.storage_root AS storage_root,a.space_id AS space_id,s.runtime_node_id AS runtime_node_id,s.workspace_status AS workspace_status FROM runtime_nodes n JOIN agents a ON a.tenant_id=n.tenant_id JOIN spaces s ON s.tenant_id=a.tenant_id AND s.id=a.space_id WHERE n.tenant_id=? AND n.id=? AND a.id=?`, p.TenantID, nodeID, agentID).Take(&nodeSpaceRow).Error
 	if e != nil {
 		statusErr(w, ErrNotFound)
 		return
 	}
-	storage, space := nodeSpaceRow.Storage, nodeSpaceRow.SpaceID
-	root := filepath.Join(storage, "workspaces", p.TenantID, space)
-	base := filepath.Join(storage, "workspaces")
-	rel, e := filepath.Rel(base, root)
-	if e != nil || strings.HasPrefix(rel, "..") {
-		httpx.Error(w, 403, "Forbidden")
+	storage, space := strings.TrimSpace(nodeSpaceRow.Storage), nodeSpaceRow.SpaceID
+	if nodeSpaceRow.RuntimeNodeID != nil && *nodeSpaceRow.RuntimeNodeID == nodeID && (nodeSpaceRow.WorkspaceStatus == "running" || nodeSpaceRow.WorkspaceStatus == "starting") {
+		httpx.Error(w, http.StatusConflict, "workspace is actively running on this node")
+		return
+	}
+	var activeContainers int64
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("managed_containers").Where("tenant_id=? AND runtime_node_id=? AND space_id=? AND status IN ('created','running','starting')", p.TenantID, nodeID, space).Count(&activeContainers).Error; err != nil {
+		statusErr(w, err)
+		return
+	}
+	if activeContainers > 0 {
+		httpx.Error(w, http.StatusConflict, "workspace is actively running on this node")
+		return
+	}
+	if p.TenantID == "" || space == "" || filepath.Base(p.TenantID) != p.TenantID || filepath.Base(space) != space || p.TenantID == "." || p.TenantID == ".." || space == "." || space == ".." {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	dataDir := strings.TrimSpace(h.deps.DataDir)
+	if dataDir == "" || storage == "" {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	absDataDir, e := filepath.Abs(filepath.Clean(dataDir))
+	if e != nil {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if resolvedDataDir, resolveErr := filepath.EvalSymlinks(absDataDir); resolveErr == nil {
+		absDataDir = resolvedDataDir
+	}
+	absStorage, e := filepath.Abs(filepath.Clean(storage))
+	if e != nil {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if resolvedStorage, resolveErr := filepath.EvalSymlinks(absStorage); resolveErr == nil {
+		absStorage = resolvedStorage
+	}
+	relStorage, e := filepath.Rel(absDataDir, absStorage)
+	if e != nil || relStorage == ".." || strings.HasPrefix(relStorage, ".."+string(filepath.Separator)) || filepath.IsAbs(relStorage) {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	base := filepath.Join(absStorage, "workspaces")
+	root := filepath.Join(base, p.TenantID, space)
+	if resolvedRoot, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+		root = resolvedRoot
+	} else if !errors.Is(resolveErr, os.ErrNotExist) {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	} else {
+		parent := filepath.Dir(root)
+		if resolvedParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
+			root = filepath.Join(resolvedParent, filepath.Base(root))
+		}
+	}
+	relBase, e := filepath.Rel(base, root)
+	if e != nil || relBase == "." || relBase == ".." || strings.HasPrefix(relBase, ".."+string(filepath.Separator)) || filepath.IsAbs(relBase) {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	relDataDir, e := filepath.Rel(absDataDir, root)
+	if e != nil || relDataDir == "." || relDataDir == ".." || strings.HasPrefix(relDataDir, ".."+string(filepath.Separator)) || filepath.IsAbs(relDataDir) {
+		httpx.Error(w, http.StatusForbidden, "Forbidden")
 		return
 	}
 	if e = os.RemoveAll(root); e != nil {
@@ -778,6 +863,10 @@ func (h *handler) deleteWorkspaceResidual(w http.ResponseWriter, r *http.Request
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) runtimeDocker(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, http.StatusForbidden, "platform admin required")
+		return
+	}
 	raw, _, e := dockerCall(r.Context(), http.MethodGet, "/version", nil)
 	if e != nil {
 		httpx.JSON(w, 200, map[string]any{"available": false, "error": e.Error()})

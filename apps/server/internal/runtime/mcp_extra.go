@@ -8,11 +8,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -26,7 +28,7 @@ import (
 
 func (h *handler) bootstrapMCPPolicies(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+	if p.IsResourceBound() {
 		h.listMCPPolicies(w, r)
 		return
 	}
@@ -231,8 +233,12 @@ func (h *handler) syncMCPStore(w http.ResponseWriter, r *http.Request) {
 			failed[s.ID] = e.Error()
 			continue
 		}
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
-		resp, e := h.service.gateway.providerHTTPClient().Do(req)
+		req, e := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
+		if e != nil {
+			failed[s.ID] = e.Error()
+			continue
+		}
+		resp, e := h.egressHTTPClient().Do(req)
 		if e != nil {
 			failed[s.ID] = e.Error()
 			continue
@@ -270,41 +276,85 @@ func (h *handler) syncMCPStore(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"synced": synced, "failed": failed})
 }
 
-type oauthState struct {
-	TenantID, UserID, InstanceID, MCPURL, TokenEndpoint, ClientID, ClientSecret, RedirectURI, CodeVerifier string
-	Expires                                                                                                int64
+const mcpUpstreamOAuthNonceCookie = "zakura_mcp_oauth_nonce"
+
+type mcpUpstreamOAuthStateRow struct {
+	ID            string  `gorm:"column:id;primaryKey"`
+	TenantID      string  `gorm:"column:tenant_id"`
+	UserID        string  `gorm:"column:user_id"`
+	InstanceID    string  `gorm:"column:instance_id"`
+	MCPURL        string  `gorm:"column:mcp_url"`
+	TokenEndpoint string  `gorm:"column:token_endpoint"`
+	ClientID      string  `gorm:"column:client_id"`
+	SecretEnc     string  `gorm:"column:secret_enc"`
+	RedirectURI   string  `gorm:"column:redirect_uri"`
+	CodeVerifier  string  `gorm:"column:code_verifier"`
+	NonceHash     string  `gorm:"column:nonce_hash"`
+	ExpiresAt     int64   `gorm:"column:expires_at"`
+	ConsumedAt    *string `gorm:"column:consumed_at"`
+	CreatedAt     string  `gorm:"column:created_at"`
 }
 
-func (h *handler) signOAuthState(state oauthState) string {
-	raw, _ := json.Marshal(state)
+func (mcpUpstreamOAuthStateRow) TableName() string { return "mcp_upstream_oauth_states" }
+
+func generateOAuthRandomToken(size int) (string, error) {
+	buf := make([]byte, size)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func oauthNonceHash(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return hex.EncodeToString(sum[:])
+}
+
+func (h *handler) signMCPUpstreamOAuthStateID(stateID string) string {
 	mac := hmac.New(sha256.New, h.deps.Secret)
-	mac.Write(raw)
-	return base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte("mcp-upstream-oauth:"))
+	mac.Write([]byte(stateID))
+	return stateID + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (h *handler) parseOAuthState(value string) (oauthState, error) {
+func (h *handler) verifyMCPUpstreamOAuthStateID(value string) (string, error) {
 	parts := strings.Split(value, ".")
-	if len(parts) != 2 {
-		return oauthState{}, errors.New("invalid state")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", errors.New("invalid state")
 	}
-	raw, e := base64.RawURLEncoding.DecodeString(parts[0])
-	if e != nil {
-		return oauthState{}, e
-	}
-	sig, e := base64.RawURLEncoding.DecodeString(parts[1])
-	if e != nil {
-		return oauthState{}, e
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", errors.New("invalid state")
 	}
 	mac := hmac.New(sha256.New, h.deps.Secret)
-	mac.Write(raw)
+	mac.Write([]byte("mcp-upstream-oauth:"))
+	mac.Write([]byte(parts[0]))
 	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return oauthState{}, errors.New("invalid state signature")
+		return "", errors.New("invalid state signature")
 	}
-	var state oauthState
-	if json.Unmarshal(raw, &state) != nil || state.Expires < h.store.now().Unix() {
-		return oauthState{}, errors.New("expired state")
+	return parts[0], nil
+}
+
+func validateMCPAuthorizationEndpoint(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("authorizationEndpoint must be a valid https URL")
 	}
-	return state, nil
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	if scheme == "https" {
+		return u, nil
+	}
+	if scheme == "http" {
+		if host == "localhost" {
+			return u, nil
+		}
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil && addr.Unmap().IsLoopback() {
+			return u, nil
+		}
+	}
+	return nil, errors.New("authorizationEndpoint must use https (or loopback http)")
 }
 
 type mcpOAuthStartInput struct {
@@ -317,6 +367,7 @@ type mcpOAuthStartInput struct {
 	OAuthClientID         string `json:"oauthClientId"`
 	OAuthClientSecret     string `json:"oauthClientSecret"`
 	Scope                 string `json:"scope"`
+	NonceHash             string `json:"-"`
 }
 
 type mcpOAuthPrepared struct {
@@ -430,6 +481,7 @@ func (h *handler) discoverMCPOAuthEndpoints(ctx context.Context, mcpURL *url.URL
 }
 
 func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal, b mcpOAuthStartInput) (mcpOAuthPrepared, int, error) {
+	requestedTokenEndpoint := strings.TrimSpace(b.TokenEndpoint)
 	if b.ClientID == "" {
 		b.ClientID = strings.TrimSpace(b.OAuthClientID)
 	}
@@ -440,6 +492,8 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 	if b.ClientID != "" {
 		clientSource = "byo"
 	}
+	usedStoredSecret := false
+	storedTokenEndpoint := ""
 
 	var storedInst *mcpInstance
 	if b.InstanceID != "" {
@@ -460,6 +514,7 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 			Scopes                string `json:"oauthScopes"`
 		}
 		_ = json.Unmarshal(inst.Config, &cfg)
+		storedTokenEndpoint = strings.TrimSpace(cfg.TokenEndpoint)
 		storedURL := strings.TrimSpace(cfg.URL)
 		if storedURL == "" {
 			storedURL = strings.TrimSpace(cfg.MCPURL)
@@ -496,8 +551,10 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 					if json.Unmarshal(plain, &sec) == nil {
 						if sec.ClientSecret != "" {
 							b.ClientSecret = sec.ClientSecret
+							usedStoredSecret = true
 						} else if sec.OAuthClientSecret != "" {
 							b.ClientSecret = sec.OAuthClientSecret
+							usedStoredSecret = true
 						}
 					}
 				}
@@ -528,10 +585,16 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 			}
 			if b.ClientSecret == "" && saved.SecretEnc != nil && *saved.SecretEnc != "" && saved.ID != nil {
 				if plain, decErr := openSecretBox(h.deps.Secret, "upstream-oauth:"+*saved.ID, *saved.SecretEnc); decErr == nil {
-					b.ClientSecret = strings.TrimSpace(string(plain))
+					if secretVal := strings.TrimSpace(string(plain)); secretVal != "" {
+						b.ClientSecret = secretVal
+						usedStoredSecret = true
+					}
 				}
 			}
 		}
+	}
+	if usedStoredSecret && requestedTokenEndpoint != "" && (storedTokenEndpoint == "" || requestedTokenEndpoint != storedTokenEndpoint) {
+		return mcpOAuthPrepared{}, http.StatusBadRequest, errors.New("tokenEndpoint cannot be overridden when reusing stored OAuth credentials")
 	}
 
 	var registrationEndpoint string
@@ -559,10 +622,11 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 				"token_endpoint_auth_method": "none",
 			})
 			callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			regReq, _ := http.NewRequestWithContext(callCtx, http.MethodPost, regURL.String(), bytes.NewReader(regBody))
-			regReq.Header.Set("Content-Type", "application/json")
-			regReq.Header.Set("Accept", "application/json")
-			if regResp, doErr := h.service.gateway.providerHTTPClient().Do(regReq); doErr == nil {
+			regReq, reqErr := http.NewRequestWithContext(callCtx, http.MethodPost, regURL.String(), bytes.NewReader(regBody))
+			if reqErr == nil {
+				regReq.Header.Set("Content-Type", "application/json")
+				regReq.Header.Set("Accept", "application/json")
+				if regResp, doErr := h.egressHTTPClient().Do(regReq); doErr == nil {
 				regRaw, _ := io.ReadAll(io.LimitReader(regResp.Body, 1<<20))
 				_ = regResp.Body.Close()
 				if regResp.StatusCode >= 200 && regResp.StatusCode < 300 {
@@ -610,6 +674,7 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 					}
 				}
 			}
+			}
 			cancel()
 		}
 	}
@@ -639,23 +704,50 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 		}
 	}
 
+	auth, err := validateMCPAuthorizationEndpoint(b.AuthorizationEndpoint)
+	if err != nil {
+		return mcpOAuthPrepared{}, http.StatusBadRequest, err
+	}
+	safeTokenURL, err := h.providerURL(strings.TrimSpace(b.TokenEndpoint), "")
+	if err != nil {
+		return mcpOAuthPrepared{}, http.StatusBadRequest, err
+	}
+
 	verifier, challenge := generatePKCEPair()
-	state := h.signOAuthState(oauthState{
+	stateID, err := generateOAuthRandomToken(32)
+	if err != nil {
+		return mcpOAuthPrepared{}, http.StatusInternalServerError, errors.New("failed to generate OAuth state")
+	}
+	secretEnc := ""
+	if b.ClientSecret != "" {
+		enc, encErr := secretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, []byte(b.ClientSecret))
+		if encErr != nil {
+			return mcpOAuthPrepared{}, http.StatusInternalServerError, encErr
+		}
+		secretEnc = enc
+	}
+	now := h.store.now()
+	expiresAt := now.Add(10 * time.Minute).Unix()
+	_ = h.deps.Gorm.WithContext(ctx).Where("expires_at < ?", now.Unix()).Delete(&mcpUpstreamOAuthStateRow{}).Error
+	stateRow := mcpUpstreamOAuthStateRow{
+		ID:            stateID,
 		TenantID:      p.TenantID,
 		UserID:        p.UserID,
 		InstanceID:    b.InstanceID,
 		MCPURL:        b.MCPURL,
-		TokenEndpoint: b.TokenEndpoint,
+		TokenEndpoint: safeTokenURL.String(),
 		ClientID:      b.ClientID,
-		ClientSecret:  b.ClientSecret,
+		SecretEnc:     secretEnc,
 		RedirectURI:   redirect,
 		CodeVerifier:  verifier,
-		Expires:       h.store.now().Add(10 * time.Minute).Unix(),
-	})
-	auth, err := url.Parse(b.AuthorizationEndpoint)
-	if err != nil {
-		return mcpOAuthPrepared{}, http.StatusBadRequest, err
+		NonceHash:     b.NonceHash,
+		ExpiresAt:     expiresAt,
+		CreatedAt:     runtimeTimeString(now),
 	}
+	if err := h.deps.Gorm.WithContext(ctx).Create(&stateRow).Error; err != nil {
+		return mcpOAuthPrepared{}, http.StatusInternalServerError, err
+	}
+	state := h.signMCPUpstreamOAuthStateID(stateID)
 	q := auth.Query()
 	q.Set("response_type", "code")
 	q.Set("client_id", b.ClientID)
@@ -681,6 +773,12 @@ func (h *handler) mcpOAuthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
+	nonce, err := generateOAuthRandomToken(32)
+	if err != nil {
+		httpx.Error(w, 500, "failed to initialize OAuth session")
+		return
+	}
+	b.NonceHash = oauthNonceHash(nonce)
 	prepared, code, err := h.prepareMCPUpstreamOAuth(r.Context(), principal(r), b)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -690,6 +788,15 @@ func (h *handler) mcpOAuthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, code, err.Error())
 		return
 	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     mcpUpstreamOAuthNonceCookie,
+		Value:    nonce,
+		Path:     "/api/mcp/upstream-oauth/callback",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.deps.PublicURL)), "https://"),
+		MaxAge:   600,
+	})
 	httpx.JSON(w, 200, map[string]any{
 		"ok":           true,
 		"authorizeUrl": prepared.AuthorizeURL,
@@ -712,15 +819,57 @@ func (h *handler) redirectMCPOAuthResult(w http.ResponseWriter, r *http.Request,
 	if instanceID != "" {
 		q.Set("instanceId", instanceID)
 	}
-	http.Redirect(w, r, "/console/oauth/mcp-upstream/callback?"+q.Encode(), http.StatusFound)
+	target := "/console/oauth/mcp-upstream/callback?" + q.Encode()
+	if webBase := strings.TrimRight(strings.TrimSpace(h.deps.WebURL), "/"); webBase != "" {
+		target = webBase + target
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
-	state, e := h.parseOAuthState(r.URL.Query().Get("state"))
+	stateID, e := h.verifyMCPUpstreamOAuthStateID(r.URL.Query().Get("state"))
 	if e != nil {
 		httpx.Error(w, 400, e.Error())
 		return
 	}
+	var state mcpUpstreamOAuthStateRow
+	if err := h.deps.Gorm.WithContext(r.Context()).Where("id = ?", stateID).Take(&state).Error; err != nil {
+		httpx.Error(w, 400, "invalid or already used state")
+		return
+	}
+	now := h.store.now()
+	if state.ConsumedAt != nil {
+		httpx.Error(w, 400, "invalid or already used state")
+		return
+	}
+	if state.ExpiresAt < now.Unix() {
+		httpx.Error(w, 400, "expired state")
+		return
+	}
+	if state.NonceHash != "" {
+		cookie, cErr := r.Cookie(mcpUpstreamOAuthNonceCookie)
+		if cErr != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" || !hmac.Equal([]byte(oauthNonceHash(cookie.Value)), []byte(state.NonceHash)) {
+			httpx.Error(w, 400, "invalid OAuth session binding")
+			return
+		}
+	}
+	consumed := h.deps.Gorm.WithContext(r.Context()).Exec(
+		`UPDATE mcp_upstream_oauth_states SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at >= ?`,
+		runtimeTimeString(now), stateID, now.Unix(),
+	)
+	if consumed.Error != nil || consumed.RowsAffected != 1 {
+		httpx.Error(w, 400, "invalid or already used state")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     mcpUpstreamOAuthNonceCookie,
+		Value:    "",
+		Path:     "/api/mcp/upstream-oauth/callback",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.deps.PublicURL)), "https://"),
+		MaxAge:   -1,
+	})
 	if upstreamErr := strings.TrimSpace(r.URL.Query().Get("error")); upstreamErr != "" {
 		desc := strings.TrimSpace(r.URL.Query().Get("error_description"))
 		msg := upstreamErr
@@ -735,6 +884,20 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "code required")
 		return
 	}
+	safeTokenURL, e := h.providerURL(state.TokenEndpoint, "")
+	if e != nil {
+		h.redirectMCPOAuthResult(w, r, false, state.InstanceID, e.Error())
+		return
+	}
+	clientSecret := ""
+	if state.SecretEnc != "" {
+		plain, decErr := openSecretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, state.SecretEnc)
+		if decErr != nil {
+			h.redirectMCPOAuthResult(w, r, false, state.InstanceID, "failed to decrypt OAuth client credentials")
+			return
+		}
+		clientSecret = string(plain)
+	}
 	form := url.Values{
 		"grant_type":   []string{"authorization_code"},
 		"code":         []string{code},
@@ -744,13 +907,17 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if state.CodeVerifier != "" {
 		form.Set("code_verifier", state.CodeVerifier)
 	}
-	if state.ClientSecret != "" {
-		form.Set("client_secret", state.ClientSecret)
+	if clientSecret != "" {
+		form.Set("client_secret", clientSecret)
 	}
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, state.TokenEndpoint, strings.NewReader(form.Encode()))
+	req, e := http.NewRequestWithContext(r.Context(), http.MethodPost, safeTokenURL.String(), strings.NewReader(form.Encode()))
+	if e != nil {
+		h.redirectMCPOAuthResult(w, r, false, state.InstanceID, "invalid token endpoint")
+		return
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, e := h.service.gateway.providerHTTPClient().Do(req)
+	resp, e := h.egressHTTPClient().Do(req)
 	if e != nil {
 		h.redirectMCPOAuthResult(w, r, false, state.InstanceID, e.Error())
 		return

@@ -53,7 +53,11 @@ func gatewayPrincipalAllowed(p httpx.Principal) bool {
 }
 
 func providerAdminAllowed(p httpx.Principal) bool {
-	return !p.APIKey && (p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin")
+	return !p.APIKey && !p.OAuth && (p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin")
+}
+
+func spaceAdminAllowed(p httpx.Principal) bool {
+	return !p.APIKey && !p.IsResourceBound() && (p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin")
 }
 
 func requireProviderAdmin(w http.ResponseWriter, r *http.Request) bool {

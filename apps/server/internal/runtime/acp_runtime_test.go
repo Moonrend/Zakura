@@ -184,7 +184,7 @@ func startACPRunner(t *testing.T, serverURL, token string, fake *fakeACPAdapter)
 
 func TestACPPersistentRuntimeNegotiatesUpdatesDecisionsAndRecovery(t *testing.T) {
 	d := testDeps(t)
-	token := seedTenant(t, d, "tenant")
+	token := seedProviderAdmin(t, d, "tenant")
 	runnerToken := "rnr_acp-live"
 	hash := sha256.Sum256([]byte(runnerToken))
 	now := d.Clock()

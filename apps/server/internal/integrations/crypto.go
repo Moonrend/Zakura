@@ -4,6 +4,7 @@ package integrations
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,13 +12,28 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/scrypt"
 )
 
+var legacyScryptKeyCache sync.Map // map[[32]byte][]byte
+
+func legacyScryptKey(secret []byte) ([]byte, error) {
+	cacheKey := sha256.Sum256(secret)
+	if cached, ok := legacyScryptKeyCache.Load(cacheKey); ok {
+		return cached.([]byte), nil
+	}
+	key, err := scrypt.Key(secret, []byte("zakura-v1"), 16384, 8, 1, 32)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := legacyScryptKeyCache.LoadOrStore(cacheKey, key)
+	return actual.([]byte), nil
+}
+
 func encrypt(secret []byte, scope string, plain []byte) (string, error) {
-	_ = scope
-	key, e := scrypt.Key(secret, []byte("zakura-v1"), 16384, 8, 1, 32)
+	key, e := hkdf.Key(sha256.New, secret, []byte("zakura-v2"), scope, 32)
 	if e != nil {
 		return "", e
 	}
@@ -33,16 +49,37 @@ func encrypt(secret []byte, scope string, plain []byte) (string, error) {
 	if _, e = io.ReadFull(rand.Reader, nonce); e != nil {
 		return "", e
 	}
-	jsonPlain := plain
-	if !json.Valid(jsonPlain) {
-		jsonPlain, _ = json.Marshal(string(plain))
-	}
-	sealed := gcm.Seal(nil, nonce, jsonPlain, nil)
-	ciphertext, tag := sealed[:len(sealed)-gcm.Overhead()], sealed[len(sealed)-gcm.Overhead():]
-	payload := append(append(append([]byte{}, nonce...), tag...), ciphertext...)
-	return base64.RawURLEncoding.EncodeToString(payload), nil
+	sealed := gcm.Seal(nonce, nonce, plain, []byte(scope))
+	return "v2:" + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
+
+func decryptV2(secret []byte, scope, value string) ([]byte, error) {
+	raw, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, "v2:"))
+	if e != nil {
+		return nil, e
+	}
+	key, e := hkdf.Key(sha256.New, secret, []byte("zakura-v2"), scope, 32)
+	if e != nil {
+		return nil, e
+	}
+	block, e := aes.NewCipher(key)
+	if e != nil {
+		return nil, e
+	}
+	gcm, e := cipher.NewGCM(block)
+	if e != nil {
+		return nil, e
+	}
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return nil, errors.New("truncated encrypted value")
+	}
+	return gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], []byte(scope))
+}
+
 func decrypt(secret []byte, scope, value string) ([]byte, error) {
+	if strings.HasPrefix(value, "v2:") {
+		return decryptV2(secret, scope, value)
+	}
 	if strings.HasPrefix(value, "v1.") {
 		return decryptEarlyGo(secret, scope, value)
 	}
@@ -50,7 +87,7 @@ func decrypt(secret []byte, scope, value string) ([]byte, error) {
 	if e != nil || len(payload) < 28 {
 		return nil, errors.New("truncated encrypted value")
 	}
-	key, e := scrypt.Key(secret, []byte("zakura-v1"), 16384, 8, 1, 32)
+	key, e := legacyScryptKey(secret)
 	if e != nil {
 		return nil, e
 	}

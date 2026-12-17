@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -90,12 +91,59 @@ func (l *slogLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	}
 	elapsed := time.Since(begin)
 	query, rows := fc()
+	redacted := redactSQLForLog(query)
 	switch {
 	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && l.Level >= logger.Error:
-		l.Log.ErrorContext(ctx, "gorm query failed", "error", err, "elapsed", elapsed, "rows", rows, "sql", query)
+		l.Log.ErrorContext(ctx, "gorm query failed", "error", err, "elapsed", elapsed, "rows", rows, "sql", redacted)
 	case elapsed >= gormSlowQuery && l.Level >= logger.Warn:
-		l.Log.WarnContext(ctx, "gorm slow query", "elapsed", elapsed, "rows", rows, "sql", query)
+		l.Log.WarnContext(ctx, "gorm slow query", "elapsed", elapsed, "rows", rows, "sql", redacted)
 	case l.Level >= logger.Info:
-		l.Log.InfoContext(ctx, "gorm query", "elapsed", elapsed, "rows", rows, "sql", query)
+		l.Log.InfoContext(ctx, "gorm query", "elapsed", elapsed, "rows", rows, "sql", redacted)
 	}
+}
+
+// redactSQLForLog replaces single-quoted string/blob literals and standalone
+// numeric literals in interpolated SQL so bound credentials, tokens, and PII
+// are not written to logs.
+func redactSQLForLog(query string) string {
+	const maxLen = 512
+	var b strings.Builder
+	b.Grow(min(len(query), maxLen))
+	for i := 0; i < len(query); {
+		ch := query[i]
+		if ch == '\'' {
+			b.WriteString("'?'")
+			i++
+			for i < len(query) {
+				if query[i] == '\'' {
+					if i+1 < len(query) && query[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if (ch == 'X' || ch == 'x') && i+1 < len(query) && query[i+1] == '\'' {
+			b.WriteString("X'?'")
+			i += 2
+			for i < len(query) && query[i] != '\'' {
+				i++
+			}
+			if i < len(query) {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+		if b.Len() >= maxLen {
+			b.WriteString("...")
+			break
+		}
+	}
+	return b.String()
 }

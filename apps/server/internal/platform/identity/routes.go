@@ -193,7 +193,7 @@ func loginHandler(s *Service, deps *appdeps.Dependencies) http.HandlerFunc {
 			return
 		}
 		ip := s.requestIP(r)
-		allowed, err := s.reserveLoginAttempt(r.Context(), b.Email)
+		allowed, err := s.reserveLoginAttempt(r.Context(), b.Email, ip)
 		if err != nil {
 			httpx.Error(w, 503, "Login temporarily unavailable")
 			return
@@ -246,11 +246,9 @@ func registerHandler(s *Service, deps *appdeps.Dependencies) http.HandlerFunc {
 			httpx.JSON(w, 403, map[string]any{"error": "This email must use company SSO", "code": "sso_required"})
 			return
 		}
-		var joinTarget *registrationJoin
-		if join.action == "auto_join" {
-			joinTarget = &join
-		}
-		res, err := s.Register(r.Context(), b.Email, b.Password, b.Name, b.TenantName, s.requestIP(r), r.UserAgent(), joinTarget)
+		// Never auto-join a tenant before email verification; maybeAutoJoinTenantTx
+		// runs strictly in verifyEmailTokenHandler once email ownership is proven.
+		res, err := s.Register(r.Context(), b.Email, b.Password, b.Name, b.TenantName, s.requestIP(r), r.UserAgent(), nil)
 		if err != nil {
 			status := 400
 			if strings.Contains(err.Error(), "registered") {
@@ -295,8 +293,8 @@ func currentHandler(s *Service, deps *appdeps.Dependencies) http.HandlerFunc {
 func patchMeHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "API keys cannot update profile")
+		if p.APIKey || p.OAuth {
+			httpx.Error(w, 403, "Interactive session required")
 			return
 		}
 		var b struct {
@@ -343,8 +341,8 @@ func patchMeHandler(s *Service) http.HandlerFunc {
 func changePasswordHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "API keys cannot change password")
+		if p.APIKey || p.OAuth {
+			httpx.Error(w, 403, "Interactive session required")
 			return
 		}
 		var b struct {
@@ -353,6 +351,10 @@ func changePasswordHandler(s *Service) http.HandlerFunc {
 		}
 		if httpx.DecodeJSON(r, &b) != nil || len(b.New) < 8 {
 			httpx.Error(w, 400, "new password must contain at least 8 characters")
+			return
+		}
+		if len(b.New) > 72 {
+			httpx.Error(w, 400, "password must be at most 72 bytes")
 			return
 		}
 		var dbUser models.User
@@ -366,12 +368,20 @@ func changePasswordHandler(s *Service) http.HandlerFunc {
 			httpx.Error(w, 400, "current password is incorrect")
 			return
 		}
-		hash, _ := bcrypt.GenerateFromPassword([]byte(b.New), passwordBcryptCost)
+		hash, hashErr := hashPassword(b.New, 8)
+		if hashErr != nil {
+			httpx.Error(w, 400, hashErr.Error())
+			return
+		}
+		now := s.now()
 		err := appdeps.InTx(r.Context(), s.deps.DB, func(tx *sql.Tx) error {
-			if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE users SET password_hash=?,updated_at=? WHERE id=?`), string(hash), s.now(), p.UserID); e != nil {
+			if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE users SET password_hash=?,updated_at=? WHERE id=?`), hash, now, p.UserID); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL`), s.now(), p.UserID, p.SessionID)
+			if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`), now, p.UserID); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL`), now, p.UserID, p.SessionID)
 			return e
 		})
 		if err != nil {
@@ -411,7 +421,7 @@ func listSessionsHandler(s *Service) http.HandlerFunc {
 func revokeSessionHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
+		if p.APIKey || p.OAuth {
 			httpx.Error(w, 403, "forbidden")
 			return
 		}
@@ -423,11 +433,13 @@ func revokeSessionHandler(s *Service) http.HandlerFunc {
 func revokeOtherSessionsHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
+		if p.APIKey || p.OAuth {
 			httpx.Error(w, 403, "forbidden")
 			return
 		}
-		res := s.gdb(r.Context()).Model(&models.UserSession{}).Where("user_id = ? AND id <> ? AND revoked_at IS NULL", p.UserID, p.SessionID).Update("revoked_at", s.now())
+		now := s.now()
+		res := s.gdb(r.Context()).Model(&models.UserSession{}).Where("user_id = ? AND id <> ? AND revoked_at IS NULL", p.UserID, p.SessionID).Update("revoked_at", now)
+		_ = s.gdb(r.Context()).Model(&models.OauthRefreshToken{}).Where("user_id = ? AND revoked_at IS NULL", p.UserID).Update("revoked_at", now).Error
 		n := res.RowsAffected
 		httpx.JSON(w, 200, map[string]any{"count": n})
 	}
@@ -469,8 +481,8 @@ func listTenantsHandler(s *Service) http.HandlerFunc {
 func createTenantHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "API keys cannot create tenants")
+		if p.APIKey || p.OAuth {
+			httpx.Error(w, 403, "Interactive session required")
 			return
 		}
 		var b struct {
@@ -495,8 +507,8 @@ func createTenantHandler(s *Service) http.HandlerFunc {
 func switchTenantHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "API keys cannot switch tenants")
+		if p.APIKey || p.OAuth {
+			httpx.Error(w, 403, "Interactive session required")
 			return
 		}
 		var b struct {
@@ -556,7 +568,7 @@ func patchTenantHandler(s *Service) http.HandlerFunc {
 func deleteTenantHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
+		if p.APIKey || p.OAuth {
 			httpx.Error(w, 403, "Forbidden")
 			return
 		}
@@ -776,9 +788,14 @@ func deleteMemberHandler(s *Service) http.HandlerFunc {
 			if n != 1 {
 				return sql.ErrNoRows
 			}
-			// Durable sessions are explicitly revoked in addition to the membership
-			// check performed by auth middleware, closing already-issued access at once.
-			_, e = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), s.now(), p.TenantID, removedUserID)
+			// Durable sessions and OAuth refresh tokens are explicitly revoked in
+			// addition to the membership check performed by auth middleware, closing
+			// already-issued access at once.
+			revokedAt := s.now()
+			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, p.TenantID, removedUserID); e != nil {
+				return e
+			}
+			_, e = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, p.TenantID, removedUserID)
 			return e
 		})
 		if err != nil {
@@ -808,7 +825,7 @@ func deleteMemberHandler(s *Service) http.HandlerFunc {
 func leaveTenantHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
+		if p.APIKey || p.OAuth {
 			httpx.Error(w, 403, "Forbidden")
 			return
 		}
@@ -829,7 +846,11 @@ func leaveTenantHandler(s *Service) http.HandlerFunc {
 			if _, e := tx.ExecContext(r.Context(), s.q(`DELETE FROM tenant_memberships WHERE id=? AND tenant_id=?`), membershipID, p.TenantID); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), s.now(), p.TenantID, p.UserID)
+			revokedAt := s.now()
+			if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, p.TenantID, p.UserID); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, p.TenantID, p.UserID)
 			return e
 		})
 		if err != nil {
@@ -991,21 +1012,24 @@ func acceptInviteHandler(s *Service, deps *appdeps.Dependencies) http.HandlerFun
 				httpx.Error(w, 401, "existing account must sign in first")
 				return
 			}
-			hash, _ := bcrypt.GenerateFromPassword([]byte(body.Password), bcrypt.DefaultCost)
+			hashValue, hashErr := hashPassword(body.Password, 8)
+			if hashErr != nil {
+				httpx.Error(w, 400, hashErr.Error())
+				return
+			}
 			uid := s.deps.NewID()
 			name := strings.TrimSpace(body.Name)
 			if name == "" {
 				name = strings.Split(email, "@")[0]
 			}
-			hashValue := string(hash)
 			now := s.now()
 			if e := s.gdb(r.Context()).Create(&models.User{ID: &uid, Email: strings.ToLower(email), PasswordHash: &hashValue, Name: &name, Status: "active", CreatedAt: now, UpdatedAt: now}).Error; e != nil {
 				httpx.Error(w, 409, "account creation failed")
 				return
 			}
 			p = httpx.Principal{UserID: uid, Email: strings.ToLower(email), Role: role, TenantID: tenantID}
-		} else if p.APIKey {
-			httpx.Error(w, 403, "API keys cannot accept invites")
+		} else if p.APIKey || p.OAuth {
+			httpx.Error(w, 403, "Interactive session required")
 			return
 		}
 		if !strings.EqualFold(p.Email, email) {
@@ -1083,6 +1107,10 @@ func listPeopleHandler(s *Service) http.HandlerFunc {
 func getPersonHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
+		if p.APIKey {
+			httpx.Error(w, 403, "forbidden")
+			return
+		}
 		var row struct {
 			ID        string  `gorm:"column:id"`
 			Email     string  `gorm:"column:email"`
@@ -1127,8 +1155,8 @@ func onboardingHandler(s *Service) http.HandlerFunc {
 func patchOnboardingHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "Forbidden")
+		if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+			httpx.Error(w, 403, "Admin only")
 			return
 		}
 		var body struct {
@@ -1164,8 +1192,8 @@ func patchOnboardingHandler(s *Service) http.HandlerFunc {
 func completeOnboardingHandler(s *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := httpx.PrincipalFrom(r.Context())
-		if p.APIKey {
-			httpx.Error(w, 403, "Forbidden")
+		if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+			httpx.Error(w, 403, "Admin only")
 			return
 		}
 		err := s.gdb(r.Context()).Model(&models.Tenant{}).Where("id = ?", p.TenantID).Updates(map[string]any{"onboarding_completed": true, "updated_at": s.now()}).Error
@@ -1278,8 +1306,12 @@ func resetPasswordHandler(s *Service) http.HandlerFunc {
 			httpx.Error(w, 400, "password must contain at least 10 characters")
 			return
 		}
+		hash, hashErr := hashPassword(b.Password, 10)
+		if hashErr != nil {
+			httpx.Error(w, 400, hashErr.Error())
+			return
+		}
 		h := sha256.Sum256([]byte(b.Token))
-		hash, _ := bcrypt.GenerateFromPassword([]byte(b.Password), passwordBcryptCost)
 		err := appdeps.InTx(r.Context(), s.deps.DB, func(tx *sql.Tx) error {
 			var id, uid string
 			if e := tx.QueryRowContext(r.Context(), s.q(`SELECT id,user_id FROM auth_tokens WHERE token_hash=? AND kind='password_reset' AND consumed_at IS NULL AND expires_at>?`), hex.EncodeToString(h[:]), s.now()).Scan(&id, &uid); e != nil {
@@ -1293,7 +1325,7 @@ func resetPasswordHandler(s *Service) http.HandlerFunc {
 			if n != 1 {
 				return errors.New("token already used")
 			}
-			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE users SET password_hash=?,updated_at=? WHERE id=?`), string(hash), s.now(), uid); e != nil {
+			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE users SET password_hash=?,updated_at=? WHERE id=?`), hash, s.now(), uid); e != nil {
 				return e
 			}
 			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`), s.now(), uid); e != nil {

@@ -20,7 +20,7 @@ import (
 
 func TestACPDispatchesThroughSelectedRuntimeNode(t *testing.T) {
 	d := testDeps(t)
-	token := seedTenant(t, d, "tenant")
+	token := seedProviderAdmin(t, d, "tenant")
 	runnerToken := "rnr_test-runner-token"
 	runnerHash := sha256.Sum256([]byte(runnerToken))
 	store := NewStore(d)

@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -42,13 +44,13 @@ func RegisterRoutes(r chi.Router, d *appdeps.Dependencies) {
 		r.Get(path, h.ready)
 	}
 	r.Get("/metrics", h.metrics)
-	r.Get("/api/metrics", h.metrics)
 	// The preserved frontend must be able to discover whether setup is complete
 	// before it has a session. Keep this route outside the authenticated group,
 	// matching the TypeScript server's public-path allowlist.
 	r.Get("/api/platform", h.platform)
 	r.Group(func(g chi.Router) {
 		g.Use(httpx.Auth(d))
+		g.Get("/api/metrics", h.apiMetrics)
 		g.Get("/api/connect", h.connect)
 		g.Get("/api/api-keys", h.listKeys)
 		g.Post("/api/api-keys", h.createKey)
@@ -87,6 +89,14 @@ func (h *routes) ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"ok": true, "database": "ready", "oauthSigningKey": "ready"})
+}
+func (h *routes) apiMetrics(w http.ResponseWriter, r *http.Request) {
+	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth || !p.IsPlatformAdmin {
+		httpx.Error(w, http.StatusForbidden, "Platform admin only")
+		return
+	}
+	h.metrics(w, r)
 }
 func (h *routes) metrics(w http.ResponseWriter, r *http.Request) {
 	var users, tenants, agents int64
@@ -165,8 +175,41 @@ func (h *routes) connect(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"publicBaseUrl": h.d.PublicURL, "spaceMcpPattern": h.d.PublicURL + "/mcp", "agentMcpPattern": h.d.PublicURL + "/mcp", "authorizationServer": map[string]any{"issuer": h.d.PublicURL, "authorization_endpoint": h.d.PublicURL + "/oauth/authorize", "token_endpoint": h.d.PublicURL + "/token", "registration_endpoint": h.d.PublicURL + "/oauth/register"}, "spaces": spaces, "authMethods": []map[string]string{{"id": "oauth21", "name": "OAuth 2.1 + PKCE"}, {"id": "api_key", "name": "API Key"}}})
 }
 
+func (h *routes) canManageAPIKeys(p httpx.Principal, creating bool) bool {
+	if p.OAuth {
+		return false
+	}
+	if p.APIKey {
+		if !apiKeyHasWildcard(p.APIKeyScopes) {
+			return false
+		}
+		if creating && p.IsResourceBound() {
+			return false
+		}
+		return true
+	}
+	return p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin"
+}
+
+func apiKeyHasWildcard(raw string) bool {
+	var scopes []string
+	if json.Unmarshal([]byte(raw), &scopes) != nil {
+		return false
+	}
+	for _, scope := range scopes {
+		if scope == "*" {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *routes) listKeys(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if !h.canManageAPIKeys(p, false) {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return
+	}
 	var rows []models.APIKey
 	query := h.d.Gorm.WithContext(r.Context()).Where("tenant_id=? AND revoked_at IS NULL", p.TenantID)
 	if p.APIKey && p.SpaceID != "" {
@@ -202,8 +245,16 @@ func (h *routes) createSpaceKey(w http.ResponseWriter, r *http.Request) {
 }
 func (h *routes) createKeyFor(w http.ResponseWriter, r *http.Request, agentID, spaceID string) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.OAuth {
+		httpx.Error(w, http.StatusForbidden, "OAuth tokens cannot create API keys")
+		return
+	}
 	if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
 		httpx.Error(w, http.StatusForbidden, "scoped API keys cannot create API keys")
+		return
+	}
+	if !h.canManageAPIKeys(p, true) {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
 		return
 	}
 	var b struct {
@@ -277,6 +328,10 @@ func (h *routes) createKeyFor(w http.ResponseWriter, r *http.Request, agentID, s
 }
 func (h *routes) deleteKey(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if !h.canManageAPIKeys(p, false) {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return
+	}
 	query := h.d.Gorm.WithContext(r.Context()).Model(&models.APIKey{}).Where("id=? AND tenant_id=? AND revoked_at IS NULL", chi.URLParam(r, "id"), p.TenantID)
 	if p.APIKey && p.SpaceID != "" {
 		query = query.Where("space_id=?", p.SpaceID)
@@ -298,8 +353,8 @@ func (h *routes) deleteKey(w http.ResponseWriter, r *http.Request) {
 
 func (h *routes) putAvatar(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
-	if p.APIKey {
-		httpx.Error(w, 403, "API keys cannot update profile")
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
 		return
 	}
 	const maxAvatarBytes = 256 << 10
@@ -339,8 +394,8 @@ func (h *routes) putAvatar(w http.ResponseWriter, r *http.Request) {
 }
 func (h *routes) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
-	if p.APIKey {
-		httpx.Error(w, 403, "API keys cannot update profile")
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
 		return
 	}
 	if err := h.d.Gorm.WithContext(r.Context()).Model(&models.User{}).Where("id=?", p.UserID).Updates(map[string]any{"avatar_mime": nil, "avatar_data": nil, "avatar_updated_at": nil, "updated_at": h.now()}).Error; err != nil {
@@ -373,8 +428,8 @@ func (h *routes) getAvatar(w http.ResponseWriter, r *http.Request) {
 }
 func (h *routes) requestVerifyEmail(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
-	if p.APIKey {
-		httpx.Error(w, 403, "API keys cannot verify email")
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
 		return
 	}
 	var user models.User
@@ -420,7 +475,8 @@ func (h *routes) listSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	items := map[string]any{}
 	for _, row := range rows {
-		if strings.Contains(row.Key, "secret") || strings.Contains(row.Key, "email_transactional") {
+		lowerKey := strings.ToLower(row.Key)
+		if strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "email_transactional") || strings.Contains(lowerKey, "email.transactional") {
 			continue
 		}
 		var value any
@@ -481,6 +537,7 @@ func (h *routes) putEmailSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored := h.loadTransactionalEmail(r.Context())
+	prevBaseURL := strings.TrimSpace(stored.BaseURL)
 	if b.Enabled != nil {
 		stored.Enabled = *b.Enabled
 	}
@@ -488,7 +545,15 @@ func (h *routes) putEmailSettings(w http.ResponseWriter, r *http.Request) {
 		stored.FromEmail = strings.TrimSpace(*b.FromEmail)
 	}
 	if b.BaseURL != nil {
-		stored.BaseURL = strings.TrimSpace(*b.BaseURL)
+		nextBaseURL := strings.TrimSpace(*b.BaseURL)
+		if nextBaseURL != "" && !h.validTransactionalEmailURL(nextBaseURL) {
+			httpx.Error(w, 400, "invalid baseUrl")
+			return
+		}
+		stored.BaseURL = nextBaseURL
+		if stored.BaseURL != prevBaseURL && b.APIToken == nil {
+			stored.APITokenEnc = ""
+		}
 	}
 	if b.ProviderID != nil {
 		stored.ProviderID = strings.TrimSpace(*b.ProviderID)
@@ -523,13 +588,140 @@ type transactionalEmailStored struct {
 }
 
 func (h *routes) canManageTransactionalEmail(p httpx.Principal) bool {
-	if p.APIKey {
+	if p.APIKey || p.OAuth {
 		return false
 	}
-	if h.d.Edition == "saas" {
+	if h.d.MultiTenant || h.d.Edition == "saas" {
 		return p.IsPlatformAdmin
 	}
 	return p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin"
+}
+
+func (h *routes) allowPrivateEmailEndpoint() bool {
+	return h.d.AllowPrivateUpstreams
+}
+
+func (h *routes) validTransactionalEmailURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	allowPrivate := h.allowPrivateEmailEndpoint()
+	if u.Scheme == "http" {
+		return allowPrivate
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	if allowPrivate {
+		return true
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	if strings.Contains(host, "%") || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || host == "metadata.google.internal" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && !isPublicEmailIP(ip) {
+		return false
+	}
+	return true
+}
+
+var (
+	emailNAT64Prefix       = netip.MustParsePrefix("64:ff9b::/96")
+	emailNonPublicPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("fec0::/10"),
+	}
+)
+
+func isPublicEmailIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if emailNAT64Prefix.Contains(addr) {
+		bytes := addr.As16()
+		return isPublicEmailIP(net.IPv4(bytes[12], bytes[13], bytes[14], bytes[15]))
+	}
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, prefix := range emailNonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *routes) emailHTTPClient() *http.Client {
+	if h.d.HTTPClient != nil {
+		return h.d.HTTPClient
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialTLSContext = nil
+	allowPrivate := h.allowPrivateEmailEndpoint()
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, errors.New("invalid email endpoint address")
+		}
+		if allowPrivate {
+			return dialer.DialContext(ctx, network, address)
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+			ips = []net.IP{ip}
+		} else if h.d.ResolveIPs != nil {
+			ips, err = h.d.ResolveIPs(ctx, host)
+		} else {
+			var addrs []net.IPAddr
+			addrs, err = net.DefaultResolver.LookupIPAddr(ctx, host)
+			for _, a := range addrs {
+				ips = append(ips, a.IP)
+			}
+		}
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("email endpoint could not be resolved")
+		}
+		for _, ip := range ips {
+			if !isPublicEmailIP(ip) {
+				return nil, errors.New("unsafe email endpoint address")
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, fmt.Errorf("email endpoint connection failed: %w", lastErr)
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 func (h *routes) loadTransactionalEmail(ctx context.Context) transactionalEmailStored {
 	var row models.Setting
@@ -568,7 +760,14 @@ func (h *routes) sendTransactionalEmail(ctx context.Context, to, subject, htmlBo
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(stored.BaseURL), "/")
 	if baseURL == "" {
-		baseURL = "http://localhost:3000"
+		if h.allowPrivateEmailEndpoint() {
+			baseURL = "http://localhost:3000"
+		} else {
+			return errors.New("transactional email baseUrl is not configured")
+		}
+	}
+	if !h.validTransactionalEmailURL(baseURL) {
+		return errors.New("transactional email baseUrl is invalid")
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"from": stored.FromEmail, "to": []string{strings.TrimSpace(to)},
@@ -584,10 +783,7 @@ func (h *routes) sendTransactionalEmail(ctx context.Context, to, subject, htmlBo
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(secret["secret"]))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "zakura-go/transactional-email")
-	client := h.d.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
+	client := h.emailHTTPClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -608,6 +804,10 @@ func (h *routes) sendTransactionalEmail(ctx context.Context, to, subject, htmlBo
 
 func (h *routes) bootstrap(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return
+	}
 	var spaceID, agentID, providerID string
 	created := false
 	err := appdeps.InTx(r.Context(), h.d.DB, func(tx *sql.Tx) error {

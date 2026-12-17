@@ -393,7 +393,17 @@ func (h *handler) startSpaceWorkspaceWithLease(ctx context.Context, lease *works
 		} else if obs.Container.DockerID == "" {
 			image := serverComputerImage
 			if space.WorkspaceImage != nil && strings.TrimSpace(*space.WorkspaceImage) != "" {
-				image = strings.TrimSpace(*space.WorkspaceImage)
+				candidate := strings.TrimSpace(*space.WorkspaceImage)
+				if !isValidOCIImageRef(candidate) {
+					return errors.New("invalid workspace image")
+				}
+				var isShared bool
+				_ = h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("is_shared").Where("id = ?", *space.RuntimeNodeID).Scan(&isShared).Error
+				p, hasPrincipal := httpx.PrincipalFrom(ctx)
+				if (isShared || (hasPrincipal && !p.IsPlatformAdmin)) && !isAllowedWorkspaceImage(candidate) {
+					return errors.New("workspace image is not in the approved allowlist")
+				}
+				image = candidate
 			}
 			present, err := computerImagePresent(ctx, runner, image)
 			if err != nil {

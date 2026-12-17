@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -21,6 +22,91 @@ type SSHDialConfig struct {
 	User               string
 	PrivateKey         string
 	HostKeyFingerprint string
+	AllowPrivate       bool
+}
+
+var nonPublicSSHPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+func isAllowedSSHIP(addr netip.Addr, allowPrivate bool) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return false
+	}
+	if allowPrivate {
+		return true
+	}
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() {
+		return false
+	}
+	for _, prefix := range nonPublicSSHPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func dialValidatedSSHConn(ctx context.Context, cfg SSHDialConfig) (net.Conn, string, error) {
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" || strings.HasPrefix(host, "-") || strings.ContainsAny(host, "/\\@ \t\r\n\x00") {
+		return nil, "", errors.New("ssh target address is not allowed")
+	}
+	lowerHost := strings.TrimSuffix(strings.ToLower(host), ".")
+	if !cfg.AllowPrivate && (lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") || strings.HasSuffix(lowerHost, ".local") || strings.HasSuffix(lowerHost, ".internal")) {
+		return nil, "", errors.New("ssh target address is not allowed")
+	}
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{ip}
+	} else {
+		resolved, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil || len(resolved) == 0 {
+			return nil, "", errors.New("ssh connection failed")
+		}
+		addrs = resolved
+	}
+	for _, ip := range addrs {
+		if !isAllowedSSHIP(ip, cfg.AllowPrivate) {
+			return nil, "", errors.New("ssh target address is not allowed")
+		}
+	}
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	var conn net.Conn
+	var dialErr error
+	for _, ip := range addrs {
+		target := net.JoinHostPort(ip.Unmap().String(), cfg.Port)
+		conn, dialErr = dialer.DialContext(ctx, "tcp", target)
+		if dialErr == nil {
+			return conn, net.JoinHostPort(host, cfg.Port), nil
+		}
+	}
+	return nil, "", errors.New("ssh connection failed")
 }
 
 // SSHFingerprint renders an OpenSSH SHA256 host key fingerprint, "SHA256:"
@@ -53,11 +139,9 @@ func DialSSH(ctx context.Context, cfg SSHDialConfig) (*ssh.Client, error) {
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         15 * time.Second,
 	}
-	address := net.JoinHostPort(cfg.Host, cfg.Port)
-	dialer := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, address, err := dialValidatedSSHConn(ctx, cfg)
 	if err != nil {
-		return nil, errors.New("ssh connection failed")
+		return nil, err
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
@@ -92,11 +176,9 @@ func DialSSHFirstUse(ctx context.Context, cfg SSHDialConfig) (*ssh.Client, strin
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         15 * time.Second,
 	}
-	address := net.JoinHostPort(cfg.Host, cfg.Port)
-	dialer := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, address, err := dialValidatedSSHConn(ctx, cfg)
 	if err != nil {
-		return nil, "", errors.New("ssh connection failed")
+		return nil, "", err
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {

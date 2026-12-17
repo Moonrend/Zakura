@@ -31,7 +31,7 @@ export default function InviteAcceptPage() {
   useEffect(() => {
     void (async () => {
       try {
-        setInfo(await api<InviteInfo>(`/api/invites/${token}`));
+        setInfo(await api<InviteInfo>(`/api/invites/${encodeURIComponent(token)}`));
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -50,7 +50,7 @@ export default function InviteAcceptPage() {
       const res = await api<{
         session: string;
         tenant: { onboardingCompleted?: boolean };
-      }>(`/api/invites/${token}/accept`, {
+      }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
         method: "POST",
         json: meEmail
           ? {}

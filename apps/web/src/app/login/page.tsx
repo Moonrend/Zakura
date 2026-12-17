@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Building2, ChevronLeft, Eye, EyeOff, Fingerprint, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, setSession, type PlatformInfo, ApiError } from "@/lib/api";
+import { isSafeExternalHttpUrl, isSafeInternalPath } from "@/lib/safe-url";
 import { AuthField, AuthFooter, AuthScreen } from "@/components/auth-screen";
 import { OauthProviderIcon } from "@/components/oauth-provider-icon";
 import { Button } from "@/components/ui/button";
@@ -63,13 +64,7 @@ export default function LoginPage() {
     const preset = params.get("email")?.trim();
     if (preset) setEmail(preset);
     const nextParam = params.get("next");
-    if (
-      nextParam &&
-      nextParam !== "/login" &&
-      /^\/(?!\/)/.test(nextParam) &&
-      !nextParam.includes("\n") &&
-      !nextParam.includes("\\")
-    ) {
+    if (nextParam && nextParam !== "/login" && isSafeInternalPath(nextParam)) {
       nextPath.current = nextParam;
     }
     if (params.get("mode") === "register") setMode("register");
@@ -148,10 +143,13 @@ export default function LoginPage() {
   async function startSso(hint: SsoHint) {
     setOauthLoading("sso");
     try {
-      const res = await api<{ authorizeUrl: string }>(`/api/auth/sso/${hint.protocol}/start`, {
+      const res = await api<{ authorizeUrl: string }>(`/api/auth/sso/${encodeURIComponent(hint.protocol)}/start`, {
         method: "POST",
         json: { email, tenantSlug: hint.tenantSlug },
       });
+      if (!isSafeExternalHttpUrl(res.authorizeUrl)) {
+        throw new Error("无效的 SSO 跳转地址");
+      }
       window.location.href = res.authorizeUrl;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -248,7 +246,7 @@ export default function LoginPage() {
       });
       setSession(res.session);
       toast.success("注册成功");
-      router.push(res.next || "/onboarding");
+      router.push(res.next && isSafeInternalPath(res.next) ? res.next : "/onboarding");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
       setLoading(false);
@@ -358,6 +356,9 @@ export default function LoginPage() {
         `/api/auth/oauth/${encodeURIComponent(providerId)}/start`,
         { method: "POST" },
       );
+      if (!isSafeExternalHttpUrl(res.authorizeUrl)) {
+        throw new Error("无效的 OAuth 跳转地址");
+      }
       window.location.href = res.authorizeUrl;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));

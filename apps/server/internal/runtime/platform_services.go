@@ -221,7 +221,7 @@ func platformServiceConfig(raw map[string]any) map[string]any {
 	raw["containers"] = out
 	return raw
 }
-func platformServicePublic(raw map[string]any, cfg map[string]any) map[string]any {
+func platformServicePublic(raw map[string]any, cfg map[string]any, isPlatformAdmin bool) map[string]any {
 	platformServiceConfig(raw)
 	key, _ := raw["key"].(string)
 	meta := catalogService(key)
@@ -235,18 +235,24 @@ func platformServicePublic(raw map[string]any, cfg map[string]any) map[string]an
 	out["catalogDefaultImage"] = meta["defaultImage"]
 	out["catalogDefaultHostPort"] = meta["defaultHostPort"]
 	apiKey, _ := cfg["apiKey"].(string)
-	env := stringList(cfg["env"])
-	envKeys := make([]string, 0, len(env))
-	for _, entry := range env {
-		name := entry
-		if i := strings.IndexByte(name, '='); i >= 0 {
-			name = name[:i]
+	envKeys := []string{}
+	if isPlatformAdmin {
+		env := stringList(cfg["env"])
+		envKeys = make([]string, 0, len(env))
+		for _, entry := range env {
+			name := entry
+			if i := strings.IndexByte(name, '='); i >= 0 {
+				name = name[:i]
+			}
+			if name = strings.TrimSpace(name); name != "" {
+				envKeys = append(envKeys, name)
+			}
 		}
-		if name = strings.TrimSpace(name); name != "" {
-			envKeys = append(envKeys, name)
-		}
+		slices.Sort(envKeys)
+	} else {
+		out["endpointUrl"] = nil
+		out["containers"] = []map[string]any{}
 	}
-	slices.Sort(envKeys)
 	out["config"] = map[string]any{"image": cfg["image"], "hostPort": cfg["hostPort"], "hasApiKey": strings.TrimSpace(apiKey) != "", "envKeys": envKeys}
 	progress := psProgressSnapshotFor(key)
 	out["progress"] = progress
@@ -277,6 +283,7 @@ func (h *handler) listPlatformServices(w http.ResponseWriter, r *http.Request) {
 		x := platformServiceFromModel(m)
 		byKey[m.ServiceKey] = x
 	}
+	p := principal(r)
 	out := make([]map[string]any, 0, len(platformServiceCatalog))
 	for _, meta := range platformServiceCatalog {
 		key := meta["key"].(string)
@@ -287,9 +294,8 @@ func (h *handler) listPlatformServices(w http.ResponseWriter, r *http.Request) {
 		} else if c, e := h.serviceConfig(key); e == nil && c != nil {
 			cfg = c
 		}
-		out = append(out, platformServicePublic(x, cfg))
+		out = append(out, platformServicePublic(x, cfg, p.IsPlatformAdmin))
 	}
-	p := principal(r)
 	canManage := p.IsPlatformAdmin || (!h.deps.MultiTenant && (p.Role == "owner" || p.Role == "admin"))
 	httpx.JSON(w, 200, map[string]any{"services": out, "catalog": platformServiceCatalog, "canManage": canManage, "multiTenant": h.deps.MultiTenant})
 }
@@ -317,7 +323,7 @@ func (h *handler) getPlatformService(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	canManage := p.IsPlatformAdmin || (!h.deps.MultiTenant && (p.Role == "owner" || p.Role == "admin"))
-	httpx.JSON(w, 200, map[string]any{"service": platformServicePublic(x, cfg), "canManage": canManage})
+	httpx.JSON(w, 200, map[string]any{"service": platformServicePublic(x, cfg, p.IsPlatformAdmin), "canManage": canManage})
 }
 func (h *handler) patchPlatformService(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
@@ -753,6 +759,10 @@ func (h *handler) platformServiceProgress(w http.ResponseWriter, r *http.Request
 	httpx.JSON(w, 200, map[string]any{"progress": psProgressSnapshotFor(chi.URLParam(r, "key"))})
 }
 func (h *handler) platformServiceLogs(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	key := chi.URLParam(r, "key")
 	var row struct {
 		ContainersJSON string `gorm:"column:containers_json"`
@@ -775,6 +785,10 @@ func (h *handler) platformServiceLogs(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"logs": b.String()})
 }
 func (h *handler) platformServiceDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	key := chi.URLParam(r, "key")
 	x, e := h.getPlatformServiceRow(r, key)
 	if e != nil {
@@ -796,6 +810,10 @@ func (h *handler) platformServiceDiagnostics(w http.ResponseWriter, r *http.Requ
 	httpx.JSON(w, 200, map[string]any{"diagnostics": diagnostics})
 }
 func (h *handler) platformServiceStart(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	var row struct {
 		Mode string `gorm:"column:mode"`
 	}
@@ -855,6 +873,10 @@ func (h *handler) platformServiceRestart(w http.ResponseWriter, r *http.Request)
 	h.getPlatformService(w, r)
 }
 func (h *handler) platformServiceHealth(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	key := chi.URLParam(r, "key")
 	var erow struct {
 		EndpointURL *string `gorm:"column:endpoint_url"`
@@ -891,6 +913,10 @@ func (h *handler) platformServiceHealth(w http.ResponseWriter, r *http.Request) 
 	httpx.JSON(w, 200, map[string]any{"healthy": healthy, "detail": detail})
 }
 func (h *handler) listServiceQuotas(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	var ms []models.PlatformServiceQuota
 	if e := h.deps.Gorm.WithContext(r.Context()).Order("scope_key, service_key").Find(&ms).Error; e != nil {
 		statusErr(w, e)
@@ -935,6 +961,10 @@ func (h *handler) putServiceQuota(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) serviceUsage(w http.ResponseWriter, r *http.Request) {
+	if !principal(r).IsPlatformAdmin {
+		httpx.Error(w, 403, "platform admin required")
+		return
+	}
 	var ms []models.PlatformServiceUsage
 	if e := h.deps.Gorm.WithContext(r.Context()).Order("period DESC, service_key").Limit(1000).Find(&ms).Error; e != nil {
 		statusErr(w, e)

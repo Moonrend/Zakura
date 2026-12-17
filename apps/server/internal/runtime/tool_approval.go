@@ -78,7 +78,7 @@ func approvalMatcher(matcher, name string, args json.RawMessage) bool {
 func approvalGlob(pattern, value string) bool {
 	re := regexp.QuoteMeta(pattern)
 	re = strings.ReplaceAll(strings.ReplaceAll(re, `\*`, `.*`), `\?`, `.`)
-	hit, _ := regexp.MatchString("^(?:"+re+")$", value)
+	hit, _ := regexp.MatchString("^(?s:"+re+")$", value)
 	return hit
 }
 

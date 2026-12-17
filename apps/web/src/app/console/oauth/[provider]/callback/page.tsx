@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import { api, setSession } from "@/lib/api";
+import { isSafeInternalPath } from "@/lib/safe-url";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -53,9 +54,9 @@ function CallbackInner() {
           return;
         }
         setSession(res.session);
-        const next =
-          res.next ??
-          (res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat");
+        const fallback =
+          res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat";
+        const next = res.next && isSafeInternalPath(res.next) ? res.next : fallback;
         router.replace(next);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));

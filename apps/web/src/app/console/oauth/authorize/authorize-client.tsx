@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { isSafeOAuthRedirectUrl } from "@/lib/safe-url";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -99,6 +100,9 @@ export default function OauthAuthorizePage() {
           state: query.state || undefined,
         },
       });
+      if (!isSafeOAuthRedirectUrl(res.redirect)) {
+        throw new Error("无效的授权回调地址");
+      }
       window.location.href = res.redirect;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -107,15 +111,24 @@ export default function OauthAuthorizePage() {
   }
 
   function deny() {
+    if (!info?.redirectUri || !isSafeOAuthRedirectUrl(info.redirectUri)) {
+      router.push("/dashboard/spaces");
+      return;
+    }
     try {
-      const url = new URL(query.redirect_uri);
+      const url = new URL(info.redirectUri);
       url.searchParams.set("error", "access_denied");
       if (query.state) url.searchParams.set("state", query.state);
       // RFC 9207：http(s) 错误响应带 AS issuer；自定义 scheme 回跳不带（其 origin 为 null）
-      if ((url.protocol === "http:" || url.protocol === "https:") && info?.issuer) {
+      if ((url.protocol === "http:" || url.protocol === "https:") && info.issuer) {
         url.searchParams.set("iss", info.issuer);
       }
-      window.location.href = url.toString();
+      const target = url.toString();
+      if (!isSafeOAuthRedirectUrl(target)) {
+        router.push("/dashboard/spaces");
+        return;
+      }
+      window.location.href = target;
     } catch {
       router.push("/dashboard/spaces");
     }

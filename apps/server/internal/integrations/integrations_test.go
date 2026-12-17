@@ -14,8 +14,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -102,8 +104,61 @@ func fixtureConnectorClient(server *httptest.Server) *http.Client {
 	}}
 }
 
+func fixtureSlackClient(server *httptest.Server) *http.Client {
+	target, _ := url.Parse(server.URL)
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, "slack.com") {
+			return nil, fmt.Errorf("unexpected Slack destination %s", req.URL.String())
+		}
+		clone := req.Clone(req.Context())
+		clone.URL.Scheme = target.Scheme
+		clone.URL.Host = target.Host
+		return server.Client().Transport.RoundTrip(clone)
+	})}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func cookieJarClient(base *http.Client) *http.Client {
+	jar, _ := cookiejar.New(nil)
+	c := *base
+	c.Jar = jar
+	return &c
+}
+
+func tenantRoleSession(t *testing.T, d *appdeps.Dependencies, tenantID, userSuffix, role string, platformAdmin bool) string {
+	t.Helper()
+	now := d.Clock().Format(time.RFC3339Nano)
+	userID := "user-" + tenantID + "-" + userSuffix
+	email := userID + "@example.com"
+	sessionID := "sess-" + tenantID + "-" + userSuffix
+	adminInt := 0
+	if platformAdmin {
+		adminInt = 1
+	}
+	if _, e := d.DB.Exec(`INSERT INTO users(id,email,name,password_hash,is_platform_admin,status,created_at,updated_at) VALUES(?,?,?,?,?,'active',?,?)`, userID, email, userSuffix, nil, adminInt, now, now); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := d.DB.Exec(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,?,'active',?,?)`, "m-"+userID, tenantID, userID, role, now, now); e != nil {
+		t.Fatal(e)
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": userID, "tenantId": tenantID, "email": email, "role": role, "sid": sessionID, "isPlatformAdmin": platformAdmin, "iat": d.Clock().Unix(), "exp": d.Clock().Add(time.Hour).Unix()})
+	raw, e := tok.SignedString(d.Secret)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.Sum256([]byte(raw))
+	if _, e = d.DB.Exec(`INSERT INTO user_sessions(id,user_id,tenant_id,email,role,is_platform_admin,token_hash,expires_at,last_seen_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, sessionID, userID, tenantID, email, role, adminInt, hex.EncodeToString(sum[:]), d.Clock().Add(time.Hour).Format(time.RFC3339Nano), now, now); e != nil {
+		t.Fatal(e)
+	}
+	return raw
+}
+
 func TestConnectorEncryptionRetryIsolationAndWebhookIdempotency(t *testing.T) {
 	d, tokA, tokB := setup(t)
+	ownerA := tenantRoleSession(t, d, "ta", "owner", "owner", false)
 	var attempts atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret-token" {
@@ -118,11 +173,11 @@ func TestConnectorEncryptionRetryIsolationAndWebhookIdempotency(t *testing.T) {
 	}))
 	defer provider.Close()
 	router := chi.NewRouter()
-	registerRoutesWithClient(router, d, fixtureConnectorClient(provider))
+	registerRoutesWithClient(router, d, fixtureSlackClient(provider))
 	server := httptest.NewServer(router)
 	defer server.Close()
 	client := server.Client()
-	code, out := request(t, client, "PUT", server.URL+"/api/connectors/profiles/slack-main", tokA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"baseUrl": fixtureConnectorEndpoint, "accessToken": "secret-token", "webhookSecret": "hook-secret"}})
+	code, out := request(t, client, "PUT", server.URL+"/api/connectors/profiles/slack-main", ownerA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"baseUrl": fixtureConnectorEndpoint, "accessToken": "secret-token", "webhookSecret": "hook-secret"}})
 	if code != 200 {
 		t.Fatalf("profile %d %#v", code, out)
 	}
@@ -144,7 +199,7 @@ func TestConnectorEncryptionRetryIsolationAndWebhookIdempotency(t *testing.T) {
 		t.Fatalf("tenant leak: %d %#v", code, out)
 	}
 	body := []byte(`{"text":"from slack"}`)
-	ts := "1700000000"
+	ts := strconv.FormatInt(d.Clock().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte("hook-secret"))
 	mac.Write([]byte("v0:" + ts + ":" + string(body)))
 	sig := "v0=" + hex.EncodeToString(mac.Sum(nil))
@@ -518,6 +573,7 @@ func startConnectorOAuth(t *testing.T, client *http.Client, serverURL, token, re
 
 func TestConnectorOAuthCompleteExchange(t *testing.T) {
 	d, tokA, _ := setup(t)
+	ownerA := tenantRoleSession(t, d, "ta", "owner", "owner", false)
 	var form url.Values
 	var tokenCalls atomic.Int32
 	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -532,17 +588,17 @@ func TestConnectorOAuthCompleteExchange(t *testing.T) {
 	registerRoutesWithClient(r, d, fixtureConnectorClient(token))
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	client := srv.Client()
-	code, out := request(t, client, "PUT", srv.URL+"/api/connectors/profiles/slack-main", tokA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "tokenUrl": fixtureConnectorEndpoint, "clientId": "cid", "clientSecret": "csecret"}})
+	client := cookieJarClient(srv.Client())
+	code, out := request(t, client, "PUT", srv.URL+"/api/connectors/profiles/slack-main", ownerA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "tokenUrl": fixtureConnectorEndpoint, "clientId": "cid", "clientSecret": "csecret"}})
 	if code != 200 {
 		t.Fatalf("profile %d %#v", code, out)
 	}
-	state := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack-main", "http://app.test/console/connectors/oauth/callback")
+	state := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack-main", "http://example.test/console/connectors/oauth/callback")
 	code, out = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": state})
 	if code != 200 || out["ok"] != true {
 		t.Fatalf("complete %d %#v", code, out)
 	}
-	if form.Get("grant_type") != "authorization_code" || form.Get("code") != "abc" || form.Get("redirect_uri") != "http://app.test/console/connectors/oauth/callback" || form.Get("client_id") != "cid" || form.Get("client_secret") != "csecret" {
+	if form.Get("grant_type") != "authorization_code" || form.Get("code") != "abc" || form.Get("redirect_uri") != "http://example.test/console/connectors/oauth/callback" || form.Get("client_id") != "cid" || form.Get("client_secret") != "csecret" {
 		t.Fatalf("token form wrong: %#v", form)
 	}
 	var enc string
@@ -559,13 +615,14 @@ func TestConnectorOAuthCompleteExchange(t *testing.T) {
 		t.Fatalf("tokens not persisted: %#v", cfg)
 	}
 	code, out = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": state})
-	if code != 400 || out["error"] != "invalid or already used state" || tokenCalls.Load() != 1 {
+	if code != 400 || tokenCalls.Load() != 1 {
 		t.Fatalf("replayed state reached token exchange: code=%d calls=%d %#v", code, tokenCalls.Load(), out)
 	}
 }
 
 func TestConnectorOAuthCompleteRejectsBadState(t *testing.T) {
 	d, tokA, _ := setup(t)
+	ownerA := tenantRoleSession(t, d, "ta", "owner", "owner", false)
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	d.Clock = func() time.Time { return now }
 	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -577,12 +634,13 @@ func TestConnectorOAuthCompleteRejectsBadState(t *testing.T) {
 	registerRoutesWithClient(r, d, fixtureConnectorClient(token))
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	client := srv.Client()
-	code, out := request(t, client, "PUT", srv.URL+"/api/connectors/profiles/slack-main", tokA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "tokenUrl": fixtureConnectorEndpoint, "clientId": "cid", "clientSecret": "csecret"}})
+	client := cookieJarClient(srv.Client())
+	code, out := request(t, client, "PUT", srv.URL+"/api/connectors/profiles/slack-main", ownerA, map[string]any{"label": "Slack", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "tokenUrl": fixtureConnectorEndpoint, "clientId": "cid", "clientSecret": "csecret"}})
 	if code != 200 {
 		t.Fatalf("profile %d %#v", code, out)
 	}
-	good := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack-main", "http://app.test/console/connectors/oauth/callback")
+	goodClient := cookieJarClient(srv.Client())
+	good := startConnectorOAuth(t, goodClient, srv.URL, tokA, "slack", "slack-main", "http://example.test/console/connectors/oauth/callback")
 	goodParts := strings.Split(good, ".")
 	if len(goodParts) != 2 || goodParts[1] == "" {
 		t.Fatalf("invalid issued state: %q", good)
@@ -592,27 +650,28 @@ func TestConnectorOAuthCompleteRejectsBadState(t *testing.T) {
 		replacement = 'B'
 	}
 	tampered := goodParts[0] + "." + string(replacement) + goodParts[1][1:]
-	code, _ = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": tampered})
+	code, _ = request(t, goodClient, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": tampered})
 	if code != 400 {
 		t.Fatalf("tampered state should 400: %d", code)
 	}
-	expired := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack-main", "http://app.test/console/connectors/oauth/callback")
+	expiredClient := cookieJarClient(srv.Client())
+	expired := startConnectorOAuth(t, expiredClient, srv.URL, tokA, "slack", "slack-main", "http://example.test/console/connectors/oauth/callback")
 	now = now.Add(11 * time.Minute)
-	code, out = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": expired})
+	code, out = request(t, expiredClient, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": expired})
 	if code != 400 || out["error"] != "state expired" {
 		t.Fatalf("expired state should 400 state expired: %d %#v", code, out)
 	}
 	now = now.Add(-11 * time.Minute)
-	code, out = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": good})
+	code, out = request(t, goodClient, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": good})
 	if code != 200 {
 		t.Fatalf("good state should complete: %d %#v", code, out)
 	}
 
-	code, out = request(t, client, "PUT", srv.URL+"/api/connectors/profiles/incomplete", tokA, map[string]any{"label": "Incomplete", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "clientId": "cid"}})
+	code, out = request(t, client, "PUT", srv.URL+"/api/connectors/profiles/incomplete", ownerA, map[string]any{"label": "Incomplete", "kind": "oauth2", "config": map[string]any{"authorizationUrl": "https://slack.test/authorize", "clientId": "cid"}})
 	if code != 200 {
 		t.Fatalf("incomplete profile %d %#v", code, out)
 	}
-	incomplete := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "incomplete", "http://app.test/cb")
+	incomplete := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "incomplete", "http://example.test/cb")
 	code, out = request(t, client, "POST", srv.URL+"/api/connectors/oauth/complete", "", map[string]any{"code": "abc", "state": incomplete})
 	if code != 400 || out["error"] != "OAuth profile is incomplete" {
 		t.Fatalf("missing tokenUrl should 400: %d %#v", code, out)
@@ -632,7 +691,7 @@ func TestConnectorOAuthPlatformProfileCreatesTenantGrant(t *testing.T) {
 	registerRoutesWithClient(r, d, fixtureConnectorClient(token))
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	client := srv.Client()
+	client := cookieJarClient(srv.Client())
 	admin := platformAdminSession(t, d, "ta")
 	code, out := request(t, client, "PUT", srv.URL+"/api/connectors/profiles/slack?scope=platform", admin, map[string]any{
 		"label": "Shared Slack", "kind": "oauth2", "enabled": true,
@@ -641,7 +700,7 @@ func TestConnectorOAuthPlatformProfileCreatesTenantGrant(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("platform profile %d %#v", code, out)
 	}
-	state := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack", "http://app.test/callback")
+	state := startConnectorOAuth(t, client, srv.URL, tokA, "slack", "slack", "http://example.test/callback")
 	parts := strings.Split(state, ".")
 	if len(parts) != 2 {
 		t.Fatalf("invalid issued state: %q", state)
@@ -686,7 +745,7 @@ func TestConnectorOAuthPlatformProfileCreatesTenantGrant(t *testing.T) {
 	if platformConfig["accessToken"] != "platform-access" || platformConfig["refreshToken"] != "platform-refresh" {
 		t.Fatalf("platform grant changed: %#v", platformConfig)
 	}
-	if tenantConfig["accessToken"] != "tenant-access" || tenantConfig["refreshToken"] != nil || tenantConfig["clientId"] != "shared-client" {
+	if tenantConfig["accessToken"] != "tenant-access" || tenantConfig["refreshToken"] != nil || tenantConfig["clientId"] != "shared-client" || tenantConfig["clientSecret"] != nil {
 		t.Fatalf("tenant grant not isolated from shared client config: %#v", tenantConfig)
 	}
 	if e = d.DB.QueryRow(`SELECT COUNT(*) FROM connector_oauth_states WHERE id=?`, issued.StateID).Scan(&pending); e != nil || pending != 0 {

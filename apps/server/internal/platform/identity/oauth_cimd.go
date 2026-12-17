@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -52,14 +53,111 @@ func isCIMDClientID(clientID string) bool {
 	return true
 }
 
+const maxCIMDCacheEntries = 1024
+
+var (
+	oauthNAT64Prefix     = netip.MustParsePrefix("64:ff9b::/96")
+	oauthPrivatePrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("fec0::/10"),
+	}
+)
+
 func privateOrLocalIP(ip net.IP) bool {
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() {
+	if ip == nil {
 		return true
 	}
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 0x40 {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
+	}
+	addr = addr.Unmap()
+	if oauthNAT64Prefix.Contains(addr) {
+		bytes := addr.As16()
+		return privateOrLocalIP(net.IPv4(bytes[12], bytes[13], bytes[14], bytes[15]))
+	}
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
+	}
+	for _, prefix := range oauthPrivatePrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
 	}
 	return false
+}
+
+func (s *Service) newSafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialTLSContext = nil
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, errors.New("invalid endpoint address")
+		}
+		if allowPrivate {
+			return dialer.DialContext(ctx, network, address)
+		}
+		trimmedHost := strings.Trim(host, "[]")
+		var ips []net.IP
+		if parsed := net.ParseIP(trimmedHost); parsed != nil {
+			ips = []net.IP{parsed}
+		} else if s.deps != nil && s.deps.ResolveIPs != nil {
+			ips, err = s.deps.ResolveIPs(ctx, trimmedHost)
+		} else {
+			var addresses []net.IPAddr
+			addresses, err = net.DefaultResolver.LookupIPAddr(ctx, trimmedHost)
+			for _, a := range addresses {
+				ips = append(ips, a.IP)
+			}
+		}
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("endpoint host could not be resolved")
+		}
+		for _, ip := range ips {
+			if privateOrLocalIP(ip) {
+				return nil, errors.New("endpoint resolved to a private address")
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, fmt.Errorf("endpoint connection failed: %w", lastErr)
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func (s *Service) publicOAuthHTTPClient() *http.Client {
+	if s.deps != nil && s.deps.HTTPClient != nil {
+		return s.deps.HTTPClient
+	}
+	return s.newSafeHTTPClient(10*time.Second, false)
 }
 
 func (s *Service) assertPublicOAuthURL(ctx context.Context, raw string) error {
@@ -167,11 +265,7 @@ func (s *Service) fetchCIMD(ctx context.Context, clientID string, skipSSRF bool)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Zakura-MCP-OAuth/1.0 (CIMD)")
-	client := s.deps.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
-	resp, err := client.Do(req)
+	resp, err := s.publicOAuthHTTPClient().Do(req)
 	if err != nil {
 		if fallback, ok := trustedCIMDFallback(clientID); ok {
 			s.cacheCIMD(clientID, fallback, time.Hour)
@@ -215,9 +309,31 @@ func (s *Service) fetchCIMD(ctx context.Context, clientID string, skipSSRF bool)
 }
 
 func (s *Service) cacheCIMD(clientID string, doc cimdDocument, ttl time.Duration) {
+	now := s.deps.Clock()
 	s.cimdMu.Lock()
-	s.cimdCache[clientID] = cimdCacheEntry{Document: doc, ExpiresAt: s.deps.Clock().Add(ttl)}
-	s.cimdMu.Unlock()
+	defer s.cimdMu.Unlock()
+	if _, exists := s.cimdCache[clientID]; !exists && len(s.cimdCache) >= maxCIMDCacheEntries {
+		for k, entry := range s.cimdCache {
+			if !entry.ExpiresAt.After(now) {
+				delete(s.cimdCache, k)
+			}
+		}
+		for len(s.cimdCache) >= maxCIMDCacheEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, entry := range s.cimdCache {
+				if oldestKey == "" || entry.ExpiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.ExpiresAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(s.cimdCache, oldestKey)
+		}
+	}
+	s.cimdCache[clientID] = cimdCacheEntry{Document: doc, ExpiresAt: now.Add(ttl)}
 }
 
 func chooseCIMDAuthMethod(doc cimdDocument) (string, error) {
@@ -329,21 +445,26 @@ func redirectRegistered(c oauthClient, redirect string) bool {
 	var allowed []string
 	_ = json.Unmarshal([]byte(c.Redirects), &allowed)
 	for _, item := range allowed {
-		if item == redirect || strings.HasSuffix(item, "/") && strings.HasPrefix(redirect, item) {
+		if item == redirect {
 			return true
 		}
 	}
 	if c.Registration != "cimd" {
 		return false
 	}
+	if strings.Contains(redirect, "/../") || strings.Contains(redirect, "/./") || strings.HasSuffix(redirect, "/..") || strings.HasSuffix(redirect, "/.") {
+		return false
+	}
 	u, err := url.Parse(redirect)
 	clientURL, clientErr := url.Parse(c.ID)
-	if err != nil || clientErr != nil || u.Scheme != "https" {
+	if err != nil || clientErr != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
 		return false
 	}
 	host, clientHost := strings.ToLower(u.Hostname()), strings.ToLower(clientURL.Hostname())
-	if (host == "chatgpt.com" || host == "chat.openai.com" || clientHost == "chatgpt.com") && (strings.HasPrefix(u.Path, "/connector/oauth/") || u.Path == "/connector_platform_oauth_redirect") {
+	if (clientHost == "chatgpt.com" || clientHost == "chat.openai.com") &&
+		(host == "chatgpt.com" || host == "chat.openai.com") &&
+		(strings.HasPrefix(u.Path, "/connector/oauth/") || u.Path == "/connector_platform_oauth_redirect") {
 		return true
 	}
-	return (host == "claude.ai" || clientHost == "claude.ai") && (strings.HasPrefix(u.Path, "/api/mcp/auth_callback") || strings.HasPrefix(u.Path, "/oauth/") || strings.Contains(u.Path, "callback"))
+	return clientHost == "claude.ai" && host == "claude.ai" && (u.Path == "/api/mcp/auth_callback" || strings.HasPrefix(u.Path, "/oauth/"))
 }

@@ -20,7 +20,7 @@ services:
     image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
     container_name: zakura-server
     ports:
-      - "8787:8787"
+      - "${ZAKURA_BIND_HOST:-127.0.0.1}:8787:8787"
     environment:
       LISTEN_ADDR: ":8787"
       # 默认 SQLite；改用 Postgres：postgresql://zakura:zakura@postgres:5432/zakura
@@ -93,7 +93,7 @@ services:
     image: ${ZAKURA_WEB_IMAGE:-sunwuyuan/zakura-web:latest}
     container_name: zakura-web
     ports:
-      - "3001:3001"
+      - "${ZAKURA_BIND_HOST:-127.0.0.1}:3001:3001"
     environment:
       PORT: 3001
       HOSTNAME: 0.0.0.0

@@ -141,7 +141,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		return response.Disk.ID
 	}
 	firstDisk := allocate()
-	configuration := fmt.Sprintf(`{"diskId":%q,"workspaceImage":"test:image","enableComputer":false}`, firstDisk)
+	configuration := fmt.Sprintf(`{"diskId":%q,"workspaceImage":%q,"enableComputer":false}`, firstDisk, serverComputerImage)
 	if w := call(http.MethodPut, "/computer/config", configuration); w.Code != 502 {
 		t.Fatalf("lost attach: %d %s", w.Code, w.Body)
 	}

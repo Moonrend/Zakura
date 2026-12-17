@@ -120,6 +120,12 @@ var workspaceSharedLeasesSQL string
 //go:embed sql/0038_unified_scoped_plugins.sql
 var unifiedScopedPluginsSQL string
 
+//go:embed sql/0039_security_hardening.sql
+var securityHardeningSQL string
+
+//go:embed sql/0039_security_hardening.postgres.sql
+var securityHardeningPostgresSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -164,6 +170,7 @@ var ordered = []migration{
 	{36, "space_skills_enabled", "ALTER TABLE space_skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;", "ALTER TABLE space_skills ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;"},
 	{37, "workspace_shared_leases", workspaceSharedLeasesSQL, ""},
 	{38, "unified_scoped_plugins", unifiedScopedPluginsSQL, ""},
+	{39, "security_hardening", securityHardeningSQL, securityHardeningPostgresSQL},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 const searchableEventTypesSQL = "('user_message','assistant_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
@@ -75,6 +77,13 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 		return []Session{}, nil
 	}
 	scoped := "s.tenant_id=? AND s." + ownerColumn + "=?"
+	actor, hasActor := httpx.PrincipalFrom(ctx)
+	var visibilityArgs []any
+	if hasActor && !gateway {
+		cond, condArgs := zakuraBotSessionVisibilitySQL(pg, "s", actor)
+		scoped += " AND " + cond
+		visibilityArgs = condArgs
+	}
 	branches := []string{}
 	args := []any{}
 	add := func(from, text, typ, seq, where string) {
@@ -87,6 +96,7 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 		}
 		stmt := "SELECT s.id AS sid," + seq + " AS seq," + typ + " AS typ," + text + " AS body," + rank + " AS score FROM " + from + " WHERE " + scoped + where
 		args = append(args, tenant, scope)
+		args = append(args, visibilityArgs...)
 		if session != "" {
 			stmt += " AND s.id=?"
 			args = append(args, session)
@@ -133,6 +143,9 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 	out := make([]Session, 0, len(rows))
 	for _, r := range rows {
 		v := r.Base.session()
+		if !gateway && hasActor && !canAccessSession(actor, string(v.Origin)) {
+			continue
+		}
 		if gateway {
 			v.AgentID = owner
 			v.Kind = "chat"

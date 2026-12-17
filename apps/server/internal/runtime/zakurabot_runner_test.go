@@ -23,7 +23,7 @@ import (
 
 func TestZakuraBotRunnerExecDesktopFilesAndPendingInteraction(t *testing.T) {
 	d := testDeps(t)
-	token := seedTenant(t, d, "tenant")
+	token := seedProviderAdmin(t, d, "tenant")
 	runnerToken := "rnr_zakurabot-positive"
 	hash := sha256.Sum256([]byte(runnerToken))
 	now := d.Clock()

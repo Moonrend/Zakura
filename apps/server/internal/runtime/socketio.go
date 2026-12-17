@@ -4,9 +4,7 @@ package runtime
 import (
 	"context"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +14,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/reearth/ygo/crdt"
+)
+
+const (
+	realtimeAuthTimeout     = 30 * time.Second
+	realtimeIdleTimeout     = 2 * time.Minute
+	realtimeMaxClients      = 4096
+	realtimeMaxQueuePackets = 512
 )
 
 type realtimeClient struct {
@@ -28,6 +31,12 @@ type realtimeClient struct {
 	mu        sync.Mutex
 	principal httpx.Principal
 	authed    bool
+	polling   bool
+	createdAt time.Time
+	lastSeen  time.Time
+	authTimer *time.Timer
+	onAuth    func()
+	onClose   func()
 	subs      map[string]context.CancelFunc
 	syncSubs  map[string]bool
 	send      func(string) error
@@ -126,10 +135,12 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "polling handshake requires GET")
 			return
 		}
-		c := h.newRealtimeClient()
-		realtimeHub.Lock()
-		realtimeHub.clients[c.id] = c
-		realtimeHub.Unlock()
+		c := h.newRealtimeClient(true)
+		if !registerRealtimeClient(c) {
+			c.close()
+			httpx.Error(w, http.StatusServiceUnavailable, "too many realtime connections")
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
 		fmt.Fprintf(w, "0{\"sid\":%q,\"upgrades\":[\"websocket\"],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":2000000}", c.id)
 		return
@@ -141,6 +152,7 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "unknown sid")
 		return
 	}
+	c.touch()
 	switch r.Method {
 	case http.MethodPost:
 		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
@@ -184,10 +196,24 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 	}
 }
-func (h *handler) newRealtimeClient() *realtimeClient {
-	c := &realtimeClient{id: h.store.id(), h: h, subs: map[string]context.CancelFunc{}, syncSubs: map[string]bool{}, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+func (h *handler) newRealtimeClient(polling bool) *realtimeClient {
+	now := time.Now()
+	c := &realtimeClient{
+		id:        h.store.id(),
+		h:         h,
+		polling:   polling,
+		createdAt: now,
+		lastSeen:  now,
+		subs:      map[string]context.CancelFunc{},
+		syncSubs:  map[string]bool{},
+		done:      make(chan struct{}),
+		wake:      make(chan struct{}, 1),
+	}
 	c.send = func(packet string) error {
 		c.mu.Lock()
+		if len(c.queue) >= realtimeMaxQueuePackets {
+			c.queue = c.queue[1:]
+		}
 		c.queue = append(c.queue, packet)
 		c.mu.Unlock()
 		select {
@@ -196,8 +222,49 @@ func (h *handler) newRealtimeClient() *realtimeClient {
 		}
 		return nil
 	}
+	c.authTimer = time.AfterFunc(realtimeAuthTimeout, func() {
+		c.mu.Lock()
+		authed := c.authed
+		c.mu.Unlock()
+		if !authed {
+			c.close()
+		}
+	})
 	return c
 }
+
+func (c *realtimeClient) touch() {
+	c.mu.Lock()
+	c.lastSeen = time.Now()
+	c.mu.Unlock()
+}
+
+func registerRealtimeClient(c *realtimeClient) bool {
+	now := time.Now()
+	var stale []*realtimeClient
+	realtimeHub.Lock()
+	for _, existing := range realtimeHub.clients {
+		existing.mu.Lock()
+		unauthedExpired := !existing.authed && now.Sub(existing.createdAt) >= realtimeAuthTimeout
+		idleExpired := existing.polling && now.Sub(existing.lastSeen) >= realtimeIdleTimeout
+		existing.mu.Unlock()
+		if unauthedExpired || idleExpired {
+			stale = append(stale, existing)
+		}
+	}
+	realtimeHub.Unlock()
+	for _, existing := range stale {
+		existing.close()
+	}
+	realtimeHub.Lock()
+	defer realtimeHub.Unlock()
+	if len(realtimeHub.clients) >= realtimeMaxClients {
+		return false
+	}
+	realtimeHub.clients[c.id] = c
+	return true
+}
+
 func (h *handler) socketWebsocket(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		httpx.Error(w, 426, "websocket upgrade required")
@@ -209,24 +276,32 @@ func (h *handler) socketWebsocket(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid websocket handshake")
 		return
 	}
+	c := h.newRealtimeClient(false)
+	if !registerRealtimeClient(c) {
+		c.close()
+		httpx.Error(w, http.StatusServiceUnavailable, "too many realtime connections")
+		return
+	}
 	conn, rw, e := hijacker.Hijack()
 	if e != nil {
+		c.close()
 		return
 	}
 	sum := sha1.Sum([]byte(key + wsGUID))
 	accept := base64.StdEncoding.EncodeToString(sum[:])
 	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
 	_ = rw.Flush()
-	c := h.newRealtimeClient()
 	var writeMu sync.Mutex
+	c.mu.Lock()
 	c.send = func(packet string) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		return writeWSFrame(rw.Writer, 0x1, []byte(packet))
 	}
-	realtimeHub.Lock()
-	realtimeHub.clients[c.id] = c
-	realtimeHub.Unlock()
+	c.onAuth = func() { _ = conn.SetReadDeadline(time.Time{}) }
+	c.onClose = func() { _ = conn.Close() }
+	c.mu.Unlock()
+	_ = conn.SetReadDeadline(time.Now().Add(realtimeAuthTimeout))
 	_ = c.send(fmt.Sprintf("0{\"sid\":%q,\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":2000000}", c.id))
 	defer func() { c.close(); conn.Close() }()
 	for {
@@ -234,6 +309,7 @@ func (h *handler) socketWebsocket(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return
 		}
+		c.touch()
 		if opcode == 0x8 {
 			return
 		}
@@ -257,11 +333,18 @@ func (c *realtimeClient) close() {
 	default:
 		close(c.done)
 	}
+	if c.authTimer != nil {
+		c.authTimer.Stop()
+	}
 	for _, cancel := range c.subs {
 		cancel()
 	}
 	p := c.principal
+	onClose := c.onClose
 	c.mu.Unlock()
+	if onClose != nil {
+		onClose()
+	}
 	realtimeHub.Lock()
 	delete(realtimeHub.clients, c.id)
 	if users := realtimeHub.presence[p.TenantID]; users != nil {
@@ -291,7 +374,14 @@ func (c *realtimeClient) handlePacket(ctx context.Context, packet string) error 
 		c.mu.Lock()
 		c.principal = p
 		c.authed = true
+		if c.authTimer != nil {
+			c.authTimer.Stop()
+		}
+		onAuth := c.onAuth
 		c.mu.Unlock()
+		if onAuth != nil {
+			onAuth()
+		}
 		realtimeHub.Lock()
 		if realtimeHub.presence[p.TenantID] == nil {
 			realtimeHub.presence[p.TenantID] = map[string]map[string]any{}
@@ -364,45 +454,15 @@ func (c *realtimeClient) handlePacket(ctx context.Context, packet string) error 
 	return nil
 }
 func (h *handler) authenticateRealtime(ctx context.Context, raw string) (httpx.Principal, error) {
-	if strings.HasPrefix(raw, "zak_") || strings.HasPrefix(raw, "zk_") {
-		sum := sha256.Sum256([]byte(raw))
-		p := httpx.Principal{UserID: "api-key", Role: "api_key", APIKey: true}
-		var rec struct {
-			APIKeyID     string `gorm:"column:api_key_id"`
-			TenantID     string `gorm:"column:tenant_id"`
-			Name         string `gorm:"column:name"`
-			AgentID      string `gorm:"column:agent_id"`
-			SpaceID      string `gorm:"column:space_id"`
-			APIKeyScopes string `gorm:"column:scopes"`
-		}
-		e := h.deps.Gorm.WithContext(ctx).Table("api_keys AS k").Select("k.id AS api_key_id, k.tenant_id AS tenant_id, k.name AS name, COALESCE(k.agent_id,'') AS agent_id, k.scopes AS scopes, COALESCE(k.space_id,'') AS space_id").Joins("JOIN tenants t ON t.id=k.tenant_id").Where("k.key_hash=? AND k.revoked_at IS NULL AND t.status='active' AND (k.expires_at IS NULL OR k.expires_at>?)", hex.EncodeToString(sum[:]), runtimeTimeString(h.store.now())).Take(&rec).Error
-		if e != nil {
-			return httpx.Principal{}, e
-		}
-		p.APIKeyID, p.TenantID, p.Email, p.AgentID, p.APIKeyScopes, p.SpaceID = rec.APIKeyID, rec.TenantID, rec.Name, rec.AgentID, rec.APIKeyScopes, rec.SpaceID
-		_ = h.deps.Gorm.WithContext(ctx).Model(&models.APIKey{}).Where("id = ?", p.APIKeyID).Update("last_used_at", runtimeTimeString(h.store.now())).Error
-		return p, nil
+	p, err := httpx.AuthenticateToken(ctx, h.deps, raw)
+	if err != nil {
+		return httpx.Principal{}, err
 	}
-	if p, e := h.authenticateZakuraBot(ctx, raw); e == nil {
-		return p, nil
+	if p.APIKey && !httpx.APIKeyHasScope(p.APIKeyScopes, "api") {
+		return httpx.Principal{}, errors.New("insufficient_scope")
 	}
-	claims := jwt.MapClaims{}
-	token, e := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, errors.New("invalid signing method")
-		}
-		return h.deps.Secret, nil
-	}, jwt.WithExpirationRequired(), jwt.WithValidMethods([]string{"HS256"}))
-	if e != nil || !token.Valid {
-		return httpx.Principal{}, errors.New("invalid token")
-	}
-	str := func(k string) string { v, _ := claims[k].(string); return v }
-	p := httpx.Principal{UserID: str("sub"), TenantID: str("tenantId"), Email: str("email"), Role: str("role"), SessionID: str("sid")}
-	p.IsPlatformAdmin, _ = claims["isPlatformAdmin"].(bool)
-	var count int64
-	e = h.deps.Gorm.WithContext(ctx).Model(&models.UserSession{}).Where("id=? AND user_id=? AND tenant_id=? AND revoked_at IS NULL AND expires_at>?", p.SessionID, p.UserID, p.TenantID, runtimeTimeString(h.store.now())).Count(&count).Error
-	if e != nil || count == 0 {
-		return httpx.Principal{}, errors.New("revoked session")
+	if p.OAuth && !httpx.OAuthScopeAllowsPath(p.OAuthScope, "/api/socket.io") {
+		return httpx.Principal{}, errors.New("insufficient_scope")
 	}
 	return p, nil
 }
@@ -417,11 +477,17 @@ func (c *realtimeClient) subscribeSession(payload map[string]any, ack func(any))
 		ack(map[string]any{"ok": false, "error": "agentId and sessionId required"})
 		return nil
 	}
-	if space, gateway := gatewaySpace(agent); gateway && httpx.AuthorizeResource(c.h.deps.RunContext(), c.h.deps, c.principal, space, "") != nil {
+	space, targetAgent := "", agent
+	if id, gateway := gatewaySpace(agent); gateway {
+		space, targetAgent = id, ""
+	}
+	ctx := httpx.WithPrincipal(c.h.deps.RunContext(), c.principal)
+	if httpx.AuthorizeResource(ctx, c.h.deps, c.principal, space, targetAgent) != nil {
 		ack(map[string]any{"ok": false, "error": "Not found"})
 		return nil
 	}
-	if _, e := c.h.store.GetSession(c.h.deps.RunContext(), c.principal.TenantID, agent, sid); e != nil {
+	sess, e := c.h.store.GetSession(ctx, c.principal.TenantID, agent, sid)
+	if e != nil || !canAccessSession(c.principal, string(sess.Origin)) {
 		ack(map[string]any{"ok": false, "error": "Not found"})
 		return nil
 	}
@@ -475,21 +541,53 @@ func (c *realtimeClient) emit(name string, payload any) error {
 	raw, _ := json.Marshal([]any{name, payload})
 	return c.send("42" + string(raw))
 }
+func realtimePayloadAllowed(c *realtimeClient, payload any) bool {
+	if !c.principal.IsResourceBound() {
+		return true
+	}
+	m, ok := payload.(map[string]any)
+	if !ok || c.h == nil || c.h.deps == nil {
+		return false
+	}
+	if agentID, _ := m["agentId"].(string); agentID != "" {
+		space, agent := "", agentID
+		if id, gateway := gatewaySpace(agentID); gateway {
+			space, agent = id, ""
+		}
+		return httpx.AuthorizeResource(c.h.deps.RunContext(), c.h.deps, c.principal, space, agent) == nil
+	}
+	if spaceID, _ := m["spaceId"].(string); spaceID != "" {
+		return httpx.AuthorizeResource(c.h.deps.RunContext(), c.h.deps, c.principal, spaceID, "") == nil
+	}
+	return false
+}
 func (c *realtimeClient) emitPresenceState() error {
 	realtimeHub.Lock()
 	users := realtimeHub.presence[c.principal.TenantID]
-	out := []map[string]any{}
+	snapshot := make([]map[string]any, 0, len(users))
 	for _, loc := range users {
-		out = append(out, loc)
+		snapshot = append(snapshot, loc)
 	}
 	realtimeHub.Unlock()
+	out := make([]map[string]any, 0, len(snapshot))
+	for _, loc := range snapshot {
+		if realtimePayloadAllowed(c, loc) {
+			out = append(out, loc)
+		}
+	}
 	return c.emit("presence:state", out)
 }
 func (c *realtimeClient) updatePresence(patch map[string]any) {
-	loc := map[string]any{"userId": c.principal.UserID, "name": c.principal.Email, "email": c.principal.Email, "ts": time.Now().UnixMilli()}
-	for k, v := range patch {
-		loc[k] = v
+	loc := map[string]any{}
+	for _, key := range []string{"agentId", "sessionId", "spaceId", "pane", "view", "path", "status", "activity", "typing", "tab", "route"} {
+		if v, ok := patch[key]; ok {
+			loc[key] = v
+		}
 	}
+	loc["userId"] = c.principal.UserID
+	loc["name"] = c.principal.Email
+	loc["email"] = c.principal.Email
+	loc["ts"] = time.Now().UnixMilli()
 	realtimeHub.Lock()
 	if realtimeHub.presence[c.principal.TenantID] == nil {
 		realtimeHub.presence[c.principal.TenantID] = map[string]map[string]any{}
@@ -508,6 +606,9 @@ func broadcastTenant(tenant, event string, payload any, except string) {
 	}
 	realtimeHub.Unlock()
 	for _, c := range clients {
+		if !realtimePayloadAllowed(c, payload) {
+			continue
+		}
 		_ = c.emit(event, payload)
 	}
 }
@@ -515,7 +616,11 @@ func broadcastPlatform(event string, payload any) {
 	realtimeHub.Lock()
 	clients := []*realtimeClient{}
 	for _, c := range realtimeHub.clients {
-		if c.authed && (c.principal.IsPlatformAdmin || (c.principal.Role == "owner" || c.principal.Role == "admin")) {
+		if !c.authed {
+			continue
+		}
+		singleTenantAdmin := c.h != nil && c.h.deps != nil && !c.h.deps.MultiTenant && !c.principal.APIKey && !c.principal.IsResourceBound() && (c.principal.Role == "owner" || c.principal.Role == "admin")
+		if c.principal.IsPlatformAdmin || singleTenantAdmin {
 			clients = append(clients, c)
 		}
 	}
@@ -527,11 +632,21 @@ func broadcastPlatform(event string, payload any) {
 func (c *realtimeClient) syncSubscribe(payload map[string]any, ack func(any)) error {
 	agent, _ := payload["agentId"].(string)
 	sid, _ := payload["sessionId"].(string)
-	if space, gateway := gatewaySpace(agent); gateway && httpx.AuthorizeResource(c.h.deps.RunContext(), c.h.deps, c.principal, space, "") != nil {
+	if agent == "" || sid == "" {
+		ack(map[string]any{"ok": false, "error": "agentId and sessionId required"})
+		return nil
+	}
+	space, targetAgent := "", agent
+	if id, gateway := gatewaySpace(agent); gateway {
+		space, targetAgent = id, ""
+	}
+	ctx := httpx.WithPrincipal(c.h.deps.RunContext(), c.principal)
+	if httpx.AuthorizeResource(ctx, c.h.deps, c.principal, space, targetAgent) != nil {
 		ack(map[string]any{"ok": false, "error": "Not found"})
 		return nil
 	}
-	if _, e := c.h.store.GetSession(c.h.deps.RunContext(), c.principal.TenantID, agent, sid); e != nil {
+	sess, e := c.h.store.GetSession(ctx, c.principal.TenantID, agent, sid)
+	if e != nil || !canAccessSession(c.principal, string(sess.Origin)) {
 		ack(map[string]any{"ok": false, "error": "Not found"})
 		return nil
 	}

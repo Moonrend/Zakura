@@ -91,10 +91,17 @@ func (h *handler) authorizeInstanceOwner(ctx context.Context, p httpx.Principal,
 	if instance.AgentID != nil && *instance.AgentID != "" {
 		return httpx.AuthorizeResource(ctx, h.deps, p, "", *instance.AgentID)
 	}
-	if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+	if p.IsResourceBound() {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func canManageRuntimeLifecycle(p httpx.Principal) bool {
+	if p.APIKey || p.IsResourceBound() {
+		return false
+	}
+	return p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin
 }
 
 func (h *handler) mcpCredentialStatus(inst mcpInstance) map[string]any {
@@ -664,6 +671,29 @@ func (h *handler) patchInstance(w http.ResponseWriter, r *http.Request) {
 	sets, args := []string{}, []any{}
 	for key, column := range map[string]string{"name": "name", "agentId": "agent_id", "config": "config_json"} {
 		if value, ok := m[key]; ok {
+			if key == "agentId" {
+				if value != nil {
+					agentID, valid := value.(string)
+					if !valid {
+						httpx.Error(w, http.StatusBadRequest, "invalid agentId")
+						return
+					}
+					agentID = strings.TrimSpace(agentID)
+					if agentID == "" {
+						value = nil
+					} else {
+						if _, err := h.store.GetAgent(r.Context(), p.TenantID, agentID); err != nil {
+							statusErr(w, err)
+							return
+						}
+						if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", agentID); err != nil {
+							statusErr(w, err)
+							return
+						}
+						value = agentID
+					}
+				}
+			}
 			if key == "config" {
 				encoded, _ := json.Marshal(value)
 				value = string(encoded)
@@ -821,7 +851,12 @@ func (h *handler) stopInstance(w http.ResponseWriter, r *http.Request) {
 func (h *handler) rebuildInstance(w http.ResponseWriter, r *http.Request) { h.startInstance(w, r) }
 func (h *handler) instanceRuntime(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if _, e := h.getInstance(r.Context(), p.TenantID, chi.URLParam(r, "id")); e != nil {
+	instance, e := h.getInstance(r.Context(), p.TenantID, chi.URLParam(r, "id"))
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
+	if e = h.authorizeInstanceOwner(r.Context(), p, instance); e != nil {
 		statusErr(w, e)
 		return
 	}
@@ -929,6 +964,18 @@ func (h *handler) createSpaceBinding(w http.ResponseWriter, r *http.Request) {
 	if err = httpx.AuthorizeResource(r.Context(), h.deps, p, space.ID, ""); err != nil {
 		statusErr(w, err)
 		return
+	}
+	if p.IsResourceBound() {
+		if inst, mcpErr := h.getMCPInstance(r.Context(), p.TenantID, b.InstanceID); mcpErr == nil {
+			scope := canonicalMCPInstallScope(inst.InstallScope, inst.Config, inst.AgentID, inst.OwnerAgentID)
+			owner := canonicalMCPOwnerSpaceID(inst.OwnerSpaceID, inst.Config)
+			if scope == "space" && owner != space.ID {
+				if _, authErr := h.authorizeStoredMCPInstance(r.Context(), p, inst); authErr != nil {
+					statusErr(w, authErr)
+					return
+				}
+			}
+		}
 	}
 	id, err := h.upsertSpaceBinding(r.Context(), p.TenantID, space.ID, b.InstanceID)
 	if err != nil {
@@ -1208,12 +1255,19 @@ func (h *handler) putSpaceProviders(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) startAgent(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	if !canManageRuntimeLifecycle(p) {
+		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		return
+	}
 	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
 	space, err := h.store.GetSpace(r.Context(), p.TenantID, agent.SpaceID)
+	if err == nil && space.RuntimeNodeID != nil {
+		err = h.authorizeLocalNode(r.Context(), p, *space.RuntimeNodeID)
+	}
 	if err == nil {
 		err = h.startSpaceWorkspace(r.Context(), space)
 	}
@@ -1235,12 +1289,19 @@ func (h *handler) failWorkspaceStart(ctx context.Context, tenant, spaceID string
 
 func (h *handler) stopAgent(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	if !canManageRuntimeLifecycle(p) {
+		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		return
+	}
 	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
 	space, err := h.store.GetSpace(r.Context(), p.TenantID, agent.SpaceID)
+	if err == nil && space.RuntimeNodeID != nil {
+		err = h.authorizeLocalNode(r.Context(), p, *space.RuntimeNodeID)
+	}
 	if err == nil {
 		err = h.stopSpaceWorkspace(r.Context(), space)
 	}
@@ -1369,18 +1430,58 @@ func (h *handler) allocateContainer(w http.ResponseWriter, r *http.Request) {
 		Command                      []string
 		AllocatedTo                  string `json:"allocatedTo"`
 	}
-	if httpx.DecodeJSON(r, &b) != nil || b.Image == "" {
+	if httpx.DecodeJSON(r, &b) != nil || strings.TrimSpace(b.Image) == "" {
 		httpx.Error(w, 400, "image required")
+		return
+	}
+	b.Image = strings.TrimSpace(b.Image)
+	if !isValidOCIImageRef(b.Image) {
+		httpx.Error(w, http.StatusBadRequest, "invalid image")
 		return
 	}
 	if b.Name == "" {
 		b.Name = "zakura-" + strings.ToLower(h.store.id())
 	}
-	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`).MatchString(b.Name) {
+	if strings.HasPrefix(b.Name, "-") || !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`).MatchString(b.Name) {
 		httpx.Error(w, 400, "invalid container name")
 		return
 	}
-	if b.RuntimeNodeID == nil || *b.RuntimeNodeID == "" {
+	for k := range b.Labels {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(k)), "zakura.") {
+			httpx.Error(w, http.StatusBadRequest, "reserved zakura.* label override not allowed")
+			return
+		}
+	}
+	if b.SpaceID != nil && strings.TrimSpace(*b.SpaceID) != "" {
+		spaceID := strings.TrimSpace(*b.SpaceID)
+		if _, err := h.store.GetSpace(r.Context(), p.TenantID, spaceID); err != nil {
+			statusErr(w, err)
+			return
+		}
+		b.SpaceID = &spaceID
+	}
+	if b.AgentID != nil && strings.TrimSpace(*b.AgentID) != "" {
+		agentID := strings.TrimSpace(*b.AgentID)
+		agent, err := h.store.GetAgent(r.Context(), p.TenantID, agentID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		if b.SpaceID != nil && *b.SpaceID != "" && agent.SpaceID != *b.SpaceID {
+			httpx.Error(w, http.StatusBadRequest, "agent belongs to another space")
+			return
+		}
+		b.AgentID = &agentID
+	}
+	if b.InstanceID != nil && strings.TrimSpace(*b.InstanceID) != "" {
+		instanceID := strings.TrimSpace(*b.InstanceID)
+		if _, err := h.getInstance(r.Context(), p.TenantID, instanceID); err != nil {
+			statusErr(w, err)
+			return
+		}
+		b.InstanceID = &instanceID
+	}
+	if b.RuntimeNodeID == nil || strings.TrimSpace(*b.RuntimeNodeID) == "" {
 		var nodeRow struct {
 			NodeID *string `gorm:"column:runtime_node_id"`
 		}
@@ -1391,8 +1492,23 @@ func (h *handler) allocateContainer(w http.ResponseWriter, r *http.Request) {
 		}
 		b.RuntimeNodeID = nodeRow.NodeID
 	}
-	if b.RuntimeNodeID == nil || *b.RuntimeNodeID == "" {
+	if b.RuntimeNodeID == nil || strings.TrimSpace(*b.RuntimeNodeID) == "" {
 		httpx.Error(w, http.StatusConflict, "runtimeNodeId is required")
+		return
+	}
+	nodeID := strings.TrimSpace(*b.RuntimeNodeID)
+	b.RuntimeNodeID = &nodeID
+	var nodeCount int64
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id = ? AND (tenant_id = ? OR is_shared = TRUE)", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
+		statusErr(w, err)
+		return
+	}
+	if nodeCount == 0 {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	if err := h.authorizeLocalNode(r.Context(), p, nodeID); err != nil {
+		statusErr(w, err)
 		return
 	}
 	runner, e := h.hub.get(*b.RuntimeNodeID)
@@ -1437,6 +1553,10 @@ func (h *handler) allocateContainer(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) stopContainer(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	if !canManageRuntimeLifecycle(p) {
+		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		return
+	}
 	var row struct {
 		DockerID string `gorm:"column:docker_id"`
 		NodeID   string `gorm:"column:runtime_node_id"`
@@ -1447,6 +1567,10 @@ func (h *handler) stopContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dockerID, nodeID := row.DockerID, row.NodeID
+	if e = h.authorizeLocalNode(r.Context(), p, nodeID); e != nil {
+		statusErr(w, e)
+		return
+	}
 	runner, e := h.hub.get(nodeID)
 	if e != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, e.Error())
@@ -1477,11 +1601,20 @@ func (h *handler) stopContainer(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) containerLogs(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	instance, e := h.getInstance(r.Context(), p.TenantID, chi.URLParam(r, "id"))
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
+	if e = h.authorizeInstanceOwner(r.Context(), p, instance); e != nil {
+		statusErr(w, e)
+		return
+	}
 	var row struct {
 		DockerID string `gorm:"column:docker_id"`
 		NodeID   string `gorm:"column:runtime_node_id"`
 	}
-	e := h.deps.Gorm.WithContext(r.Context()).Table("managed_containers").Select("docker_id,runtime_node_id").Where("tenant_id = ? AND id = ? AND instance_id = ?", p.TenantID, chi.URLParam(r, "containerId"), chi.URLParam(r, "id")).Take(&row).Error
+	e = h.deps.Gorm.WithContext(r.Context()).Table("managed_containers").Select("docker_id,runtime_node_id").Where("tenant_id = ? AND id = ? AND instance_id = ?", p.TenantID, chi.URLParam(r, "containerId"), chi.URLParam(r, "id")).Take(&row).Error
 	if e != nil {
 		statusErr(w, ErrNotFound)
 		return

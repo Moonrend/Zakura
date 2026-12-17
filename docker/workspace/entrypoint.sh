@@ -58,7 +58,6 @@ start_chrome() {
     --no-first-run --no-default-browser-check --force-renderer-accessibility \
     --disable-features=TranslateUI \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-    --remote-allow-origins=* \
     --user-data-dir=/tmp/zakura-chrome \
     --window-size="${W},${H}" --window-position=0,0 \
     "about:blank" >>/var/log/zakura/chrome.log 2>&1 &
@@ -107,8 +106,27 @@ start_display() {
   return 1
 }
 
+VNC_PASS_FILE="/tmp/zakura-display/vnc.pass"
+VNC_AUTH_FILE="/tmp/zakura-display/vnc.auth"
+
+ensure_vnc_auth() {
+  mkdir -p /tmp/zakura-display
+  chmod 700 /tmp/zakura-display 2>/dev/null || true
+  if [ ! -s "$VNC_PASS_FILE" ] || [ ! -s "$VNC_AUTH_FILE" ]; then
+    local pw
+    pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
+    (
+      umask 077
+      printf '%s' "$pw" >"$VNC_PASS_FILE"
+      x11vnc -storepasswd "$pw" "$VNC_AUTH_FILE" >/dev/null 2>&1
+    )
+    chmod 600 "$VNC_PASS_FILE" "$VNC_AUTH_FILE" 2>/dev/null || true
+  fi
+}
+
 start_vnc() {
-  x11vnc -display :99 -forever -shared -rfbport 5900 -nopw -listen 127.0.0.1 -xkb \
+  ensure_vnc_auth
+  x11vnc -display :99 -forever -shared -rfbport 5900 -rfbauth "$VNC_AUTH_FILE" -listen 127.0.0.1 -xkb \
     >>/var/log/zakura/x11vnc.log 2>&1 &
 }
 
@@ -177,10 +195,12 @@ sleep 0.5
 
 if [ "$COMPUTER" = "1" ] || [ "$COMPUTER" = "true" ]; then
   start_vnc
-  if [ -d /usr/share/novnc ]; then
-    websockify --web /usr/share/novnc 127.0.0.1:6080 localhost:5900 >>/var/log/zakura/novnc.log 2>&1 &
+  # Desktop access flows through the authenticated control-plane WebSocket proxy
+  # (socat -> 127.0.0.1:5900). Keep standalone websockify disabled by default.
+  if [ "${ZAKURA_ENABLE_LOCAL_NOVNC:-0}" = "1" ] && [ -d /usr/share/novnc ]; then
+    websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900 >>/var/log/zakura/novnc.log 2>&1 &
+    log "noVNC enabled on 127.0.0.1:6080"
   fi
-  log "noVNC on :6080"
 fi
 
 if [ "$BROWSER" = "1" ] || [ "$BROWSER" = "true" ]; then

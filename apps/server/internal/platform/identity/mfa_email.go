@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/emailtmpl"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -95,29 +97,61 @@ func (s *Service) issueEmailCode(ctx context.Context, userID, email, kind string
 	return s.sendEmailCode(ctx, email, code)
 }
 
-func (s *Service) verifyEmailCodeMeta(ctx context.Context, tokenID string, meta map[string]any, hashKey, expiryKey, code string) error {
-	expected, _ := meta[hashKey].(string)
-	if expected == "" {
-		return errors.New("未发送验证码")
-	}
-	if expiryKey != "" {
-		if exp, _ := meta[expiryKey].(string); exp != "" {
-			if t, e := time.Parse(time.RFC3339Nano, exp); e == nil && s.deps.Clock().UTC().After(t) {
-				return errors.New("verification code expired")
+func (s *Service) verifyEmailCodeMeta(ctx context.Context, tokenID string, _ map[string]any, hashKey, expiryKey, code string) error {
+	var verifyErr error
+	txErr := appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
+		query := `SELECT meta_json, consumed_at, expires_at FROM auth_tokens WHERE id = ?`
+		if s.deps.Dialect == "postgres" {
+			query += ` FOR UPDATE`
+		}
+		var metaRaw, expiresAt string
+		var consumedAt sql.NullString
+		if err := tx.QueryRowContext(ctx, s.q(query), tokenID).Scan(&metaRaw, &consumedAt, &expiresAt); err != nil {
+			verifyErr = errors.New("未发送验证码")
+			return nil
+		}
+		now := s.deps.Clock().UTC()
+		nowStr := now.Format(time.RFC3339Nano)
+		if consumedAt.Valid || expiresAt <= nowStr {
+			verifyErr = errors.New("verification code expired")
+			return nil
+		}
+		meta := decodeObject(metaRaw)
+		expected, _ := meta[hashKey].(string)
+		if expected == "" {
+			verifyErr = errors.New("未发送验证码")
+			return nil
+		}
+		if expiryKey != "" {
+			if exp, _ := meta[expiryKey].(string); exp != "" {
+				if t, e := time.Parse(time.RFC3339Nano, exp); e == nil && now.After(t) {
+					verifyErr = errors.New("verification code expired")
+					return nil
+				}
 			}
 		}
-	}
-	if strings.TrimSpace(code) != "" && subtleString(emailCodeHash(code), expected) {
+		if strings.TrimSpace(code) != "" && subtleString(emailCodeHash(code), expected) {
+			return nil
+		}
+		attempts := intAny(meta["attempts"]) + 1
+		meta["attempts"] = attempts
+		if attempts >= emailCodeMaxTries {
+			if _, err := tx.ExecContext(ctx, s.q(`UPDATE auth_tokens SET consumed_at=?, meta_json=? WHERE id=? AND consumed_at IS NULL`), nowStr, encodeJSON(meta), tokenID); err != nil {
+				return err
+			}
+			verifyErr = errors.New("too many incorrect attempts")
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`UPDATE auth_tokens SET meta_json=? WHERE id=? AND consumed_at IS NULL`), encodeJSON(meta), tokenID); err != nil {
+			return err
+		}
+		verifyErr = errors.New("invalid verification code")
 		return nil
+	})
+	if txErr != nil {
+		return txErr
 	}
-	attempts := intAny(meta["attempts"]) + 1
-	if attempts >= emailCodeMaxTries {
-		_ = s.gdb(ctx).Model(&models.AuthToken{}).Where("id = ?", tokenID).Update("consumed_at", s.now()).Error
-		return errors.New("too many incorrect attempts")
-	}
-	meta["attempts"] = attempts
-	_ = s.gdb(ctx).Model(&models.AuthToken{}).Where("id = ?", tokenID).Update("meta_json", encodeJSON(meta)).Error
-	return errors.New("invalid verification code")
+	return verifyErr
 }
 
 func (s *Service) verifyChallengeEmailCode(ctx context.Context, userID, code string) error {
@@ -134,6 +168,10 @@ func (s *Service) verifyChallengeEmailCode(ctx context.Context, userID, code str
 
 func (s *Service) startMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var account models.User
 	if err := s.gdb(r.Context()).Select("email,email_mfa_enabled_at").Where("id = ? AND status = 'active'", p.UserID).Take(&account).Error; err != nil {
 		httpx.Error(w, 404, "not found")
@@ -160,6 +198,10 @@ func (s *Service) startMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) enableMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Code string `json:"code"`
 	}
@@ -188,6 +230,10 @@ func (s *Service) enableMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) challengeMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var account models.User
 	if err := s.gdb(r.Context()).Select("email").Where("id = ? AND status = 'active'", p.UserID).Take(&account).Error; err != nil {
 		httpx.Error(w, 404, "not found")
@@ -210,10 +256,16 @@ func (s *Service) challengeMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) disableMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
-		TOTP         string `json:"totp"`
-		RecoveryCode string `json:"recoveryCode"`
-		EmailCode    string `json:"emailCode"`
+		TOTP            string `json:"totp"`
+		RecoveryCode    string `json:"recoveryCode"`
+		EmailCode       string `json:"emailCode"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if httpx.DecodeJSON(r, &b) != nil {
 		httpx.Error(w, 400, "verification required")
@@ -242,6 +294,11 @@ func (s *Service) disableMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, err.Error())
 			return
 		}
+	} else if pw := firstText(b.CurrentPassword, b.Password); pw != "" && s.verifyUserPassword(r.Context(), p.UserID, pw) {
+		// Password verified.
+	} else {
+		httpx.Error(w, 400, "verification required")
+		return
 	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"email_mfa_enabled_at": nil, "updated_at": s.now()}).Error
 	_ = s.Audit(r.Context(), p.TenantID, "auth.mfa_email_disabled", p.UserID, "user", p.UserID, nil)
@@ -278,8 +335,12 @@ func (s *Service) sendLoginEmailCode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var account models.User
-	if err := s.gdb(r.Context()).Select("email").Where("id = ? AND status = 'active'", t.UserID).Take(&account).Error; err != nil {
+	if err := s.gdb(r.Context()).Select("email,email_mfa_enabled_at").Where("id = ? AND status = 'active'", t.UserID).Take(&account).Error; err != nil {
 		httpx.Error(w, 404, "not found")
+		return
+	}
+	if account.EmailMfaEnabledAt == nil {
+		httpx.Error(w, 400, "email MFA is not enabled")
 		return
 	}
 	code, err := randomEmailCode()

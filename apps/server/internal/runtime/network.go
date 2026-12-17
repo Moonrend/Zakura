@@ -70,7 +70,18 @@ func (h *handler) getNetworkSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, 200, map[string]any{"policy": x})
 }
+func requireTenantNetworkAdmin(w http.ResponseWriter, r *http.Request) bool {
+	p := principal(r)
+	if p.APIKey || p.IsResourceBound() || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin") {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return false
+	}
+	return true
+}
 func (h *handler) putNetworkSecurity(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	var b struct {
 		Enabled, ExposureEnabled                                                                                                            bool
 		DefaultTtlMinutes, MaxTtlMinutes, MaxActivePerAgent, MaxActivePerTenant                                                             int
@@ -128,6 +139,9 @@ func (h *handler) auditNetwork(r *http.Request, action, targetType, targetID str
 	_ = h.deps.Gorm.WithContext(r.Context()).Create(&models.NetworkAuditLog{ID: &id, TenantID: p.TenantID, ActorType: "user", ActorID: &p.UserID, Action: action, TargetType: &targetType, TargetID: &targetID, DetailJSON: string(raw), IP: &r.RemoteAddr, CreatedAt: runtimeTimeString(h.store.now())}).Error
 }
 func (h *handler) networkAudit(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	var ms []models.NetworkAuditLog
 	if e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ?", principal(r).TenantID).Order("created_at DESC").Limit(500).Find(&ms).Error; e != nil {
 		statusErr(w, e)
@@ -196,8 +210,15 @@ func (h *handler) listExposureProviders(w http.ResponseWriter, r *http.Request) 
 	httpx.JSON(w, 200, map[string]any{"providers": out})
 }
 func (h *handler) patchExposureProvider(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	provider := chi.URLParam(r, "id")
+	if _, ok := lookupExposureProvider(provider); !ok {
+		httpx.Error(w, http.StatusBadRequest, "unknown exposure provider")
+		return
+	}
 	var b struct {
 		Enabled   *bool
 		IsDefault *bool
@@ -238,6 +259,14 @@ func (h *handler) patchExposureProvider(w http.ResponseWriter, r *http.Request) 
 				merged[k] = v
 			}
 		}
+		for _, urlKey := range []string{"testUrl", "controlUrl"} {
+			if rawURL, ok := merged[urlKey].(string); ok && strings.TrimSpace(rawURL) != "" {
+				if _, e := h.providerURL(strings.TrimSpace(rawURL), ""); e != nil {
+					statusErr(w, e)
+					return
+				}
+			}
+		}
 		raw, _ := json.Marshal(merged)
 		v, e := secretBox(h.deps.Secret, "tunnel:"+p.TenantID+":"+provider, raw)
 		if e != nil {
@@ -270,7 +299,14 @@ func (h *handler) providerConfig(r *http.Request, provider string) (map[string]a
 	return h.tunnelProviderConfig(p.TenantID, provider, row.ConfigEnc), nil
 }
 func (h *handler) testExposureProvider(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	provider := chi.URLParam(r, "id")
+	if _, ok := lookupExposureProvider(provider); !ok {
+		httpx.Error(w, http.StatusBadRequest, "unknown exposure provider")
+		return
+	}
 	cfg, e := h.providerConfig(r, provider)
 	if e != nil {
 		statusErr(w, e)
@@ -283,16 +319,20 @@ func (h *handler) testExposureProvider(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	var message string
 	if endpoint != "" {
-		u, e := serviceURL(endpoint, "")
+		u, e := h.providerURL(endpoint, "")
 		if e != nil {
 			statusErr(w, e)
 			return
 		}
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+		req, e := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
 		if token, _ := cfg["token"].(string); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, e := h.service.gateway.client.Do(req)
+		resp, e := h.egressHTTPClient().Do(req)
 		ok = e == nil && resp.StatusCode >= 200 && resp.StatusCode < 400
 		if e != nil {
 			message = e.Error()
@@ -317,6 +357,9 @@ func (h *handler) testExposureProvider(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": ok, "message": message})
 }
 func (h *handler) createCloudflareTunnel(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	cfg, e := h.providerConfig(r, "cloudflare-named")
 	if e != nil {
 		statusErr(w, e)
@@ -336,18 +379,22 @@ func (h *handler) createCloudflareTunnel(w http.ResponseWriter, r *http.Request)
 	}
 	endpoint := "https://api.cloudflare.com/client/v4/accounts/" + url.PathEscape(account) + "/cfd_tunnel"
 	payload, _ := json.Marshal(map[string]any{"name": b.Name, "config_src": "cloudflare"})
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, e := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(payload))
+	if e != nil {
+		httpx.Error(w, 502, "cloudflare tunnel request failed")
+		return
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, e := h.service.gateway.client.Do(req)
+	resp, e := h.egressHTTPClient().Do(req)
 	if e != nil {
-		httpx.Error(w, 502, e.Error())
+		httpx.Error(w, 502, "cloudflare tunnel request failed")
 		return
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpx.Error(w, 502, string(raw))
+		httpx.Error(w, 502, fmt.Sprintf("cloudflare tunnel creation failed (HTTP %d)", resp.StatusCode))
 		return
 	}
 	var result struct {
@@ -410,11 +457,25 @@ func (h *handler) queryExposures(w http.ResponseWriter, r *http.Request, agent s
 }
 func (h *handler) activeExposures(w http.ResponseWriter, r *http.Request) { h.queryExposures(w, r, "") }
 func (h *handler) agentExposures(w http.ResponseWriter, r *http.Request) {
-	h.queryExposures(w, r, chi.URLParam(r, "id"))
+	p := principal(r)
+	agent := chi.URLParam(r, "id")
+	if p.IsResourceBound() {
+		if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", agent); err != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+	}
+	h.queryExposures(w, r, agent)
 }
 func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	agent := chi.URLParam(r, "id")
+	if p.IsResourceBound() {
+		if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", agent); err != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+	}
 	if _, e := h.store.GetAgent(r.Context(), p.TenantID, agent); e != nil {
 		statusErr(w, e)
 		return
@@ -427,17 +488,42 @@ func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "valid port required")
 		return
 	}
+	b.Protocol = strings.ToLower(strings.TrimSpace(b.Protocol))
 	if b.Protocol == "" {
 		b.Protocol = "http"
+	}
+	switch b.Protocol {
+	case "http", "https", "tcp":
+	default:
+		httpx.Error(w, 400, "protocol must be http, https, or tcp")
+		return
 	}
 	policy, e := h.readPolicy(r)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
+	if enabled, ok := policy["enabled"].(bool); ok && !enabled {
+		httpx.Error(w, 403, "network security policy disabled")
+		return
+	}
 	if enabled, ok := policy["exposureEnabled"].(bool); ok && !enabled {
 		httpx.Error(w, 403, "exposures disabled by policy")
 		return
+	}
+	if agentsCanExpose, ok := policy["agentsCanExpose"].(bool); ok && !agentsCanExpose && (p.APIKey || p.IsAgentBound()) {
+		httpx.Error(w, 403, "agent-initiated exposures disabled by policy")
+		return
+	}
+	if requireApproval, ok := policy["requireUserApproval"].(bool); ok && requireApproval && (p.APIKey || p.OAuth) {
+		httpx.Error(w, 403, "exposure requires user approval")
+		return
+	}
+	if b.Protocol == "tcp" {
+		if allowTCP, ok := policy["allowTcpExposure"].(bool); !ok || !allowTCP {
+			httpx.Error(w, 403, "TCP exposures disabled by policy")
+			return
+		}
 	}
 	var denied []int
 	raw, _ := json.Marshal(policy["deniedPorts"])
@@ -448,10 +534,43 @@ func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	maxTTL := int(policy["maxTtlMinutes"].(int))
-	_ = maxTTL
+	defaultTTL := meshMapInt(policy["defaultTtlMinutes"])
+	if defaultTTL < 1 {
+		defaultTTL = 60
+	}
+	maxTTL := meshMapInt(policy["maxTtlMinutes"])
 	if b.TTLMinutes <= 0 {
-		b.TTLMinutes = 60
+		b.TTLMinutes = defaultTTL
+		if maxTTL > 0 && b.TTLMinutes > maxTTL {
+			b.TTLMinutes = maxTTL
+		}
+	} else if maxTTL > 0 && b.TTLMinutes > maxTTL {
+		httpx.Error(w, 403, "ttlMinutes exceeds policy maximum")
+		return
+	}
+	maxPerAgent := meshMapInt(policy["maxActivePerAgent"])
+	if maxPerAgent > 0 {
+		var agentActive int64
+		if err := h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND agent_id = ? AND status NOT IN ('stopped','expired')", p.TenantID, agent).Count(&agentActive).Error; err != nil {
+			statusErr(w, err)
+			return
+		}
+		if agentActive >= int64(maxPerAgent) {
+			httpx.Error(w, 403, "active exposures per agent limit reached")
+			return
+		}
+	}
+	maxPerTenant := meshMapInt(policy["maxActivePerTenant"])
+	if maxPerTenant > 0 {
+		var tenantActive int64
+		if err := h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND status NOT IN ('stopped','expired')", p.TenantID).Count(&tenantActive).Error; err != nil {
+			statusErr(w, err)
+			return
+		}
+		if tenantActive >= int64(maxPerTenant) {
+			httpx.Error(w, 403, "active exposures per tenant limit reached")
+			return
+		}
 	}
 	provider := b.Provider
 	if provider == "" {
@@ -465,6 +584,17 @@ func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "no enabled exposure provider")
 		return
 	}
+	spec, known := lookupExposureProvider(provider)
+	if !known {
+		httpx.Error(w, 400, "unknown exposure provider")
+		return
+	}
+	if spec.PublicExposure {
+		if allowPublic, ok := policy["allowPublicExposure"].(bool); ok && !allowPublic {
+			httpx.Error(w, 403, "public exposures disabled by policy")
+			return
+		}
+	}
 	cfg, e := h.providerConfig(r, provider)
 	if e != nil {
 		statusErr(w, e)
@@ -475,26 +605,30 @@ func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "provider controlUrl required")
 		return
 	}
-	u, e := serviceURL(control, "")
+	u, e := h.providerURL(control, "")
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{"tenantId": p.TenantID, "agentId": agent, "port": b.Port, "protocol": b.Protocol, "ttlMinutes": b.TTLMinutes, "name": b.Name})
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, u.String(), bytes.NewReader(payload))
+	req, e := http.NewRequestWithContext(r.Context(), http.MethodPost, u.String(), bytes.NewReader(payload))
+	if e != nil {
+		httpx.Error(w, 502, "exposure provider request failed")
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if token, _ := cfg["token"].(string); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, e := h.service.gateway.client.Do(req)
+	resp, e := h.egressHTTPClient().Do(req)
 	if e != nil {
-		httpx.Error(w, 502, e.Error())
+		httpx.Error(w, 502, "exposure provider request failed")
 		return
 	}
 	defer resp.Body.Close()
 	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpx.Error(w, 502, string(respRaw))
+		httpx.Error(w, 502, fmt.Sprintf("exposure provider returned HTTP %d", resp.StatusCode))
 		return
 	}
 	var remote struct {
@@ -531,6 +665,17 @@ func (h *handler) createExposure(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteExposure(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	id := chi.URLParam(r, "id")
+	if p.IsResourceBound() {
+		var existing models.PortExposure
+		if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", p.TenantID, id).Take(&existing).Error; err != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+		if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", existing.AgentID); err != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+	}
 	now := runtimeTimeString(h.store.now())
 	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND id = ? AND status NOT IN ('stopped','expired')", p.TenantID, id).Updates(map[string]any{"status": "stopped", "stopped_at": now, "updated_at": now})
 	if res.Error != nil {
@@ -545,6 +690,9 @@ func (h *handler) deleteExposure(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) stopAllExposures(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	now := runtimeTimeString(h.store.now())
 	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND status NOT IN ('stopped','expired')", p.TenantID).Updates(map[string]any{"status": "stopped", "stopped_at": now, "updated_at": now})
@@ -722,14 +870,16 @@ func (h *handler) headscaleClientFor(resolved platformHeadscaleResolved) *headsc
 }
 
 func (h *handler) getPlatformHeadscale(w http.ResponseWriter, r *http.Request) {
-	if !principal(r).IsPlatformAdmin {
+	p := principal(r)
+	if !p.IsPlatformAdmin || p.APIKey || p.IsResourceBound() {
 		httpx.Error(w, 403, "Admin only")
 		return
 	}
 	httpx.JSON(w, 200, h.publicPlatformHeadscale(h.loadPlatformHeadscale(r.Context())))
 }
 func (h *handler) putPlatformHeadscale(w http.ResponseWriter, r *http.Request) {
-	if !principal(r).IsPlatformAdmin {
+	p := principal(r)
+	if !p.IsPlatformAdmin || p.APIKey || p.IsResourceBound() {
 		httpx.Error(w, 403, "Admin only")
 		return
 	}
@@ -1073,6 +1223,9 @@ func (h *handler) syncMesh(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, payload)
 }
 func (h *handler) disconnectMesh(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	if h.loadPlatformHeadscaleResolved(r.Context()).Enabled {
 		httpx.Error(w, 400, "平台托管网络由部署配置决定，不能在控制台断开")
 		return
@@ -1093,11 +1246,10 @@ func (h *handler) disconnectMesh(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"disconnected": res.RowsAffected})
 }
 func (h *handler) enablePlatformMesh(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, 403, "Admin only")
+	if !requireTenantNetworkAdmin(w, r) {
 		return
 	}
+	p := principal(r)
 	resolved := h.loadPlatformHeadscaleResolved(r.Context())
 	if e := h.enablePlatformMeshFor(r.Context(), p.TenantID, true); e != nil {
 		httpx.Error(w, 400, e.Error())
@@ -1115,11 +1267,10 @@ func (h *handler) enablePlatformMesh(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, h.buildMeshPayload(r.Context(), p.TenantID, resolved))
 }
 func (h *handler) saveMeshAuthKey(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, 403, "Admin only")
+	if !requireTenantNetworkAdmin(w, r) {
 		return
 	}
+	p := principal(r)
 	var b struct {
 		AuthKey string `json:"authKey"`
 	}
@@ -1138,11 +1289,10 @@ func (h *handler) saveMeshAuthKey(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, h.buildMeshPayload(r.Context(), p.TenantID, h.loadPlatformHeadscaleResolved(r.Context())))
 }
 func (h *handler) generateMeshAuthKey(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, 403, "Admin only")
+	if !requireTenantNetworkAdmin(w, r) {
 		return
 	}
+	p := principal(r)
 	var b struct {
 		Tags          []string `json:"tags"`
 		ExpirySeconds int      `json:"expirySeconds"`
@@ -1195,6 +1345,9 @@ func (h *handler) meshCredentials(r *http.Request, kind string) (map[string]any,
 	return cfg, e
 }
 func (h *handler) ensureMeshACL(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantNetworkAdmin(w, r) {
+		return
+	}
 	cfg, e := h.meshCredentials(r, "headscale")
 	if e != nil {
 		statusErr(w, e)
@@ -1208,17 +1361,21 @@ func (h *handler) ensureMeshACL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal(policy)
-	u, e := serviceURL(strings.TrimRight(base, "/")+"/api/v1/policy", "")
+	u, e := h.providerURL(strings.TrimRight(base, "/"), "/api/v1/policy")
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, u.String(), bytes.NewReader(raw))
+	req, e := http.NewRequestWithContext(r.Context(), http.MethodPut, u.String(), bytes.NewReader(raw))
+	if e != nil {
+		httpx.Error(w, 502, "mesh ACL request failed")
+		return
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, e := h.service.gateway.client.Do(req)
+	resp, e := h.egressHTTPClient().Do(req)
 	if e != nil {
-		httpx.Error(w, 502, e.Error())
+		httpx.Error(w, 502, "mesh ACL request failed")
 		return
 	}
 	resp.Body.Close()

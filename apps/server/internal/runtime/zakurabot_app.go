@@ -120,7 +120,7 @@ func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	actor := principal(r)
-	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && actor.AgentID == "" && (actor.Role == "admin" || actor.Role == "owner")})
+	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && !actor.IsResourceBound() && (actor.Role == "admin" || actor.Role == "owner")})
 }
 func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
@@ -237,6 +237,9 @@ func (h *handler) zakuraRunner(r *http.Request) (*runnerSession, string, bool, e
 	if err != nil {
 		return nil, "", false, err
 	}
+	if err := h.authorizeContextLocalNode(r.Context(), p.TenantID, rec.RuntimeNodeID); err != nil {
+		return nil, "", false, err
+	}
 	session, err := h.hub.get(rec.RuntimeNodeID)
 	return session, rec.SpaceID, rec.EnableComputer, err
 }
@@ -335,6 +338,10 @@ func (h *handler) zakuraBotDownload(w http.ResponseWriter, r *http.Request) {
 	} else {
 		runner, space, _, err := h.zakuraRunner(r)
 		if err != nil {
+			if errors.Is(err, errLocalRunnerForbidden) {
+				statusErr(w, err)
+				return
+			}
 			httpx.Error(w, http.StatusServiceUnavailable, "File downloads are unavailable")
 			return
 		}
@@ -363,6 +370,10 @@ func (h *handler) zakuraBotDesktop(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	_, _, enabled, err := h.zakuraRunner(r)
 	if err != nil {
+		if errors.Is(err, errLocalRunnerForbidden) {
+			statusErr(w, err)
+			return
+		}
 		httpx.Error(w, http.StatusServiceUnavailable, "Desktop is unavailable")
 		return
 	}
@@ -390,6 +401,10 @@ func (h *handler) zakuraBotDesktopFrame(w http.ResponseWriter, r *http.Request) 
 	zakuraNoStore(w)
 	_, _, enabled, err := h.zakuraRunner(r)
 	if err != nil {
+		if errors.Is(err, errLocalRunnerForbidden) {
+			statusErr(w, err)
+			return
+		}
 		httpx.Error(w, http.StatusServiceUnavailable, "Desktop is unavailable")
 		return
 	}
@@ -439,6 +454,10 @@ func (h *handler) zakuraBotExec(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _, _, err := h.zakuraRunner(r)
 	if err != nil {
+		if errors.Is(err, errLocalRunnerForbidden) {
+			statusErr(w, err)
+			return
+		}
 		httpx.Error(w, http.StatusConflict, "Workspace is not running. Start the agent first.")
 		return
 	}
@@ -833,7 +852,7 @@ func (h *handler) zakuraSessionStatus(ctx context.Context, p httpx.Principal, ag
 		return nil, err
 	}
 	sid := thread.SessionID
-	session, err := h.store.GetSession(ctx, p.TenantID, agent, sid)
+	session, err := h.store.getSessionRaw(ctx, p.TenantID, agent, sid)
 	if err != nil {
 		return nil, err
 	}

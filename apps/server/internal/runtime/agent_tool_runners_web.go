@@ -75,9 +75,10 @@ type webFetchLookupIPAddr func(context.Context, string) ([]net.IPAddr, error)
 type webFetchDialContext func(context.Context, string, string) (net.Conn, error)
 
 type webSearchEngine struct {
-	ID      string
-	APIKey  string
-	BaseURL string
+	ID              string
+	APIKey          string
+	BaseURL         string
+	PlatformManaged bool
 }
 
 type webSearchResult struct {
@@ -91,6 +92,7 @@ type webFetchBackend struct {
 	APIKey            string
 	BaseURL           string
 	AllowPrivateHosts bool
+	PlatformManaged   bool
 }
 
 func providerToolEnabled(providers map[string]any, key string, fallback bool) bool {
@@ -246,13 +248,17 @@ func webSearchEngineFromEntry(h *handler, ctx context.Context, id string, entry 
 				if slot.usePlatform && h != nil {
 					if ep := h.platformServiceEndpoint(ctx, "searxng"); ep != "" {
 						engine.BaseURL = ep
+						engine.PlatformManaged = true
 						break
 					}
 				}
 			}
 		}
 		if engine.BaseURL == "" && h != nil {
-			engine.BaseURL = h.platformServiceEndpoint(ctx, "searxng")
+			if ep := h.platformServiceEndpoint(ctx, "searxng"); ep != "" {
+				engine.BaseURL = ep
+				engine.PlatformManaged = true
+			}
 		}
 		if engine.BaseURL == "" {
 			return webSearchEngine{}, false
@@ -309,7 +315,7 @@ func (h *handler) runWebSearch(ctx context.Context, tenant, agent string, args j
 	if err != nil {
 		return nil, err
 	}
-	results, err := executeWebSearch(ctx, engine, query, limit)
+	results, err := h.executeWebSearch(ctx, engine, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -332,25 +338,76 @@ func formatWebSearchResults(results []webSearchResult) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func executeWebSearch(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) executeWebSearch(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	switch engine.ID {
 	case "tavily":
-		return webSearchTavily(ctx, engine, query, limit)
+		return h.webSearchTavily(ctx, engine, query, limit)
 	case "serper":
-		return webSearchSerper(ctx, engine, query, limit)
+		return h.webSearchSerper(ctx, engine, query, limit)
 	case "brave":
-		return webSearchBrave(ctx, engine, query, limit)
+		return h.webSearchBrave(ctx, engine, query, limit)
 	case "jina":
-		return webSearchJina(ctx, engine, query, limit)
+		return h.webSearchJina(ctx, engine, query, limit)
 	case "bing":
-		return webSearchBing(ctx, engine, query, limit)
+		return h.webSearchBing(ctx, engine, query, limit)
 	case "searxng":
-		return webSearchSearxng(ctx, engine, query, limit)
+		return h.webSearchSearxng(ctx, engine, query, limit)
 	}
 	return nil, fmt.Errorf("web search engine %s is not supported", engine.ID)
 }
 
-func webSearchRequest(ctx context.Context, method, endpoint string, body any, headers map[string]string) ([]byte, int, error) {
+func (h *handler) webProviderHTTPClient(platformManaged bool, timeout time.Duration) *http.Client {
+	var base *http.Client
+	if platformManaged {
+		base = newProviderHTTPClient(true)
+	} else if h != nil && h.service != nil && h.service.gateway != nil {
+		base = h.service.gateway.providerHTTPClient()
+	} else {
+		base = newProviderHTTPClient(h != nil && h.deps != nil && h.deps.AllowPrivateProviders())
+	}
+	clone := *base
+	clone.Timeout = timeout
+	return &clone
+}
+
+func (h *handler) validateWebOutboundEndpoint(baseURL, endpoint string, platformManaged bool) (string, error) {
+	if platformManaged {
+		if _, err := serviceURL(baseURL, ""); err != nil {
+			return "", err
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return "", err
+		}
+		if err := validateProviderURL(u, true); err != nil {
+			return "", err
+		}
+		return u.String(), nil
+	}
+	if _, err := h.providerURL(baseURL, ""); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	allowPrivate := false
+	if h != nil && h.service != nil && h.service.gateway != nil {
+		allowPrivate = h.service.gateway.allowPrivate
+	} else if h != nil && h.deps != nil {
+		allowPrivate = h.deps.AllowPrivateProviders()
+	}
+	if err := validateProviderURL(u, allowPrivate); err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+func (h *handler) webSearchRequest(ctx context.Context, method, baseURL, endpoint string, platformManaged bool, body any, headers map[string]string) ([]byte, int, error) {
+	safeEndpoint, err := h.validateWebOutboundEndpoint(baseURL, endpoint, platformManaged)
+	if err != nil {
+		return nil, 0, err
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -359,7 +416,7 @@ func webSearchRequest(ctx context.Context, method, endpoint string, body any, he
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	req, err := http.NewRequestWithContext(ctx, method, safeEndpoint, reader)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -370,7 +427,7 @@ func webSearchRequest(ctx context.Context, method, endpoint string, body any, he
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	resp, err := webSearchHTTPClient.Do(req)
+	resp, err := h.webProviderHTTPClient(platformManaged, webSearchTimeout).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -383,12 +440,12 @@ func webSearchStatusError(engine webSearchEngine, status int) error {
 	return fmt.Errorf("web search engine %s failed: HTTP %d", engine.ID, status)
 }
 
-func webSearchTavily(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchTavily(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	base := engine.BaseURL
 	if base == "" {
 		base = "https://api.tavily.com"
 	}
-	raw, status, err := webSearchRequest(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/search", map[string]any{"api_key": engine.APIKey, "query": query, "max_results": limit}, nil)
+	raw, status, err := h.webSearchRequest(ctx, http.MethodPost, base, strings.TrimSuffix(base, "/")+"/search", engine.PlatformManaged, map[string]any{"api_key": engine.APIKey, "query": query, "max_results": limit}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -412,12 +469,12 @@ func webSearchTavily(ctx context.Context, engine webSearchEngine, query string, 
 	return results, nil
 }
 
-func webSearchSerper(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchSerper(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	base := engine.BaseURL
 	if base == "" {
 		base = "https://google.serper.dev"
 	}
-	raw, status, err := webSearchRequest(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/search", map[string]any{"q": query, "num": limit}, map[string]string{"X-API-KEY": engine.APIKey})
+	raw, status, err := h.webSearchRequest(ctx, http.MethodPost, base, strings.TrimSuffix(base, "/")+"/search", engine.PlatformManaged, map[string]any{"q": query, "num": limit}, map[string]string{"X-API-KEY": engine.APIKey})
 	if err != nil {
 		return nil, err
 	}
@@ -441,13 +498,13 @@ func webSearchSerper(ctx context.Context, engine webSearchEngine, query string, 
 	return results, nil
 }
 
-func webSearchBrave(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchBrave(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	base := engine.BaseURL
 	if base == "" {
 		base = "https://api.search.brave.com"
 	}
 	params := url.Values{"q": {query}, "count": {strconv.Itoa(limit)}}
-	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/res/v1/web/search?"+params.Encode(), nil, map[string]string{"X-Subscription-Token": engine.APIKey})
+	raw, status, err := h.webSearchRequest(ctx, http.MethodGet, base, strings.TrimSuffix(base, "/")+"/res/v1/web/search?"+params.Encode(), engine.PlatformManaged, nil, map[string]string{"X-Subscription-Token": engine.APIKey})
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +530,7 @@ func webSearchBrave(ctx context.Context, engine webSearchEngine, query string, l
 	return results, nil
 }
 
-func webSearchJina(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchJina(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	base := engine.BaseURL
 	if base == "" {
 		base = "https://s.jina.ai"
@@ -482,7 +539,7 @@ func webSearchJina(ctx context.Context, engine webSearchEngine, query string, li
 	if engine.APIKey != "" {
 		headers = map[string]string{"Authorization": "Bearer " + engine.APIKey}
 	}
-	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/"+url.PathEscape(query), nil, headers)
+	raw, status, err := h.webSearchRequest(ctx, http.MethodGet, base, strings.TrimSuffix(base, "/")+"/"+url.PathEscape(query), engine.PlatformManaged, nil, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -509,9 +566,9 @@ func webSearchJina(ctx context.Context, engine webSearchEngine, query string, li
 	return results, nil
 }
 
-func webSearchSearxng(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchSearxng(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	params := url.Values{"q": {query}, "format": {"json"}}
-	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(engine.BaseURL, "/")+"/search?"+params.Encode(), nil, nil)
+	raw, status, err := h.webSearchRequest(ctx, http.MethodGet, engine.BaseURL, strings.TrimSuffix(engine.BaseURL, "/")+"/search?"+params.Encode(), engine.PlatformManaged, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -553,13 +610,13 @@ type webSearchRSS struct {
 	} `xml:"channel"`
 }
 
-func webSearchBing(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
+func (h *handler) webSearchBing(ctx context.Context, engine webSearchEngine, query string, limit int) ([]webSearchResult, error) {
 	base := engine.BaseURL
 	if base == "" {
 		base = "https://www.bing.com"
 	}
 	params := url.Values{"q": {query}, "format": {"rss"}}
-	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/search?"+params.Encode(), nil, nil)
+	raw, status, err := h.webSearchRequest(ctx, http.MethodGet, base, strings.TrimSuffix(base, "/")+"/search?"+params.Encode(), engine.PlatformManaged, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -614,11 +671,11 @@ func (h *handler) runWebFetch(ctx context.Context, tenant, agent string, args js
 	case "native":
 		content, err = fetchNative(ctx, parsedURL, maxBytes, backend.AllowPrivateHosts)
 	case "jina-reader":
-		content, err = fetchJinaReader(ctx, backend, rawURL)
+		content, err = h.fetchJinaReader(ctx, backend, rawURL)
 	case "firecrawl":
-		content, err = fetchFirecrawl(ctx, backend, rawURL)
+		content, err = h.fetchFirecrawl(ctx, backend, rawURL)
 	case "crawl4ai":
-		content, err = fetchCrawl4AI(ctx, backend, rawURL)
+		content, err = h.fetchCrawl4AI(ctx, backend, rawURL)
 	}
 	if err != nil {
 		return nil, err
@@ -750,7 +807,9 @@ func fetchNative(ctx context.Context, target *url.URL, maxBytes int, allowPrivat
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
 	client := webFetchPublicHTTPClient
 	if allowPrivateHosts {
-		client = webFetchHTTPClient
+		privateClient := *newProviderHTTPClient(true)
+		privateClient.Timeout = webFetchTimeout
+		client = &privateClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -771,7 +830,11 @@ func fetchNative(ctx context.Context, target *url.URL, maxBytes int, allowPrivat
 	return text, nil
 }
 
-func webFetchRequest(ctx context.Context, method, endpoint string, body any, headers map[string]string) ([]byte, int, error) {
+func (h *handler) webFetchRequest(ctx context.Context, method, baseURL, endpoint string, platformManaged bool, body any, headers map[string]string) ([]byte, int, error) {
+	safeEndpoint, err := h.validateWebOutboundEndpoint(baseURL, endpoint, platformManaged)
+	if err != nil {
+		return nil, 0, err
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -780,7 +843,7 @@ func webFetchRequest(ctx context.Context, method, endpoint string, body any, hea
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	req, err := http.NewRequestWithContext(ctx, method, safeEndpoint, reader)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -790,7 +853,7 @@ func webFetchRequest(ctx context.Context, method, endpoint string, body any, hea
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	resp, err := webFetchHTTPClient.Do(req)
+	resp, err := h.webProviderHTTPClient(platformManaged, webFetchTimeout).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -803,7 +866,7 @@ func webFetchBackendError(backend webFetchBackend, status int) error {
 	return fmt.Errorf("web fetch backend %s failed: HTTP %d", backend.ID, status)
 }
 
-func fetchJinaReader(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
+func (h *handler) fetchJinaReader(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
 	base := backend.BaseURL
 	if base == "" {
 		base = "https://r.jina.ai"
@@ -812,7 +875,7 @@ func fetchJinaReader(ctx context.Context, backend webFetchBackend, rawURL string
 	if backend.APIKey != "" {
 		headers["Authorization"] = "Bearer " + backend.APIKey
 	}
-	raw, status, err := webFetchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/r/"+rawURL, nil, headers)
+	raw, status, err := h.webFetchRequest(ctx, http.MethodGet, base, strings.TrimSuffix(base, "/")+"/r/"+rawURL, backend.PlatformManaged, nil, headers)
 	if err != nil {
 		return "", err
 	}
@@ -822,7 +885,7 @@ func fetchJinaReader(ctx context.Context, backend webFetchBackend, rawURL string
 	return string(raw), nil
 }
 
-func fetchFirecrawl(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
+func (h *handler) fetchFirecrawl(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
 	base := backend.BaseURL
 	if base == "" {
 		base = "https://api.firecrawl.dev"
@@ -831,7 +894,7 @@ func fetchFirecrawl(ctx context.Context, backend webFetchBackend, rawURL string)
 	if backend.APIKey != "" {
 		headers["Authorization"] = "Bearer " + backend.APIKey
 	}
-	raw, status, err := webFetchRequest(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/v1/scrape", map[string]any{"url": rawURL, "formats": []string{"markdown"}}, headers)
+	raw, status, err := h.webFetchRequest(ctx, http.MethodPost, base, strings.TrimSuffix(base, "/")+"/v1/scrape", backend.PlatformManaged, map[string]any{"url": rawURL, "formats": []string{"markdown"}}, headers)
 	if err != nil {
 		return "", err
 	}
@@ -849,8 +912,8 @@ func fetchFirecrawl(ctx context.Context, backend webFetchBackend, rawURL string)
 	return out.Data.Markdown, nil
 }
 
-func fetchCrawl4AI(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
-	raw, status, err := webFetchRequest(ctx, http.MethodPost, strings.TrimSuffix(backend.BaseURL, "/")+"/markdown", map[string]any{"url": rawURL}, nil)
+func (h *handler) fetchCrawl4AI(ctx context.Context, backend webFetchBackend, rawURL string) (string, error) {
+	raw, status, err := h.webFetchRequest(ctx, http.MethodPost, backend.BaseURL, strings.TrimSuffix(backend.BaseURL, "/")+"/markdown", backend.PlatformManaged, map[string]any{"url": rawURL}, nil)
 	if err != nil {
 		return "", err
 	}

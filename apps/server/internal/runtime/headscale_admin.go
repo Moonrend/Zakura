@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,7 +59,12 @@ func newHeadscaleAdminClient(url, apiKey string) *headscaleAdminClient {
 	return &headscaleAdminClient{
 		loginServer: strings.TrimRight(url, "/"),
 		apiKey:      strings.TrimSpace(apiKey),
-		http:        &http.Client{Timeout: 15 * time.Second},
+		http: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -184,17 +190,25 @@ func (c *headscaleAdminClient) getUserByName(ctx context.Context, name string) (
 		}
 		if len(payload.Users) > 0 {
 			var users []headscaleUser
-			if json.Unmarshal(payload.Users, &users) == nil && len(users) > 0 {
-				return &users[0], nil
+			if json.Unmarshal(payload.Users, &users) == nil {
+				for i := range users {
+					if users[i].Name == name && strings.TrimSpace(users[i].ID) != "" {
+						return &users[i], nil
+					}
+				}
 			}
 		}
 		if len(payload.User) > 0 {
 			var users []headscaleUser
-			if json.Unmarshal(payload.User, &users) == nil && len(users) > 0 {
-				return &users[0], nil
+			if json.Unmarshal(payload.User, &users) == nil {
+				for i := range users {
+					if users[i].Name == name && strings.TrimSpace(users[i].ID) != "" {
+						return &users[i], nil
+					}
+				}
 			}
 			var user headscaleUser
-			if json.Unmarshal(payload.User, &user) == nil && user.ID != "" {
+			if json.Unmarshal(payload.User, &user) == nil && user.Name == name && strings.TrimSpace(user.ID) != "" {
 				return &user, nil
 			}
 		}
@@ -204,7 +218,7 @@ func (c *headscaleAdminClient) getUserByName(ctx context.Context, name string) (
 		return nil, err
 	}
 	for i := range all {
-		if all[i].Name == name {
+		if all[i].Name == name && strings.TrimSpace(all[i].ID) != "" {
 			return &all[i], nil
 		}
 	}
@@ -233,21 +247,24 @@ func (c *headscaleAdminClient) ensureTenantUser(ctx context.Context, tenantID st
 	if err != nil {
 		return headscaleUser{}, err
 	}
-	if existing != nil {
+	if existing != nil && strings.TrimSpace(existing.ID) != "" {
 		return *existing, nil
 	}
 	created, err := c.createUser(ctx, name)
-	if err == nil {
+	if err == nil && strings.TrimSpace(created.ID) != "" {
 		return created, nil
 	}
 	again, getErr := c.getUserByName(ctx, name)
 	if getErr != nil {
 		return headscaleUser{}, getErr
 	}
-	if again != nil {
+	if again != nil && strings.TrimSpace(again.ID) != "" {
 		return *again, nil
 	}
-	return headscaleUser{}, err
+	if err != nil {
+		return headscaleUser{}, err
+	}
+	return headscaleUser{}, errors.New("headscale tenant user has empty ID")
 }
 
 func (c *headscaleAdminClient) ensurePlatformUser(ctx context.Context) (headscaleUser, error) {
@@ -307,6 +324,9 @@ func (c *headscaleAdminClient) createTenantPreAuthKey(ctx context.Context, tenan
 	if err != nil {
 		return headscalePreAuthKey{}, err
 	}
+	if strings.TrimSpace(user.ID) == "" {
+		return headscalePreAuthKey{}, errors.New("headscale tenant user has empty ID")
+	}
 	if expirySeconds <= 0 {
 		expirySeconds = 90 * 24 * 3600
 	}
@@ -363,7 +383,35 @@ func (c *headscaleAdminClient) listTenantNodes(ctx context.Context, tenantID str
 	if err != nil {
 		return nil, err
 	}
-	return c.listNodes(ctx, user.ID)
+	userID := strings.TrimSpace(user.ID)
+	if userID == "" {
+		return nil, errors.New("headscale tenant user has empty ID")
+	}
+	nodes, err := c.listNodes(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	expectedName := headscaleTenantUserName(tenantID)
+	if strings.TrimSpace(user.Name) != "" {
+		expectedName = user.Name
+	}
+	filtered := make([]headscaleNode, 0, len(nodes))
+	for _, n := range nodes {
+		if n.UserID != "" {
+			if n.UserID != userID {
+				continue
+			}
+			if n.User != "" && expectedName != "" && n.User != expectedName {
+				continue
+			}
+			filtered = append(filtered, n)
+			continue
+		}
+		if n.User != "" && expectedName != "" && n.User == expectedName {
+			filtered = append(filtered, n)
+		}
+	}
+	return filtered, nil
 }
 
 func (c *headscaleAdminClient) deleteNode(ctx context.Context, nodeID string) error {

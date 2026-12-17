@@ -16,8 +16,8 @@ import (
 
 func (s *Service) changeMyEmail(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
-	if p.APIKey {
-		httpx.Error(w, 403, "API keys cannot change email")
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
 		return
 	}
 	var b struct {
@@ -112,6 +112,10 @@ func (s *Service) listMyOAuthIdentities(w http.ResponseWriter, r *http.Request) 
 
 func (s *Service) unlinkMyOAuthIdentity(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	id := httpx.Param(r, "id")
 	var identity models.OauthIdentity
 	if err := s.gdb(r.Context()).Where("id = ? AND user_id = ?", id, p.UserID).Take(&identity).Error; err != nil {

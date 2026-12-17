@@ -22,12 +22,21 @@ import (
 // RPC process.Process/Start over application/connect+json; envd is reached on
 // port 49983 at "<port>-<sandboxID>.<domain>".
 const (
-	e2bEnvdPort      = 49983
-	e2bDefaultDomain = "e2b.dev"
-	e2bExecPath      = "/process.Process/Start"
-	e2bExecDefaultMS = 30_000
-	e2bExecMaxMS     = 300_000
+	e2bEnvdPort       = 49983
+	e2bDefaultDomain  = "e2b.dev"
+	e2bExecPath       = "/process.Process/Start"
+	e2bExecDefaultMS  = 30_000
+	e2bExecMaxMS      = 300_000
+	e2bMaxFrameBytes  = 4 << 20 // 4 MiB per Connect frame
+	e2bMaxOutputBytes = 2 << 20 // 2 MiB cumulative per stream
 )
+
+var e2bHTTPClient = &http.Client{
+	Timeout: time.Duration(e2bExecMaxMS)*time.Millisecond + 10*time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // e2bExecBaseURLOverride replaces the derived sandbox base URL. Tests point it
 // at a fake envd server; it stays empty in production.
@@ -169,7 +178,7 @@ func (h *handler) e2bComputerExec(ctx context.Context, exec *resolvedExecution, 
 	if token := strings.TrimSpace(creds.EnvdAccessToken); token != "" {
 		req.Header.Set("X-Access-Token", token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e2bHTTPClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -226,7 +235,11 @@ func e2bReadStream(ctx context.Context, body io.Reader) (string, string, int, er
 			}
 			return "", "", 0, errors.New("E2B sandbox response could not be read")
 		}
-		payload := make([]byte, binary.BigEndian.Uint32(header[1:5]))
+		frameLen := binary.BigEndian.Uint32(header[1:5])
+		if frameLen > e2bMaxFrameBytes {
+			return "", "", 0, errors.New("E2B sandbox response frame too large")
+		}
+		payload := make([]byte, frameLen)
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			if ctx.Err() != nil {
 				return "", "", 0, ctx.Err()
@@ -262,14 +275,25 @@ func e2bReadStream(ctx context.Context, body io.Reader) (string, string, int, er
 			continue
 		}
 		if msg.Event.Data != nil {
-			stdout.Write(e2bDecode(msg.Event.Data.Stdout))
-			stderr.Write(e2bDecode(msg.Event.Data.Stderr))
+			appendBounded(&stdout, e2bDecode(msg.Event.Data.Stdout), e2bMaxOutputBytes)
+			appendBounded(&stderr, e2bDecode(msg.Event.Data.Stderr), e2bMaxOutputBytes)
 		}
 		if msg.Event.End != nil {
 			exitCode = msg.Event.End.ExitCode
 		}
 	}
 	return stdout.String(), stderr.String(), exitCode, nil
+}
+
+func appendBounded(dst *strings.Builder, chunk []byte, limit int) {
+	if len(chunk) == 0 || dst.Len() >= limit {
+		return
+	}
+	remaining := limit - dst.Len()
+	if len(chunk) > remaining {
+		chunk = chunk[:remaining]
+	}
+	dst.Write(chunk)
 }
 
 func e2bDecode(data string) []byte {

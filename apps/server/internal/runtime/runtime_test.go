@@ -333,7 +333,7 @@ func TestFileShareResponseHeadersRevalidateStoredPolicy(t *testing.T) {
 
 func TestRunnerEnrollmentAndFileShare(t *testing.T) {
 	d := testDeps(t)
-	token := seedTenant(t, d, "tenant")
+	token := seedProviderAdmin(t, d, "tenant")
 	t.Setenv("ZAKURA_WORKSPACE_ROOT", t.TempDir())
 	router := chi.NewRouter()
 	RegisterRoutes(router, d)

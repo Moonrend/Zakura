@@ -45,8 +45,8 @@ func (c sshCredentials) externalID() string {
 	return "ssh:" + c.Host + ":" + c.dialPort()
 }
 
-func (c sshCredentials) dialConfig() computers.SSHDialConfig {
-	return computers.SSHDialConfig{Host: c.Host, Port: c.dialPort(), User: c.User, PrivateKey: c.PrivateKey, HostKeyFingerprint: c.HostKeyFingerprint}
+func (c sshCredentials) dialConfig(allowPrivate bool) computers.SSHDialConfig {
+	return computers.SSHDialConfig{Host: c.Host, Port: c.dialPort(), User: c.User, PrivateKey: c.PrivateKey, HostKeyFingerprint: c.HostKeyFingerprint, AllowPrivate: allowPrivate}
 }
 
 func (p sshComputerProvider) pinnedRuntime(ctx context.Context, r computers.Runtime) (computers.Runtime, error) {
@@ -111,7 +111,7 @@ func (p sshComputerProvider) Create(ctx context.Context, r computers.Runtime) (c
 	if err != nil {
 		return computers.CreationResult{}, err
 	}
-	client, err := computers.DialSSH(ctx, creds.dialConfig())
+	client, err := computers.DialSSH(ctx, creds.dialConfig(p.h.deps.AllowPrivateProviders()))
 	if err != nil {
 		return computers.CreationResult{}, err
 	}
@@ -128,7 +128,7 @@ func (p sshComputerProvider) Find(ctx context.Context, r computers.Runtime) (com
 	if err != nil {
 		return computers.CreationResult{}, err
 	}
-	client, err := computers.DialSSH(ctx, creds.dialConfig())
+	client, err := computers.DialSSH(ctx, creds.dialConfig(p.h.deps.AllowPrivateProviders()))
 	if err != nil {
 		return computers.CreationResult{}, err
 	}

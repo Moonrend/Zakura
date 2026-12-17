@@ -28,6 +28,16 @@ func RegisterRoutes(r chi.Router, d *appdeps.Dependencies) {
 	r.Group(func(ar chi.Router) {
 		ar.Use(httpx.Auth(d))
 		ar.Use(httpx.RequirePlatformAdmin)
+		ar.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p, ok := httpx.PrincipalFrom(r.Context())
+				if !ok || p.OAuth || p.APIKey {
+					httpx.Error(w, http.StatusForbidden, "interactive session required")
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
 		ar.Get("/api/admin/stats", a.stats)
 		ar.Get("/api/admin/users", a.users)
 		ar.Post("/api/admin/users", a.createUser)
@@ -185,7 +195,15 @@ func (a *routes) createUser(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "email and password (8+ characters) required")
 		return
 	}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(b.Password), 12)
+	if len(b.Password) > 72 {
+		httpx.Error(w, 400, "password must be at most 72 bytes")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(b.Password), 12)
+	if err != nil {
+		httpx.Error(w, 500, "password hashing failed")
+		return
+	}
 	id, tenantID, membershipID := a.d.NewID(), a.d.NewID(), a.d.NewID()
 	email := strings.ToLower(strings.TrimSpace(b.Email))
 	name := strings.TrimSpace(b.Name)
@@ -197,7 +215,7 @@ func (a *routes) createUser(w http.ResponseWriter, r *http.Request) {
 		tenantName = "My Workspace"
 	}
 	slug := adminSlug(tenantName) + "-" + strings.ToLower(tenantID[:6])
-	err := appdeps.InTx(r.Context(), a.d.DB, func(tx *sql.Tx) error {
+	err = appdeps.InTx(r.Context(), a.d.DB, func(tx *sql.Tx) error {
 		if _, e := tx.ExecContext(r.Context(), a.q(`INSERT INTO users(id,email,password_hash,name,is_platform_admin,can_use_local_runner,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'active',?,?)`), id, email, string(hash), name, boolInt(b.IsPlatformAdmin), boolInt(b.IsPlatformAdmin || b.CanUseLocalRunner), a.now(), a.now()); e != nil {
 			return e
 		}
@@ -350,6 +368,10 @@ func (a *routes) patchUser(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "password must contain at least 8 characters")
 			return
 		}
+		if len(*b.Password) > 72 {
+			httpx.Error(w, 400, "password must be at most 72 bytes")
+			return
+		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(*b.Password), 12)
 		if err != nil {
 			httpx.Error(w, 500, "password hashing failed")
@@ -378,7 +400,9 @@ func (a *routes) patchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if passwordChanged {
-		_ = a.d.Gorm.WithContext(r.Context()).Model(&models.UserSession{}).Where("user_id=? AND revoked_at IS NULL", id).Update("revoked_at", a.now()).Error
+		revokedAt := a.now()
+		_ = a.d.Gorm.WithContext(r.Context()).Model(&models.UserSession{}).Where("user_id=? AND revoked_at IS NULL", id).Update("revoked_at", revokedAt).Error
+		_ = a.d.Gorm.WithContext(r.Context()).Model(&models.OauthRefreshToken{}).Where("user_id=? AND revoked_at IS NULL", id).Update("revoked_at", revokedAt).Error
 	}
 	httpx.JSON(w, 200, map[string]any{"user": map[string]any{"id": id, "email": email, "name": nullIfBlank(name), "isPlatformAdmin": admin, "canUseLocalRunner": runner || admin, "hasPassword": password != ""}})
 }
@@ -432,6 +456,9 @@ func (a *routes) setUserStatus(w http.ResponseWriter, r *http.Request, status st
 			return sql.ErrNoRows
 		}
 		if status == "suspended" {
+			if _, e = tx.ExecContext(r.Context(), a.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`), now, id); e != nil {
+				return e
+			}
 			_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`), now, id)
 		}
 		return e
@@ -768,6 +795,9 @@ func (a *routes) setTenantStatus(w http.ResponseWriter, r *http.Request, status 
 			return errors.New("default tenant cannot be suspended")
 		}
 		if status == "suspended" {
+			if _, e = tx.ExecContext(r.Context(), a.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND revoked_at IS NULL`), now, id); e != nil {
+				return e
+			}
 			_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND revoked_at IS NULL`), now, id)
 		}
 		return e
@@ -940,7 +970,11 @@ func (a *routes) patchMember(w http.ResponseWriter, r *http.Request) {
 		role, status = nextRole, nextStatus
 		revoked = previousStatus == "active" && status == "suspended"
 		if revoked {
-			_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), a.now(), tid, userID)
+			revokedAt := a.now()
+			if _, e = tx.ExecContext(r.Context(), a.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID); e != nil {
+				return e
+			}
+			_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID)
 		}
 		return e
 	})
@@ -985,7 +1019,11 @@ func (a *routes) deleteMember(w http.ResponseWriter, r *http.Request) {
 		if n != 1 {
 			return sql.ErrNoRows
 		}
-		_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), a.now(), tid, userID)
+		revokedAt := a.now()
+		if _, e = tx.ExecContext(r.Context(), a.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(r.Context(), a.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID)
 		return e
 	})
 	if err != nil {

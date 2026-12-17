@@ -216,8 +216,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function connect() {
  const response = await fetch('/api/spaces/' + space + '/desktop-ticket', {method:'POST'});
  if (!response.ok) throw new Error('ticket ' + response.status);
- const {ticket} = await response.json();
- const rfb = new RFB(document.querySelector('#desktop'), location.origin.replace('http','ws') + '/api/spaces/' + space + '/desktop-proxy?token=' + encodeURIComponent(ticket));
+ const {ticket, vncPassword} = await response.json();
+ const rfb = new RFB(document.querySelector('#desktop'), location.origin.replace('http','ws') + '/api/spaces/' + space + '/desktop-proxy?token=' + encodeURIComponent(ticket), vncPassword ? {credentials:{password:vncPassword}} : undefined);
  rfb.scaleViewport = true;
  await new Promise((resolve,reject) => { rfb.addEventListener('connect', resolve, {once:true}); rfb.addEventListener('disconnect', () => reject(new Error('early disconnect')), {once:true}); });
  for (let i=0;i<100;i++) {

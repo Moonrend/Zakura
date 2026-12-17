@@ -697,11 +697,7 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 413, "payload too large")
 		return
 	}
-	external := r.Header.Get("X-Event-Id")
-	if external == "" {
-		sum := sha256.Sum256(raw)
-		external = hex.EncodeToString(sum[:])
-	}
+	external := ""
 	var duplicate, pending bool
 	var responseErr string
 	e = h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -723,10 +719,11 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 			responseErr = "configuration"
 			return errors.New("invalid channel configuration")
 		}
-		if !verifyWebhook(binding.Platform, cfg, r.Header, raw) {
+		if !verifyWebhook(binding.Platform, cfg, r.Header, raw, h.now()) {
 			responseErr = "signature"
 			return errors.New("invalid signature")
 		}
+		external = webhookDedupID(binding.Platform, r.Header, raw)
 		payload, e := webhookObject(raw)
 		if e != nil {
 			responseErr = "json"
@@ -780,7 +777,7 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 		payload["agentId"] = binding.AgentID
 		payloadRaw, _ := json.Marshal(payload)
 		event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: binding.Platform, ExternalID: bindingID + ":" + external, PayloadJSON: string(payloadRaw), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
-		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
 	})
 	if e != nil {
 		switch responseErr {
@@ -825,6 +822,9 @@ func (h *handler) listEmailConnectors(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"connectors": out})
 }
 func (h *handler) createEmailConnector(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantIntegrationAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	var b struct {
 		Name, Product string
@@ -850,6 +850,9 @@ func (h *handler) createEmailConnector(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 201, map[string]any{"connector": map[string]any{"id": id, "name": b.Name, "product": b.Product, "enabled": b.Enabled}})
 }
 func (h *handler) patchEmailConnector(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantIntegrationAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	m, e := decodeObject(r)
@@ -889,6 +892,9 @@ func (h *handler) patchEmailConnector(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) deleteEmailConnector(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantIntegrationAdmin(w, r) {
+		return
+	}
 	res := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", principal(r).TenantID, chi.URLParam(r, "id")).Delete(&models.EmailConnectorInstance{})
 	if res.Error != nil {
 		writeErr(w, res.Error)
@@ -914,10 +920,11 @@ func (h *handler) emailInbound(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 413, "payload too large")
 		return
 	}
-	eventID := r.Header.Get("Message-Id")
+	sum := sha256.Sum256(raw)
+	dedupID := hex.EncodeToString(sum[:])
+	eventID := strings.TrimSpace(r.Header.Get("Message-Id"))
 	if eventID == "" {
-		sum := sha256.Sum256(raw)
-		eventID = hex.EncodeToString(sum[:])
+		eventID = dedupID
 	}
 	ignored := false
 	responseErr := ""
@@ -956,9 +963,17 @@ func (h *handler) emailInbound(w http.ResponseWriter, r *http.Request) {
 			secret = emailStringValue(cfg, "webhookSecret")
 		}
 		sig := strings.TrimPrefix(r.Header.Get("X-Zakura-Signature"), "sha256=")
+		signedData := raw
+		if tsStr := strings.TrimSpace(r.Header.Get("X-Zakura-Timestamp")); tsStr != "" {
+			if !webhookTimestampFresh(tsStr, h.now()) {
+				responseErr = "signature"
+				return errors.New("invalid signature")
+			}
+			signedData = []byte(tsStr + ":" + string(raw))
+		}
 		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write(raw)
-		if secret == "" || !hmac.Equal([]byte(sig), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+		mac.Write(signedData)
+		if secret == "" || !hmac.Equal([]byte(strings.ToLower(sig)), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 			responseErr = "signature"
 			return errors.New("invalid signature")
 		}
@@ -991,8 +1006,8 @@ func (h *handler) emailInbound(w http.ResponseWriter, r *http.Request) {
 		}
 		payload["agentId"] = agent
 		eventRaw, _ := json.Marshal(payload)
-		event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: "email", ExternalID: eventID, PayloadJSON: string(eventRaw), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
-		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
+		event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: "email", ExternalID: dedupID, PayloadJSON: string(eventRaw), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
 	})
 	if e != nil {
 		switch responseErr {

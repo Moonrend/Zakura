@@ -105,7 +105,7 @@ func (h *handler) authorizeChannel(r *http.Request, row remoteChannelRow) error 
 func (h *handler) requestedSpace(r *http.Request) (string, error) {
 	space, agent := r.URL.Query().Get("spaceId"), r.URL.Query().Get("agentId")
 	p := principal(r)
-	if space == "" && agent == "" && p.APIKey {
+	if space == "" && agent == "" && p.IsResourceBound() {
 		space, agent = p.SpaceID, p.AgentID
 	}
 	if space == "" && agent == "" {
@@ -376,11 +376,11 @@ func (h *handler) authorizeInstance(r *http.Request, id string) (string, error) 
 func (h *handler) integrationResourceGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := principal(r)
-		if p.APIKey && p.AgentID != "" && r.Method != "GET" && !(strings.HasPrefix(r.URL.Path, "/api/connectors/") && strings.HasSuffix(r.URL.Path, "/send")) {
+		if p.IsAgentBound() && r.Method != "GET" && !(strings.HasPrefix(r.URL.Path, "/api/connectors/") && strings.HasSuffix(r.URL.Path, "/send")) {
 			httpx.Error(w, 404, "Not found")
 			return
 		}
-		if p.APIKey && (p.SpaceID != "" || p.AgentID != "") && (strings.HasPrefix(r.URL.Path, "/api/connectors/profiles") || strings.Contains(r.URL.Path, "/oauth/") || strings.HasPrefix(r.URL.Path, "/api/email-connectors") || strings.HasPrefix(r.URL.Path, "/api/connections/sources") && r.Method != "GET") {
+		if p.IsResourceBound() && (strings.HasPrefix(r.URL.Path, "/api/connectors/profiles") || strings.Contains(r.URL.Path, "/oauth/") || strings.HasPrefix(r.URL.Path, "/api/email-connectors") || strings.HasPrefix(r.URL.Path, "/api/connections/sources") && r.Method != "GET") {
 			httpx.Error(w, 404, "Not found")
 			return
 		}

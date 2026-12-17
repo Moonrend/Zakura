@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -31,8 +32,7 @@ import (
 )
 
 func secretBox(key []byte, scope string, plain []byte) (string, error) {
-	_ = scope // pinned encryptJson intentionally does not use per-column AAD.
-	derived, e := scrypt.Key(key, []byte("zakura-v1"), 16384, 8, 1, 32)
+	derived, e := hkdf.Key(sha256.New, key, []byte("zakura-secretbox-v2"), scope, 32)
 	if e != nil {
 		return "", e
 	}
@@ -48,16 +48,13 @@ func secretBox(key []byte, scope string, plain []byte) (string, error) {
 	if _, e = rand.Read(nonce); e != nil {
 		return "", e
 	}
-	jsonPlain := plain
-	if !json.Valid(jsonPlain) {
-		jsonPlain, _ = json.Marshal(string(plain))
-	}
-	sealed := g.Seal(nil, nonce, jsonPlain, nil)
-	ciphertext, tag := sealed[:len(sealed)-g.Overhead()], sealed[len(sealed)-g.Overhead():]
-	payload := append(append(append([]byte{}, nonce...), tag...), ciphertext...)
-	return base64.RawURLEncoding.EncodeToString(payload), nil
+	sealed := g.Seal(nonce, nonce, plain, []byte(scope))
+	return "v2:" + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 func openSecretBox(key []byte, scope, value string) ([]byte, error) {
+	if strings.HasPrefix(value, "v2:") {
+		return openV2SecretBox(key, scope, value)
+	}
 	if strings.HasPrefix(value, "v1.") {
 		return openEarlyGoSecretBox(key, scope, value)
 	}
@@ -88,6 +85,26 @@ func openSecretBox(key []byte, scope, value string) ([]byte, error) {
 		return []byte(stringValue), nil
 	}
 	return plain, nil
+}
+
+func openV2SecretBox(key []byte, scope, value string) ([]byte, error) {
+	raw, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, "v2:"))
+	if e != nil {
+		return nil, errors.New("invalid encrypted value")
+	}
+	derived, e := hkdf.Key(sha256.New, key, []byte("zakura-secretbox-v2"), scope, 32)
+	if e != nil {
+		return nil, e
+	}
+	block, e := aes.NewCipher(derived)
+	if e != nil {
+		return nil, e
+	}
+	g, e := cipher.NewGCM(block)
+	if e != nil || len(raw) < g.NonceSize()+g.Overhead() {
+		return nil, errors.New("invalid encrypted value")
+	}
+	return g.Open(nil, raw[:g.NonceSize()], raw[g.NonceSize():], []byte(scope))
 }
 
 func openEarlyGoSecretBox(key []byte, scope, value string) ([]byte, error) {
@@ -474,9 +491,31 @@ func curatedRepoPlaceholder(key string, c curatedSkillRepo) map[string]any {
 	}
 }
 
+func (h *handler) tenantSkillRepoKeys(ctx context.Context, tenant string) (map[string]bool, error) {
+	var keys []string
+	if err := h.deps.Gorm.WithContext(ctx).Model(&models.Skill{}).Distinct().Where("tenant_id = ? AND repo_key IS NOT NULL AND repo_key <> ''", tenant).Pluck("repo_key", &keys).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out, nil
+}
+
 func (h *handler) listSkillRepos(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.authorizeSkillSpace(w, r); !ok {
 		return
+	}
+	p := principal(r)
+	var tenantRepoKeys map[string]bool
+	if !p.IsPlatformAdmin {
+		var err error
+		tenantRepoKeys, err = h.tenantSkillRepoKeys(r.Context(), p.TenantID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
 	}
 	var ms []models.PlatformSkillRepo
 	if e := h.deps.Gorm.WithContext(r.Context()).Order("checked_at DESC").Find(&ms).Error; e != nil {
@@ -499,6 +538,9 @@ func (h *handler) listSkillRepos(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range ms {
 		if _, ok := cached[m.RepoKey]; ok && m.SkillCount > 0 {
+			if !p.IsPlatformAdmin && !tenantRepoKeys[m.RepoKey] {
+				continue
+			}
 			out = append(out, skillRepoSummary(m))
 		}
 	}
@@ -621,6 +663,11 @@ func (h *handler) syncSkillRepoBySlug(w http.ResponseWriter, r *http.Request) {
 	h.syncSkillRepoParts(w, r, parts[0], parts[1])
 }
 func (h *handler) syncSkillRepoParts(w http.ResponseWriter, r *http.Request, owner, repo string) {
+	p := principal(r)
+	if !p.IsPlatformAdmin && curatedRepoBySlug(owner+"/"+repo) == nil {
+		httpx.Error(w, http.StatusForbidden, "syncing custom skill repositories requires platform admin")
+		return
+	}
 	x, e := h.syncRepo(r.Context(), "github", owner, repo)
 	if e != nil {
 		httpx.Error(w, 502, e.Error())
@@ -634,6 +681,16 @@ func (h *handler) syncSkillRepoParts(w http.ResponseWriter, r *http.Request, own
 	httpx.JSON(w, 200, map[string]any{"repo": skillRepoSummary(m)})
 }
 func (h *handler) skillCacheStatus(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	var tenantRepoKeys map[string]bool
+	if !p.IsPlatformAdmin {
+		var err error
+		tenantRepoKeys, err = h.tenantSkillRepoKeys(r.Context(), p.TenantID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+	}
 	var ms []models.PlatformSkillRepo
 	if e := h.deps.Gorm.WithContext(r.Context()).Order("checked_at DESC").Find(&ms).Error; e != nil {
 		statusErr(w, e)
@@ -642,6 +699,10 @@ func (h *handler) skillCacheStatus(w http.ResponseWriter, r *http.Request) {
 	repos := make([]map[string]any, 0, len(ms))
 	var totalSkills, totalBytes int64
 	for _, m := range ms {
+		slug, _, _ := skillRepoParts(m.RepoKey)
+		if !p.IsPlatformAdmin && curatedRepoBySlug(slug) == nil && !tenantRepoKeys[m.RepoKey] {
+			continue
+		}
 		repos = append(repos, skillRepoSummary(m))
 		totalSkills += int64(m.SkillCount)
 		totalBytes += int64(m.SizeBytes)
@@ -846,6 +907,9 @@ func (h *handler) listSkillTokens(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"tokens": out, "canManagePlatform": p.IsPlatformAdmin})
 }
 func (h *handler) putSkillToken(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	provider := chi.URLParam(r, "provider")
 	var b struct{ Token, Label, Scope, Provider string }
@@ -889,6 +953,9 @@ func (h *handler) putSkillToken(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"token": map[string]any{"scope": scopeLabel, "provider": provider, "hint": hint, "label": nullString(b.Label), "lastUsedAt": nil, "updatedAt": now}})
 }
 func (h *handler) deleteSkillToken(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	scope := r.URL.Query().Get("scope")
 	if scope == "platform" {

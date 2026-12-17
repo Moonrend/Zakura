@@ -24,12 +24,14 @@ import (
 )
 
 type Service struct {
-	deps         *appdeps.Dependencies
-	oauthKeyOnce sync.Once
-	oauthKey     *oauthSigningKey
-	oauthKeyErr  error
-	cimdMu       sync.Mutex
-	cimdCache    map[string]cimdCacheEntry
+	deps           *appdeps.Dependencies
+	oauthKeyOnce   sync.Once
+	oauthKey       *oauthSigningKey
+	oauthKeyErr    error
+	cimdMu         sync.Mutex
+	cimdCache      map[string]cimdCacheEntry
+	jwtReplayMu    sync.Mutex
+	jwtReplayCache map[string]time.Time
 }
 
 const (
@@ -41,10 +43,11 @@ const (
 	passwordResetNetworkWindow = 15 * time.Minute
 	passwordResetGlobalWindow  = time.Minute
 	maxPasswordLoginAttempts   = 8
+	maxPasswordLoginIPAttempts = 30
 )
 
 func New(deps *appdeps.Dependencies) *Service {
-	return &Service{deps: deps, cimdCache: map[string]cimdCacheEntry{}}
+	return &Service{deps: deps, cimdCache: map[string]cimdCacheEntry{}, jwtReplayCache: map[string]time.Time{}}
 }
 
 type LoginResult struct {
@@ -113,7 +116,26 @@ func (s *Service) Register(ctx context.Context, email, password, name, tenantNam
 	if tenantName == "" {
 		tenantName = "My Workspace"
 	}
+	// Never auto-join a tenant on unverified registration; auto-join happens
+	// strictly after email verification in verifyEmailTokenHandler.
+	if join != nil && join.action == "auto_join" {
+		join = nil
+	}
 	return s.createAccount(ctx, email, password, name, tenantName, false, false, ip, ua, join)
+}
+
+func hashPassword(password string, minLen int) (string, error) {
+	if len(password) < minLen {
+		return "", fmt.Errorf("password must contain at least %d characters", minLen)
+	}
+	if len(password) > 72 {
+		return "", errors.New("password must be at most 72 bytes")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordBcryptCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
 }
 
 func (s *Service) createAccount(ctx context.Context, email, password, name, tenantName string, platformAdmin, isDefault bool, ip, ua string, join *registrationJoin) (LoginResult, error) {
@@ -121,10 +143,7 @@ func (s *Service) createAccount(ctx context.Context, email, password, name, tena
 	if !validEmail(email) {
 		return LoginResult{}, errors.New("invalid email")
 	}
-	if len(password) < 8 {
-		return LoginResult{}, errors.New("password must contain at least 8 characters")
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordBcryptCost)
+	hash, err := hashPassword(password, 8)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -466,13 +485,24 @@ func (s *Service) resolveRegistrationJoin(ctx context.Context, email string) (re
 	}
 }
 
-func (s *Service) reserveLoginAttempt(ctx context.Context, email string) (bool, error) {
-	key := loginFailureKey(email)
+func (s *Service) reserveLoginAttempt(ctx context.Context, email, ip string) (bool, error) {
 	now := s.deps.Clock().UTC()
 	_ = s.gdb(ctx).Where("reset_at <= ?", now.Format(time.RFC3339Nano)).Delete(&models.AuthLoginFailure{}).Error
 	reset := now.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	nowStr := now.Format(time.RFC3339Nano)
+	if trimmedIP := strings.TrimSpace(ip); trimmedIP != "" {
+		ipKey := loginIPFailureKey(trimmedIP)
+		var ipCount int
+		if err := s.gdb(ctx).Raw(`INSERT INTO auth_login_failures(key_hash,count,reset_at,updated_at) VALUES(?,1,?,?) ON CONFLICT(key_hash) DO UPDATE SET count=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN 1 ELSE auth_login_failures.count+1 END,reset_at=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN excluded.reset_at ELSE auth_login_failures.reset_at END,updated_at=excluded.updated_at RETURNING count`, hex.EncodeToString(ipKey[:]), reset, nowStr).Scan(&ipCount).Error; err != nil {
+			return false, err
+		}
+		if ipCount > maxPasswordLoginIPAttempts {
+			return false, nil
+		}
+	}
+	key := loginFailureKey(email)
 	var count int
-	err := s.gdb(ctx).Raw(`INSERT INTO auth_login_failures(key_hash,count,reset_at,updated_at) VALUES(?,1,?,?) ON CONFLICT(key_hash) DO UPDATE SET count=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN 1 ELSE auth_login_failures.count+1 END,reset_at=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN excluded.reset_at ELSE auth_login_failures.reset_at END,updated_at=excluded.updated_at RETURNING count`, hex.EncodeToString(key[:]), reset, now.Format(time.RFC3339Nano)).Scan(&count).Error
+	err := s.gdb(ctx).Raw(`INSERT INTO auth_login_failures(key_hash,count,reset_at,updated_at) VALUES(?,1,?,?) ON CONFLICT(key_hash) DO UPDATE SET count=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN 1 ELSE auth_login_failures.count+1 END,reset_at=CASE WHEN auth_login_failures.reset_at<=excluded.updated_at THEN excluded.reset_at ELSE auth_login_failures.reset_at END,updated_at=excluded.updated_at RETURNING count`, hex.EncodeToString(key[:]), reset, nowStr).Scan(&count).Error
 	return count <= maxPasswordLoginAttempts, err
 }
 func (s *Service) clearLoginFailures(ctx context.Context, email string) {
@@ -507,6 +537,9 @@ func (s *Service) allowPasswordReset(ctx context.Context, email, ip string) bool
 
 func loginFailureKey(email string) [sha256.Size]byte {
 	return sha256.Sum256([]byte("account|" + strings.ToLower(strings.TrimSpace(email))))
+}
+func loginIPFailureKey(ip string) [sha256.Size]byte {
+	return sha256.Sum256([]byte("ip|" + strings.ToLower(strings.TrimSpace(ip))))
 }
 func (s *Service) appendAuditTx(ctx context.Context, tx *sql.Tx, tenantID, action, actorID, targetType, targetID string, detail map[string]any) error {
 	_, err := tx.ExecContext(ctx, s.q(`INSERT INTO security_audit_logs(id,tenant_id,action,actor_type,actor_id,target_type,target_id,detail_json,created_at) VALUES(?,?,?,'user',?,?,?,?,?)`), s.deps.NewID(), tenantID, action, actorID, targetType, targetID, encodeJSON(detail), s.now())
@@ -562,13 +595,3 @@ func decodeObject(v string) map[string]any {
 // without reflection-heavy helpers in the service's hot path.
 var jsonMarshal = func(v any) ([]byte, error) { return marshalJSON(v) }
 var jsonUnmarshal = func(b []byte, v any) error { return unmarshalJSON(b, v) }
-
-func clientIP(rHeader func(string) string, remote string) string {
-	for _, k := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-		if v := strings.TrimSpace(strings.Split(rHeader(k), ",")[0]); v != "" {
-			return v
-		}
-	}
-	return strings.Split(remote, ":")[0]
-}
-func _unusedFmt() { _ = fmt.Sprintf("") }

@@ -292,8 +292,13 @@ func (h *handler) runCreateRoutine(ctx context.Context, tenant, agent string, ar
 	if name == "" || prompt == "" || schedule == "" {
 		return nil, errors.New("name, prompt and schedule are required")
 	}
-	bypass, _ := args["bypassToolApproval"].(bool)
-	created, err := h.createScheduleInternal(ctx, tenant, agent, Schedule{Name: name, Prompt: prompt, Pattern: schedule, TriggerKind: "cron", Timezone: "UTC", Enabled: true, BypassToolApproval: bypass})
+	if rawBypass, exists := args["bypassToolApproval"]; exists {
+		on, ok := rawBypass.(bool)
+		if !ok || on {
+			return nil, errors.New("agent tools cannot enable bypassToolApproval")
+		}
+	}
+	created, err := h.createScheduleInternal(ctx, tenant, agent, Schedule{Name: name, Prompt: prompt, Pattern: schedule, TriggerKind: "cron", Timezone: "UTC", Enabled: true, BypassToolApproval: false})
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +324,11 @@ func (h *handler) runUpdateRoutine(ctx context.Context, tenant, agent string, ar
 		patch["enabled"] = value
 	}
 	if value, ok := args["bypassToolApproval"]; ok {
-		patch["bypassToolApproval"] = value
+		on, isBool := value.(bool)
+		if !isBool || on {
+			return nil, errors.New("agent tools cannot enable bypassToolApproval")
+		}
+		patch["bypassToolApproval"] = false
 	}
 	updated, err := h.patchScheduleInternal(ctx, tenant, agent, id, patch)
 	if err != nil {

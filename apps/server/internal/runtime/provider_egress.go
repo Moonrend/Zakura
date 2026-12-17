@@ -129,6 +129,13 @@ func (h *handler) providerURL(baseURL, endpoint string) (*url.URL, error) {
 	return providerURL(baseURL, endpoint, h != nil && h.deps.AllowPrivateProviders())
 }
 
+func (h *handler) egressHTTPClient() *http.Client {
+	if h != nil && h.service != nil && h.service.gateway != nil {
+		return h.service.gateway.providerHTTPClient()
+	}
+	return newProviderHTTPClient(h != nil && h.deps != nil && h.deps.AllowPrivateProviders())
+}
+
 func resolveProviderIPs(ctx context.Context, host string, lookup providerLookup, allowPrivate bool) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		if !allowedProviderIP(addr, allowPrivate) {

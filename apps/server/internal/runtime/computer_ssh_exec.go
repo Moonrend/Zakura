@@ -52,7 +52,7 @@ func (h *handler) sshExecDialConfig(ctx context.Context, exec *resolvedExecution
 		if strings.TrimSpace(creds.Host) == "" || strings.TrimSpace(creds.User) == "" || strings.TrimSpace(creds.PrivateKey) == "" || strings.TrimSpace(creds.HostKeyFingerprint) == "" {
 			return computers.SSHDialConfig{}, errors.New("computer SSH configuration is incomplete")
 		}
-		return creds.dialConfig(), nil
+		return creds.dialConfig(h.deps.AllowPrivateProviders()), nil
 	case computers.Railway:
 		var creds railwayCredentials
 		if err := json.Unmarshal(plain, &creds); err != nil {
@@ -68,7 +68,7 @@ func (h *handler) sshExecDialConfig(ctx context.Context, exec *resolvedExecution
 		if strings.TrimSpace(railwayExecPort) != "" {
 			port = railwayExecPort
 		}
-		return computers.SSHDialConfig{Host: host, Port: port, User: defaultRailwayUser, PrivateKey: creds.PrivateKey, HostKeyFingerprint: creds.HostKeyFingerprint}, nil
+		return computers.SSHDialConfig{Host: host, Port: port, User: defaultRailwayUser, PrivateKey: creds.PrivateKey, HostKeyFingerprint: creds.HostKeyFingerprint, AllowPrivate: h.deps.AllowPrivateProviders()}, nil
 	}
 	return computers.SSHDialConfig{}, errors.New("computer provider does not support ssh execution")
 }

@@ -4,12 +4,53 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
 )
+
+var defaultAllowedWorkspaceImages = map[string]bool{
+	serverComputerImage:                          true,
+	"sunwuyuan/zakura-workspace:latest":          true,
+	"ghcr.io/moonrend/zakura-workspace:latest":   true,
+	"ghcr.io/moonrend/zakura-workspace-dev:latest": true,
+}
+
+func isValidOCIImageRef(image string) bool {
+	if image == "" || len(image) > 512 || strings.HasPrefix(image, "-") {
+		return false
+	}
+	for _, r := range image {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllowedWorkspaceImage(image string) bool {
+	image = strings.TrimSpace(image)
+	if !isValidOCIImageRef(image) {
+		return false
+	}
+	if defaultAllowedWorkspaceImages[image] {
+		return true
+	}
+	if envDefault := strings.TrimSpace(os.Getenv("ZAKURA_WORKSPACE_IMAGE")); envDefault != "" && image == envDefault {
+		return true
+	}
+	if extra := strings.TrimSpace(os.Getenv("ZAKURA_ALLOWED_WORKSPACE_IMAGES")); extra != "" {
+		for _, item := range strings.Split(extra, ",") {
+			if strings.TrimSpace(item) == image {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // A lifecycle lease carries its original instance; resolving it never follows current.
 func (l *workspaceLease) remoteWorkspace(ctx context.Context) (*remoteWorkspace, error) {
@@ -132,7 +173,19 @@ func (h *handler) configureWorkspaceInstance(w http.ResponseWriter, r *http.Requ
 	}
 	image := serverComputerImage
 	if in.WorkspaceImage != nil && strings.TrimSpace(*in.WorkspaceImage) != "" {
-		image = strings.TrimSpace(*in.WorkspaceImage)
+		candidate := strings.TrimSpace(*in.WorkspaceImage)
+		if !isValidOCIImageRef(candidate) {
+			httpx.Error(w, http.StatusBadRequest, "invalid workspace image")
+			return
+		}
+		var isShared bool
+		_ = h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("is_shared").Where("id = ?", disk.NodeID).Scan(&isShared).Error
+		p := principal(r)
+		if (!p.IsPlatformAdmin || isShared) && !isAllowedWorkspaceImage(candidate) {
+			httpx.Error(w, http.StatusForbidden, "workspace image is not in the approved allowlist")
+			return
+		}
+		image = candidate
 	}
 	config := workspaces.Config{Kind: "container", Image: image, EnableComputer: in.EnableComputer}
 	in.RuntimeNodeID, in.WorkspaceKind, in.WorkspaceImage = &disk.NodeID, config.Kind, &image

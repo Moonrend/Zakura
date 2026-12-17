@@ -75,6 +75,18 @@ const nextConfig = {
     );
     return config;
   },
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     const api = process.env.ZAKURA_API_URL || "http://localhost:8787";
     return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];

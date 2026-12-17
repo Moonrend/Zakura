@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
 
-type Ticket = { url: string; ticket: string };
+type Ticket = { url: string; ticket: string; vncPassword?: string };
 
 export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active }: {
   agentId?: string;
@@ -68,7 +68,11 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active }: {
       if (disposed || retryScheduled || !hostRef.current) return;
       clearTimeout(connectTimer);
       setMessage("正在连接桌面…");
-      const connection = new RFB(hostRef.current, workspaceSocketUrl(ticket.url, window.location.href));
+      const connection = new RFB(
+        hostRef.current,
+        workspaceSocketUrl(ticket.url, window.location.href),
+        ticket.vncPassword ? { credentials: { password: ticket.vncPassword } } : undefined,
+      );
       rfb = connection;
       connection.scaleViewport = true;
       // Scale the viewer only: changing Xvfb size invalidates computer_* coordinates.

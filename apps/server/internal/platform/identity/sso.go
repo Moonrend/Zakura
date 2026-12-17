@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,11 +66,11 @@ func oidcSSOIdentity(cfg ssoConfig, claims jwt.MapClaims) (enterpriseSSOIdentity
 }
 
 func samlAssertionIdentity(cfg ssoConfig, assertion *xmlNode, certificate []byte) (enterpriseSSOIdentity, string, string, error) {
-	subjectNode := assertion.find("Subject")
+	subjectNode := assertion.firstNS("Subject", samlAssertionNS)
 	if subjectNode == nil {
 		return enterpriseSSOIdentity{}, "", "", errors.New("SAML assertion contains no subject")
 	}
-	nameID := subjectNode.find("NameID")
+	nameID := subjectNode.firstNS("NameID", samlAssertionNS)
 	if nameID == nil || strings.TrimSpace(nameID.text()) == "" {
 		return enterpriseSSOIdentity{}, "", "", errors.New("SAML assertion contains no NameID")
 	}
@@ -97,14 +98,14 @@ func samlAssertionIdentity(cfg ssoConfig, assertion *xmlNode, certificate []byte
 func (s *Service) discoverOIDCSSO(ctx context.Context, cfg *ssoConfig) error {
 	if cfg.AuthorizeURL != "" && cfg.TokenURL != "" && cfg.JWKSURL != "" {
 		for _, endpoint := range []string{cfg.AuthorizeURL, cfg.TokenURL, cfg.JWKSURL} {
-			if !validSSOURL(endpoint) {
+			if !s.validSSOURL(endpoint) {
 				return errors.New("OIDC configuration contains an invalid endpoint")
 			}
 		}
 		return nil
 	}
 	issuer := strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
-	if issuer == "" || !validSSOURL(issuer) {
+	if issuer == "" || !s.validSSOURL(issuer) {
 		return errors.New("OIDC issuer or endpoints are incomplete")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
@@ -112,11 +113,7 @@ func (s *Service) discoverOIDCSSO(ctx context.Context, cfg *ssoConfig) error {
 		return errors.New("OIDC discovery URL is invalid")
 	}
 	req.Header.Set("Accept", "application/json")
-	client := s.deps.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := s.ssoHTTPClient().Do(req)
 	if err != nil {
 		return errors.New("OIDC discovery failed")
 	}
@@ -135,7 +132,7 @@ func (s *Service) discoverOIDCSSO(ctx context.Context, cfg *ssoConfig) error {
 		return errors.New("OIDC discovery document is invalid")
 	}
 	for _, endpoint := range []string{metadata.AuthorizeURL, metadata.TokenURL, metadata.JWKSURL} {
-		if !validSSOURL(endpoint) {
+		if !s.validSSOURL(endpoint) {
 			return errors.New("OIDC discovery returned an invalid endpoint")
 		}
 	}
@@ -148,23 +145,50 @@ func (s *Service) discoverOIDCSSO(ctx context.Context, cfg *ssoConfig) error {
 	if cfg.JWKSURL == "" {
 		cfg.JWKSURL = metadata.JWKSURL
 	}
-	if cfg.UserinfoURL == "" && validSSOURL(metadata.UserinfoURL) {
+	if cfg.UserinfoURL == "" && s.validSSOURL(metadata.UserinfoURL) {
 		cfg.UserinfoURL = metadata.UserinfoURL
 	}
 	for _, endpoint := range []string{cfg.AuthorizeURL, cfg.TokenURL, cfg.JWKSURL} {
-		if !validSSOURL(endpoint) {
+		if !s.validSSOURL(endpoint) {
 			return errors.New("OIDC configuration contains an invalid endpoint")
 		}
 	}
 	return nil
 }
 
-func validSSOURL(raw string) bool {
+func (s *Service) allowPrivateSSO() bool {
+	return s.deps != nil && s.deps.AllowPrivateUpstreams && !s.deps.MultiTenant
+}
+
+func (s *Service) validSSOURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return false
 	}
-	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	if u.Scheme == "http" {
+		return s.allowPrivateSSO() && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	if s.allowPrivateSSO() {
+		return true
+	}
+	if strings.Contains(host, "%") || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || host == "metadata.google.internal" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && privateOrLocalIP(ip) {
+		return false
+	}
+	return true
+}
+
+func (s *Service) ssoHTTPClient() *http.Client {
+	if s.deps != nil && s.deps.HTTPClient != nil {
+		return s.deps.HTTPClient
+	}
+	return s.newSafeHTTPClient(10*time.Second, s.allowPrivateSSO())
 }
 
 func (s *Service) loadSSO(ctx context.Context, slug string) (ssoConfig, error) {
@@ -205,18 +229,6 @@ func (s *Service) discoverSSO(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]any{"sso": false})
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(b.Email))
-	var account struct {
-		PasswordHash *string `gorm:"column:password_hash"`
-	}
-	hasAccount := s.gdb(r.Context()).Table("users").Select("password_hash").Where("email = ? AND status = 'active'", email).Take(&account).Error == nil
-	hasPassword := hasAccount && account.PasswordHash != nil && *account.PasswordHash != ""
-	withPassword := func(body map[string]any) map[string]any {
-		if hasAccount {
-			body["hasPassword"] = hasPassword
-		}
-		return body
-	}
 	domain := strings.ToLower(strings.TrimSpace(strings.SplitN(b.Email, "@", 2)[1]))
 	var row struct {
 		Slug     string `gorm:"column:slug"`
@@ -230,10 +242,10 @@ func (s *Service) discoverSSO(w http.ResponseWriter, r *http.Request) {
 		Where("d.domain = ? AND d.verified_at IS NOT NULL AND c.enabled = ? AND t.status = ?", domain, true, "active").
 		Take(&row).Error
 	if err != nil {
-		httpx.JSON(w, 200, withPassword(map[string]any{"sso": false}))
+		httpx.JSON(w, 200, map[string]any{"sso": false})
 		return
 	}
-	httpx.JSON(w, 200, withPassword(map[string]any{"sso": true, "required": row.Required, "protocol": row.Protocol, "tenantSlug": row.Slug}))
+	httpx.JSON(w, 200, map[string]any{"sso": true, "required": row.Required, "protocol": row.Protocol, "tenantSlug": row.Slug})
 }
 func (s *Service) startSSO(w http.ResponseWriter, r *http.Request) {
 	protocol := httpx.Param(r, "protocol")
@@ -284,8 +296,12 @@ func (s *Service) startSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if protocol == "oidc" {
 		challenge := sha256.Sum256([]byte(verifier))
+		if !s.validSSOURL(cfg.AuthorizeURL) {
+			httpx.Error(w, 400, "invalid authorize URL")
+			return
+		}
 		u, err := url.Parse(cfg.AuthorizeURL)
-		if err != nil || u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		if err != nil {
 			httpx.Error(w, 400, "invalid authorize URL")
 			return
 		}
@@ -306,8 +322,12 @@ func (s *Service) startSSO(w http.ResponseWriter, r *http.Request) {
 		requestID := "_" + nonce
 		acs := s.deps.PublicURL + "/api/auth/sso/saml/" + cfg.TenantSlug + "/acs"
 		xmlRequest := fmt.Sprintf(`<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="%s" Version="2.0" IssueInstant="%s" AssertionConsumerServiceURL="%s"><saml:Issuer>%s</saml:Issuer></samlp:AuthnRequest>`, requestID, s.now(), xmlEscape(acs), xmlEscape(s.deps.PublicURL+"/saml/"+cfg.TenantSlug))
+		if !s.validSSOURL(cfg.IDPSSOURL) {
+			httpx.Error(w, 400, "invalid IdP URL")
+			return
+		}
 		u, err := url.Parse(cfg.IDPSSOURL)
-		if err != nil || u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		if err != nil {
 			httpx.Error(w, 400, "invalid IdP URL")
 			return
 		}
@@ -367,9 +387,13 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	if clientSecret != "" {
 		form.Set("client_secret", clientSecret)
 	}
+	if !s.validSSOURL(cfg.TokenURL) {
+		httpx.Error(w, 400, "invalid token URL")
+		return
+	}
 	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, cfg.TokenURL, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, e := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, e := s.ssoHTTPClient().Do(req)
 	if e != nil {
 		httpx.Error(w, 400, "identity provider token exchange failed")
 		return
@@ -406,8 +430,11 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	s.finishSSOLogin(w, r, cfg, identity, email, name, "oidc")
 }
 func (s *Service) verifyOIDCToken(ctx context.Context, cfg ssoConfig, raw, nonce string) (jwt.MapClaims, error) {
+	if !s.validSSOURL(cfg.JWKSURL) {
+		return nil, errors.New("invalid JWKS URL")
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, cfg.JWKSURL, nil)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := s.ssoHTTPClient().Do(req)
 	if err != nil {
 		return nil, errors.New("JWKS fetch failed")
 	}
@@ -494,13 +521,33 @@ func (s *Service) ssoLoginResult(ctx context.Context, cfg ssoConfig, identity en
 		return nil, err
 	}
 	uid := account.ID
-	role := cfg.DefaultRole
-	if role != "owner" && role != "admin" && role != "member" {
-		role = "member"
+	defaultRole := cfg.DefaultRole
+	if defaultRole != "owner" && defaultRole != "admin" && defaultRole != "member" {
+		defaultRole = "member"
 	}
+	var role string
 	now := s.now()
-	err = s.gdb(ctx).Exec(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,?,'active',?,?) ON CONFLICT(tenant_id,user_id) DO UPDATE SET status='active',updated_at=excluded.updated_at`, s.deps.NewID(), cfg.TenantID, uid, role, now, now).Error
+	err = appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
+		var existingRole, existingStatus string
+		qErr := tx.QueryRowContext(ctx, s.q(`SELECT role,status FROM tenant_memberships WHERE tenant_id=? AND user_id=?`), cfg.TenantID, uid).Scan(&existingRole, &existingStatus)
+		if qErr == nil {
+			if existingStatus != "active" {
+				return errors.New("membership suspended")
+			}
+			role = existingRole
+			return nil
+		}
+		if !errors.Is(qErr, sql.ErrNoRows) {
+			return qErr
+		}
+		role = defaultRole
+		_, e := tx.ExecContext(ctx, s.q(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,?,'active',?,?)`), s.deps.NewID(), cfg.TenantID, uid, role, now, now)
+		return e
+	})
 	if err != nil {
+		if strings.Contains(err.Error(), "suspended") {
+			return nil, err
+		}
 		return nil, errors.New("membership update failed")
 	}
 	t := Tenant{ID: cfg.TenantID, Slug: cfg.TenantSlug, Name: cfg.TenantName}
@@ -652,46 +699,74 @@ func (s *Service) samlACS(w http.ResponseWriter, r *http.Request) {
 		s.samlFailure(w, r, err)
 		return
 	}
-	if status := root.find("StatusCode"); status != nil && !strings.HasSuffix(status.attr("Value"), ":Success") {
-		s.samlFailure(w, r, errors.New("identity provider reported SAML failure"))
+	if statusNode := root.firstNS("Status", samlProtocolNS); statusNode != nil {
+		if statusCode := statusNode.firstNS("StatusCode", samlProtocolNS); statusCode != nil && !strings.HasSuffix(statusCode.attr("Value"), ":Success") {
+			s.samlFailure(w, r, errors.New("identity provider reported SAML failure"))
+			return
+		}
+	}
+	acs := s.deps.PublicURL + "/api/auth/sso/saml/" + cfg.TenantSlug + "/acs"
+	if respDest := strings.TrimSpace(root.attr("Destination")); respDest != "" && respDest != acs {
+		s.samlFailure(w, r, errors.New("SAML destination mismatch"))
 		return
 	}
-	assertion := signed
-	if assertion.Local != "Assertion" {
-		assertion = signed.find("Assertion")
-	}
-	if assertion == nil {
-		s.samlFailure(w, r, errors.New("signed SAML assertion missing"))
+	if respInResponseTo := strings.TrimSpace(root.attr("InResponseTo")); respInResponseTo != "" && respInResponseTo != "_"+nonce {
+		s.samlFailure(w, r, errors.New("SAML request correlation failed"))
 		return
 	}
-	issuer := assertion.find("Issuer")
+	var assertion *xmlNode
+	if signed.Local == "Assertion" && (signed.URI == "" || signed.URI == samlAssertionNS) {
+		assertion = signed
+	} else {
+		assertions := signed.childrenNS("Assertion", samlAssertionNS)
+		if len(assertions) != 1 {
+			s.samlFailure(w, r, errors.New("signed SAML assertion missing"))
+			return
+		}
+		assertion = assertions[0]
+	}
+	assertionID := strings.TrimSpace(assertion.attr("ID"))
+	if assertionID == "" {
+		assertionID = strings.TrimSpace(assertion.attr("Id"))
+	}
+	if assertionID == "" {
+		s.samlFailure(w, r, errors.New("SAML assertion ID missing"))
+		return
+	}
+	issuer := assertion.firstNS("Issuer", samlAssertionNS)
 	if issuer == nil || strings.TrimSpace(issuer.text()) != cfg.IDPEntityID {
 		s.samlFailure(w, r, errors.New("SAML issuer mismatch"))
 		return
 	}
-	if err = validateSAMLTimes(assertion, s.deps.Clock().UTC()); err != nil {
+	notOnOrAfter, err := validateSAMLTimes(assertion, s.deps.Clock().UTC())
+	if err != nil {
 		s.samlFailure(w, r, err)
 		return
 	}
 	entity := s.deps.PublicURL + "/saml/" + cfg.TenantSlug
-	audience := assertion.find("Audience")
-	if audience == nil || strings.TrimSpace(audience.text()) != entity {
+	if !samlAudienceMatches(assertion, entity) {
 		s.samlFailure(w, r, errors.New("SAML audience mismatch"))
 		return
 	}
-	if conf := assertion.find("SubjectConfirmationData"); conf != nil {
-		acs := s.deps.PublicURL + "/api/auth/sso/saml/" + cfg.TenantSlug + "/acs"
-		if v := conf.attr("Recipient"); v != "" && v != acs {
-			s.samlFailure(w, r, errors.New("SAML recipient mismatch"))
-			return
-		}
-		if v := conf.attr("InResponseTo"); v != "" && v != "_"+nonce {
-			s.samlFailure(w, r, errors.New("SAML request correlation failed"))
-			return
-		}
+	conf := samlSubjectConfirmationData(assertion)
+	if conf == nil {
+		s.samlFailure(w, r, errors.New("SAML subject confirmation missing"))
+		return
+	}
+	if strings.TrimSpace(conf.attr("Recipient")) != acs {
+		s.samlFailure(w, r, errors.New("SAML recipient mismatch"))
+		return
+	}
+	if strings.TrimSpace(conf.attr("InResponseTo")) != "_"+nonce {
+		s.samlFailure(w, r, errors.New("SAML request correlation failed"))
+		return
 	}
 	identity, email, name, err := samlAssertionIdentity(cfg, assertion, certRaw)
 	if err != nil {
+		s.samlFailure(w, r, err)
+		return
+	}
+	if err = s.recordSAMLAssertionReplay(r.Context(), cfg.TenantID, assertionID, notOnOrAfter); err != nil {
 		s.samlFailure(w, r, err)
 		return
 	}
@@ -714,52 +789,106 @@ func (s *Service) samlACS(w http.ResponseWriter, r *http.Request) {
 func (s *Service) samlFailure(w http.ResponseWriter, r *http.Request, err error) {
 	http.Redirect(w, r, s.deps.WebURL+"/login?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
 }
-func validateSAMLTimes(assertion *xmlNode, now time.Time) error {
-	skew := 2 * time.Minute
-	if conditions := assertion.find("Conditions"); conditions != nil {
-		if v := conditions.attr("NotBefore"); v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil || now.Add(skew).Before(t) {
-				return errors.New("SAML assertion is not yet valid")
-			}
-		}
-		if v := conditions.attr("NotOnOrAfter"); v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil || !now.Add(-skew).Before(t) {
-				return errors.New("SAML assertion expired")
-			}
-		}
+func samlSubjectConfirmationData(assertion *xmlNode) *xmlNode {
+	subject := assertion.firstNS("Subject", samlAssertionNS)
+	if subject == nil {
+		return nil
 	}
-	if conf := assertion.find("SubjectConfirmationData"); conf != nil {
-		if v := conf.attr("NotOnOrAfter"); v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil || !now.Add(-skew).Before(t) {
-				return errors.New("SAML subject confirmation expired")
-			}
+	for _, sc := range subject.childrenNS("SubjectConfirmation", samlAssertionNS) {
+		if conf := sc.firstNS("SubjectConfirmationData", samlAssertionNS); conf != nil {
+			return conf
 		}
 	}
 	return nil
+}
+
+func samlAudienceMatches(assertion *xmlNode, entity string) bool {
+	conditions := assertion.firstNS("Conditions", samlAssertionNS)
+	if conditions == nil {
+		return false
+	}
+	for _, restriction := range conditions.childrenNS("AudienceRestriction", samlAssertionNS) {
+		for _, aud := range restriction.childrenNS("Audience", samlAssertionNS) {
+			if strings.TrimSpace(aud.text()) == entity {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) recordSAMLAssertionReplay(ctx context.Context, tenantID, assertionID string, notOnOrAfter time.Time) error {
+	now := s.now()
+	expiresAt := notOnOrAfter.Add(2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	return appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM saml_assertion_replays WHERE expires_at <= ?`), now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO saml_assertion_replays(tenant_id,assertion_id,expires_at,created_at) VALUES(?,?,?,?)`), tenantID, assertionID, expiresAt, now); err != nil {
+			return classifyUnique(err, "SAML assertion replay detected")
+		}
+		return nil
+	})
+}
+
+func validateSAMLTimes(assertion *xmlNode, now time.Time) (time.Time, error) {
+	skew := 2 * time.Minute
+	conditions := assertion.firstNS("Conditions", samlAssertionNS)
+	if conditions == nil {
+		return time.Time{}, errors.New("SAML conditions missing")
+	}
+	if v := conditions.attr("NotBefore"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil || now.Add(skew).Before(t) {
+			return time.Time{}, errors.New("SAML assertion is not yet valid")
+		}
+	}
+	notOnOrAfterRaw := strings.TrimSpace(conditions.attr("NotOnOrAfter"))
+	if notOnOrAfterRaw == "" {
+		return time.Time{}, errors.New("SAML assertion expiration missing")
+	}
+	notOnOrAfter, err := time.Parse(time.RFC3339Nano, notOnOrAfterRaw)
+	if err != nil || !now.Add(-skew).Before(notOnOrAfter) {
+		return time.Time{}, errors.New("SAML assertion expired")
+	}
+	if conf := samlSubjectConfirmationData(assertion); conf != nil {
+		if v := conf.attr("NotOnOrAfter"); v != "" {
+			t, parseErr := time.Parse(time.RFC3339Nano, v)
+			if parseErr != nil || !now.Add(-skew).Before(t) {
+				return time.Time{}, errors.New("SAML subject confirmation expired")
+			}
+		}
+	}
+	return notOnOrAfter, nil
 }
 func samlAttribute(assertion *xmlNode, names ...string) string {
 	wanted := map[string]bool{}
 	for _, name := range names {
 		wanted[strings.ToLower(name)] = true
 	}
-	var walk func(*xmlNode) string
-	walk = func(n *xmlNode) string {
-		if n.Local == "Attribute" && wanted[strings.ToLower(n.attr("Name"))] {
-			if v := n.find("AttributeValue"); v != nil {
-				return strings.TrimSpace(v.text())
-			}
-		}
-		for _, child := range n.Children {
-			if v := walk(child); v != "" {
-				return v
+	checkAttr := func(attr *xmlNode) string {
+		if wanted[strings.ToLower(attr.attr("Name"))] {
+			if v := attr.firstNS("AttributeValue", samlAssertionNS); v != nil {
+				if text := strings.TrimSpace(v.text()); text != "" {
+					return text
+				}
 			}
 		}
 		return ""
 	}
-	return walk(assertion)
+	for _, stmt := range assertion.childrenNS("AttributeStatement", samlAssertionNS) {
+		for _, attr := range stmt.childrenNS("Attribute", samlAssertionNS) {
+			if v := checkAttr(attr); v != "" {
+				return v
+			}
+		}
+	}
+	for _, attr := range assertion.childrenNS("Attribute", samlAssertionNS) {
+		if v := checkAttr(attr); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 func (s *Service) exchangeSSOTicket(w http.ResponseWriter, r *http.Request) {
 	var b struct {

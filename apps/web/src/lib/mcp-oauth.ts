@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { isSafeExternalHttpUrl } from "@/lib/safe-url";
 
 export const MCP_OAUTH_MESSAGE = "zakura-mcp-oauth" as const;
 export const MCP_OAUTH_CHANNEL = "zakura-mcp-oauth";
@@ -12,13 +13,14 @@ export type McpOauthMessage = {
 
 const POPUP_FEATURES = "popup=yes,width=520,height=720,menubar=no,toolbar=no,location=yes,status=no,resizable=yes,scrollbars=yes";
 
-function popupFeatures(): string {
-  if (typeof window === "undefined") return POPUP_FEATURES;
+function popupFeatures(useNoopener = false): string {
+  const base = useNoopener ? `${POPUP_FEATURES},noopener` : POPUP_FEATURES;
+  if (typeof window === "undefined") return base;
   const w = 520;
   const h = 720;
   const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - w) / 2));
   const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - h) / 2));
-  return `${POPUP_FEATURES},left=${left},top=${top}`;
+  return `${base},left=${left},top=${top}`;
 }
 
 /** 每个安装流程使用独立窗口名，互不抢占 */
@@ -34,10 +36,13 @@ export function isMcpOauthMessage(data: unknown): data is McpOauthMessage {
   );
 }
 
-/** 居中弹出窗口打开授权（保留 opener，便于回调页 postMessage） */
+/** 居中弹出窗口打开授权（支持 BroadcastChannel 时使用 noopener） */
 export function openOauthAuthorizeTab(authorizeUrl: string): Window | null {
-  // 不要用 noopener：回调页需要 window.opener 通知引导页
-  return window.open(authorizeUrl, uniquePopupName(), popupFeatures());
+  if (!isSafeExternalHttpUrl(authorizeUrl)) {
+    throw new Error("无效的 OAuth 授权地址");
+  }
+  const canUseBroadcastChannel = typeof BroadcastChannel !== "undefined";
+  return window.open(authorizeUrl, uniquePopupName(), popupFeatures(canUseBroadcastChannel));
 }
 
 /**
@@ -45,12 +50,28 @@ export function openOauthAuthorizeTab(authorizeUrl: string): Window | null {
  * 拿到 authorizeUrl 后再导航。
  */
 export function prepareOauthTab(): Window | null {
-  return window.open("about:blank", uniquePopupName(), popupFeatures());
+  // 需要返回可导航的 Window 引用，因此预开空白页不能带 noopener
+  return window.open("about:blank", uniquePopupName(), popupFeatures(false));
 }
 
 export function navigateOauthTab(tab: Window | null, authorizeUrl: string): Window | null {
+  if (!isSafeExternalHttpUrl(authorizeUrl)) {
+    try {
+      if (tab && !tab.closed) tab.close();
+    } catch {
+      /* ignore */
+    }
+    throw new Error("无效的 OAuth 授权地址");
+  }
   if (tab && !tab.closed) {
     try {
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          tab.opener = null;
+        } catch {
+          /* ignore */
+        }
+      }
       tab.location.href = authorizeUrl;
       try {
         tab.focus();
@@ -93,7 +114,7 @@ export function listenMcpOauthCallback(
   onResult: (msg: McpOauthMessage) => void,
 ): () => void {
   const onMessage = (ev: MessageEvent) => {
-    if (ev.origin && ev.origin !== window.location.origin) return;
+    if (ev.origin !== window.location.origin) return;
     if (!isMcpOauthMessage(ev.data)) return;
     onResult(ev.data);
   };

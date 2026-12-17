@@ -2,12 +2,15 @@ package sys
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,7 +22,15 @@ import (
 	"time"
 )
 
-const updateTimeout = 10 * time.Minute
+const (
+	updateTimeout          = 10 * time.Minute
+	maxUpdateDownloadBytes = 256 << 20 // 256 MiB max agent binary download
+)
+
+// ReleasePublicKeyHex may be injected at build time via -ldflags to require
+// Ed25519 detached signatures on self-update binaries. It can also be supplied
+// at runtime via ZAKURA_UPDATE_PUBLIC_KEY (hex or base64 encoded 32-byte key).
+var ReleasePublicKeyHex = ""
 
 // Resolve symlinks once, before replacing the running inode. On Linux,
 // os.Executable can otherwise start returning the backup's name after a rename.
@@ -45,6 +56,7 @@ func currentSHA256() string { return runningSHA() }
 type UpdateParams struct {
 	URL            string `json:"url"`
 	SHA256         string `json:"sha256"`
+	Signature      string `json:"signature,omitempty"`
 	Version        string `json:"version"`
 	Restart        bool   `json:"restart"`
 	ProgressStream string `json:"progressStream,omitempty"`
@@ -104,7 +116,107 @@ func Apply(ctx context.Context, p UpdateParams, progress func(UpdateProgress)) (
 	return selfUpdater.apply(ctx, p, progress)
 }
 
+func envTruthy(key string) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	return v != "" && !strings.EqualFold(v, "false") && v != "0"
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func validateUpdateURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("url 必须是 HTTPS 二进制下载地址")
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(parsed.Hostname()) || envTruthy("ZAKURA_ALLOW_INSECURE_UPDATE_URL") {
+			return nil
+		}
+		return fmt.Errorf("非本机自更新下载地址必须使用 HTTPS")
+	default:
+		return fmt.Errorf("url 必须是 HTTPS 二进制下载地址")
+	}
+}
+
+func configuredReleasePublicKey() (ed25519.PublicKey, bool, error) {
+	raw := strings.TrimSpace(os.Getenv("ZAKURA_UPDATE_PUBLIC_KEY"))
+	if raw == "" {
+		raw = strings.TrimSpace(ReleasePublicKeyHex)
+	}
+	if raw == "" {
+		return nil, false, nil
+	}
+	if b, err := hex.DecodeString(raw); err == nil && len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), true, nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), true, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(raw); err == nil && len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), true, nil
+	}
+	return nil, true, fmt.Errorf("无效的更新公钥配置")
+}
+
+func decodeEd25519Signature(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("缺少更新包签名")
+	}
+	if b, err := hex.DecodeString(raw); err == nil && len(b) == ed25519.SignatureSize {
+		return b, nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) == ed25519.SignatureSize {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(raw); err == nil && len(b) == ed25519.SignatureSize {
+		return b, nil
+	}
+	return nil, fmt.Errorf("无效的更新包签名格式")
+}
+
+func verifyUpdateSignature(sumHex, signature string) error {
+	pubKey, configured, err := configuredReleasePublicKey()
+	if err != nil {
+		return err
+	}
+	signature = strings.TrimSpace(signature)
+	if !configured {
+		if signature != "" {
+			return fmt.Errorf("提供了更新签名但未配置验证公钥")
+		}
+		return nil
+	}
+	sig, err := decodeEd25519Signature(signature)
+	if err != nil {
+		return err
+	}
+	sumBytes, err := hex.DecodeString(strings.ToLower(strings.TrimSpace(sumHex)))
+	if err != nil || len(sumBytes) != sha256.Size {
+		return fmt.Errorf("无效的摘要")
+	}
+	if !ed25519.Verify(pubKey, sumBytes, sig) && !ed25519.Verify(pubKey, []byte(strings.ToLower(strings.TrimSpace(sumHex))), sig) {
+		return fmt.Errorf("更新包签名验证失败")
+	}
+	return nil
+}
+
 func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(UpdateProgress)) (UpdateResult, error) {
+	if envTruthy("ZAKURA_DISABLE_SELF_UPDATE") {
+		return UpdateResult{}, fmt.Errorf("代理自更新已通过 ZAKURA_DISABLE_SELF_UPDATE 禁用")
+	}
 	if !u.mu.TryLock() {
 		return UpdateResult{}, fmt.Errorf("已有代理更新正在进行，请等待完成")
 	}
@@ -118,9 +230,11 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 	if !validSHA256(p.SHA256) {
 		return UpdateResult{}, fmt.Errorf("sha256 必须是 64 位十六进制摘要")
 	}
-	parsed, err := url.Parse(p.URL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return UpdateResult{}, fmt.Errorf("url 必须是 HTTP(S) 二进制下载地址")
+	if err := validateUpdateURL(p.URL); err != nil {
+		return UpdateResult{}, err
+	}
+	if err := verifyUpdateSignature(p.SHA256, p.Signature); err != nil {
+		return UpdateResult{}, err
 	}
 	if runtime.GOOS == "windows" && !p.Restart {
 		return UpdateResult{}, fmt.Errorf("Windows 自更新需要允许重启")
@@ -278,7 +392,15 @@ func downloadFile(ctx context.Context, url string, dest io.Writer, idleTimeout t
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = LoopbackAwareProxy
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("下载重定向次数过多")
+			}
+			return validateUpdateURL(req.URL.String())
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -290,15 +412,21 @@ func downloadFile(ctx context.Context, url string, dest io.Writer, idleTimeout t
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("下载失败: HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxUpdateDownloadBytes {
+		return "", fmt.Errorf("下载文件超过最大允许大小")
+	}
 	h := sha256.New()
 	writer := &downloadWriter{dest: io.MultiWriter(dest, h), idle: idle, idleTimeout: idleTimeout,
 		progress: progress, total: max(resp.ContentLength, 0)}
-	_, err = io.Copy(writer, resp.Body)
+	written, err := io.Copy(writer, io.LimitReader(resp.Body, maxUpdateDownloadBytes+1))
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
 	}
 	if err != nil {
 		return "", err
+	}
+	if written > maxUpdateDownloadBytes {
+		return "", fmt.Errorf("下载文件超过最大允许大小")
 	}
 	writer.report()
 	return hex.EncodeToString(h.Sum(nil)), nil

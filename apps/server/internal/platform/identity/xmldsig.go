@@ -95,6 +95,12 @@ func parseXMLDocument(raw []byte) (*xmlNode, error) {
 	}
 	return root, nil
 }
+const (
+	xmlDSigNS       = "http://www.w3.org/2000/09/xmldsig#"
+	samlProtocolNS  = "urn:oasis:names:tc:SAML:2.0:protocol"
+	samlAssertionNS = "urn:oasis:names:tc:SAML:2.0:assertion"
+)
+
 func (n *xmlNode) attr(name string) string {
 	for _, a := range n.Attrs {
 		if a.Local == name {
@@ -110,6 +116,83 @@ func (n *xmlNode) first(local string) *xmlNode {
 		}
 	}
 	return nil
+}
+func (n *xmlNode) firstNS(local, ns string) *xmlNode {
+	for _, c := range n.Children {
+		if c.Local == local && (c.URI == "" || c.URI == ns) {
+			return c
+		}
+	}
+	return nil
+}
+func (n *xmlNode) childrenNS(local, ns string) []*xmlNode {
+	var out []*xmlNode
+	for _, c := range n.Children {
+		if c.Local == local && (c.URI == "" || c.URI == ns) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+func (n *xmlNode) findAll(local string) []*xmlNode {
+	var out []*xmlNode
+	if n.Local == local {
+		out = append(out, n)
+	}
+	for _, c := range n.Children {
+		out = append(out, c.findAll(local)...)
+	}
+	return out
+}
+func (n *xmlNode) checkUniqueIDs() error {
+	seen := map[string]bool{}
+	var walk func(*xmlNode) error
+	walk = func(cur *xmlNode) error {
+		idCount := 0
+		for _, a := range cur.Attrs {
+			if a.Local == "ID" || a.Local == "Id" {
+				val := strings.TrimSpace(a.Value)
+				if val == "" {
+					return errors.New("empty XML ID attribute")
+				}
+				idCount++
+				if idCount > 1 {
+					return errors.New("duplicate ID attributes on element")
+				}
+				if seen[val] {
+					return errors.New("duplicate XML ID attribute")
+				}
+				seen[val] = true
+			}
+		}
+		for _, c := range cur.Children {
+			if err := walk(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(n)
+}
+func (n *xmlNode) removeChild(child *xmlNode) {
+	filtered := n.Children[:0]
+	for _, c := range n.Children {
+		if c != child {
+			filtered = append(filtered, c)
+		}
+	}
+	n.Children = filtered
+	parts := n.Parts[:0]
+	for _, part := range n.Parts {
+		if node, ok := part.(*xmlNode); ok && node == child {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	n.Parts = parts
+	if child != nil {
+		child.Parent = nil
+	}
 }
 func (n *xmlNode) find(local string) *xmlNode {
 	if n.Local == local {
@@ -246,21 +329,38 @@ func escapeText(v string) string {
 }
 
 func verifySAMLSignature(root *xmlNode, certificate string) (*xmlNode, error) {
-	sig := root.find("Signature")
-	if sig == nil {
+	if root == nil || root.Local != "Response" || (root.URI != "" && root.URI != samlProtocolNS) {
+		return nil, errors.New("invalid SAML Response root element")
+	}
+	if err := root.checkUniqueIDs(); err != nil {
+		return nil, err
+	}
+	if len(root.childrenNS("Assertion", samlAssertionNS)) > 1 {
+		return nil, errors.New("multiple SAML assertions are not supported")
+	}
+	sigs := root.findAll("Signature")
+	if len(sigs) == 0 {
 		return nil, errors.New("SAML response is unsigned")
 	}
-	signedInfo := sig.first("SignedInfo")
-	signatureValue := sig.first("SignatureValue")
+	if len(sigs) > 1 {
+		return nil, errors.New("multiple XML signatures are not supported")
+	}
+	sig := sigs[0]
+	if sig.URI != "" && sig.URI != xmlDSigNS {
+		return nil, errors.New("invalid XML signature namespace")
+	}
+	signedInfo := sig.firstNS("SignedInfo", xmlDSigNS)
+	signatureValue := sig.firstNS("SignatureValue", xmlDSigNS)
 	if signedInfo == nil || signatureValue == nil {
 		return nil, errors.New("invalid XML signature")
 	}
-	canonMethod := signedInfo.first("CanonicalizationMethod")
-	sigMethod := signedInfo.first("SignatureMethod")
-	ref := signedInfo.first("Reference")
-	if canonMethod == nil || sigMethod == nil || ref == nil {
+	canonMethod := signedInfo.firstNS("CanonicalizationMethod", xmlDSigNS)
+	sigMethod := signedInfo.firstNS("SignatureMethod", xmlDSigNS)
+	refs := signedInfo.childrenNS("Reference", xmlDSigNS)
+	if canonMethod == nil || sigMethod == nil || len(refs) != 1 {
 		return nil, errors.New("incomplete XML signature")
 	}
+	ref := refs[0]
 	if !strings.Contains(canonMethod.attr("Algorithm"), "xml-exc-c14n") {
 		return nil, errors.New("only exclusive XML canonicalization is accepted")
 	}
@@ -272,23 +372,38 @@ func verifySAMLSignature(root *xmlNode, certificate string) (*xmlNode, error) {
 	if target == nil {
 		return nil, errors.New("signature target not found")
 	}
-	transforms := ref.first("Transforms")
+	if sig.Parent != target {
+		return nil, errors.New("enveloped signature must be a direct child of target")
+	}
+	if target != root && !(target.Parent == root && target.Local == "Assertion" && (target.URI == "" || target.URI == samlAssertionNS)) {
+		return nil, errors.New("signature target must be Response or direct-child Assertion")
+	}
+	if len(target.findAll("Signature")) != 1 {
+		return nil, errors.New("multiple XML signatures in target")
+	}
+	transforms := ref.firstNS("Transforms", xmlDSigNS)
 	if transforms == nil {
 		return nil, errors.New("signature transforms missing")
 	}
 	enveloped, exclusive := false, false
 	for _, tr := range transforms.Children {
-		if tr.Local != "Transform" {
-			continue
+		if tr.Local != "Transform" || (tr.URI != "" && tr.URI != xmlDSigNS) {
+			return nil, errors.New("unsafe XML signature transforms")
 		}
 		alg := tr.attr("Algorithm")
-		enveloped = enveloped || strings.Contains(alg, "enveloped-signature")
-		exclusive = exclusive || strings.Contains(alg, "xml-exc-c14n")
+		switch {
+		case strings.Contains(alg, "enveloped-signature"):
+			enveloped = true
+		case strings.Contains(alg, "xml-exc-c14n"):
+			exclusive = true
+		default:
+			return nil, errors.New("unsafe XML signature transforms")
+		}
 	}
 	if !enveloped || !exclusive {
 		return nil, errors.New("unsafe XML signature transforms")
 	}
-	digestMethod, digestValue := ref.first("DigestMethod"), ref.first("DigestValue")
+	digestMethod, digestValue := ref.firstNS("DigestMethod", xmlDSigNS), ref.firstNS("DigestValue", xmlDSigNS)
 	if digestMethod == nil || digestValue == nil || !strings.Contains(digestMethod.attr("Algorithm"), "sha256") {
 		return nil, errors.New("only SHA-256 SAML digests are accepted")
 	}
@@ -345,9 +460,9 @@ func verifySAMLSignature(root *xmlNode, certificate string) (*xmlNode, error) {
 	default:
 		return nil, errors.New("unsupported SAML certificate key")
 	}
-	if target != root && target.Local != "Assertion" {
-		return nil, errors.New("signature target must be Response or Assertion")
-	}
+	// Remove Signature subtree from verified target before any SAML extraction
+	// so unsigned content inside ds:Object or similar cannot be traversed.
+	target.removeChild(sig)
 	return target, nil
 }
 func parseCertificate(raw string) (*x509.Certificate, error) {

@@ -14,8 +14,39 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
 )
+
+func canAccessSession(p httpx.Principal, originJSON string) bool {
+	if strings.TrimSpace(originJSON) == "" {
+		return true
+	}
+	var origin struct {
+		Platform string `json:"platform"`
+		UserID   string `json:"userId"`
+	}
+	if json.Unmarshal([]byte(originJSON), &origin) != nil {
+		return true
+	}
+	if origin.Platform == "zakurabot" && origin.UserID != "" {
+		return !p.APIKey && p.UserID != "" && p.UserID == origin.UserID
+	}
+	return true
+}
+
+func zakuraBotSessionVisibilitySQL(pg bool, alias string, p httpx.Principal) (string, []any) {
+	platformExpr := "coalesce(" + alias + ".origin_json->>'$.platform','')"
+	userExpr := "coalesce(" + alias + ".origin_json->>'$.userId','')"
+	if pg {
+		platformExpr = "coalesce(" + alias + ".origin_json::jsonb->>'platform','')"
+		userExpr = "coalesce(" + alias + ".origin_json::jsonb->>'userId','')"
+	}
+	if p.APIKey || p.UserID == "" {
+		return "(" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '')", nil
+	}
+	return "(" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '' OR " + userExpr + " = ?)", []any{p.UserID}
+}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -300,8 +331,25 @@ func (s *Store) ListAgents(ctx context.Context, tenant string) ([]Agent, error) 
 	}
 	return out, nil
 }
+func (s *Store) validateMemoryProvider(ctx context.Context, tenant string, id *string) error {
+	if id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	var count int64
+	if err := s.deps.Gorm.WithContext(ctx).Table("memory_providers").Where("tenant_id = ? AND id = ?", tenant, strings.TrimSpace(*id)).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) CreateAgent(ctx context.Context, tenant string, in Agent) (Agent, error) {
 	if _, err := s.GetSpace(ctx, tenant, in.SpaceID); err != nil {
+		return Agent{}, err
+	}
+	if err := s.validateMemoryProvider(ctx, tenant, in.MemoryProviderID); err != nil {
 		return Agent{}, err
 	}
 	now := s.now()
@@ -362,6 +410,19 @@ func (s *Store) UpdateAgent(ctx context.Context, tenant, id string, patch map[st
 		}
 		if destination != current.SpaceID {
 			return Agent{}, ErrConflict
+		}
+	}
+	if rawProvider, ok := patch["memoryProviderId"]; ok {
+		if rawProvider == nil || rawProvider == "" {
+			patch["memoryProviderId"] = nil
+		} else {
+			providerID, ok := rawProvider.(string)
+			if !ok {
+				return Agent{}, errors.New("memoryProviderId must be a string or null")
+			}
+			if err := s.validateMemoryProvider(ctx, tenant, &providerID); err != nil {
+				return Agent{}, err
+			}
 		}
 	}
 	allowed := map[string]string{"name": "name", "slug": "slug", "description": "description", "enableMemory": "enable_memory", "memoryProviderId": "memory_provider_id", "config": "config_json", "avatarColor": "avatar_color", "avatarShape": "avatar_shape", "avatarUrl": "avatar_url"}
@@ -501,7 +562,7 @@ func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, i
 	}
 	return in, nil
 }
-func (s *Store) GetSession(ctx context.Context, tenant, agent, id string) (Session, error) {
+func (s *Store) getSessionRaw(ctx context.Context, tenant, agent, id string) (Session, error) {
 	if space, ok := gatewaySpace(agent); ok {
 		return s.getGatewaySession(ctx, tenant, space, id)
 	}
@@ -515,6 +576,16 @@ func (s *Store) GetSession(ctx context.Context, tenant, agent, id string) (Sessi
 	}
 	return c.session(), nil
 }
+func (s *Store) GetSession(ctx context.Context, tenant, agent, id string) (Session, error) {
+	sess, err := s.getSessionRaw(ctx, tenant, agent, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if p, ok := httpx.PrincipalFrom(ctx); ok && !canAccessSession(p, string(sess.Origin)) {
+		return Session{}, ErrNotFound
+	}
+	return sess, nil
+}
 func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []string, limit, offset int) ([]Session, error) {
 	if space, ok := gatewaySpace(agent); ok {
 		return s.listGatewaySessions(ctx, tenant, space, limit, offset)
@@ -522,17 +593,27 @@ func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
-	query := s.deps.Gorm.WithContext(ctx).Table("cloud_agent_sessions").Select(sessionColumnsList).Where("tenant_id = ? AND agent_id = ?", tenant, agent)
+	db := s.deps.Gorm.WithContext(ctx)
+	query := db.Table("cloud_agent_sessions AS s").Select(sessionColumnsList).Where("s.tenant_id = ? AND s.agent_id = ?", tenant, agent)
 	if len(kinds) > 0 {
-		query = query.Where("kind IN ?", kinds)
+		query = query.Where("s.kind IN ?", kinds)
+	}
+	actor, hasActor := httpx.PrincipalFrom(ctx)
+	if hasActor {
+		cond, condArgs := zakuraBotSessionVisibilitySQL(db.Dialector.Name() == "postgres", "s", actor)
+		query = query.Where(cond, condArgs...)
 	}
 	var rows []sessionColumns
-	if err := query.Order("updated_at DESC, id DESC").Limit(limit).Offset(offset).Scan(&rows).Error; err != nil {
+	if err := query.Order("s.updated_at DESC, s.id DESC").Limit(limit).Offset(offset).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]Session, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, c.session())
+		sess := c.session()
+		if hasActor && !canAccessSession(actor, string(sess.Origin)) {
+			continue
+		}
+		out = append(out, sess)
 	}
 	return out, nil
 }
@@ -547,6 +628,9 @@ func (s *Store) SearchSessions(ctx context.Context, tenant, owner, q string, lim
 func (s *Store) UpdateSession(ctx context.Context, tenant, agent, id string, patch map[string]any) (Session, error) {
 	if space, ok := gatewaySpace(agent); ok {
 		return s.updateGatewaySession(ctx, tenant, space, id, patch)
+	}
+	if _, err := s.GetSession(ctx, tenant, agent, id); err != nil {
+		return Session{}, err
 	}
 	allowed := map[string]string{"title": "title", "status": "status", "project": "project", "model": "model", "modelRouteId": "model_route_id", "reasoning": "reasoning", "draftText": "draft_text"}
 	sets := []string{}
@@ -581,6 +665,9 @@ func (s *Store) DeleteSession(ctx context.Context, tenant, agent, id string) err
 			return ErrNotFound
 		}
 		return nil
+	}
+	if _, err := s.GetSession(ctx, tenant, agent, id); err != nil {
+		return err
 	}
 	return s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.cancelApprovalsTx(ctx, tx, tenant, agent, id, ""); err != nil {

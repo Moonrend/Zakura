@@ -14,6 +14,17 @@ import (
 
 // StartDockerExec 交互式 docker exec -i，复用 PtySession 的管道接口。
 func StartDockerExec(container string, command []string, workdir string, env map[string]string) (*LiveStream, error) {
+	if !docker.ValidateArgToken(container) || len(command) == 0 || command[0] == "" {
+		return nil, fmt.Errorf("invalid Docker exec parameters")
+	}
+	if workdir != "" && (strings.HasPrefix(workdir, "-") || strings.ContainsAny(workdir, "\x00\r\n")) {
+		return nil, fmt.Errorf("invalid Docker exec working directory")
+	}
+	for k, v := range env {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n \t") || strings.ContainsRune(v, '\x00') {
+			return nil, fmt.Errorf("invalid Docker exec environment")
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	args := []string{"exec", "-i"}
 	if workdir != "" {
@@ -62,8 +73,11 @@ func StartDockerExecTTY(container string, command []string, workdir string, env 
 }
 
 func dockerTTYArgs(container string, command []string, workdir string, env map[string]string) ([]string, error) {
-	if container == "" || strings.HasPrefix(container, "-") || strings.ContainsAny(container, "\x00\r\n") || len(command) == 0 || command[0] == "" {
+	if !docker.ValidateArgToken(container) || len(command) == 0 || command[0] == "" {
 		return nil, fmt.Errorf("invalid interactive Docker command")
+	}
+	if workdir != "" && (strings.HasPrefix(workdir, "-") || strings.ContainsAny(workdir, "\x00\r\n")) {
+		return nil, fmt.Errorf("invalid interactive Docker working directory")
 	}
 	args := []string{"exec", "-i", "-t"}
 	if workdir != "" {
@@ -71,7 +85,7 @@ func dockerTTYArgs(container string, command []string, workdir string, env map[s
 	}
 	keys := make([]string, 0, len(env))
 	for k := range env {
-		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(env[k], '\x00') {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n \t") || strings.ContainsRune(env[k], '\x00') {
 			return nil, fmt.Errorf("invalid interactive Docker environment")
 		}
 		keys = append(keys, k)
@@ -89,6 +103,9 @@ func wrapPipes(id string, stdin io.WriteCloser, stdout io.ReadCloser, cmd *exec.
 
 // StartDockerAttach 接到容器 PID1 的 stdio（ACP adapter 用）。
 func StartDockerAttach(container string) (*LiveStream, error) {
+	if !docker.ValidateArgToken(container) {
+		return nil, fmt.Errorf("invalid container identity")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := docker.CommandContext(ctx, "attach", "--sig-proxy=false", container)
 	stdin, err := cmd.StdinPipe()

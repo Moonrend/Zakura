@@ -3,6 +3,8 @@ package sys
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -295,5 +297,39 @@ func TestWindowsUpdateUsesEncodedPathsAndWaitsBeforeReplace(t *testing.T) {
 	}
 	if !strings.Contains(script, "AddSeconds(30)") || !strings.Contains(script, "rollback/restart failed") {
 		t.Fatal("missing timeout/rollback")
+	}
+}
+
+func TestUpdateURLSchemeDisableFlagAndEd25519Signature(t *testing.T) {
+	if err := validateUpdateURL("http://example.com/zakura-agent"); err == nil {
+		t.Fatal("non-loopback HTTP update URL was accepted")
+	}
+	if err := validateUpdateURL("https://example.com/zakura-agent"); err != nil {
+		t.Fatalf("HTTPS update URL rejected: %v", err)
+	}
+	if err := validateUpdateURL("http://127.0.0.1:8787/zakura-agent"); err != nil {
+		t.Fatalf("loopback HTTP update URL rejected: %v", err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_UPDATE_PUBLIC_KEY", hex.EncodeToString(pub))
+	sum := digest([]byte("binary-payload"))
+	sumBytes, _ := hex.DecodeString(sum)
+	sig := ed25519.Sign(priv, sumBytes)
+	if err := verifyUpdateSignature(sum, ""); err == nil {
+		t.Fatal("missing signature accepted when release key configured")
+	}
+	if err := verifyUpdateSignature(sum, hex.EncodeToString(sig)); err != nil {
+		t.Fatalf("valid Ed25519 signature rejected: %v", err)
+	}
+	if err := verifyUpdateSignature(digest([]byte("tampered")), hex.EncodeToString(sig)); err == nil {
+		t.Fatal("signature matched tampered digest")
+	}
+	t.Setenv("ZAKURA_DISABLE_SELF_UPDATE", "true")
+	u, _, _ := testUpdater(t)
+	if _, err := u.apply(context.Background(), UpdateParams{URL: "https://example.com/bin", SHA256: sum, Signature: hex.EncodeToString(sig)}, nil); err == nil {
+		t.Fatal("self-update succeeded when disabled via ZAKURA_DISABLE_SELF_UPDATE")
 	}
 }

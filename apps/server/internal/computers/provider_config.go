@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -58,10 +59,14 @@ func ValidateConfiguration(provider Provider, config map[string]string) error {
 	}
 	if provider == SSH {
 		host := config["host"]
-		if host != strings.TrimSpace(host) || strings.ContainsAny(host, "/\\@ \t\r\n") || strings.HasPrefix(host, "-") {
+		if host != strings.TrimSpace(host) || strings.ContainsAny(host, "/\\@% \t\r\n\x00") || strings.HasPrefix(host, "-") {
 			return fmt.Errorf("invalid SSH host")
 		}
-		if net.ParseIP(host) == nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if !isAllowedSSHIP(addr, true) {
+				return fmt.Errorf("invalid SSH host")
+			}
+		} else if net.ParseIP(host) == nil {
 			if len(host) > 253 {
 				return fmt.Errorf("invalid SSH host")
 			}

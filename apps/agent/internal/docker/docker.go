@@ -185,22 +185,129 @@ func Create(ctx context.Context, spec RunSpec) (ContainerInfo, error) {
 	return run(ctx, spec, false)
 }
 
+const (
+	defaultContainerPidsLimit = "512"
+	defaultContainerMemory    = "4g"
+	defaultContainerCPUs      = "2"
+	defaultContainerLogSize   = "20m"
+)
+
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateArgToken rejects empty values, flag-injection leading '-', whitespace, and NUL/control characters.
+func ValidateArgToken(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "-") && !hasControlOrSpace(s)
+}
+
+func validateEnvMap(env map[string]string) error {
+	for k, v := range env {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n") || hasControlOrSpace(k) || strings.ContainsRune(v, '\x00') {
+			return fmt.Errorf("invalid environment variable")
+		}
+	}
+	return nil
+}
+
+func validateLabelMap(labels map[string]string) error {
+	for k, v := range labels {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n") || hasControlOrSpace(k) || strings.ContainsRune(v, '\x00') {
+			return fmt.Errorf("invalid container label")
+		}
+	}
+	return nil
+}
+
+func validateRunSpec(spec RunSpec) error {
+	if !ValidateArgToken(spec.Image) {
+		return fmt.Errorf("invalid container image")
+	}
+	if spec.Name != "" && !ValidateArgToken(spec.Name) {
+		return fmt.Errorf("invalid container name")
+	}
+	if spec.Privileged {
+		return fmt.Errorf("privileged containers are not allowed")
+	}
+	if spec.Network != "" {
+		if !ValidateArgToken(spec.Network) {
+			return fmt.Errorf("invalid container network")
+		}
+		lowerNet := strings.ToLower(spec.Network)
+		if lowerNet == "host" || strings.HasPrefix(lowerNet, "container:") || lowerNet == "ns" || strings.HasPrefix(lowerNet, "ns:") {
+			return fmt.Errorf("host and container network sharing are not allowed")
+		}
+	}
+	if spec.WorkingDir != "" && (strings.HasPrefix(spec.WorkingDir, "-") || hasControlChar(spec.WorkingDir)) {
+		return fmt.Errorf("invalid working directory")
+	}
+	if spec.Restart != "" && !ValidateArgToken(spec.Restart) {
+		return fmt.Errorf("invalid restart policy")
+	}
+	if err := validateEnvMap(spec.Env); err != nil {
+		return err
+	}
+	if err := validateLabelMap(spec.Labels); err != nil {
+		return err
+	}
+	for _, volume := range spec.Volumes {
+		if err := volume.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func containerLimitEnv(key, fallback string) string {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v != "" && ValidateArgToken(v) {
+		return v
+	}
+	return fallback
+}
+
 func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error) {
 	for _, volume := range spec.Volumes {
 		if err := volume.validate(); err != nil {
 			return ContainerInfo{}, err
 		}
 	}
-	if err := Require(); err != nil {
-		return ContainerInfo{}, err
-	}
 	if spec.Image == "" {
 		return ContainerInfo{}, fmt.Errorf("image 不能为空")
+	}
+	if err := validateRunSpec(spec); err != nil {
+		return ContainerInfo{}, err
+	}
+	if err := Require(); err != nil {
+		return ContainerInfo{}, err
 	}
 	if replace && spec.Name != "" {
 		_ = CommandContext(ctx, "rm", "-f", spec.Name).Run()
 	}
-	args := []string{"run", "-d"}
+	args := []string{
+		"run", "-d",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges:true",
+		"--ipc=none",
+		"--pids-limit", containerLimitEnv("ZAKURA_CONTAINER_PIDS_LIMIT", defaultContainerPidsLimit),
+		"--memory", containerLimitEnv("ZAKURA_CONTAINER_MEMORY", defaultContainerMemory),
+		"--cpus", containerLimitEnv("ZAKURA_CONTAINER_CPUS", defaultContainerCPUs),
+		"--log-opt", "max-size=" + containerLimitEnv("ZAKURA_CONTAINER_LOG_MAX_SIZE", defaultContainerLogSize),
+	}
 	if spec.StdinOpen {
 		args = append(args, "-i")
 	}
@@ -217,9 +324,6 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	}
 	if spec.Network != "" && spec.Network != "bridge" && spec.Network != "default" {
 		args = append(args, "--network", spec.Network)
-	}
-	if spec.Privileged {
-		args = append(args, "--privileged")
 	}
 	for k, v := range spec.Env {
 		args = append(args, "-e", k+"="+v)
@@ -269,8 +373,7 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 
 // Start resumes an existing container without replacing it or its bind mounts.
 func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
-	idOrName = strings.TrimSpace(idOrName)
-	if idOrName == "" || strings.HasPrefix(idOrName, "-") {
+	if !ValidateArgToken(idOrName) {
 		return ContainerInfo{}, fmt.Errorf("container identity is required")
 	}
 	if err := Require(); err != nil {
@@ -284,8 +387,7 @@ func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 }
 
 func Stop(ctx context.Context, idOrName string, remove bool) error {
-	idOrName = strings.TrimSpace(idOrName)
-	if idOrName == "" || strings.HasPrefix(idOrName, "-") {
+	if !ValidateArgToken(idOrName) {
 		return fmt.Errorf("container identity is required")
 	}
 	if err := Require(); err != nil {
@@ -315,6 +417,9 @@ func dockerContainerAbsent(out []byte) bool {
 }
 
 func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
+	if !ValidateArgToken(idOrName) {
+		return ContainerInfo{}, fmt.Errorf("invalid container identity")
+	}
 	if err := Require(); err != nil {
 		return ContainerInfo{}, err
 	}
@@ -326,6 +431,11 @@ func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 }
 
 func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, error) {
+	for _, id := range ids {
+		if !ValidateArgToken(id) {
+			return nil, fmt.Errorf("invalid container identity")
+		}
+	}
 	out, err := CommandContext(ctx, append([]string{"inspect"}, ids...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -384,6 +494,12 @@ func Exec(ctx context.Context, idOrName string, command []string, workdir string
 }
 
 func Logs(ctx context.Context, idOrName string, tail int) (string, error) {
+	if !ValidateArgToken(idOrName) {
+		return "", fmt.Errorf("invalid container identity")
+	}
+	if tail < 0 {
+		tail = 200
+	}
 	if err := Require(); err != nil {
 		return "", err
 	}
@@ -393,6 +509,9 @@ func Logs(ctx context.Context, idOrName string, tail int) (string, error) {
 }
 
 func Copy(ctx context.Context, src, dest string) error {
+	if !ValidateArgToken(src) || !ValidateArgToken(dest) {
+		return fmt.Errorf("invalid docker cp source or destination")
+	}
 	if err := Require(); err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type StdioBridgeOptions struct {
 	Dir            string
 	Env            []string
 	Path           string
+	BearerToken    string
 	RequestTimeout time.Duration
 	MaxBodyBytes   int64
 }
@@ -85,9 +87,20 @@ func (b *StdioBridge) ensureStarted() error {
 	}
 	cmd := exec.Command(b.opts.Command, b.opts.Args...)
 	cmd.Dir = b.opts.Dir
-	if len(b.opts.Env) > 0 {
-		cmd.Env = append(os.Environ(), b.opts.Env...)
+	baseEnv := make([]string, 0, len(os.Environ())+len(b.opts.Env))
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "MCP_BRIDGE_TOKEN=") {
+			continue
+		}
+		baseEnv = append(baseEnv, entry)
 	}
+	for _, entry := range b.opts.Env {
+		if strings.HasPrefix(entry, "MCP_BRIDGE_TOKEN=") {
+			continue
+		}
+		baseEnv = append(baseEnv, entry)
+	}
+	cmd.Env = baseEnv
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -322,16 +335,19 @@ func bridgeSessionID() (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
-func (b *StdioBridge) cors(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Mcp-Session-Id, Last-Event-Id, Mcp-Protocol-Version, Accept")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+func (b *StdioBridge) authorized(r *http.Request) bool {
+	if b.opts.BearerToken == "" {
+		return true
+	}
+	fields := strings.Fields(r.Header.Get("Authorization"))
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(fields[1]), []byte(b.opts.BearerToken)) == 1
 }
 func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	b.cors(w)
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
+	if !b.authorized(r) {
+		writeBridgeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
 	if r.URL.Path == "/" || r.URL.Path == "/health" {

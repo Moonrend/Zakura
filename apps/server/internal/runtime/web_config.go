@@ -117,7 +117,11 @@ func webFetchBackendFromEntry(h *handler, ctx context.Context, id string, entry 
 		if h != nil {
 			platformEndpoint = h.platformServiceEndpoint(ctx, id)
 		}
-		backend.BaseURL = firstNonEmpty(backend.BaseURL, platformEndpoint, "https://r.jina.ai")
+		if backend.BaseURL == "" && platformEndpoint != "" {
+			backend.BaseURL = platformEndpoint
+			backend.PlatformManaged = true
+		}
+		backend.BaseURL = firstNonEmpty(backend.BaseURL, "https://r.jina.ai")
 	case "firecrawl":
 		if backend.APIKey == "" && backend.BaseURL == "" {
 			for _, slot := range slots {
@@ -132,7 +136,10 @@ func webFetchBackendFromEntry(h *handler, ctx context.Context, id string, entry 
 		if h != nil {
 			platformEndpoint = h.platformServiceEndpoint(ctx, id)
 		}
-		backend.BaseURL = firstNonEmpty(backend.BaseURL, platformEndpoint)
+		if backend.BaseURL == "" && platformEndpoint != "" {
+			backend.BaseURL = platformEndpoint
+			backend.PlatformManaged = true
+		}
 		if backend.BaseURL == "" && backend.APIKey != "" {
 			backend.BaseURL = "https://api.firecrawl.dev"
 		}
@@ -152,6 +159,7 @@ func webFetchBackendFromEntry(h *handler, ctx context.Context, id string, entry 
 				if slot.usePlatform && h != nil {
 					if ep := h.platformServiceEndpoint(ctx, id); ep != "" {
 						backend.BaseURL = ep
+						backend.PlatformManaged = true
 						break
 					}
 				}
@@ -161,7 +169,10 @@ func webFetchBackendFromEntry(h *handler, ctx context.Context, id string, entry 
 		if h != nil {
 			platformEndpoint = h.platformServiceEndpoint(ctx, id)
 		}
-		backend.BaseURL = firstNonEmpty(backend.BaseURL, platformEndpoint)
+		if backend.BaseURL == "" && platformEndpoint != "" {
+			backend.BaseURL = platformEndpoint
+			backend.PlatformManaged = true
+		}
 		if backend.BaseURL == "" {
 			return webFetchBackend{}, false
 		}
@@ -248,7 +259,7 @@ func (h *handler) effectiveWeb(ctx context.Context, tenant, spaceID, agentID str
 	}
 	backends := nestedMap(fetchSettings, "backends")
 	available := map[string]webFetchBackend{}
-	allowPrivate := mapBoolValue(fetchSettings["allowPrivateHosts"])
+	allowPrivate := mapBoolValue(fetchSettings["allowPrivateHosts"]) && h.deps != nil && !h.deps.MultiTenant && h.deps.AllowPrivateProviders()
 	for _, id := range []string{"native", "jina-reader", "firecrawl", "crawl4ai"} {
 		entry := nestedMap(backends, id)
 		backend, configuredBackend := webFetchBackendFromEntry(h, ctx, id, entry, allowPrivate)

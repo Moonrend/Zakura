@@ -243,12 +243,16 @@ func isAllowedSpaceApprovalKey(key string) bool {
 func (h *handler) spaceApprovalConfig(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	id := chi.URLParam(r, "id")
-	if p.APIKey && (p.AgentID != "" || p.SpaceID != "" && p.SpaceID != id) {
+	if p.IsResourceBound() && (p.AgentID != "" || p.SpaceID != "" && p.SpaceID != id) {
 		httpx.Error(w, http.StatusForbidden, "Space access denied")
 		return
 	}
 	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, id, ""); err != nil {
 		statusErr(w, err)
+		return
+	}
+	if r.Method == http.MethodPut && !spaceAdminAllowed(p) {
+		httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
 		return
 	}
 	space, err := h.store.GetSpace(r.Context(), p.TenantID, id)

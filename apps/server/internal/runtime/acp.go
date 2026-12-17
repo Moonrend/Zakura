@@ -803,7 +803,7 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
-	if p.APIKey && p.AgentID != "" {
+	if p.IsAgentBound() {
 		httpx.Error(w, http.StatusNotFound, "resource not found")
 		return
 	}
@@ -896,7 +896,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
-	if p.APIKey && p.AgentID != "" {
+	if p.IsAgentBound() {
 		httpx.Error(w, http.StatusNotFound, "resource not found")
 		return
 	}

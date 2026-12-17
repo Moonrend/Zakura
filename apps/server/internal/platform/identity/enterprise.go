@@ -82,7 +82,7 @@ func (w scimResponseWriter) Write(body []byte) (int, error) {
 }
 func adminPrincipal(r *http.Request) (httpx.Principal, bool) {
 	p, ok := httpx.PrincipalFrom(r.Context())
-	return p, ok && (p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin)
+	return p, ok && !p.APIKey && !p.OAuth && (p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin)
 }
 func (s *Service) getMFAPolicy(w http.ResponseWriter, r *http.Request) {
 	p, ok := adminPrincipal(r)
@@ -168,6 +168,8 @@ func (s *Service) addDomain(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid joinMode")
 		return
 	}
+	// Force invite_only until DNS ownership is verified.
+	joinMode := "invite_only"
 	token, _ := randomToken(18)
 	id := s.deps.NewID()
 	var existing struct {
@@ -181,22 +183,25 @@ func (s *Service) addDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.gdb(r.Context()).Table("tenant_domains").
 		Select("id,tenant_id,join_mode,COALESCE(verification_token,'') AS verification_token,verified_at,created_at,updated_at").
-		Where("domain = ?", domain).Take(&existing).Error; err == nil {
-		if existing.TenantID != p.TenantID {
-			httpx.Error(w, 400, "domain is already claimed by another team")
-			return
-		}
+		Where("tenant_id = ? AND domain = ?", p.TenantID, domain).Take(&existing).Error; err == nil {
 		httpx.JSON(w, 201, map[string]any{"domain": tenantDomainDTO(existing.ID, domain, existing.JoinMode, existing.VerificationToken, nullableNullString(existing.VerifiedAt), existing.CreatedAt, existing.UpdatedAt)})
 		return
 	}
+	var verifiedElsewhere int64
+	if err := s.gdb(r.Context()).Table("tenant_domains").
+		Where("domain = ? AND tenant_id <> ? AND verified_at IS NOT NULL", domain, p.TenantID).
+		Count(&verifiedElsewhere).Error; err == nil && verifiedElsewhere > 0 {
+		httpx.Error(w, 400, "domain is already claimed by another team")
+		return
+	}
 	now := s.now()
-	err := s.gdb(r.Context()).Create(&models.TenantDomain{ID: &id, TenantID: p.TenantID, Domain: domain, JoinMode: b.JoinMode, VerificationToken: token, CreatedAt: now, UpdatedAt: now}).Error
+	err := s.gdb(r.Context()).Create(&models.TenantDomain{ID: &id, TenantID: p.TenantID, Domain: domain, JoinMode: joinMode, VerificationToken: token, CreatedAt: now, UpdatedAt: now}).Error
 	if err != nil {
 		httpx.Error(w, 400, "domain already configured")
 		return
 	}
 	_ = s.Audit(r.Context(), p.TenantID, "domain.add", p.UserID, "domain", id, map[string]any{"domain": domain})
-	httpx.JSON(w, 201, map[string]any{"domain": tenantDomainDTO(id, domain, b.JoinMode, token, sql.NullString{}, s.now(), s.now())})
+	httpx.JSON(w, 201, map[string]any{"domain": tenantDomainDTO(id, domain, joinMode, token, sql.NullString{}, now, now)})
 }
 func (s *Service) patchDomain(w http.ResponseWriter, r *http.Request) {
 	p, ok := adminPrincipal(r)
@@ -269,7 +274,19 @@ func (s *Service) verifyDomain(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if err := s.gdb(r.Context()).Model(&models.TenantDomain{}).Where("id = ? AND tenant_id = ?", id, p.TenantID).Updates(map[string]any{"verified_at": s.now(), "updated_at": s.now()}).Error; err != nil {
+	now := s.now()
+	err := appdeps.InTx(r.Context(), s.deps.DB, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE tenant_domains SET verified_at=?,updated_at=? WHERE id=? AND tenant_id=?`), now, now, id, p.TenantID); e != nil {
+			return classifyUnique(e, "domain is already claimed by another team")
+		}
+		_, e := tx.ExecContext(r.Context(), s.q(`DELETE FROM tenant_domains WHERE domain=? AND tenant_id<>? AND verified_at IS NULL`), domainRecord.Domain, p.TenantID)
+		return e
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "already claimed") {
+			httpx.Error(w, 409, err.Error())
+			return
+		}
 		httpx.Error(w, 500, "verification update failed")
 		return
 	}
@@ -704,10 +721,23 @@ func (s *Service) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 		if e := tx.QueryRowContext(r.Context(), s.q(`SELECT COUNT(*) FROM scim_user_mappings WHERE tenant_id=? AND external_id=?`), tid, payload.ExternalID).Scan(&exists); e != nil || exists > 0 {
 			return errors.New("User already exists")
 		}
+		verifiedByTenant, verifiedByOther, domErr := s.scimDomainStatus(r.Context(), tx, tid, payload.Email)
+		if domErr != nil {
+			return domErr
+		}
+		if verifiedByOther {
+			return errSCIMUnverifiedDomain
+		}
+		now := s.now()
 		e := tx.QueryRowContext(r.Context(), s.q(`SELECT id FROM users WHERE email=?`), payload.Email).Scan(&userID)
+		existingUser := e == nil
 		if errors.Is(e, sql.ErrNoRows) {
 			userID = s.deps.NewID()
-			if _, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO users(id,email,password_hash,name,status,email_verified_at,created_at,updated_at) VALUES(?,?,NULL,?,'active',?,?,?)`), userID, payload.Email, payload.Name, s.now(), s.now(), s.now()); e != nil {
+			var verifiedAt any
+			if verifiedByTenant {
+				verifiedAt = now
+			}
+			if _, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO users(id,email,password_hash,name,status,email_verified_at,created_at,updated_at) VALUES(?,?,NULL,?,'active',?,?,?)`), userID, payload.Email, payload.Name, verifiedAt, now, now); e != nil {
 				return e
 			}
 		} else if e != nil {
@@ -723,18 +753,28 @@ func (s *Service) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 				return errSCIMOwner
 			}
 			wasRevoked = status == "active" && !payload.Active
-			_, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status=?,updated_at=? WHERE id=? AND tenant_id=?`), scimMembershipStatus(payload.Active), s.now(), membershipID, tid)
+			_, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status=?,updated_at=? WHERE id=? AND tenant_id=?`), scimMembershipStatus(payload.Active), now, membershipID, tid)
+			if e == nil && wasRevoked {
+				if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), now, tid, userID); e == nil {
+					_, e = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), now, tid, userID)
+				}
+			}
 		} else if errors.Is(e, sql.ErrNoRows) {
-			_, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,'member',?,?,?)`), s.deps.NewID(), tid, userID, scimMembershipStatus(payload.Active), s.now(), s.now())
+			if existingUser && !verifiedByTenant {
+				return errSCIMUnverifiedDomain
+			}
+			_, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,'member',?,?,?)`), s.deps.NewID(), tid, userID, scimMembershipStatus(payload.Active), now, now)
 		}
 		if e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO scim_user_mappings(id,tenant_id,user_id,external_id,created_at) VALUES(?,?,?,?,?)`), mappingID, tid, userID, payload.ExternalID, s.now())
+		_, e = tx.ExecContext(r.Context(), s.q(`INSERT INTO scim_user_mappings(id,tenant_id,user_id,external_id,created_at) VALUES(?,?,?,?,?)`), mappingID, tid, userID, payload.ExternalID, now)
 		return e
 	})
 	if err != nil {
-		if errors.Is(err, errSCIMOwner) {
+		if errors.Is(err, errSCIMUnverifiedDomain) {
+			scimError(w, 403, "mutability", err.Error())
+		} else if errors.Is(err, errSCIMOwner) {
 			scimError(w, 409, "mutability", err.Error())
 		} else {
 			scimError(w, 409, "uniqueness", err.Error())
@@ -802,7 +842,18 @@ func (s *Service) scimUpdateUser(w http.ResponseWriter, r *http.Request, replace
 		}
 		now := s.now()
 		if next.Email != mapped.Email {
-			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE users SET email=?,name=?,email_version=email_version+1,updated_at=? WHERE id=?`), next.Email, next.Name, now, mapped.UserID); e != nil {
+			newVerifiedByTenant, newVerifiedByOther, domErr := s.scimDomainStatus(r.Context(), tx, tid, next.Email)
+			if domErr != nil {
+				return domErr
+			}
+			if newVerifiedByOther {
+				return errSCIMUnverifiedDomain
+			}
+			var nextVerifiedAt any
+			if newVerifiedByTenant {
+				nextVerifiedAt = now
+			}
+			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE users SET email=?,name=?,email_verified_at=?,email_version=email_version+1,updated_at=? WHERE id=?`), next.Email, next.Name, nextVerifiedAt, now, mapped.UserID); e != nil {
 				return e
 			}
 			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE auth_tokens SET consumed_at=? WHERE user_id=? AND kind='email_verify' AND consumed_at IS NULL`), now, mapped.UserID); e != nil {
@@ -811,7 +862,7 @@ func (s *Service) scimUpdateUser(w http.ResponseWriter, r *http.Request, replace
 		} else if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE users SET name=?,updated_at=? WHERE id=?`), next.Name, now, mapped.UserID); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status=?,updated_at=? WHERE tenant_id=? AND user_id=?`), scimMembershipStatus(next.Active), s.now(), tid, mapped.UserID); e != nil {
+		if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status=?,updated_at=? WHERE tenant_id=? AND user_id=?`), scimMembershipStatus(next.Active), now, tid, mapped.UserID); e != nil {
 			return e
 		}
 		if next.ExternalID != mapped.ExternalID {
@@ -821,7 +872,10 @@ func (s *Service) scimUpdateUser(w http.ResponseWriter, r *http.Request, replace
 		}
 		if mapped.Active() && !next.Active {
 			revokedUserID = mapped.UserID
-			_, _ = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), s.now(), tid, mapped.UserID)
+			if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), now, tid, mapped.UserID); e != nil {
+				return e
+			}
+			_, _ = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), now, tid, mapped.UserID)
 		}
 		result = scimUserObject(id, next.ExternalID, next.Email, next.Name, next.Active)
 		return nil
@@ -830,6 +884,8 @@ func (s *Service) scimUpdateUser(w http.ResponseWriter, r *http.Request, replace
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			scimError(w, 404, "", "User not found")
+		case errors.Is(err, errSCIMUnverifiedDomain):
+			scimError(w, 403, "mutability", err.Error())
 		case errors.Is(err, errSCIMOwner), errors.Is(err, errSCIMSharedProfile):
 			scimError(w, 409, "mutability", err.Error())
 		case errors.Is(err, errSCIMInvalid):
@@ -867,10 +923,14 @@ func (s *Service) scimDeleteUser(w http.ResponseWriter, r *http.Request) {
 		if mapped.MembershipStatus != "active" {
 			return nil
 		}
-		if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status='suspended',updated_at=? WHERE tenant_id=? AND user_id=?`), s.now(), tid, userID); e != nil {
+		revokedAt := s.now()
+		if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE tenant_memberships SET status='suspended',updated_at=? WHERE tenant_id=? AND user_id=?`), revokedAt, tid, userID); e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), s.now(), tid, userID)
+		if _, e = tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(r.Context(), s.q(`UPDATE user_sessions SET revoked_at=? WHERE tenant_id=? AND user_id=? AND revoked_at IS NULL`), revokedAt, tid, userID)
 		return e
 	})
 	if err != nil {
@@ -1023,12 +1083,32 @@ func scimUserObject(id, externalID, email, name string, active bool) map[string]
 }
 
 var (
-	errSCIMOwner         = errors.New("SCIM cannot deactivate a tenant owner")
-	errSCIMSharedProfile = errors.New("SCIM cannot change the global profile of a user shared with another tenant")
-	errSCIMInvalid       = errors.New("valid userName required")
-	scimFilterRx         = regexp.MustCompile(`(?i)(?:userName|emails\.value)\s+eq\s+"([^"]+)"`)
-	scimMemberPathRx     = regexp.MustCompile(`(?i)members\s*\[\s*value\s+eq\s+"([^"]+)"\s*\]`)
+	errSCIMOwner            = errors.New("SCIM cannot deactivate a tenant owner")
+	errSCIMSharedProfile    = errors.New("SCIM cannot change the global profile of a user shared with another tenant")
+	errSCIMUnverifiedDomain = errors.New("SCIM cannot provision or link a user for this unverified email domain")
+	errSCIMInvalid          = errors.New("valid userName required")
+	scimFilterRx            = regexp.MustCompile(`(?i)(?:userName|emails\.value)\s+eq\s+"([^"]+)"`)
+	scimMemberPathRx        = regexp.MustCompile(`(?i)members\s*\[\s*value\s+eq\s+"([^"]+)"\s*\]`)
 )
+
+func (s *Service) scimDomainStatus(ctx context.Context, db scimQueryer, tenantID, email string) (verifiedByTenant bool, verifiedByOther bool, err error) {
+	parts := strings.SplitN(strings.ToLower(strings.TrimSpace(email)), "@", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return false, false, errSCIMInvalid
+	}
+	var ownerTenantID string
+	qErr := db.QueryRowContext(ctx, s.q(`SELECT tenant_id FROM tenant_domains WHERE domain=? AND verified_at IS NOT NULL LIMIT 1`), parts[1]).Scan(&ownerTenantID)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if qErr != nil {
+		return false, false, qErr
+	}
+	if ownerTenantID == tenantID {
+		return true, false, nil
+	}
+	return false, true, nil
+}
 
 type scimUserPayload struct {
 	Email, Name, ExternalID string

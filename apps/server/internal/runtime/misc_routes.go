@@ -263,13 +263,16 @@ func (h *handler) getCapability(w http.ResponseWriter, r *http.Request, key stri
 	httpx.JSON(w, http.StatusOK, result)
 }
 func (h *handler) putCapability(w http.ResponseWriter, r *http.Request, key string) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var cfg map[string]any
 	if httpx.DecodeJSON(r, &cfg) != nil {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
 	if endpoint, ok := cfg["endpoint"].(string); ok && endpoint != "" {
-		if _, e := serviceURL(endpoint, ""); e != nil {
+		if _, e := h.providerURL(endpoint, ""); e != nil {
 			statusErr(w, e)
 			return
 		}
@@ -294,6 +297,9 @@ func (h *handler) putWebSearch(w http.ResponseWriter, r *http.Request) {
 	h.putCapability(w, r, "web-search")
 }
 func (h *handler) patchInstanceTool(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	inst, e := h.getInstance(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if e != nil {
@@ -403,6 +409,9 @@ func (h *handler) modelAuthConfig(ctx context.Context, tenant, id string) (Upstr
 	return u, cfg, nil
 }
 func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	u, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if e != nil {
@@ -415,11 +424,27 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "deviceAuthorizationUrl and clientId required in upstream config")
 		return
 	}
+	deviceTarget, e := h.providerURL(deviceURL, "")
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
+	tokenURL, _ := cfg["tokenUrl"].(string)
+	if tokenURL != "" {
+		if _, e := h.providerURL(tokenURL, ""); e != nil {
+			statusErr(w, e)
+			return
+		}
+	}
 	form := url.Values{"client_id": []string{clientID}}
 	if scope, _ := cfg["scope"].(string); scope != "" {
 		form.Set("scope", scope)
 	}
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, deviceURL, strings.NewReader(form.Encode()))
+	req, e := http.NewRequestWithContext(r.Context(), http.MethodPost, deviceTarget.String(), strings.NewReader(form.Encode()))
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, e := h.service.gateway.providerHTTPClient().Do(req)
 	if e != nil {
@@ -455,7 +480,7 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 		device.ExpiresIn = 600
 	}
 	loginID := h.store.id()
-	modelAuthLogins.Store(loginID, modelAuthLogin{TenantID: p.TenantID, UpstreamID: u.ID, DeviceCode: device.DeviceCode, TokenURL: fmt.Sprint(cfg["tokenUrl"]), ClientID: clientID, ExpiresAt: h.store.now().Add(time.Duration(device.ExpiresIn) * time.Second)})
+	modelAuthLogins.Store(loginID, modelAuthLogin{TenantID: p.TenantID, UpstreamID: u.ID, DeviceCode: device.DeviceCode, TokenURL: tokenURL, ClientID: clientID, ExpiresAt: h.store.now().Add(time.Duration(device.ExpiresIn) * time.Second)})
 	verification := device.VerificationURIComplete
 	if verification == "" {
 		verification = device.VerificationURI
@@ -463,6 +488,9 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": "device", "status": "pending", "userCode": device.UserCode, "verificationUrl": verification, "interval": device.Interval, "expiresIn": device.ExpiresIn})
 }
 func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
@@ -483,7 +511,11 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := rawLogin.(modelAuthLogin)
-	if login.TenantID != p.TenantID || login.UpstreamID != id || h.store.now().After(login.ExpiresAt) {
+	if login.TenantID != p.TenantID || login.UpstreamID != id {
+		httpx.Error(w, http.StatusNotFound, "login not found")
+		return
+	}
+	if h.store.now().After(login.ExpiresAt) {
 		modelAuthLogins.Delete(b.LoginID)
 		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": "login expired"})
 		return
@@ -493,12 +525,21 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "token endpoint is not configured")
 		return
 	}
+	tokenTarget, e := h.providerURL(tokenURL, "")
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	key := p.TenantID + ":" + id
 	modelAuthPolls.Store(key, cancel)
 	defer modelAuthPolls.Delete(key)
 	form := url.Values{"grant_type": []string{"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": []string{login.DeviceCode}, "client_id": []string{clientID}}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, tokenTarget.String(), strings.NewReader(form.Encode()))
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, e := h.service.gateway.providerHTTPClient().Do(req)
 	if e != nil {
@@ -546,6 +587,9 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "complete"})
 }
 func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
@@ -597,13 +641,23 @@ func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": kind, "status": "complete"})
 }
 func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
-	key := principal(r).TenantID + ":" + chi.URLParam(r, "id")
+	if !requireProviderAdmin(w, r) {
+		return
+	}
+	p := principal(r)
+	id := chi.URLParam(r, "id")
+	key := p.TenantID + ":" + id
 	var b struct {
 		LoginID string `json:"loginId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	if b.LoginID != "" {
-		modelAuthLogins.Delete(b.LoginID)
+		if rawLogin, ok := modelAuthLogins.Load(b.LoginID); ok {
+			login := rawLogin.(modelAuthLogin)
+			if (login.TenantID == p.TenantID && login.UpstreamID == id) || h.store.now().After(login.ExpiresAt) {
+				modelAuthLogins.Delete(b.LoginID)
+			}
+		}
 	}
 	if v, ok := modelAuthPolls.Load(key); ok {
 		v.(context.CancelFunc)()
@@ -611,6 +665,9 @@ func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "cancelled"})
 }
 func (h *handler) modelAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
 	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)

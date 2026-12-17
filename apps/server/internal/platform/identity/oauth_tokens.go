@@ -135,12 +135,20 @@ func (s *Service) exchangeRefresh(w http.ResponseWriter, r *http.Request, c oaut
 		oauthError(w, 500, "server_error", "token signing failed")
 		return
 	}
-	var id, family, userID, tenantID, scope string
-	var agentID, resource sql.NullString
+	var id, family, userID, tenantID, scope, expiresAt string
+	var agentID, resource, consumedAt, revokedAt sql.NullString
 	var out map[string]any
 	var issueErr error
+	var reuseFamily string
 	err := appdeps.InTx(r.Context(), s.deps.DB, func(tx *sql.Tx) error {
-		if e := tx.QueryRowContext(r.Context(), s.q(`SELECT id,COALESCE(family_id,id),user_id,tenant_id,agent_id,scope,resource FROM oauth_refresh_tokens WHERE token_hash=? AND client_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?`), hex.EncodeToString(h[:]), c.ID, s.now()).Scan(&id, &family, &userID, &tenantID, &agentID, &scope, &resource); e != nil {
+		if e := tx.QueryRowContext(r.Context(), s.q(`SELECT id,COALESCE(family_id,id),user_id,tenant_id,agent_id,scope,resource,consumed_at,revoked_at,expires_at FROM oauth_refresh_tokens WHERE token_hash=? AND client_id=?`), hex.EncodeToString(h[:]), c.ID).Scan(&id, &family, &userID, &tenantID, &agentID, &scope, &resource, &consumedAt, &revokedAt, &expiresAt); e != nil {
+			return errors.New("invalid refresh token")
+		}
+		if consumedAt.Valid {
+			reuseFamily = family
+			return errors.New("refresh token reuse detected")
+		}
+		if revokedAt.Valid || expiresAt <= s.now() {
 			return errors.New("invalid refresh token")
 		}
 		res, e := tx.ExecContext(r.Context(), s.q(`UPDATE oauth_refresh_tokens SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL`), s.now(), id)
@@ -149,6 +157,7 @@ func (s *Service) exchangeRefresh(w http.ResponseWriter, r *http.Request, c oaut
 		}
 		n, _ := res.RowsAffected()
 		if n != 1 {
+			reuseFamily = family
 			return errors.New("refresh token already used")
 		}
 		binding, e := s.oauthGrantBinding(r.Context(), tx, tenantID, agentID.String, resource.String, strings.TrimSpace(v.Get("resource")))
@@ -159,6 +168,9 @@ func (s *Service) exchangeRefresh(w http.ResponseWriter, r *http.Request, c oaut
 		out, issueErr = s.issueOAuthTokensTx(r.Context(), tx, key, c.ID, userID, tenantID, nullString(agentID), scope, nullString(resource), family)
 		return issueErr
 	})
+	if reuseFamily != "" {
+		_ = s.gdb(r.Context()).Model(&models.OauthRefreshToken{}).Where("family_id = ? AND revoked_at IS NULL", reuseFamily).Update("revoked_at", s.now()).Error
+	}
 	if err != nil {
 		if issueErr != nil {
 			oauthError(w, 500, "server_error", "token issue failed")
@@ -273,20 +285,33 @@ func (s *Service) oauthBearer(next http.Handler) http.Handler {
 func (s *Service) userinfo(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Context().Value(oauthClaimsKey{}).(jwt.MapClaims)
 	subject, _ := c["sub"].(string)
-	if subject == "" {
+	tenantID, _ := c["tid"].(string)
+	if tenantID == "" {
+		tenantID, _ = c["tenantId"].(string)
+	}
+	if subject == "" || tenantID == "" {
 		oauthError(w, 401, "invalid_token", "User not found")
 		return
 	}
-	var account models.User
-	if s.gdb(r.Context()).Select("email,name,email_verified_at").Where("id = ? AND status = 'active'", subject).Take(&account).Error != nil {
+	var row struct {
+		Email           string  `gorm:"column:email"`
+		Name            *string `gorm:"column:name"`
+		EmailVerifiedAt *string `gorm:"column:email_verified_at"`
+	}
+	if s.gdb(r.Context()).Table("users AS u").
+		Select("u.email,u.name,u.email_verified_at").
+		Joins("JOIN tenant_memberships m ON m.user_id = u.id AND m.tenant_id = ?", tenantID).
+		Joins("JOIN tenants t ON t.id = m.tenant_id").
+		Where("u.id = ? AND u.status = 'active' AND m.status = 'active' AND t.status = 'active'", subject).
+		Take(&row).Error != nil {
 		oauthError(w, 401, "invalid_token", "User not found")
 		return
 	}
-	email, name := account.Email, derefString(account.Name)
+	email, name := row.Email, derefString(row.Name)
 	out := map[string]any{"sub": subject}
 	scope, _ := c["scope"].(string)
 	if scopeContains(scope, "email") || scopeContains(scope, "openid") || scopeContains(scope, "mcp") {
-		out["email"], out["email_verified"] = email, account.EmailVerifiedAt != nil
+		out["email"], out["email_verified"] = email, row.EmailVerifiedAt != nil
 	}
 	if scopeContains(scope, "profile") || scopeContains(scope, "openid") {
 		if name != "" {

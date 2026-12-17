@@ -118,7 +118,10 @@ func (s *Service) takeWebSession(ctx context.Context, userID, kind, parent strin
 	return wa.SessionData{}, errors.New("WebAuthn challenge expired")
 }
 
-func (s *Service) takeWebSessionAny(ctx context.Context, kind, parent string) (wa.SessionData, error) {
+func (s *Service) takeWebSessionByChallenge(ctx context.Context, kind, parent, challenge string) (wa.SessionData, error) {
+	if strings.TrimSpace(challenge) == "" {
+		return wa.SessionData{}, errors.New("WebAuthn challenge missing")
+	}
 	var tokens []models.AuthToken
 	if err := s.gdb(ctx).Select("id,meta_json").Where("kind = ? AND consumed_at IS NULL AND expires_at > ?", kind, s.now()).Order("created_at DESC").Find(&tokens).Error; err != nil {
 		return wa.SessionData{}, err
@@ -140,6 +143,9 @@ func (s *Service) takeWebSessionAny(ctx context.Context, kind, parent string) (w
 		if json.Unmarshal(meta.Session, &session) != nil {
 			continue
 		}
+		if !subtleString(session.Challenge, challenge) {
+			continue
+		}
 		res := s.gdb(ctx).Model(&models.AuthToken{}).Where("id = ? AND consumed_at IS NULL", derefString(stored.ID)).Update("consumed_at", s.now())
 		if res.Error != nil {
 			return wa.SessionData{}, res.Error
@@ -151,8 +157,35 @@ func (s *Service) takeWebSessionAny(ctx context.Context, kind, parent string) (w
 	return wa.SessionData{}, errors.New("WebAuthn challenge expired")
 }
 
+func extractWebAuthnClientChallenge(clientDataB64 string) (string, error) {
+	if strings.TrimSpace(clientDataB64) == "" {
+		return "", errors.New("missing clientDataJSON")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(clientDataB64)
+	if err != nil {
+		raw, err = base64.URLEncoding.DecodeString(clientDataB64)
+	}
+	if err != nil {
+		raw, err = base64.StdEncoding.DecodeString(clientDataB64)
+	}
+	if err != nil {
+		return "", errors.New("invalid clientDataJSON encoding")
+	}
+	var clientData struct {
+		Challenge string `json:"challenge"`
+	}
+	if json.Unmarshal(raw, &clientData) != nil || strings.TrimSpace(clientData.Challenge) == "" {
+		return "", errors.New("missing challenge in clientDataJSON")
+	}
+	return clientData.Challenge, nil
+}
+
 func (s *Service) beginWebAuthnRegistration(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	user, err := s.loadWebUser(r.Context(), p.UserID)
 	if err != nil {
 		httpx.Error(w, 404, "user not found")
@@ -176,6 +209,10 @@ func (s *Service) beginWebAuthnRegistration(w http.ResponseWriter, r *http.Reque
 }
 func (s *Service) finishWebAuthnRegistration(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Response json.RawMessage `json:"response"`
 		Name     string          `json:"name"`
@@ -317,6 +354,10 @@ func (s *Service) beginWebAuthnPasswordlessLogin(w http.ResponseWriter, r *http.
 		httpx.JSON(w, 200, options)
 		return
 	}
+	if s.passwordLoginBlockedBySSO(r.Context(), email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
+		return
+	}
 	var account models.User
 	if err := s.gdb(r.Context()).Select("id").Where("email = ? AND status = 'active'", email).Take(&account).Error; err != nil {
 		httpx.Error(w, 400, "该邮箱未设置通行密钥")
@@ -352,6 +393,10 @@ func (s *Service) finishWebAuthnPasswordlessLogin(w http.ResponseWriter, r *http
 		s.finishWebAuthnDiscoverableLogin(w, r, b.Assertion)
 		return
 	}
+	if s.passwordLoginBlockedBySSO(r.Context(), email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
+		return
+	}
 	var account models.User
 	if err := s.gdb(r.Context()).Select("id").Where("email = ? AND status = 'active'", email).Take(&account).Error; err != nil {
 		httpx.Error(w, 401, "invalid credentials")
@@ -371,11 +416,17 @@ func (s *Service) finishWebAuthnPasswordlessLogin(w http.ResponseWriter, r *http
 func (s *Service) finishWebAuthnDiscoverableLogin(w http.ResponseWriter, r *http.Request, assertion json.RawMessage) {
 	var payload struct {
 		Response struct {
-			UserHandle string `json:"userHandle"`
+			UserHandle     string `json:"userHandle"`
+			ClientDataJSON string `json:"clientDataJSON"`
 		} `json:"response"`
 	}
 	if json.Unmarshal(assertion, &payload) != nil || payload.Response.UserHandle == "" {
 		httpx.Error(w, 401, "invalid credentials")
+		return
+	}
+	challenge, err := extractWebAuthnClientChallenge(payload.Response.ClientDataJSON)
+	if err != nil {
+		httpx.Error(w, 400, err.Error())
 		return
 	}
 	userHandle, err := base64.RawURLEncoding.DecodeString(payload.Response.UserHandle)
@@ -388,8 +439,12 @@ func (s *Service) finishWebAuthnDiscoverableLogin(w http.ResponseWriter, r *http
 	}
 	userID := string(userHandle)
 	var account models.User
-	if err = s.gdb(r.Context()).Select("id").Where("id = ? AND status = 'active'", userID).Take(&account).Error; err != nil {
+	if err = s.gdb(r.Context()).Select("id,email").Where("id = ? AND status = 'active'", userID).Take(&account).Error; err != nil {
 		httpx.Error(w, 401, "invalid credentials")
+		return
+	}
+	if s.passwordLoginBlockedBySSO(r.Context(), account.Email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
 		return
 	}
 	user, err := s.loadWebUser(r.Context(), userID)
@@ -397,7 +452,7 @@ func (s *Service) finishWebAuthnDiscoverableLogin(w http.ResponseWriter, r *http
 		httpx.Error(w, 401, "invalid credentials")
 		return
 	}
-	session, err := s.takeWebSessionAny(r.Context(), "webauthn_passwordless", "")
+	session, err := s.takeWebSessionByChallenge(r.Context(), "webauthn_passwordless", "", challenge)
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
 		return
@@ -461,6 +516,10 @@ func (s *Service) issuePasswordlessSession(w http.ResponseWriter, r *http.Reques
 	if err := s.gdb(r.Context()).Where("id = ? AND status = 'active'", userID).Take(&dbUser).Error; err != nil {
 		return errors.New("account unavailable")
 	}
+	if s.passwordLoginBlockedBySSO(r.Context(), dbUser.Email) {
+		httpx.JSON(w, 403, map[string]any{"error": "This account requires company SSO", "code": "sso_required"})
+		return nil
+	}
 	t, role, err := s.resolveActiveTenant(r.Context(), userID)
 	if err != nil {
 		return err
@@ -480,6 +539,10 @@ func (s *Service) issuePasswordlessSession(w http.ResponseWriter, r *http.Reques
 }
 func (s *Service) renameWebAuthnCredential(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
 	var b struct {
 		Name string `json:"name"`
 	}
@@ -499,6 +562,45 @@ func (s *Service) renameWebAuthnCredential(w http.ResponseWriter, r *http.Reques
 }
 func (s *Service) deleteWebAuthnCredential(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
+	if p.APIKey || p.OAuth {
+		httpx.Error(w, 403, "Interactive session required")
+		return
+	}
+	var b struct {
+		TOTP            string `json:"totp"`
+		RecoveryCode    string `json:"recoveryCode"`
+		EmailCode       string `json:"emailCode"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"currentPassword"`
+	}
+	if r.Body != nil {
+		_ = httpx.DecodeJSON(r, &b)
+	}
+	methods, _, _, err := s.mfaDecision(r.Context(), p.UserID, p.Role)
+	if err != nil {
+		httpx.Error(w, 404, "not found")
+		return
+	}
+	verified := false
+	if (b.TOTP != "" || b.RecoveryCode != "") && methodsIncludes(methods, "totp") {
+		if err := s.verifySecondFactor(r.Context(), p.UserID, b.TOTP, b.RecoveryCode); err != nil {
+			httpx.Error(w, 400, err.Error())
+			return
+		}
+		verified = true
+	} else if b.EmailCode != "" && methodsIncludes(methods, "email") {
+		if err := s.verifyChallengeEmailCode(r.Context(), p.UserID, b.EmailCode); err != nil {
+			httpx.Error(w, 400, err.Error())
+			return
+		}
+		verified = true
+	} else if pw := firstText(b.CurrentPassword, b.Password); pw != "" && s.verifyUserPassword(r.Context(), p.UserID, pw) {
+		verified = true
+	}
+	if !verified {
+		httpx.Error(w, 400, "verification required")
+		return
+	}
 	var totpUser models.User
 	var count, required int64
 	_ = s.gdb(r.Context()).Select("totp_enabled_at").Where("id = ?", p.UserID).Take(&totpUser).Error

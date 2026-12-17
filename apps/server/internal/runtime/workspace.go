@@ -911,6 +911,11 @@ func (h *handler) getRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"node": node})
 }
 func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+		httpx.Error(w, http.StatusForbidden, "node management permission required")
+		return
+	}
 	var b struct {
 		Name, Slug, Kind, Endpoint, StorageRoot string
 		Capabilities, Labels                    json.RawMessage
@@ -934,7 +939,6 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	if b.StorageRoot == "" {
 		b.StorageRoot = "/var/lib/zakura"
 	}
-	p := principal(r)
 	if b.IsShared && !p.IsPlatformAdmin {
 		httpx.Error(w, 403, "platform admin required for shared nodes")
 		return
@@ -980,6 +984,11 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"node": node, "token": token, "install": install, "installTailscale": installTailscale, "hostJoinsTailscale": tsAvailable, "meshProvider": meshProvider})
 }
 func (h *handler) patchRuntimeNode(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+		httpx.Error(w, http.StatusForbidden, "node management permission required")
+		return
+	}
 	m, e := decodeMap(r)
 	if e != nil {
 		httpx.Error(w, 400, "invalid JSON")

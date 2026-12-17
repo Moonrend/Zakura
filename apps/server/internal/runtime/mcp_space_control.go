@@ -30,7 +30,7 @@ func (h *handler) authorizeStoredMCPInstance(ctx context.Context, p httpx.Princi
 		return owner, nil
 	}
 	if scope == "tenant" {
-		if (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			return "", ErrNotFound
 		}
 		owner, _ := h.mcpOwnerSpace(ctx, inst)
@@ -77,7 +77,7 @@ func mcpPublicConfig(raw json.RawMessage) json.RawMessage {
 	if json.Unmarshal(raw, &config) != nil {
 		return json.RawMessage(`{}`)
 	}
-	for _, key := range []string{"env", "headers", "token", "apiKey", "accessToken", "access_token", "credentials", "secret", "clientSecret"} {
+	for _, key := range []string{"env", "headers", "token", "apiKey", "accessToken", "access_token", "credentials", "secret", "clientSecret", "oauthClientSecret", "bridgeToken"} {
 		delete(config, key)
 	}
 	out, _ := json.Marshal(config)

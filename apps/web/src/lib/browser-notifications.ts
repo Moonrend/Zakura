@@ -1,3 +1,5 @@
+import { isSafeExternalHttpUrl, isSafeInternalPath } from "@/lib/safe-url";
+
 /**
  * 浏览器通知连接器：偏好默认开启；权限需用户手势授权。
  */
@@ -52,11 +54,20 @@ export function showConnectorNotification(input: {
       tag: input.tag,
     });
     if (input.onClickUrl) {
-      n.onclick = () => {
-        window.focus();
-        window.location.assign(input.onClickUrl!);
-        n.close();
-      };
+      const targetUrl = input.onClickUrl;
+      if (isSafeInternalPath(targetUrl)) {
+        n.onclick = () => {
+          window.focus();
+          window.location.assign(targetUrl);
+          n.close();
+        };
+      } else if (isSafeExternalHttpUrl(targetUrl)) {
+        n.onclick = () => {
+          window.focus();
+          window.open(targetUrl, "_blank", "noopener,noreferrer");
+          n.close();
+        };
+      }
     }
     return true;
   } catch {

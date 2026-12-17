@@ -382,11 +382,7 @@ func (r *remoteWorkspace) extract(ctx context.Context, archivePath, destination 
 		return errors.New("archive exceeds size limit")
 	}
 	write := func(name string, data []byte, dir bool) error {
-		clean := path.Clean(strings.ReplaceAll(name, "\\", "/"))
-		if clean == "." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
-			return errors.New("archive path traversal")
-		}
-		target := path.Join(destination, clean)
+		target := path.Join(destination, name)
 		if dir {
 			params, err := r.pathParams(target)
 			if err != nil {
@@ -397,19 +393,30 @@ func (r *remoteWorkspace) extract(ctx context.Context, archivePath, destination 
 		_, err := r.write(ctx, target, data)
 		return err
 	}
+	return extractRemoteArchiveBytes(archivePath, raw, write)
+}
+
+func extractRemoteArchiveBytes(archivePath string, raw []byte, writeEntry func(cleanName string, data []byte, dir bool) error) error {
+	write := func(name string, data []byte, dir bool) error {
+		clean := path.Clean(strings.ReplaceAll(name, "\\", "/"))
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+			return errors.New("archive path traversal")
+		}
+		return writeEntry(clean, data, dir)
+	}
 	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
 		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 		if err != nil {
 			return err
 		}
+		if len(zr.File) > 10000 {
+			return errors.New("archive has too many entries")
+		}
 		total := int64(0)
 		for _, file := range zr.File {
-			if file.Mode()&os.ModeSymlink != 0 {
+			mode := file.Mode()
+			if mode&os.ModeSymlink != 0 || (!mode.IsDir() && !mode.IsRegular()) {
 				return errors.New("archive symlinks are not allowed")
-			}
-			total += int64(file.UncompressedSize64)
-			if total > maxWorkspaceUpload {
-				return errors.New("archive expands beyond limit")
 			}
 			if file.FileInfo().IsDir() {
 				if err = write(file.Name, nil, true); err != nil {
@@ -417,15 +424,23 @@ func (r *remoteWorkspace) extract(ctx context.Context, archivePath, destination 
 				}
 				continue
 			}
+			remaining := int64(maxWorkspaceUpload) - total
+			if remaining < 0 {
+				return errors.New("archive expands beyond limit")
+			}
 			in, err := file.Open()
 			if err != nil {
 				return err
 			}
-			data, err := io.ReadAll(io.LimitReader(in, maxWorkspaceUpload+1))
+			data, err := io.ReadAll(io.LimitReader(in, remaining+1))
 			_ = in.Close()
 			if err != nil {
 				return err
 			}
+			if int64(len(data)) > remaining {
+				return errors.New("archive expands beyond limit")
+			}
+			total += int64(len(data))
 			if err = write(file.Name, data, false); err != nil {
 				return err
 			}
@@ -443,6 +458,7 @@ func (r *remoteWorkspace) extract(ctx context.Context, archivePath, destination 
 	}
 	tr := tar.NewReader(reader)
 	total := int64(0)
+	entries := 0
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -451,19 +467,27 @@ func (r *remoteWorkspace) extract(ctx context.Context, archivePath, destination 
 		if err != nil {
 			return err
 		}
+		entries++
+		if entries > 10000 {
+			return errors.New("archive has too many entries")
+		}
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
 			return errors.New("archive links and special files are not allowed")
 		}
-		total += header.Size
-		if total > maxWorkspaceUpload {
+		remaining := int64(maxWorkspaceUpload) - total
+		if header.Size < 0 || header.Size > remaining {
 			return errors.New("archive expands beyond limit")
 		}
 		data := []byte(nil)
 		if header.Typeflag == tar.TypeReg {
-			data, err = io.ReadAll(io.LimitReader(tr, header.Size))
+			data, err = io.ReadAll(io.LimitReader(tr, remaining+1))
 			if err != nil {
 				return err
 			}
+			if int64(len(data)) > remaining {
+				return errors.New("archive expands beyond limit")
+			}
+			total += int64(len(data))
 		}
 		if err = write(header.Name, data, header.Typeflag == tar.TypeDir); err != nil {
 			return err

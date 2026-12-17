@@ -31,6 +31,7 @@ func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
 			h := manager.h
 			h.acp = manager
 			actor := acpMCPUser(t, h)
+			actor.Role = "owner"
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			if err := h.saveSpaceACP(ctx, "tenant", agent.SpaceID, map[string]any{"permissionPolicy": "allow", "agents": map[string]any{"codex": map[string]any{"enabled": true, "command": "fake-adapter"}}}); err != nil {

@@ -140,3 +140,30 @@ func TestDockerCreateRejectsMalformedConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestHardenedRootSpaceIDAndSandboxMethodGuards(t *testing.T) {
+	t.Setenv("ZAKURA_SANDBOX_ENABLED", "")
+	serverHandler := New("server", t.TempDir())
+	res := sandboxCall(t, serverHandler, "host.fs.list", map[string]any{"root": "/etc", "path": "/"})
+	if res.Error == "" {
+		t.Fatal("server handler accepted caller-supplied root")
+	}
+	for _, badSpace := range []string{"..", "../etc", "a/b", `a\b`} {
+		res = sandboxCall(t, serverHandler, "host.fs.list", map[string]any{"spaceId": badSpace, "path": "/"})
+		if res.Error == "" {
+			t.Fatalf("accepted invalid spaceId %q", badSpace)
+		}
+	}
+	t.Setenv("ZAKURA_SANDBOX_ENABLED", "true")
+	enforced := New("computer", t.TempDir())
+	for _, method := range []string{"docker.copy", "sys.update"} {
+		res = sandboxCall(t, enforced, method, map[string]any{})
+		if res.Error == "" || !strings.Contains(res.Error, "sandbox") {
+			t.Fatalf("%s was not denied in sandbox mode: %+v", method, res)
+		}
+	}
+	res = sandboxCall(t, enforced, "host.fs.list", map[string]any{"root": "/etc", "path": "/"})
+	if res.Error == "" {
+		t.Fatal("sandbox handler accepted caller-supplied root")
+	}
+}

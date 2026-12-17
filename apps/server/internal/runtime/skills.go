@@ -444,6 +444,9 @@ func (h *handler) createMemoryProvider(w http.ResponseWriter, r *http.Request) {
 		b.Slug = slugify(b.Name)
 	}
 	id := h.store.id()
+	if b.Config != nil {
+		delete(b.Config, "apiKeyEnc")
+	}
 	if key, ok := b.Config["apiKey"].(string); ok && key != "" {
 		plain, _ := json.Marshal(map[string]any{"apiKey": key})
 		enc, err := secretBox(h.deps.Secret, "memory-provider:"+id, plain)
@@ -527,6 +530,9 @@ func (h *handler) patchMemoryProvider(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(existingRow.ConfigJSON), &existing)
 		patch, _ := v.(map[string]any)
 		for key, value := range patch {
+			if key == "apiKeyEnc" {
+				continue
+			}
 			existing[key] = value
 		}
 		if key, ok := existing["apiKey"].(string); ok {

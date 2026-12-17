@@ -152,6 +152,7 @@ func (p railwayComputerProvider) observe(ctx context.Context, creds railwayCrede
 	client, fingerprint, err := computers.DialSSHFirstUse(ctx, computers.SSHDialConfig{
 		Host: p.dialHost(), Port: p.dialPort(), User: p.dialUser(),
 		PrivateKey: creds.PrivateKey, HostKeyFingerprint: creds.HostKeyFingerprint,
+		AllowPrivate: p.h.deps.AllowPrivateProviders(),
 	})
 	if err != nil {
 		return nil, "", err

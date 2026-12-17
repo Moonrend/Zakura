@@ -14,7 +14,7 @@ import (
 func (h *handler) resourceScopeMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := principal(r)
-		if !p.APIKey || p.AgentID == "" && p.SpaceID == "" {
+		if !p.IsResourceBound() {
 			next.ServeHTTP(w, r)
 			return
 		}

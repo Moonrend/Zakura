@@ -797,12 +797,16 @@ func (h *handler) patchAgentSkill(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenant := principal(r).TenantID
 	paramID := chi.URLParam(r, "skillId")
-	_, _, scope, resolvedSkillID, aRow, sRow, tRow, err := h.resolveAgentSkillForRead(ctx, tenant, agent, paramID)
+	_, _, scope, resolvedSkillID, aRow, _, _, err := h.resolveAgentSkillForRead(ctx, tenant, agent, paramID)
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
 	now := runtimeTimeString(h.store.now())
+	if scope != "agent" && b.AutoUpdate != nil {
+		httpx.Error(w, http.StatusForbidden, "autoUpdate cannot be modified on inherited skills at Agent scope")
+		return
+	}
 	if scope == "agent" {
 		updates := map[string]any{"updated_at": now}
 		if b.Enabled != nil {
@@ -815,31 +819,10 @@ func (h *handler) patchAgentSkill(w http.ResponseWriter, r *http.Request) {
 			skillHTTPError(w, err)
 			return
 		}
-	} else {
-		if b.Enabled != nil {
-			if err := h.upsertScopedPluginOverride(ctx, tenant, "skill", resolvedSkillID, "agent", agent.ID, *b.Enabled); err != nil {
-				statusErr(w, err)
-				return
-			}
-		}
-		if b.AutoUpdate != nil {
-			if scope == "space" {
-				if err := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("id = ?", sRow.ID).Updates(map[string]any{
-					"auto_update": *b.AutoUpdate,
-					"updated_at":  now,
-				}).Error; err != nil {
-					skillHTTPError(w, err)
-					return
-				}
-			} else if scope == "tenant" {
-				if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id = ?", tRow.ID).Updates(map[string]any{
-					"auto_update": *b.AutoUpdate,
-					"updated_at":  now,
-				}).Error; err != nil {
-					skillHTTPError(w, err)
-					return
-				}
-			}
+	} else if b.Enabled != nil {
+		if err := h.upsertScopedPluginOverride(ctx, tenant, "skill", resolvedSkillID, "agent", agent.ID, *b.Enabled); err != nil {
+			statusErr(w, err)
+			return
 		}
 	}
 	dto, _, _, _, _, _, _, err := h.resolveAgentSkillForRead(ctx, tenant, agent, paramID)
@@ -1302,7 +1285,7 @@ func (h *handler) resolveSpaceEffectiveMCPDTOs(ctx context.Context, tenantID, sp
 
 func (h *handler) listTenantMCPInstances(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "") {
+	if p.IsResourceBound() {
 		statusErr(w, ErrNotFound)
 		return
 	}
@@ -1395,6 +1378,17 @@ func (h *handler) patchSpaceMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerSpace := canonicalMCPOwnerSpaceID(inst.OwnerSpaceID, inst.Config)
+	if p.IsResourceBound() && scope == "space" && ownerSpace != spaceID {
+		storedInst, getErr := h.getMCPInstance(ctx, p.TenantID, instanceID)
+		if getErr != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+		if _, authErr := h.authorizeStoredMCPInstance(ctx, p, storedInst); authErr != nil {
+			statusErr(w, ErrNotFound)
+			return
+		}
+	}
 
 	if *b.Enabled {
 		if err := h.ValidateMCPBinding(ctx, p.TenantID, spaceID, instanceID); err != nil {

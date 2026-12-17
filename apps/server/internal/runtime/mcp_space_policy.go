@@ -5,9 +5,45 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
+
+func mcpURLOrigin(raw string) (scheme, host, port string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(u.Scheme)
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	port = u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else if scheme == "http" {
+			port = "80"
+		}
+	}
+	return scheme, host, port, true
+}
+
+func mcpURLOriginChanged(oldRaw, newRaw string) bool {
+	if strings.TrimSpace(oldRaw) == strings.TrimSpace(newRaw) {
+		return false
+	}
+	os, oh, op, ook := mcpURLOrigin(oldRaw)
+	ns, nh, np, nok := mcpURLOrigin(newRaw)
+	if !ook || !nok {
+		return true
+	}
+	return os != ns || oh != nh || op != np
+}
 
 func (h *handler) authorizeMCPPolicy(ctx context.Context, p httpx.Principal, space, agent *string) error {
 	s, a := "", ""
@@ -18,7 +54,7 @@ func (h *handler) authorizeMCPPolicy(ctx context.Context, p httpx.Principal, spa
 		a = *agent
 	}
 	if s == "" && a == "" {
-		if p.APIKey && (p.SpaceID != "" || p.AgentID != "") {
+		if p.IsResourceBound() {
 			return ErrNotFound
 		}
 		return nil
@@ -27,8 +63,8 @@ func (h *handler) authorizeMCPPolicy(ctx context.Context, p httpx.Principal, spa
 	if err != nil {
 		return err
 	}
-	// An Agent-bound key can only alter its own narrowing, never the Space ceiling.
-	if p.APIKey && p.AgentID != "" && a != p.AgentID {
+	// An Agent-bound credential can only alter its own narrowing, never the Space ceiling.
+	if p.IsAgentBound() && a != p.AgentID {
 		return ErrNotFound
 	}
 	return nil
@@ -165,6 +201,34 @@ func (h *handler) patchMCPConfig(ctx context.Context, tenant, id string, patch j
 			}
 		}
 	}
+	if rawBridgeImage, hasBridgeImage := next["bridgeImage"]; hasBridgeImage {
+		newImage, valid := rawBridgeImage.(string)
+		if !valid {
+			return "", "", errors.New("stdio execution fields must use their declared types")
+		}
+		curImage, _ := current["bridgeImage"].(string)
+		if strings.TrimSpace(newImage) != "" && strings.TrimSpace(newImage) != strings.TrimSpace(curImage) {
+			if actor.APIKey || actor.IsResourceBound() || (!actor.IsPlatformAdmin && actor.Role != "owner" && actor.Role != "admin") {
+				return "", "", errors.New("custom stdio images require an administrator")
+			}
+		}
+	}
+	urlOriginChanged := false
+	currentURL, _ := current["url"].(string)
+	if strings.TrimSpace(currentURL) == "" {
+		currentURL, _ = current["mcpUrl"].(string)
+	}
+	for _, urlKey := range []string{"url", "mcpUrl"} {
+		if rawURL, hasURL := next[urlKey]; hasURL {
+			newURL, valid := rawURL.(string)
+			if !valid {
+				return "", "", errors.New("url must be a string")
+			}
+			if mcpURLOriginChanged(currentURL, newURL) {
+				urlOriginChanged = true
+			}
+		}
+	}
 	ociApproved, _ := current[stdioOCIApprovalKey].(bool)
 	currentCommand, _ := current["command"].(string)
 	currentPackageManager, _ := current["packageManager"].(string)
@@ -181,6 +245,11 @@ func (h *handler) patchMCPConfig(ctx context.Context, tenant, id string, patch j
 		}
 		if e = json.Unmarshal(plain, &secret); e != nil {
 			return "", "", e
+		}
+	}
+	if urlOriginChanged {
+		for _, key := range []string{"token", "apiKey", "accessToken", "access_token", "headers", "credentials", "secret", "clientSecret", "oauthClientSecret", "bridgeToken"} {
+			delete(secret, key)
 		}
 	}
 	for key, value := range next {

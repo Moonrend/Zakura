@@ -240,6 +240,9 @@ func (h *handler) modelsForUpstream(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"models": list})
 }
 func (h *handler) createUpstreamModel(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var x UpstreamModel
 	if httpx.DecodeJSON(r, &x) != nil || x.UpstreamID == "" || x.NativeModel == "" {
 		httpx.Error(w, 400, "upstreamId and nativeModel required")
@@ -279,6 +282,9 @@ func (h *handler) createUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, x)
 }
 func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	m, e := decodeMap(r)
 	if e != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -348,6 +354,9 @@ func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	statusErr(w, ErrNotFound)
 }
 func (h *handler) deleteUpstreamModel(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	tenant := principal(r).TenantID
 	id := chi.URLParam(r, "id")
 	e := h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -375,6 +384,9 @@ func decodeIDs(r *http.Request) ([]string, error) {
 	return b.IDs, e
 }
 func (h *handler) batchDeleteUpstreamModels(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var body struct {
 		IDs        []string `json:"ids"`
 		UpstreamID string   `json:"upstreamId"`
@@ -433,6 +445,9 @@ func (h *handler) batchDeleteUpstreamModels(w http.ResponseWriter, r *http.Reque
 	httpx.JSON(w, 200, map[string]any{"deleted": n})
 }
 func (h *handler) batchDeleteUpstreams(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	ids, e := decodeIDs(r)
 	if e != nil || len(ids) == 0 {
 		httpx.Error(w, 400, "ids required")
@@ -460,6 +475,9 @@ func (h *handler) batchDeleteUpstreams(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"deleted": n})
 }
 func (h *handler) syncUpstreamModels(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var body struct {
 		ModelIDs []string `json:"modelIds"`
 	}
@@ -634,6 +652,9 @@ func (h *handler) matchModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"models": out})
 }
 func (h *handler) refreshModelCatalog(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	result, err := h.refreshCatalogMetadata(r.Context(), principal(r).TenantID)
 	if err != nil {
 		if len(result.Failed) == len(modelCatalogSources) {
@@ -650,6 +671,9 @@ func (h *handler) refreshModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, result)
 }
 func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
+	if !requireProviderAdmin(w, r) {
+		return
+	}
 	var b struct {
 		Models []UpstreamModel `json:"models"`
 	}
