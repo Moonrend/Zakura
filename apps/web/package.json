@@ -6,11 +6,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --port 3001",
-    "build": "vite build",
+    "dev": "pnpm --dir ../.. --filter @zakura/shared build && vite --port 3001",
+    "build": "pnpm --dir ../.. --filter @zakura/shared build && vite build",
     "start": "node scripts/serve-static.mjs",
     "preview": "vite preview --port 3001",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "pnpm --dir ../.. --filter @zakura/shared build && tsc -p tsconfig.json --noEmit",
     "test": "pnpm --filter @zakura/shared exec tsx --tsconfig ../../apps/web/tsconfig.json --test \"../../apps/web/src/lib/*.test.ts\""
   },
   "dependencies": {

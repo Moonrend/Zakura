@@ -3,9 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Zakura Bot 猫系动态头像设计预览 · Neko-Bot Studio</title>
+  <title>Zakura Bot 大三角 Q 弹猫耳设计预览 · Neko-Bot Studio v2</title>
   <style>
-    /* Fluid Functionalism × Material Design 3 Surface System (Light & Dark) */
     :root {
       --bg-page: #f6f7f9;
       --surface-1: #ffffff;
@@ -13,7 +12,6 @@
       --surface-3: #e7ebf2;
       --fg-text: #16181d;
       --fg-muted: #5c6370;
-      --fg-subtle: #88909f;
       --border-col: rgba(15, 23, 42, 0.085);
       --border-strong: rgba(15, 23, 42, 0.18);
       --accent: #181a20;
@@ -33,7 +31,6 @@
       --surface-3: #2c303b;
       --fg-text: #f3f4f6;
       --fg-muted: #9ca3af;
-      --fg-subtle: #6b7280;
       --border-col: rgba(255, 255, 255, 0.08);
       --border-strong: rgba(255, 255, 255, 0.22);
       --accent: #f3f4f6;
@@ -79,36 +76,21 @@
       display: flex;
       align-items: center;
       gap: 10px;
+      flex-wrap: wrap;
     }
     .brand-badge {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
       padding: 3px 9px;
       border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
       background: var(--accent);
       color: var(--accent-fg);
-      letter-spacing: 0.01em;
     }
-    .brand-title h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 650;
-      letter-spacing: -0.01em;
-    }
-    .brand-sub {
-      font-size: 12px;
-      color: var(--fg-muted);
-      margin-left: 4px;
-    }
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
+    .brand-title h1 { margin: 0; font-size: 16px; font-weight: 650; }
+    .brand-sub { font-size: 12px; color: var(--fg-muted); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
     .seg-group {
       display: inline-flex;
@@ -148,13 +130,11 @@
       cursor: pointer;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
       transition: transform 120ms ease, background 150ms ease, border-color 150ms ease;
     }
-    .btn-ghost:hover {
-      background: var(--surface-2);
-      border-color: var(--border-strong);
-    }
+    .btn-ghost:hover { background: var(--surface-2); border-color: var(--border-strong); }
     .btn-ghost:active { transform: scale(0.97); }
 
     .container {
@@ -166,16 +146,13 @@
       gap: 24px;
     }
 
-    /* Hero Studio Grid */
     .studio-grid {
       display: grid;
-      grid-template-columns: minmax(320px, 450px) minmax(0, 1fr);
+      grid-template-columns: minmax(320px, 445px) minmax(0, 1fr);
       gap: 18px;
       align-items: start;
     }
-    @media (max-width: 900px) {
-      .studio-grid { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 900px) { .studio-grid { grid-template-columns: 1fr; } }
 
     .panel-card {
       background: var(--surface-1);
@@ -185,25 +162,20 @@
       padding: 20px;
     }
 
-    .hero-stage-card {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
+    .hero-stage-card { display: flex; flex-direction: column; gap: 15px; }
     .hero-arena {
       position: relative;
-      min-height: 268px;
+      min-height: 264px;
       border-radius: 18px;
       background:
-        radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--surface-3) 65%, transparent), transparent 72%),
+        radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--surface-3) 65%, transparent), transparent 72%),
         var(--surface-2);
       border: 1px solid var(--border-col);
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 24px;
-      padding: 22px 16px 18px;
+      padding: 24px 16px 18px;
       cursor: pointer;
       user-select: none;
       overflow: hidden;
@@ -214,36 +186,18 @@
       left: 14px;
       font-size: 12px;
       color: var(--fg-muted);
-      background: color-mix(in srgb, var(--surface-1) 82%, transparent);
+      background: color-mix(in srgb, var(--surface-1) 84%, transparent);
       padding: 3px 9px;
       border-radius: 999px;
       border: 1px solid var(--border-col);
       pointer-events: none;
     }
-    .hero-char-col {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-    }
-    .hero-char-cap {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--fg-muted);
-    }
-    .hero-svg {
-      width: 196px;
-      height: 196px;
-      overflow: visible;
-      transition: transform 180ms var(--ease-overshoot);
-    }
+    .hero-char-col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .hero-char-cap { font-size: 12px; font-weight: 600; color: var(--fg-muted); }
+    .hero-svg { width: 192px; height: 192px; overflow: visible; transition: transform 180ms var(--ease-overshoot); }
     .hero-arena:active .hero-svg { transform: scale(0.95); }
 
-    .action-row {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-    }
+    .action-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 
     .size-strip-box {
       background: var(--surface-2);
@@ -255,10 +209,11 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--fg-muted);
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
     }
     .size-scale-strip {
       display: flex;
@@ -267,55 +222,24 @@
       gap: 10px;
       flex-wrap: wrap;
     }
-    .size-cell {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-    }
-    .size-avatar-box {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      overflow: visible;
-    }
-    .size-cap {
-      font-size: 12px;
-      color: var(--fg-muted);
-      white-space: nowrap;
-    }
+    .size-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .size-avatar-box { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; overflow: visible; }
+    .size-cap { font-size: 12px; color: var(--fg-muted); white-space: nowrap; }
 
-    /* Controls Panel */
-    .controls-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
+    .controls-stack { display: flex; flex-direction: column; gap: 15px; }
     .state-explain-box {
       background: var(--surface-2);
       border: 1px solid var(--border-col);
       border-radius: 15px;
-      padding: 12px 14px;
+      padding: 11px 14px;
       display: flex;
       flex-direction: column;
       gap: 3px;
     }
-    .state-explain-title {
-      font-size: 13px;
-      font-weight: 650;
-      color: var(--fg-text);
-    }
-    .state-explain-line {
-      font-size: 12px;
-      color: var(--fg-muted);
-    }
+    .state-explain-title { font-size: 13px; font-weight: 650; color: var(--fg-text); }
+    .state-explain-line { font-size: 12px; color: var(--fg-muted); }
 
-    .chip-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .chip-grid { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip-btn {
       border: 1px solid var(--border-col);
       background: var(--surface-2);
@@ -327,31 +251,14 @@
       cursor: pointer;
       transition: all 140ms var(--ease-fluid);
     }
-    .chip-btn.is-subtle {
-      background: transparent;
-      color: var(--fg-muted);
-    }
-    .chip-btn:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-3);
-      color: var(--fg-text);
-    }
-    .chip-btn.is-active {
-      background: var(--accent);
-      color: var(--accent-fg);
-      border-color: var(--accent);
-      font-weight: 600;
-    }
+    .chip-btn.is-subtle { background: transparent; color: var(--fg-muted); }
+    .chip-btn:hover { border-color: var(--border-strong); background: var(--surface-3); color: var(--fg-text); }
+    .chip-btn.is-active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 
-    .color-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
+    .color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .color-swatch {
-      width: 28px;
-      height: 28px;
+      width: 27px;
+      height: 27px;
       border-radius: 999px;
       border: 1px solid rgba(0, 0, 0, 0.14);
       cursor: pointer;
@@ -363,21 +270,9 @@
     }
     html.dark .color-swatch { border-color: rgba(255, 255, 255, 0.18); }
     .color-swatch:hover { transform: scale(1.1); }
-    .swatch-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 999px;
-      opacity: 0;
-      transform: scale(0.4);
-      transition: all 140ms ease;
-    }
-    .color-swatch.is-active {
-      box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--fg-text);
-    }
-    .color-swatch.is-active .swatch-dot {
-      opacity: 1;
-      transform: scale(1);
-    }
+    .swatch-dot { width: 8px; height: 8px; border-radius: 999px; opacity: 0; transform: scale(0.4); transition: all 140ms ease; }
+    .color-swatch.is-active { box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--fg-text); }
+    .color-swatch.is-active .swatch-dot { opacity: 1; transform: scale(1); }
     .color-custom-label {
       display: inline-flex;
       align-items: center;
@@ -389,56 +284,49 @@
       border: 1px dashed var(--border-strong);
       cursor: pointer;
     }
-    .color-custom-label input {
-      width: 18px;
-      height: 18px;
-      border: 0;
-      padding: 0;
-      background: transparent;
-      cursor: pointer;
-    }
+    .color-custom-label input { width: 18px; height: 18px; border: 0; padding: 0; background: transparent; cursor: pointer; }
 
-    .toggles-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
-      gap: 8px 12px;
+    .sliders-box {
       background: var(--surface-2);
       border: 1px solid var(--border-col);
       border-radius: 15px;
       padding: 12px 14px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 10px 16px;
     }
-    .chk-item {
+    .slider-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .slider-top {
       display: flex;
       align-items: center;
-      gap: 8px;
+      justify-content: space-between;
+      color: var(--fg-muted);
+    }
+    .slider-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--fg-text);
+      font-weight: 600;
+    }
+    .slider-item input[type="range"] {
+      width: 100%;
+      accent-color: var(--fg-text);
+      cursor: pointer;
+    }
+    .chk-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
       font-size: 12px;
       color: var(--fg-text);
       cursor: pointer;
       user-select: none;
     }
-    .chk-item input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      accent-color: var(--fg-text);
-      cursor: pointer;
-    }
-    .ear-style-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--fg-muted);
-    }
-    .ear-style-select {
-      background: var(--surface-1);
-      color: var(--fg-text);
-      border: 1px solid var(--border-col);
-      border-radius: 8px;
-      padding: 4px 8px;
-      font-size: 12px;
-    }
 
-    /* Showcase Tabs Section */
     .tabs-header {
       display: flex;
       flex-wrap: wrap;
@@ -448,65 +336,38 @@
       border-bottom: 1px solid var(--border-col);
       padding-bottom: 12px;
     }
-    .tabs-nav {
-      display: flex;
-      gap: 8px;
-      overflow-x: auto;
-    }
+    .tabs-nav { display: flex; gap: 8px; overflow-x: auto; }
     .tab-btn {
       border: 1px solid var(--border-col);
       background: var(--surface-1);
       color: var(--fg-muted);
       font-size: 13px;
       font-weight: 600;
-      padding: 8px 15px;
+      padding: 8px 14px;
       border-radius: 12px;
       cursor: pointer;
       white-space: nowrap;
       transition: all 150ms var(--ease-fluid);
     }
     .tab-btn:hover { color: var(--fg-text); border-color: var(--border-strong); }
-    .tab-btn.is-active {
-      background: var(--accent);
-      color: var(--accent-fg);
-      border-color: var(--accent);
-    }
+    .tab-btn.is-active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 
-    .matrix-grid-states {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(295px, 1fr));
-      gap: 14px;
-    }
-    .matrix-grid-shapes {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-      gap: 14px;
-    }
+    .matrix-grid-states { display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 14px; }
+    .matrix-grid-shapes { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 14px; }
 
     .sub-card {
       background: var(--surface-1);
       border: 1px solid var(--border-col);
       border-radius: 18px;
-      padding: 16px;
+      padding: 15px;
       box-shadow: var(--shadow-card);
       transition: border-color 150ms ease, transform 150ms var(--ease-fluid);
       cursor: pointer;
     }
-    .sub-card:hover {
-      border-color: var(--border-strong);
-      transform: translateY(-1px);
-    }
-    .sub-card.is-selected {
-      border-color: var(--fg-text);
-      box-shadow: 0 0 0 1px var(--fg-text), var(--shadow-card);
-    }
+    .sub-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .sub-card.is-selected { border-color: var(--fg-text); box-shadow: 0 0 0 1px var(--fg-text), var(--shadow-card); }
 
-    .state-card-top {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      margin-bottom: 10px;
-    }
+    .state-card-top { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
     .state-stage-pair {
       display: flex;
       align-items: flex-end;
@@ -516,13 +377,7 @@
       border-radius: 14px;
       border: 1px solid var(--border-col);
     }
-    .state-lg-slot {
-      width: 68px;
-      height: 68px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
+    .state-lg-slot { width: 68px; height: 68px; display: inline-flex; align-items: center; justify-content: center; }
     .state-sm-slot {
       width: 28px;
       height: 28px;
@@ -538,19 +393,8 @@
     .avatar-svg-36 { width: 38px; height: 38px; overflow: visible; }
     .avatar-svg-28 { width: 29px; height: 29px; overflow: visible; }
 
-    .state-head-meta {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 6px;
-      min-width: 0;
-    }
-    .state-title-line {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
+    .state-head-meta { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+    .state-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .state-name { font-size: 15px; font-weight: 650; }
     .state-code {
       font-size: 12px;
@@ -569,19 +413,9 @@
       background: var(--pill-bg);
       color: var(--fg-text);
     }
-    .state-desc-block p {
-      margin: 4px 0 0;
-      font-size: 12px;
-      color: var(--fg-muted);
-      line-height: 1.45;
-    }
-    .state-desc-block strong { color: var(--fg-text); font-weight: 600; }
+    .state-desc-block p { margin: 4px 0 0; font-size: 12px; color: var(--fg-muted); line-height: 1.45; }
 
-    .shape-card {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
+    .shape-card { display: flex; flex-direction: column; gap: 10px; }
     .shape-card-stage {
       height: 104px;
       border-radius: 14px;
@@ -591,35 +425,21 @@
       align-items: center;
       justify-content: center;
     }
-    .shape-title-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 4px;
-    }
-    .shape-name { font-size: 14px; font-weight: 650; }
-    .shape-desc { margin: 0; font-size: 12px; color: var(--fg-muted); }
+    .shape-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .shape-name { font-size: 13px; font-weight: 650; }
+    .shape-desc { margin: 3px 0 0; font-size: 12px; color: var(--fg-muted); }
 
-    /* Tab 3: Simulated Zakura Bot Mode UI */
-    .scenarios-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 20px;
-    }
     .zakura-mock-shell {
       display: grid;
-      grid-template-columns: 290px minmax(0, 1fr);
+      grid-template-columns: 295px minmax(0, 1fr);
       background: var(--surface-1);
       border: 1px solid var(--border-col);
       border-radius: 22px;
       box-shadow: var(--shadow-elev);
       overflow: hidden;
-      min-height: 420px;
+      min-height: 410px;
     }
-    @media (max-width: 780px) {
-      .zakura-mock-shell { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 780px) { .zakura-mock-shell { grid-template-columns: 1fr; } }
     .mock-sidebar {
       background: var(--surface-2);
       border-right: 1px solid var(--border-col);
@@ -649,13 +469,10 @@
       align-items: center;
       gap: 11px;
       cursor: pointer;
-      transition: background 140ms ease, transform 140ms ease;
+      transition: background 140ms ease;
     }
     .inbox-bot-row:hover { background: var(--pill-bg); }
-    .inbox-bot-row.is-selected {
-      background: var(--surface-1);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-    }
+    .inbox-bot-row.is-selected { background: var(--surface-1); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06); }
     .inbox-avatar-slot {
       width: 36px;
       height: 36px;
@@ -666,46 +483,13 @@
       transition: transform 160ms var(--ease-overshoot);
     }
     .inbox-bot-row:hover .inbox-avatar-slot { transform: scale(1.07); }
-    .inbox-text-col {
-      min-width: 0;
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .inbox-name-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-    }
-    .inbox-bot-name {
-      font-size: 13px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .inbox-unread-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 999px;
-      background: var(--unread);
-      flex-shrink: 0;
-    }
-    .inbox-bot-sub {
-      font-size: 12px;
-      color: var(--fg-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+    .inbox-text-col { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .inbox-name-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .inbox-bot-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .inbox-unread-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--unread); flex-shrink: 0; }
+    .inbox-bot-sub { font-size: 12px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    .mock-thread {
-      display: flex;
-      flex-direction: column;
-      background: var(--surface-1);
-    }
+    .mock-thread { display: flex; flex-direction: column; background: var(--surface-1); }
     .mock-thread-header {
       padding: 12px 18px;
       border-bottom: 1px solid var(--border-col);
@@ -725,219 +509,80 @@
       border: 1px solid var(--border-col);
     }
     .header-bot-name { font-size: 13px; font-weight: 650; }
-    .header-bot-status {
-      font-size: 12px;
-      color: var(--fg-muted);
-      padding-left: 6px;
-      border-left: 1px solid var(--border-col);
-    }
+    .header-bot-status { font-size: 12px; color: var(--fg-muted); padding-left: 6px; border-left: 1px solid var(--border-col); }
 
-    .mock-chat-body {
-      flex: 1;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      justify-content: center;
-    }
-    .chat-row {
-      display: flex;
-      align-items: flex-end;
-      gap: 9px;
-    }
+    .mock-chat-body { flex: 1; padding: 18px; display: flex; flex-direction: column; gap: 14px; justify-content: center; }
+    .chat-row { display: flex; align-items: flex-end; gap: 9px; }
     .chat-row.is-mine { justify-content: flex-end; }
-    .chat-avatar-slot {
-      width: 28px;
-      height: 28px;
-      flex-shrink: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-    }
-    .chat-bot-col {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      max-width: 78%;
-    }
-    .chat-sender {
-      font-size: 12px;
-      color: var(--fg-muted);
-      margin-left: 4px;
-    }
-    .chat-bubble {
-      padding: 10px 14px;
-      border-radius: 16px;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-    .chat-bubble.is-bot {
-      background: var(--surface-2);
-      border-top-left-radius: 5px;
-      color: var(--fg-text);
-    }
-    .chat-bubble.is-mine {
-      background: var(--accent);
-      color: var(--accent-fg);
-      border-bottom-right-radius: 5px;
-      max-width: 78%;
-    }
-
-    /* Photo Mode BotAvatar Cat-Ear Frame */
-    .photo-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-      gap: 14px;
-    }
-    .photo-demo-card {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      cursor: default;
-    }
-    .photo-avatar-stage {
-      width: 68px;
-      height: 68px;
-      flex-shrink: 0;
-      border-radius: 16px;
-      background: var(--surface-2);
-      border: 1px solid var(--border-col);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .photo-cat-wrap {
-      position: relative;
-      width: 46px;
-      height: 46px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .photo-cat-ears-svg {
-      position: absolute;
-      inset: -11px;
-      width: calc(100% + 22px);
-      height: calc(100% + 22px);
-      pointer-events: none;
-      z-index: 0;
-      overflow: visible;
-    }
-    .photo-ear {
-      transition: transform 220ms var(--ease-overshoot);
-    }
-    .photo-demo-card:hover .photo-cat-wrap:not(.is-sad) .photo-ear-l {
-      transform: rotate(-10deg);
-      transform-origin: 26px 24px;
-    }
-    .photo-demo-card:hover .photo-cat-wrap:not(.is-sad) .photo-ear-r {
-      transform: rotate(12deg);
-      transform-origin: 74px 24px;
-    }
-    .photo-cat-img, .photo-cat-fallback {
-      position: relative;
-      z-index: 1;
-      width: 44px;
-      height: 44px;
-      object-fit: cover;
-      box-shadow: 0 0 0 2px var(--surface-1);
-    }
-    .photo-cat-fallback {
-      overflow: hidden;
-    }
-    .fb-eye {
-      position: absolute;
-      width: 8%;
-      height: 18%;
-      border-radius: 999px;
-      transform: rotate(-25deg);
-    }
-    .photo-cat-badge {
-      position: absolute;
-      right: -4px;
-      bottom: -3px;
-      z-index: 2;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 4px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 0 0 2px var(--surface-1);
-    }
-    .photo-cat-badge.is-error {
-      background: #ef4444;
-      color: #ffffff;
-    }
-    .photo-demo-title { font-size: 13px; font-weight: 650; margin-bottom: 3px; }
-    .photo-demo-sub { font-size: 12px; color: var(--fg-muted); line-height: 1.4; }
+    .chat-avatar-slot { width: 28px; height: 28px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+    .chat-bot-col { display: flex; flex-direction: column; gap: 3px; max-width: 78%; }
+    .chat-sender { font-size: 12px; color: var(--fg-muted); margin-left: 4px; }
+    .chat-bubble { padding: 10px 14px; border-radius: 16px; font-size: 13px; line-height: 1.5; }
+    .chat-bubble.is-bot { background: var(--surface-2); border-top-left-radius: 5px; color: var(--fg-text); }
+    .chat-bubble.is-mine { background: var(--accent); color: var(--accent-fg); border-bottom-right-radius: 5px; max-width: 78%; }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand-title">
-        <span class="brand-badge">Zakura Bot Mode</span>
-        <h1>猫系动态头像重设计预览</h1>
-        <span class="brand-sub">双动态物理猫耳 × 全状态/全体型/图片框猫类元素适配</span>
+        <span class="brand-badge">Zakura Bot Mode · v2</span>
+        <h1>主圆 + 大三角形 Q 弹猫耳设计预览</h1>
+        <span class="brand-sub">无尾巴纯剪影 · 100% 保留原版全部形态变化（仅中心主圆带 Q 弹大猫耳）</span>
       </div>
       <div class="topbar-actions">
         <div class="seg-group" role="group" aria-label="对比模式">
-          <button type="button" class="seg-btn is-active" data-compare-btn="cat">猫耳升级版</button>
+          <button type="button" class="seg-btn is-active" data-compare-btn="cat">大三角 Q 耳版</button>
           <button type="button" class="seg-btn" data-compare-btn="split">原版 vs 猫耳同屏</button>
           <button type="button" class="seg-btn" data-compare-btn="orig">仅看原版</button>
         </div>
-        <button type="button" class="btn-ghost" id="btn-theme-toggle">◐ 切换浅色 / 深色</button>
+        <button type="button" class="btn-ghost" id="btn-theme-toggle">◐ 浅色 / 深色</button>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <!-- Top Interactive Studio -->
     <section class="studio-grid">
+      <!-- Left Interactive Stage -->
       <div class="panel-card hero-stage-card">
-        <div class="hero-arena" id="hero-stage-box" title="移动鼠标吸引视线与猫耳，点击摸头触发呼噜">
-          <span class="hero-arena-hint">✨ 移动鼠标跟随视线 · 点击摸头呼噜</span>
+        <div class="hero-arena" id="hero-stage-box" title="移动鼠标吸引视线与 Q 耳，点击触发果冻弹跳">
+          <span class="hero-arena-hint">✨ 移动鼠标跟随 · 点击触发 Q 弹抖耳</span>
           <div class="hero-char-col" id="hero-orig-wrap" style="display:none">
-            <svg id="hero-orig-svg" class="hero-svg" style="width:150px;height:150px"></svg>
+            <svg id="hero-orig-svg" class="hero-svg" style="width:148px;height:148px"></svg>
             <span class="hero-char-cap">现有原版 (Original)</span>
           </div>
           <div class="hero-char-col">
             <svg id="hero-neko-svg" class="hero-svg"></svg>
-            <span class="hero-char-cap">猫系动态版 (Neko-Bot)</span>
+            <span class="hero-char-cap">主圆 + 大三角 Q 耳 (Neko v2)</span>
           </div>
         </div>
 
         <div class="action-row">
-          <button type="button" class="btn-ghost" id="act-pet">🐾 摸头呼噜 (Pet &amp; Purr)</button>
-          <button type="button" class="btn-ghost" id="act-twitch">👂 独立雷达抖耳</button>
-          <button type="button" class="btn-ghost" id="act-spin">🔄 360° 立体转身透视</button>
-          <button type="button" class="btn-ghost" id="act-hop">⬆️ 弹跳物理惯性抖耳</button>
+          <button type="button" class="btn-ghost" id="act-hop">⬆️ 弹跳果冻回弹 (Q-Bounce)</button>
+          <button type="button" class="btn-ghost" id="act-twitch">👂 单侧 Q 弹抖耳</button>
+          <button type="button" class="btn-ghost" id="act-spin">🔄 360° 立体转身遮挡</button>
+          <button type="button" class="btn-ghost" id="act-pet">🐾 摸头开心咪眼</button>
         </div>
 
         <div class="size-strip-box">
           <div class="section-eyebrow">
-            <span>全尺寸自适应清晰度 (LOD 实时同步)</span>
-            <span>点击任意小猫可单独摸头</span>
+            <span>全尺寸剪影辨识度 (24px – 80px 实时同步)</span>
+            <span>点击任意尺寸测试 Q 弹</span>
           </div>
           <div class="size-scale-strip" id="size-scale-strip"></div>
         </div>
       </div>
 
+      <!-- Right Controls -->
       <div class="panel-card controls-stack">
         <div class="state-explain-box">
-          <div class="state-explain-title" id="state-note-title">空闲 (idle) · 雷达独立抖耳</div>
-          <div class="state-explain-line" id="state-note-ear"></div>
-          <div class="state-explain-line" id="state-note-fx"></div>
+          <div class="state-explain-title" id="state-note-title">空闲 (idle) · 主圆本体</div>
+          <div class="state-explain-line" id="state-note-desc"></div>
         </div>
 
         <div>
           <div class="section-eyebrow">
-            <span>Bot 核心运行状态 (11 种 CloudAgent 实时状态)</span>
+            <span>Bot 11 种核心状态 + 原版叠加形态变化 (如「思考中」三点跳动，仅主圆保留大 Q 耳)</span>
           </div>
           <div class="chip-grid" id="ctrl-mood-grid"></div>
           <div class="chip-grid" id="ctrl-extra-mood-grid" style="margin-top:6px"></div>
@@ -945,10 +590,36 @@
 
         <div>
           <div class="section-eyebrow">
-            <span>官方配色预设 (耳蜗色随底色亮度自动冷暖调和)</span>
+            <span>大三角 Q 耳造型与弹性实时微调</span>
+            <div style="display:flex;align-items:center;gap:12px">
+              <label class="chk-item"><input type="checkbox" id="tog-inner" /> 显示耳蜗内衬 (默认纯色一体剪影)</label>
+              <button type="button" class="btn-ghost" id="btn-reset-ears" style="padding:3px 9px">重置默认</button>
+            </div>
           </div>
+          <div class="sliders-box">
+            <label class="slider-item">
+              <span class="slider-top"><span>耳朵大小 (大三角比例)</span><span class="slider-val" id="val-size">100%</span></span>
+              <input type="range" id="rng-size" min="0.75" max="1.35" step="0.05" value="1" />
+            </label>
+            <label class="slider-item">
+              <span class="slider-top"><span>Q 润圆角 (耳尖饱满度)</span><span class="slider-val" id="val-round">100%</span></span>
+              <input type="range" id="rng-round" min="0.45" max="1.55" step="0.05" value="1" />
+            </label>
+            <label class="slider-item">
+              <span class="slider-top"><span>外展角度微调</span><span class="slider-val" id="val-splay">0°</span></span>
+              <input type="range" id="rng-splay" min="-14" max="18" step="1" value="0" />
+            </label>
+            <label class="slider-item">
+              <span class="slider-top"><span>Q 弹果冻幅度</span><span class="slider-val" id="val-jelly">100%</span></span>
+              <input type="range" id="rng-jelly" min="0.3" max="1.7" step="0.1" value="1" />
+            </label>
+          </div>
+        </div>
+
+        <div>
+          <div class="section-eyebrow"><span>官方配色预设</span></div>
           <div class="color-row" id="ctrl-color-row">
-            <label class="color-custom-label" title="任意自定义颜色">
+            <label class="color-custom-label">
               <input type="color" id="custom-color-input" value="#ffad12" />
               <span>自定义色</span>
             </label>
@@ -956,47 +627,20 @@
         </div>
 
         <div>
-          <div class="section-eyebrow">
-            <span>12 种几何体型预设 (切换观察猫耳锚点与曲率平滑变形)</span>
-          </div>
+          <div class="section-eyebrow"><span>原版 12 种几何轮廓形态切换</span></div>
           <div class="chip-grid" id="ctrl-shape-grid"></div>
-        </div>
-
-        <div>
-          <div class="section-eyebrow">
-            <span>猫系元素分层开关 (可自由组合评估最适合上线的默认配置)</span>
-            <span class="ear-style-row">
-              <label for="sel-ear-style">耳型：</label>
-              <select id="sel-ear-style" class="ear-style-select">
-                <option value="auto">跟随体型自动适配</option>
-                <option value="organic">圆润有机猫耳</option>
-                <option value="sleek">利落流线猫耳</option>
-                <option value="faceted">折纸几何猫耳</option>
-                <option value="fluffy">蓬松云朵猫耳</option>
-                <option value="lynx">猞猁聪明毛猫耳</option>
-              </select>
-            </span>
-          </div>
-          <div class="toggles-grid">
-            <label class="chk-item"><input type="checkbox" id="tog-ears" checked /> 双动态物理猫耳</label>
-            <label class="chk-item"><input type="checkbox" id="tog-inner" checked /> 自适应耳蜗高光</label>
-            <label class="chk-item"><input type="checkbox" id="tog-whiskers" checked /> 灵动透视胡须 (含小尺寸简化)</label>
-            <label class="chk-item"><input type="checkbox" id="tog-tail" checked /> 情绪猫尾 (休眠自动前绕团球)</label>
-            <label class="chk-item"><input type="checkbox" id="tog-fx" checked /> 状态专属猫元素 (猫爪/鱼干/毛线)</label>
-            <label class="chk-item"><input type="checkbox" id="tog-presence" checked /> 思考/读写保留完整猫脸主体</label>
-            <label class="chk-item"><input type="checkbox" id="tog-mouth" /> 常驻 ω 猫嘴 (默认仅摸头浮现)</label>
-          </div>
         </div>
       </div>
     </section>
 
-    <!-- Bottom Multi-Angle Inspection Tabs -->
+    <!-- Multi-Tab Galleries -->
     <section>
       <div class="tabs-header">
         <div class="tabs-nav" role="tablist">
-          <button type="button" class="tab-btn is-active" data-tab-btn="states">1. 全 11 种状态猫系动作图鉴</button>
-          <button type="button" class="tab-btn" data-tab-btn="shapes">2. 全 12 种体型 × 猫耳融合矩阵</button>
-          <button type="button" class="tab-btn" data-tab-btn="scenarios">3. 真实对话场景 &amp; 图片头像猫耳框适配</button>
+          <button type="button" class="tab-btn is-active" data-tab-btn="states">1. Bot 11 种核心运行态对比</button>
+          <button type="button" class="tab-btn" data-tab-btn="morphs">2. 原版全部形态变化 &amp; 情绪图鉴 (24 种)</button>
+          <button type="button" class="tab-btn" data-tab-btn="shapes">3. 12 种几何轮廓适配</button>
+          <button type="button" class="tab-btn" data-tab-btn="scenarios">4. Zakura 真实收件箱与顶栏场景</button>
         </div>
       </div>
 
@@ -1004,42 +648,33 @@
         <div class="matrix-grid-states" id="states-matrix-grid"></div>
       </div>
 
+      <div data-tab-panel="morphs" style="display:none;margin-top:16px">
+        <div id="morphs-gallery-wrap"></div>
+      </div>
+
       <div data-tab-panel="shapes" style="display:none;margin-top:16px">
         <div class="matrix-grid-shapes" id="shapes-matrix-grid"></div>
       </div>
 
       <div data-tab-panel="scenarios" style="display:none;margin-top:16px">
-        <div class="scenarios-stack">
-          <div class="zakura-mock-shell">
-            <aside class="mock-sidebar">
-              <div class="mock-sidebar-title">
-                <span>Space Bot Inbox 收件箱</span>
-                <span>6 在线</span>
-              </div>
-              <div id="sim-inbox-list"></div>
-            </aside>
-            <div class="mock-thread">
-              <div class="mock-thread-header">
-                <div class="header-bot-pill">
-                  <svg id="sim-header-svg" class="avatar-svg-28"></svg>
-                  <span class="header-bot-name" id="sim-header-name">Sakura 主理猫</span>
-                  <span class="header-bot-status" id="sim-header-mood">空闲</span>
-                </div>
-                <button type="button" class="btn-ghost" id="btn-sim-lifecycle">▶ 模拟完整任务状态流转</button>
-              </div>
-              <div class="mock-chat-body" id="sim-chat-log"></div>
+        <div class="zakura-mock-shell">
+          <aside class="mock-sidebar">
+            <div class="mock-sidebar-title">
+              <span>Space Bot Inbox 收件箱</span>
+              <span>6 在线</span>
             </div>
-          </div>
-
-          <div class="panel-card">
-            <div class="section-eyebrow">
-              <span>自定义图片头像模式适配 (当 Bot 配置了 avatarUrl 图片时的动态猫耳外框与失败回退)</span>
-              <label class="btn-ghost" style="cursor:pointer">
-                <span>📷 上传本地图片测试</span>
-                <input type="file" id="photo-upload-input" accept="image/*" style="display:none" />
-              </label>
+            <div id="sim-inbox-list"></div>
+          </aside>
+          <div class="mock-thread">
+            <div class="mock-thread-header">
+              <div class="header-bot-pill">
+                <svg id="sim-header-svg" class="avatar-svg-28"></svg>
+                <span class="header-bot-name" id="sim-header-name">Sakura 主理猫</span>
+                <span class="header-bot-status" id="sim-header-mood">空闲</span>
+              </div>
+              <button type="button" class="btn-ghost" id="btn-sim-lifecycle">▶ 模拟完整状态形态流转</button>
             </div>
-            <div class="photo-grid" id="photo-avatar-grid"></div>
+            <div class="mock-chat-body" id="sim-chat-log"></div>
           </div>
         </div>
       </div>
@@ -3955,44 +3590,35 @@ engine.GROK_GEO.solids = {
 
 
 
-/* Zakura Neko-Bot Extension — Dynamic Cat Ears, Whiskers, Tail & All-State Feline Choreography */
+/* Zakura Neko-Bot Extension v2 — Big Q-Bouncy Triangular Cat Ears on Main Circle (All Original Morphs Preserved, No Tail) */
 (function (g) {
   const NS = "http://www.w3.org/2000/svg";
   const M = g.GROK_MATH;
   const T = g.GROK_TABLES;
-  const EY = g.GROK_EYES;
   const FX = g.GROK_FX;
-  const { spring, stepSpring, springSteps, clamp, lerp, rand, sign, K2, Rc, Dke, centroid } = M;
+  const { spring, stepSpring, springSteps, clamp, lerp, rand, K2, Dke, centroid } = M;
 
-  const EAR_PROFILES = {
-    blob:     { az: 37, span: 20, len: 50, splay: 23, round: 0.44, kind: "organic" },
-    squircle: { az: 35, span: 17, len: 38, splay: 18, round: 0.38, kind: "sleek" },
-    pebble:   { az: 37, span: 20, len: 48, splay: 23, round: 0.52, kind: "organic" },
-    hex:      { az: 29, span: 18, len: 52, splay: 21, round: 0.10, kind: "faceted" },
-    gem:      { az: 30, span: 18, len: 52, splay: 22, round: 0.10, kind: "faceted" },
-    crystal:  { az: 24, span: 16, len: 53, splay: 19, round: 0.08, kind: "faceted" },
-    shield:   { az: 35, span: 17, len: 40, splay: 18, round: 0.24, kind: "lynx" },
-    cloud:    { az: 35, span: 21, len: 45, splay: 22, round: 0.66, kind: "fluffy" },
-    teardrop: { az: 23, span: 16, len: 56, splay: 23, round: 0.40, kind: "organic" },
-    leaf:     { az: 27, span: 17, len: 53, splay: 23, round: 0.34, kind: "organic" },
-    capsule:  { az: 28, span: 17, len: 46, splay: 17, round: 0.46, kind: "organic" },
-    dome:     { az: 35, span: 19, len: 47, splay: 21, round: 0.48, kind: "organic" },
-    bean:     { az: 30, span: 18, len: 46, splay: 19, round: 0.46, kind: "organic" },
-    egg:      { az: 32, span: 18, len: 48, splay: 21, round: 0.46, kind: "organic" },
-    tablet:   { az: 35, span: 18, len: 42, splay: 19, round: 0.38, kind: "sleek" },
-    cylinder: { az: 34, span: 18, len: 40, splay: 17, round: 0.36, kind: "sleek" },
-    wedge:    { az: 28, span: 16, len: 50, splay: 22, round: 0.12, kind: "faceted" },
-    arch:     { az: 33, span: 18, len: 43, splay: 18, round: 0.40, kind: "sleek" },
+  // Big, plump, rounded-triangle ("大三角形Q的耳朵") profiles per shape
+  const BIG_Q_PROFILES = {
+    blob:     { az: 40, span: 42, len: 66, splay: 26, tipR: 16.5, bulge: 7.5, fillet: 8 },
+    squircle: { az: 37, span: 36, len: 49, splay: 21, tipR: 15.5, bulge: 6.5, fillet: 7 },
+    pebble:   { az: 40, span: 42, len: 64, splay: 27, tipR: 16.5, bulge: 8.0, fillet: 8 },
+    hex:      { az: 34, span: 38, len: 66, splay: 24, tipR: 13.5, bulge: 5.2, fillet: 7 },
+    gem:      { az: 35, span: 38, len: 66, splay: 25, tipR: 14.0, bulge: 5.5, fillet: 7 },
+    crystal:  { az: 28, span: 34, len: 67, splay: 22, tipR: 13.5, bulge: 5.2, fillet: 6 },
+    shield:   { az: 37, span: 36, len: 51, splay: 21, tipR: 15.0, bulge: 6.5, fillet: 7 },
+    cloud:    { az: 38, span: 42, len: 62, splay: 25, tipR: 18.0, bulge: 9.0, fillet: 8 },
+    teardrop: { az: 28, span: 35, len: 76, splay: 27, tipR: 15.5, bulge: 7.0, fillet: 7 },
+    leaf:     { az: 31, span: 37, len: 68, splay: 25, tipR: 15.0, bulge: 6.5, fillet: 7 },
+    capsule:  { az: 30, span: 34, len: 62, splay: 20, tipR: 15.0, bulge: 6.5, fillet: 6 },
+    dome:     { az: 38, span: 40, len: 64, splay: 24, tipR: 16.5, bulge: 7.5, fillet: 8 },
+    bean:     { az: 32, span: 35, len: 62, splay: 21, tipR: 15.5, bulge: 6.8, fillet: 7 },
+    egg:      { az: 35, span: 38, len: 64, splay: 24, tipR: 16.0, bulge: 7.0, fillet: 7 },
+    tablet:   { az: 37, span: 36, len: 54, splay: 21, tipR: 15.0, bulge: 6.5, fillet: 7 },
+    cylinder: { az: 36, span: 35, len: 52, splay: 19, tipR: 15.0, bulge: 6.2, fillet: 7 },
+    wedge:    { az: 31, span: 34, len: 64, splay: 24, tipR: 13.5, bulge: 5.2, fillet: 6 },
+    arch:     { az: 35, span: 35, len: 54, splay: 20, tipR: 15.0, bulge: 6.5, fillet: 7 },
   };
-
-  // States where Cat-Bot keeps full face/ears visible and uses feline props instead of shrinking to a dot
-  const CAT_FULL_PRESENCE_STATES = new Set([
-    "thinking",
-    "writing",
-    "sending",
-    "receiving",
-    "uploading",
-  ]);
 
   function svgEl(tag, attrs) {
     const n = document.createElementNS(NS, tag);
@@ -4001,11 +3627,9 @@ engine.GROK_GEO.solids = {
   }
 
   function parseHexRgb(hex) {
-    if (!hex || typeof hex !== "string") return [34, 138, 255];
+    if (!hex || typeof hex !== "string") return [255, 173, 18];
     const clean = hex.trim().replace(/^#/, "");
-    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
-      return clean.split("").map((c) => parseInt(c + c, 16));
-    }
+    if (/^[0-9a-fA-F]{3}$/.test(clean)) return clean.split("").map((c) => parseInt(c + c, 16));
     if (/^[0-9a-fA-F]{6}$/.test(clean)) {
       return [
         parseInt(clean.slice(0, 2), 16),
@@ -4013,51 +3637,21 @@ engine.GROK_GEO.solids = {
         parseInt(clean.slice(4, 6), 16),
       ];
     }
-    return [34, 138, 255];
-  }
-
-  function rgbToHex(rgb) {
-    return (
-      "#" +
-      rgb
-        .map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0"))
-        .join("")
-    );
+    return [255, 173, 18];
   }
 
   function resolveInnerEarColor(fgHex, eyeHex) {
-    const [r, gCol, b] = parseHexRgb(fgHex);
+    const [r, gc, b] = parseHexRgb(fgHex);
     const toLin = (c) => {
       const s = c / 255;
       return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     };
-    const lum = 0.2126 * toLin(r) + 0.7152 * toLin(gCol) + 0.0722 * toLin(b);
+    const lum = 0.2126 * toLin(r) + 0.7152 * toLin(gc) + 0.0722 * toLin(b);
     const isDark = eyeHex === "#f5f5f5" || lum < 0.14;
-    if (isDark) {
-      const target = [255, 178, 196];
-      const mix = 0.28;
-      return rgbToHex([
-        r * (1 - mix) + target[0] * mix,
-        gCol * (1 - mix) + target[1] * mix,
-        b * (1 - mix) + target[2] * mix,
-      ]);
-    }
-    if (lum > 0.70) {
-      const target = [238, 142, 166];
-      const mix = 0.34;
-      return rgbToHex([
-        r * (1 - mix) + target[0] * mix,
-        gCol * (1 - mix) + target[1] * mix,
-        b * (1 - mix) + target[2] * mix,
-      ]);
-    }
-    const target = [255, 234, 240];
-    const mix = 0.36;
-    return rgbToHex([
-      r * (1 - mix) + target[0] * mix,
-      gCol * (1 - mix) + target[1] * mix,
-      b * (1 - mix) + target[2] * mix,
-    ]);
+    const tgt = isDark ? [255, 182, 198] : lum > 0.70 ? [238, 144, 168] : [255, 235, 240];
+    const mix = isDark ? 0.26 : 0.34;
+    const h2 = (v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0");
+    return `#${h2(lerp(r, tgt[0], mix))}${h2(lerp(gc, tgt[1], mix))}${h2(lerp(b, tgt[2], mix))}`;
   }
 
   function sampleRingAtRad(ring, rad) {
@@ -4079,8 +3673,9 @@ engine.GROK_GEO.solids = {
       span: lerp(a.span, b.span, t),
       len: lerp(a.len, b.len, t),
       splay: lerp(a.splay, b.splay, t),
-      round: lerp(a.round, b.round, t),
-      kind: t < 0.5 ? a.kind : b.kind,
+      tipR: lerp(a.tipR, b.tipR, t),
+      bulge: lerp(a.bulge, b.bulge, t),
+      fillet: lerp(a.fillet, b.fillet, t),
     };
   }
 
@@ -4091,239 +3686,224 @@ engine.GROK_GEO.solids = {
     return [pt[0] + (dx / d) * dist, pt[1] + (dy / d) * dist];
   }
 
-  function buildEarPaths(opts) {
-    const { S_in, S_out, S_mid, R, earLen, angleRad, droop, round, kind, sideSign, lodScale, showTuft } = opts;
-    const B_in = pullToward(S_in, R, R + 16, 16);
-    const B_out = pullToward(S_out, R, R + 16, 16);
+  // Sculpted Big Q-Triangle Ear with G1 tangent root fillets, plump convex flanks & superellipse rounded apex
+  function buildBigQEar(opts) {
+    const {
+      F_in, S_in, S_mid, S_out, F_out,
+      R, earLen, angleRad, droop, bend, squash,
+      tipR, bulge, sideSign,
+    } = opts;
+
+    // Deeply bury base inside the main circle so union is 100% seamless
+    const B_out = pullToward(F_out, R, R + 22, 26);
+    const B_mid = pullToward(S_mid, R, R + 22, 30);
+    const B_in = pullToward(F_in, R, R + 22, 26);
 
     const ux = Math.cos(angleRad);
     const uy = Math.sin(angleRad);
-    // Outward normal pointing toward outer cheek
+    // Outward normal pointing toward outer cheek side
     const nx = -uy * sideSign;
     const ny = ux * sideSign;
 
-    const L = earLen * lodScale;
-    const tipX = S_mid[0] + ux * L;
-    const tipY = S_mid[1] + uy * L + droop;
+    // Jelly squash-and-stretch: when squashed (>1), shorter & wider; when stretched (<1), taller & sleeker
+    const stretch = clamp(1 / Math.sqrt(Math.max(squash, 0.55)), 0.78, 1.28);
+    const widthFat = clamp(squash, 0.82, 1.26);
+
+    const L = earLen * stretch;
+    const tipX = S_mid[0] + ux * L + nx * bend;
+    const tipY = S_mid[1] + uy * L + droop + ny * bend * 0.35;
+
+    // Start points just above the root fillet valley
+    const P_out0 = [lerp(S_out[0], tipX, 0.14), lerp(S_out[1], tipY, 0.14)];
+    const P_in0 = [lerp(S_in[0], tipX, 0.14), lerp(S_in[1], tipY, 0.14)];
+
+    const dOutX = tipX - P_out0[0], dOutY = tipY - P_out0[1];
+    const lOut = Math.hypot(dOutX, dOutY) || 1;
+    const dInX = tipX - P_in0[0], dInY = tipY - P_in0[1];
+    const lIn = Math.hypot(dInX, dInY) || 1;
+
+    // Generous Q-rounded apex radius clamped safely to flank lengths
+    const rTip = clamp(tipR * widthFat, 4, Math.min(lOut, lIn) * 0.44);
+    const T_out = [tipX - (dOutX / lOut) * rTip, tipY - (dOutY / lOut) * rTip];
+    const T_in = [tipX - (dInX / lIn) * rTip, tipY - (dInY / lIn) * rTip];
+
+    // Superellipse-like cubic cap handles (0.64 toward apex -> plush mochi rounded corner)
+    const capK = 0.64;
+    const capC1 = [lerp(T_out[0], tipX, capK), lerp(T_out[1], tipY, capK)];
+    const capC2 = [lerp(T_in[0], tipX, capK), lerp(T_in[1], tipY, capK)];
+
+    // Plump convex Q-flanks (outer belly + inner belly)
+    const outBelly = (bulge * widthFat + bend * 0.22);
+    const inBelly = -(bulge * 0.52 * widthFat - bend * 0.18);
+
+    const cOut1 = [
+      lerp(P_out0[0], T_out[0], 0.36) + nx * outBelly,
+      lerp(P_out0[1], T_out[1], 0.36) + ny * outBelly,
+    ];
+    const cOut2 = [
+      lerp(P_out0[0], T_out[0], 0.74) + nx * (outBelly * 0.62),
+      lerp(P_out0[1], T_out[1], 0.74) + ny * (outBelly * 0.62),
+    ];
+
+    const cIn1 = [
+      lerp(T_in[0], P_in0[0], 0.28) + nx * (inBelly * 0.62),
+      lerp(T_in[1], P_in0[1], 0.28) + ny * (inBelly * 0.62),
+    ];
+    const cIn2 = [
+      lerp(T_in[0], P_in0[0], 0.66) + nx * inBelly,
+      lerp(T_in[1], P_in0[1], 0.66) + ny * inBelly,
+    ];
 
     const f = (v) => v.toFixed(2);
-    let outerD = "";
-    let tuftD = "";
+    const outerD =
+      `M${f(B_out[0])} ${f(B_out[1])}` +
+      `L${f(F_out[0])} ${f(F_out[1])}` +
+      `Q${f(S_out[0])} ${f(S_out[1])} ${f(P_out0[0])} ${f(P_out0[1])}` +
+      `C${f(cOut1[0])} ${f(cOut1[1])} ${f(cOut2[0])} ${f(cOut2[1])} ${f(T_out[0])} ${f(T_out[1])}` +
+      `C${f(capC1[0])} ${f(capC1[1])} ${f(capC2[0])} ${f(capC2[1])} ${f(T_in[0])} ${f(T_in[1])}` +
+      `C${f(cIn1[0])} ${f(cIn1[1])} ${f(cIn2[0])} ${f(cIn2[1])} ${f(P_in0[0])} ${f(P_in0[1])}` +
+      `Q${f(S_in[0])} ${f(S_in[1])} ${f(F_in[0])} ${f(F_in[1])}` +
+      `L${f(B_in[0])} ${f(B_in[1])}` +
+      `L${f(B_mid[0])} ${f(B_mid[1])}Z`;
 
-    if (kind === "faceted") {
-      const backDist = 5.2;
-      const dOutX = S_out[0] - tipX, dOutY = S_out[1] - tipY;
-      const lOut = Math.hypot(dOutX, dOutY) || 1;
-      const dInX = S_in[0] - tipX, dInY = S_in[1] - tipY;
-      const lIn = Math.hypot(dInX, dInY) || 1;
-      const tOut = [tipX + (dOutX / lOut) * backDist, tipY + (dOutY / lOut) * backDist];
-      const tIn = [tipX + (dInX / lIn) * backDist, tipY + (dInY / lIn) * backDist];
-      outerD =
-        `M${f(B_out[0])} ${f(B_out[1])}` +
-        `L${f(S_out[0])} ${f(S_out[1])}` +
-        `L${f(tOut[0])} ${f(tOut[1])}` +
-        `Q${f(tipX)} ${f(tipY)} ${f(tIn[0])} ${f(tIn[1])}` +
-        `L${f(S_in[0])} ${f(S_in[1])}` +
-        `L${f(B_in[0])} ${f(B_in[1])}Z`;
-    } else {
-      const tipR = clamp((4.5 + round * 9.5) * lodScale, 3.5, 14);
-      const bulgeOut = kind === "fluffy" ? 9.5 : kind === "sleek" ? 4.2 : 6.2;
-      const bulgeIn = kind === "fluffy" ? -4.5 : -1.4;
+    // Optional soft Q-rounded inner ear recess
+    const iBaseIn = [lerp(S_in[0], S_out[0], 0.24) + ux * 4, lerp(S_in[1], S_out[1], 0.24) + uy * 4];
+    const iBaseOut = [lerp(S_in[0], S_out[0], 0.78) + ux * 4, lerp(S_in[1], S_out[1], 0.78) + uy * 4];
+    const iBaseMid = [(iBaseIn[0] + iBaseOut[0]) / 2 - ux * 5, (iBaseIn[1] + iBaseOut[1]) / 2 - uy * 5];
+    const iTip = [lerp((iBaseIn[0] + iBaseOut[0]) / 2, tipX, 0.66), lerp((iBaseIn[1] + iBaseOut[1]) / 2, tipY, 0.66)];
+    const iR = rTip * 0.55;
+    const idOx = iTip[0] - iBaseOut[0], idOy = iTip[1] - iBaseOut[1], ilO = Math.hypot(idOx, idOy) || 1;
+    const idIx = iTip[0] - iBaseIn[0], idIy = iTip[1] - iBaseIn[1], ilI = Math.hypot(idIx, idIy) || 1;
+    const iTo = [iTip[0] - (idOx / ilO) * iR, iTip[1] - (idOy / ilO) * iR];
+    const iTi = [iTip[0] - (idIx / ilI) * iR, iTip[1] - (idIy / ilI) * iR];
+    const innerD =
+      `M${f(iBaseOut[0])} ${f(iBaseOut[1])}` +
+      `Q${f(lerp(iBaseOut[0], iTo[0], 0.5) + nx * 3.5)} ${f(lerp(iBaseOut[1], iTo[1], 0.5) + ny * 3.5)} ${f(iTo[0])} ${f(iTo[1])}` +
+      `Q${f(iTip[0])} ${f(iTip[1])} ${f(iTi[0])} ${f(iTi[1])}` +
+      `Q${f(lerp(iTi[0], iBaseIn[0], 0.5) - nx * 1.5)} ${f(lerp(iTi[1], iBaseIn[1], 0.5) - ny * 1.5)} ${f(iBaseIn[0])} ${f(iBaseIn[1])}` +
+      `Q${f(iBaseMid[0])} ${f(iBaseMid[1])} ${f(iBaseOut[0])} ${f(iBaseOut[1])}Z`;
 
-      const dOutX = tipX - S_out[0], dOutY = tipY - S_out[1];
-      const lOut = Math.hypot(dOutX, dOutY) || 1;
-      const tOut = [tipX - (dOutX / lOut) * tipR, tipY - (dOutY / lOut) * tipR];
-
-      const dInX = tipX - S_in[0], dInY = tipY - S_in[1];
-      const lIn = Math.hypot(dInX, dInY) || 1;
-      const tIn = [tipX - (dInX / lIn) * tipR, tipY - (dInY / lIn) * tipR];
-
-      const cOut1 = [
-        lerp(S_out[0], tOut[0], 0.34) + nx * bulgeOut,
-        lerp(S_out[1], tOut[1], 0.34) + ny * bulgeOut,
-      ];
-      const cOut2 = [
-        lerp(S_out[0], tOut[0], 0.74) + nx * (bulgeOut * 0.55),
-        lerp(S_out[1], tOut[1], 0.74) + ny * (bulgeOut * 0.55),
-      ];
-      const cIn1 = [
-        lerp(tIn[0], S_in[0], 0.30) + nx * (bulgeIn * 0.6),
-        lerp(tIn[1], S_in[1], 0.30) + ny * (bulgeIn * 0.6),
-      ];
-      const cIn2 = [
-        lerp(tIn[0], S_in[0], 0.70) + nx * bulgeIn,
-        lerp(tIn[1], S_in[1], 0.70) + ny * bulgeIn,
-      ];
-
-      outerD =
-        `M${f(B_out[0])} ${f(B_out[1])}` +
-        `L${f(S_out[0])} ${f(S_out[1])}` +
-        `C${f(cOut1[0])} ${f(cOut1[1])} ${f(cOut2[0])} ${f(cOut2[1])} ${f(tOut[0])} ${f(tOut[1])}` +
-        `Q${f(tipX)} ${f(tipY)} ${f(tIn[0])} ${f(tIn[1])}` +
-        `C${f(cIn1[0])} ${f(cIn1[1])} ${f(cIn2[0])} ${f(cIn2[1])} ${f(S_in[0])} ${f(S_in[1])}` +
-        `L${f(B_in[0])} ${f(B_in[1])}Z`;
-    }
-
-    if (kind === "lynx" || showTuft) {
-      const tf1 = [tipX + ux * 9.5 + nx * 2.4, tipY + uy * 9.5 + ny * 2.4];
-      const tfBase1 = [tipX - ux * 3.5 + nx * 3.0, tipY - uy * 3.5 + ny * 3.0];
-      const tfBase2 = [tipX - ux * 3.5 - nx * 2.2, tipY - uy * 3.5 - ny * 2.2];
-      tuftD = `M${f(tfBase1[0])} ${f(tfBase1[1])}Q${f(tipX + nx * 2)} ${f(tipY + ny * 2)} ${f(tf1[0])} ${f(tf1[1])}Q${f(tipX - nx * 1)} ${f(tipY - ny * 1)} ${f(tfBase2[0])} ${f(tfBase2[1])}Z`;
-    }
-
-    // Inner ear pinna
-    const iBaseIn = [lerp(S_in[0], S_out[0], 0.25) - ux * 2, lerp(S_in[1], S_out[1], 0.25) - uy * 2];
-    const iBaseOut = [lerp(S_in[0], S_out[0], 0.78) - ux * 2, lerp(S_in[1], S_out[1], 0.78) - uy * 2];
-    const iBaseMid = [
-      (iBaseIn[0] + iBaseOut[0]) / 2 - ux * 4.5,
-      (iBaseIn[1] + iBaseOut[1]) / 2 - uy * 4.5,
-    ];
-    const iTip = [
-      lerp((iBaseIn[0] + iBaseOut[0]) / 2, tipX, 0.70),
-      lerp((iBaseIn[1] + iBaseOut[1]) / 2, tipY, 0.70),
-    ];
-    let innerD = "";
-    if (kind === "faceted") {
-      innerD = `M${f(iBaseOut[0])} ${f(iBaseOut[1])}L${f(iTip[0])} ${f(iTip[1])}L${f(iBaseIn[0])} ${f(iBaseIn[1])}Z`;
-    } else {
-      const icOut = [lerp(iBaseOut[0], iTip[0], 0.52) + nx * 2.8, lerp(iBaseOut[1], iTip[1], 0.52) + ny * 2.8];
-      const icIn = [lerp(iTip[0], iBaseIn[0], 0.52) - nx * 0.8, lerp(iTip[1], iBaseIn[1], 0.52) - ny * 0.8];
-      innerD =
-        `M${f(iBaseOut[0])} ${f(iBaseOut[1])}` +
-        `Q${f(icOut[0])} ${f(icOut[1])} ${f(iTip[0])} ${f(iTip[1])}` +
-        `Q${f(icIn[0])} ${f(icIn[1])} ${f(iBaseIn[0])} ${f(iBaseIn[1])}` +
-        `Q${f(iBaseMid[0])} ${f(iBaseMid[1])} ${f(iBaseOut[0])} ${f(iBaseOut[1])}Z`;
-    }
-
-    return { outerD, innerD, tuftD, tip: [tipX, tipY], baseMid: S_mid };
+    return { outerD, innerD };
   }
 
-  function moodEarTarget(state, mt, now, stateAt, recvDir, petting) {
+  // Dynamic ear postures adapting to all 39 states of engine.js
+  function moodEarPose(state, mt, dtState, now, stateAt, petting) {
     if (petting) {
-      const fl = Math.sin(now * 0.028) * 7;
-      return { pL: 6 + fl * 0.4, pR: 6 - fl * 0.4, sL: 8 + Math.abs(fl), sR: 8 + Math.abs(fl), dL: 0, dR: 0 };
+      const w = Math.sin(now * 0.032) * 8;
+      return { pL: 8, pR: 8, sL: 6 + Math.abs(w), sR: 6 + Math.abs(w), dL: -2, dR: -2, sq: 0.94 + Math.sin(now * 0.04) * 0.08 };
     }
     switch (state) {
       case "listening":
-        return { pL: 7, pR: 7, sL: -7, sR: -7, dL: -2, dR: -2 };
+      case "dictating":
+        return { pL: 8, pR: 8, sL: -6, sR: -6, dL: -2, dR: -2, sq: 0.96 };
       case "thinking": {
-        const w = Math.sin(mt * 1.45);
-        return { pL: 4 + w * 3.5, pR: -2 - w * 3.5, sL: -6 + w * 3, sR: 13 + w * 4, dL: 0, dR: 3 };
+        const w = Math.sin(mt * 1.6);
+        return { pL: 4 + w * 3, pR: 1 - w * 3, sL: -4 + w * 4, sR: 8 + w * 4, dL: 0, dR: 2, sq: 1 };
       }
-      case "searching": {
-        const swL = Math.sin(mt * 3.2) * 10;
-        const swR = Math.cos(mt * 2.7) * 10;
-        return { pL: 6, pR: 6, sL: 3 + swL, sR: 3 + swR, dL: -1, dR: -1 };
+      case "searching":
+      case "radar": {
+        const swL = Math.sin(mt * 3.1) * 11;
+        const swR = Math.cos(mt * 2.6) * 11;
+        return { pL: 6, pR: 6, sL: 2 + swL, sR: 2 + swR, dL: -1, dR: -1, sq: 0.97 };
       }
-      case "working": {
-        const b = Math.sin(mt * Math.PI * 2 * 1.6) * 2.5;
-        return { pL: -2 + b, pR: -2 - b, sL: 16, sR: 16, dL: 3, dR: 3 };
+      case "working":
+      case "progress": {
+        const beat = Math.sin(mt * Math.PI * 2 * 1.6);
+        return { pL: -1 + beat * 3, pR: -1 + beat * 3, sL: 11, sR: 11, dL: 2, dR: 2, sq: 1 + Math.max(0, beat) * 0.07 };
       }
-      case "writing":
-        return { pL: 4, pR: 5, sL: -5, sR: -3, dL: 0, dR: 0 };
-      case "receiving": {
-        const fromLeft = Math.cos(recvDir ?? -0.7) < 0;
-        return {
-          pL: fromLeft ? 9 : 4,
-          pR: fromLeft ? 4 : 9,
-          sL: fromLeft ? -9 : -2,
-          sR: fromLeft ? -2 : -9,
-          dL: 0,
-          dR: 0,
-        };
+      case "excited":
+      case "celebrate":
+      case "bouncing": {
+        const b = Math.sin(mt * 4.4);
+        return { pL: 9, pR: 9, sL: -3, sR: -3, dL: -2, dR: -2, sq: 1 - b * 0.09 };
       }
-      case "sending": {
-        const cyc = ((((now - stateAt) / 1500) % 1) + 1) % 1;
-        if (cyc < 0.22) {
-          // Wind-up pounce crouch: airplane ears back!
-          return { pL: -8, pR: -8, sL: 28, sR: 28, dL: 9, dR: 9 };
-        }
-        if (cyc < 0.55) {
-          // Pounce release: ears snap tall!
-          return { pL: 9, pR: 9, sL: -8, sR: -8, dL: -3, dR: -3 };
-        }
-        return { pL: 3, pR: 3, sL: 0, sR: 0, dL: 0, dR: 0 };
-      }
-      case "uploading":
-        return { pL: 8, pR: 8, sL: -6, sR: -6, dL: -2, dR: -2 };
-      case "sad":
-        // Signature drooping airplane ears
-        return { pL: -14, pR: -14, sL: 40, sR: 40, dL: 18, dR: 18 };
-      case "sleeping":
-      case "powering-down":
-        return { pL: -7, pR: -7, sL: 22, sR: 22, dL: 9, dR: 9 };
-      case "drowsy":
-      case "bored":
-        return { pL: -5, pR: -5, sL: 18, sR: 18, dL: 7, dR: 7 };
-      case "angry":
-        return { pL: -8, pR: -8, sL: 35, sR: 35, dL: 10, dR: 10 };
+      case "happy":
+      case "playful":
+      case "laughing":
+      case "proud":
+        return { pL: 6, pR: 6, sL: -3, sR: -3, dL: -2, dR: -2, sq: 0.97 };
+      case "curious":
+      case "confused":
+        return { pL: 8, pR: -2, sL: -6, sR: 12, dL: -2, dR: 4, sq: 1 };
       case "surprised":
       case "scared":
       case "alerting":
-        return { pL: 10, pR: 10, sL: 14, sR: 14, dL: -3, dR: -3 };
-      case "excited":
-      case "happy":
-      case "playful":
-      case "celebrate":
-      case "laughing":
-        return { pL: 7, pR: 7, sL: -4, sR: -4, dL: -2, dR: -2 };
-      case "curious":
-      case "confused":
-        return { pL: 7, pR: -1, sL: -8, sR: 14, dL: -1, dR: 3 };
+      case "notifying":
+        return { pL: 12, pR: 12, sL: 10, sR: 10, dL: -4, dR: -4, sq: 0.90 };
+      case "sad":
       case "shy":
-        return { pL: -5, pR: -5, sL: 24, sR: 24, dL: 8, dR: 8 };
+        // Big Q drooping airplane ears
+        return { pL: -12, pR: -12, sL: 34, sR: 34, dL: 20, dR: 20, sq: 1.08 };
+      case "angry":
+      case "suspicious":
+        return { pL: -8, pR: -8, sL: 28, sR: 28, dL: 11, dR: 11, sq: 1.05 };
+      case "sleeping":
+      case "drowsy":
+      case "bored":
+      case "powering-down":
+        return { pL: -7, pR: -7, sL: 18, sR: 18, dL: 10, dR: 10, sq: 1.04 + Math.sin(mt * 0.55) * 0.03 };
+      case "waking":
+        return dtState < 0.5
+          ? { pL: -8, pR: -8, sL: 20, sR: 20, dL: 12, dR: 12, sq: 1.08 }
+          : { pL: 10, pR: 10, sL: -4, sR: -4, dL: -3, dR: -3, sq: 0.92 };
+      case "sending": {
+        const cyc = ((((now - stateAt) / 1500) % 1) + 1) % 1;
+        return cyc < 0.18
+          ? { pL: -6, pR: -6, sL: 22, sR: 22, dL: 8, dR: 8, sq: 1.12 }
+          : { pL: 8, pR: 8, sL: -5, sR: -5, dL: -2, dR: -2, sq: 0.93 };
+      }
+      case "receiving": {
+        const cyc = ((((now - stateAt) / 1700) % 1) + 1) % 1;
+        const pop = cyc > 0.56 && cyc < 0.88 ? Math.sin(((cyc - 0.56) / 0.32) * Math.PI) : 0;
+        return { pL: 4 + pop * 10, pR: 4 + pop * 10, sL: -3, sR: -3, dL: -pop * 4, dR: -pop * 4, sq: 1 - pop * 0.12 };
+      }
       default:
-        return { pL: 0, pR: 0, sL: 0, sR: 0, dL: 0, dR: 0 };
+        return { pL: 0, pR: 0, sL: 0, sR: 0, dL: 0, dR: 0, sq: 1 };
     }
   }
 
-  let _pendingCatOpts = null;
+  let _pendingOpts = null;
 
   class NekoCharacter extends g.GrokCharacter {
     constructor(svg, opts = {}) {
-      _pendingCatOpts = opts;
+      _pendingOpts = opts;
       try {
         super(svg, opts);
       } finally {
-        _pendingCatOpts = null;
+        _pendingOpts = null;
       }
     }
 
     _initCatState() {
       if (this._catReady) return;
       this._catReady = true;
-      const opts = _pendingCatOpts || {};
+      const opts = _pendingOpts || {};
       this._catOpts = {
         enabled: opts.catMode !== false,
-        ears: opts.ears !== false,
-        innerEars: opts.innerEars !== false,
-        earStyle: opts.earStyle || "auto",
-        whiskers: opts.whiskers !== false,
-        tail: opts.tail !== false,
-        mouth: opts.mouth ?? false,
-        stateFX: opts.stateFX !== false,
-        fullPresence: opts.fullPresence !== false,
+        innerEars: !!opts.innerEars, // Pure solid silhouette by default; optional inner ear toggle
+        sizeScale: opts.earSizeScale ?? 1.0,
+        roundScale: opts.earRoundScale ?? 1.0,
+        splayOffset: opts.earSplayOffset ?? 0,
+        jellyScale: opts.earJellyScale ?? 1.0,
       };
+
       this.earPitchL = spring(0);
       this.earPitchR = spring(0);
       this.earSplayL = spring(0);
       this.earSplayR = spring(0);
       this.earDroopL = spring(0);
       this.earDroopR = spring(0);
+      // Q-bouncy underdamped jelly springs!
+      this.earSquashL = spring(1);
+      this.earSquashR = spring(1);
+      this.earBendL = spring(0);
+      this.earBendR = spring(0);
       this.earFlickL = spring(0);
       this.earFlickR = spring(0);
-      this.tailSwing = spring(0);
-      this.tailLift = spring(0);
       this.petBlend = spring(0);
-      this.nextFlickAt = performance.now() + rand(1400, 3600);
       this.petUntil = 0;
-      this.catInk = [];
-      this.fishDir = -0.65;
-      this.fishTick = -1;
-      this._eyeScreenCache = [
-        [121, 91],
-        [186, 80],
-      ];
+      this.nextFlickAt = performance.now() + rand(1500, 3800);
+      this._prevTyV = 0;
     }
 
     setCatOptions(patch = {}) {
@@ -4333,29 +3913,65 @@ engine.GROK_GEO.solids = {
       this._paint(performance.now());
     }
 
+    setState(name, opts) {
+      this._initCatState();
+      super.setState(name, opts);
+      if (!this.reduceMotion && this.earSquashL) {
+        // Give ears a playful Q-jelly boing on state transitions!
+        const j = this._catOpts?.jellyScale ?? 1;
+        this.earSquashL.v -= 1.6 * j;
+        this.earSquashR.v -= 1.6 * j;
+      }
+    }
+
+    setShape(name) {
+      this._initCatState();
+      super.setShape(name);
+      if (!this.reduceMotion && this.earSquashL) {
+        const j = this._catOpts?.jellyScale ?? 1;
+        this.earSquashL.v += 2.2 * j;
+        this.earSquashR.v += 2.2 * j;
+      }
+    }
+
     twitchEar(which = "random") {
       this._initCatState();
       if (this.reduceMotion) return;
-      const pick = which === "random" ? (Math.random() < 0.45 ? "left" : Math.random() < 0.9 ? "right" : "both") : which;
+      const j = this._catOpts.jellyScale ?? 1;
+      const pick = which === "random" ? (Math.random() < 0.44 ? "left" : Math.random() < 0.88 ? "right" : "both") : which;
       if (pick === "left" || pick === "both") {
-        this.earFlickL.v += rand(210, 320) * (Math.random() < 0.75 ? 1 : -1);
+        this.earFlickL.v += rand(210, 310) * j;
+        this.earSquashL.v += 1.9 * j;
       }
       if (pick === "right" || pick === "both") {
-        this.earFlickR.v += rand(210, 320) * (Math.random() < 0.75 ? 1 : -1);
+        this.earFlickR.v += rand(210, 310) * j;
+        this.earSquashR.v += 1.9 * j;
       }
     }
 
     pet() {
       this._initCatState();
       const now = performance.now();
-      this.petUntil = now + 1750;
+      this.petUntil = now + 1650;
       this.petBlend.t = 1;
       if (!this.reduceMotion) {
-        this.earFlickL.v += 260;
-        this.earFlickR.v += 240;
-        this.ty.v -= 38;
-        this._morphEyes(2, 11); // Happy ^ ^ curved eyes!
-        this.particles?.burst(14, 0.85, 0.25);
+        const j = this._catOpts.jellyScale ?? 1;
+        this.earFlickL.v += 260 * j;
+        this.earFlickR.v += 240 * j;
+        this.earSquashL.v += 3.2 * j;
+        this.earSquashR.v += 3.0 * j;
+        this.ty.v -= 36;
+        if (this.overlay.x < 0.2) this._morphEyes(2, 11);
+        this.particles?.burst(16, 0.9, 0.25);
+      }
+    }
+
+    bounceOnce() {
+      super.bounceOnce();
+      if (!this.reduceMotion && this.earSquashL) {
+        const j = this._catOpts?.jellyScale ?? 1;
+        this.earSquashL.v -= 3.2 * j;
+        this.earSquashR.v -= 3.2 * j;
       }
     }
 
@@ -4378,227 +3994,30 @@ engine.GROK_GEO.solids = {
       if (!this.svg) return;
       const fg = this.inkFlat || "#ffad12";
       const bg = this.eyeColor || "#171717";
-      const inner = resolveInnerEarColor(fg, bg);
-      this.svg.style.setProperty("--ear-inner", inner);
+      this.svg.style.setProperty("--ear-inner", resolveInnerEarColor(fg, bg));
     }
 
     _build() {
       this._initCatState();
       super._build();
 
-      // Attach cat anatomical layers in precise depth order inside this.group & fx.front
-      this.tailBackG = svgEl("g", { "data-cat-tail-back": "" });
-      this.tailPathBack = svgEl("path", {
-        fill: "none",
-        stroke: "var(--fg, #000)",
-        "stroke-width": "17",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-        style: "display:none",
-      });
-      this.tailBackG.appendChild(this.tailPathBack);
-
-      this.earBackG = svgEl("g", { "data-cat-ears-back": "" });
-      this.earFrontG = svgEl("g", { "data-cat-ears-front": "" });
+      this.earBackG = svgEl("g", { "data-q-ears-back": "" });
+      this.earFrontG = svgEl("g", { "data-q-ears-front": "" });
 
       this.earNodes = [0, 1].map(() => {
-        const outer = svgEl("path", { fill: "var(--fg, #000)" });
-        const inner = svgEl("path", { fill: "var(--ear-inner, #ffc261)" });
-        const tuft = svgEl("path", { fill: "var(--fg, #000)", style: "display:none" });
         const backOuter = svgEl("path", { fill: "var(--fg, #000)", style: "display:none" });
+        const outer = svgEl("path", { fill: "var(--fg, #000)" });
+        const inner = svgEl("path", { fill: "var(--ear-inner, #ffc261)", style: "display:none" });
         this.earBackG.appendChild(backOuter);
         this.earFrontG.appendChild(outer);
         this.earFrontG.appendChild(inner);
-        this.earFrontG.appendChild(tuft);
-        return { outer, inner, tuft, backOuter };
+        return { backOuter, outer, inner };
       });
 
-      // Insert tailBackG and earBackG BEFORE this.body so they sit behind the body silhouette
-      this.group.insertBefore(this.tailBackG, this.body);
+      // Attach exclusively to this.group (the main circle / body!) so ears naturally follow every morph & bounce
       this.group.insertBefore(this.earBackG, this.body);
-      // Insert earFrontG right AFTER this.body (so body + front ears merge seamlessly, behind eyesG)
       this.group.insertBefore(this.earFrontG, this.body.nextSibling);
-
-      // Foreground cat facial/paw details inside this.group (above eyesG)
-      this.catFaceG = svgEl("g", { "data-cat-face": "" });
-      this.mouthEl = svgEl("path", {
-        fill: "none",
-        stroke: "var(--bg, #171717)",
-        "stroke-width": "4.6",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-        style: "display:none",
-      });
-      this.whiskerEls = [0, 1, 2, 3].map(() =>
-        svgEl("path", {
-          fill: "none",
-          stroke: "var(--fg, #000)",
-          "stroke-width": "5.2",
-          "stroke-linecap": "round",
-          style: "display:none",
-        })
-      );
-      this.sleepTailFront = svgEl("path", {
-        fill: "none",
-        stroke: "var(--fg, #000)",
-        "stroke-width": "18",
-        "stroke-linecap": "round",
-        style: "display:none",
-      });
-      this.sleepTailTip = svgEl("path", {
-        fill: "none",
-        stroke: "var(--ear-inner, #ffc261)",
-        "stroke-width": "10",
-        "stroke-linecap": "round",
-        opacity: "0.65",
-        style: "display:none",
-      });
-      // Kneading paws for working state
-      this.pawNodes = [0, 1].map(() => {
-        const gPaw = svgEl("g", { style: "display:none" });
-        const base = svgEl("ellipse", { rx: "19", ry: "14", fill: "var(--fg, #000)", stroke: "var(--bg, #171717)", "stroke-width": "2.6" });
-        const padMain = svgEl("ellipse", { cx: "0", cy: "2.5", rx: "7.2", ry: "5.2", fill: "var(--ear-inner, #ffc261)" });
-        const toe0 = svgEl("circle", { cx: "-7.2", cy: "-5.2", r: "2.7", fill: "var(--ear-inner, #ffc261)" });
-        const toe1 = svgEl("circle", { cx: "0", cy: "-7.2", r: "2.8", fill: "var(--ear-inner, #ffc261)" });
-        const toe2 = svgEl("circle", { cx: "7.2", cy: "-5.2", r: "2.7", fill: "var(--ear-inner, #ffc261)" });
-        gPaw.appendChild(base);
-        gPaw.appendChild(padMain);
-        gPaw.appendChild(toe0);
-        gPaw.appendChild(toe1);
-        gPaw.appendChild(toe2);
-        return gPaw;
-      });
-
-      this.catFaceG.appendChild(this.mouthEl);
-      this.whiskerEls.forEach((w) => this.catFaceG.appendChild(w));
-      this.catFaceG.appendChild(this.sleepTailFront);
-      this.catFaceG.appendChild(this.sleepTailTip);
-      this.pawNodes.forEach((p) => this.catFaceG.appendChild(p));
-      this.group.appendChild(this.catFaceG);
-
-      // World-space feline FX layer (above body, inside svg)
-      this.catFxG = svgEl("g", { "data-cat-fx": "", "aria-hidden": "true" });
-      this.thoughtBubbles = [0, 1, 2].map(() => svgEl("circle", { fill: "var(--fg, #000)", style: "display:none" }));
-      this.thoughtPawG = svgEl("g", { style: "display:none" });
-      this.thoughtPawMain = svgEl("ellipse", { cx: "0", cy: "3", rx: "6.4", ry: "4.8", fill: "var(--bg, #171717)" });
-      this.thoughtPawToes = [-6, 0, 6].map((dx, idx) =>
-        svgEl("circle", { cx: `${dx}`, cy: idx === 1 ? "-5.8" : "-4", r: "2.5", fill: "var(--bg, #171717)" })
-      );
-      this.thoughtPawG.appendChild(this.thoughtPawMain);
-      this.thoughtPawToes.forEach((t) => this.thoughtPawG.appendChild(t));
-
-      this.zzzEls = [0, 1, 2].map(() =>
-        svgEl("path", {
-          fill: "none",
-          stroke: "var(--fg, #000)",
-          "stroke-width": "4.8",
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-          style: "display:none",
-        })
-      );
-      this.acousticArcs = [0, 1].map(() =>
-        svgEl("path", {
-          fill: "none",
-          stroke: "var(--fg, #000)",
-          "stroke-width": "4.2",
-          "stroke-linecap": "round",
-          style: "display:none",
-        })
-      );
-      this.fishEl = svgEl("path", { fill: "var(--fg, #000)", style: "display:none" });
-      this.fishEyeEl = svgEl("circle", { r: "2.1", fill: "var(--bg, #171717)", style: "display:none" });
-      this.fishRingEl = svgEl("circle", { fill: "none", stroke: "var(--fg, #000)", style: "display:none" });
-
-      this.yarnG = svgEl("g", { style: "display:none" });
-      this.yarnBall = svgEl("circle", { r: "13", fill: "var(--fg, #000)" });
-      this.yarnLines = svgEl("path", {
-        d: "M-8 -5Q0 -1 8 -6M-9 2Q1 6 9 1M-5 8Q2 3 6 -8",
-        fill: "none",
-        stroke: "var(--bg, #171717)",
-        "stroke-width": "2.4",
-        "stroke-linecap": "round",
-      });
-      this.yarnG.appendChild(this.yarnBall);
-      this.yarnG.appendChild(this.yarnLines);
-      this.swipeArcEl = svgEl("path", {
-        fill: "none",
-        stroke: "var(--fg, #000)",
-        "stroke-width": "5",
-        "stroke-linecap": "round",
-        style: "display:none",
-      });
-
-      this.writeLineEl = svgEl("path", {
-        fill: "none",
-        stroke: "var(--fg, #000)",
-        "stroke-width": "6",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-        style: "display:none",
-      });
-      this.writePawG = svgEl("g", { style: "display:none" });
-      const wpBase = svgEl("ellipse", { rx: "15", ry: "12", fill: "var(--fg, #000)", stroke: "var(--bg, #171717)", "stroke-width": "2.4" });
-      const wpPad = svgEl("circle", { cx: "0", cy: "1.5", r: "4.6", fill: "var(--ear-inner, #ffc261)" });
-      this.writePawG.appendChild(wpBase);
-      this.writePawG.appendChild(wpPad);
-
-      this.radarRings = [0, 1].map(() =>
-        svgEl("circle", { fill: "none", stroke: "var(--fg, #000)", style: "display:none" })
-      );
-      this.uploadMotes = [0, 1, 2].map(() =>
-        svgEl("circle", { fill: "var(--fg, #000)", style: "display:none" })
-      );
-      this.sadDropEl = svgEl("path", {
-        fill: "var(--fg, #000)",
-        opacity: "0.75",
-        style: "display:none",
-      });
-      this.heartEls = [0, 1].map(() =>
-        svgEl("path", {
-          d: "M0 4C-5 -1 -10 -4 -10 -8.5C-10 -11.8 -7.4 -14 -4.5 -14C-2.3 -14 -0.7 -12.8 0 -11.2C0.7 -12.8 2.3 -14 4.5 -14C7.4 -14 10 -11.8 10 -8.5C10 -4 5 -1 0 4Z",
-          fill: "var(--fg, #000)",
-          style: "display:none",
-        })
-      );
-
-      this.thoughtBubbles.forEach((b) => this.catFxG.appendChild(b));
-      this.catFxG.appendChild(this.thoughtPawG);
-      this.zzzEls.forEach((z) => this.catFxG.appendChild(z));
-      this.acousticArcs.forEach((a) => this.catFxG.appendChild(a));
-      this.catFxG.appendChild(this.fishEl);
-      this.catFxG.appendChild(this.fishEyeEl);
-      this.catFxG.appendChild(this.fishRingEl);
-      this.catFxG.appendChild(this.yarnG);
-      this.catFxG.appendChild(this.swipeArcEl);
-      this.catFxG.appendChild(this.writeLineEl);
-      this.catFxG.appendChild(this.writePawG);
-      this.radarRings.forEach((r) => this.catFxG.appendChild(r));
-      this.uploadMotes.forEach((m) => this.catFxG.appendChild(m));
-      this.catFxG.appendChild(this.sadDropEl);
-      this.heartEls.forEach((h) => this.catFxG.appendChild(h));
-
-      this.svg.appendChild(this.catFxG);
       this._updateCatColors();
-    }
-
-    _stepOverlay(now) {
-      if (
-        this._catOpts?.enabled &&
-        this._catOpts?.fullPresence &&
-        CAT_FULL_PRESENCE_STATES.has(this.state)
-      ) {
-        // Keep full cat head & ears visible instead of shrinking to tiny overlay dots
-        this.ovTarget = null;
-        this.overlay.t = 0;
-        this.ovOn = false;
-        if (this.overlay.x < 0.004) {
-          this.ovKind = null;
-          this.ovPrev = null;
-        }
-        return;
-      }
-      super._stepOverlay(now);
     }
 
     _tick(now) {
@@ -4608,114 +4027,74 @@ engine.GROK_GEO.solids = {
 
       if (!this.paused && this._catOpts.enabled) {
         const mt = (now - this.t0) / 1000;
+        const dtState = (now - this.stateAt) / 1000;
         const petting = now < this.petUntil;
         this.petBlend.t = petting ? 1 : 0;
 
-        // Schedule organic feline ear twitches
         if (!this.reduceMotion && now >= this.nextFlickAt) {
           if (this.state === "sleeping" || this.state === "powering-down") {
-            // Tiny rare dream twitch
-            if (Math.random() < 0.45) this.earFlickL.v += rand(65, 110);
+            if (Math.random() < 0.35) this.earFlickL.v += rand(60, 100);
             this.nextFlickAt = now + rand(6500, 11000);
           } else {
             this.twitchEar("random");
             const fast = this.state === "searching" || this.state === "listening" || this.state === "curious";
-            this.nextFlickAt = now + (fast ? rand(1100, 2600) : rand(2400, 5800));
+            this.nextFlickAt = now + (fast ? rand(1200, 2700) : rand(2600, 5800));
           }
         }
 
-        const tgt = moodEarTarget(this.state, mt, now, this.stateAt, this.fishDir, petting);
-        // Pointer ear attraction
+        const pose = moodEarPose(this.state, mt, dtState, now, this.stateAt, petting);
         let ptrL = 0, ptrR = 0;
         if (this.followPointer && this.pointerRaw) {
-          ptrL = clamp(-this.pointer.x * 0.25 - this.pointer.y * 0.15, -6, 7);
-          ptrR = clamp(this.pointer.x * 0.25 - this.pointer.y * 0.15, -6, 7);
+          ptrL = clamp(-this.pointer.x * 0.26 - this.pointer.y * 0.16, -7, 8);
+          ptrR = clamp(this.pointer.x * 0.26 - this.pointer.y * 0.16, -7, 8);
         }
 
-        this.earPitchL.t = tgt.pL + ptrL * 0.5;
-        this.earPitchR.t = tgt.pR + ptrR * 0.5;
-        this.earSplayL.t = tgt.sL - ptrL;
-        this.earSplayR.t = tgt.sR - ptrR;
-        this.earDroopL.t = tgt.dL;
-        this.earDroopR.t = tgt.dR;
+        this.earPitchL.t = pose.pL + ptrL * 0.45;
+        this.earPitchR.t = pose.pR + ptrR * 0.45;
+        this.earSplayL.t = pose.sL - ptrL * 0.8 + (this._catOpts.splayOffset || 0);
+        this.earSplayR.t = pose.sR - ptrR * 0.8 + (this._catOpts.splayOffset || 0);
+        this.earDroopL.t = pose.dL;
+        this.earDroopR.t = pose.dR;
 
-        // Tail posture targets
-        const tailWave =
-          this.state === "excited" || this.state === "playful" || petting
-            ? Math.sin(mt * 5.5) * 26
-            : this.state === "searching" || this.state === "working"
-            ? Math.sin(mt * 3.4) * 18
-            : this.state === "thinking"
-            ? Math.sin(mt * 2.6) * 14
-            : this.state === "sad"
-            ? Math.sin(mt * 0.7) * 4
-            : Math.sin(mt * 1.25) * 13;
-        const tailUp =
-          this.state === "listening" || this.state === "happy" || this.state === "excited" || petting
-            ? 18
-            : this.state === "sad"
-            ? -22
-            : this.state === "working" || this.state === "searching"
-            ? -8
-            : 4;
+        // Feed vertical & lateral body acceleration into Q-jelly ear squash & tip bend!
+        const j = this._catOpts.jellyScale ?? 1;
+        const accelY = (this.ty.v - this._prevTyV) / Math.max(dt, 0.004);
+        this._prevTyV = this.ty.v;
+        const hopVel = this.hopAt > 0 ? Math.cos(((now - this.hopAt) / 500) * Math.PI) * 55 : 0;
 
-        this.tailSwing.t = this.reduceMotion ? 0 : tailWave;
-        this.tailLift.t = tailUp;
+        this.earSquashL.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.20);
+        this.earSquashR.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.20);
+        if (!this.reduceMotion && Math.abs(accelY) > 120) {
+          const impulse = clamp(accelY * 0.0007 * j, -1.8, 1.8);
+          this.earSquashL.v += impulse;
+          this.earSquashR.v += impulse;
+        }
+
+        const whip = this.reduceMotion ? 0 : clamp((-this.tx.v * 0.16 - this.spin.v * 0.24) * j, -18, 18);
+        this.earBendL.t = -whip;
+        this.earBendR.t = whip;
 
         const nSteps = springSteps(dt);
         const step = dt / nSteps;
         for (let i = 0; i < nSteps; i++) {
-          stepSpring(this.earPitchL, 15, 0.62, step);
-          stepSpring(this.earPitchR, 15, 0.62, step);
-          stepSpring(this.earSplayL, 14, 0.65, step);
-          stepSpring(this.earSplayR, 14, 0.65, step);
-          stepSpring(this.earDroopL, 13, 0.72, step);
-          stepSpring(this.earDroopR, 13, 0.72, step);
-          stepSpring(this.earFlickL, 28, 0.34, step);
-          stepSpring(this.earFlickR, 28, 0.34, step);
-          stepSpring(this.tailSwing, 9, 0.68, step);
-          stepSpring(this.tailLift, 8, 0.78, step);
+          stepSpring(this.earPitchL, 14, 0.56, step);
+          stepSpring(this.earPitchR, 14, 0.56, step);
+          stepSpring(this.earSplayL, 13, 0.58, step);
+          stepSpring(this.earSplayR, 13, 0.58, step);
+          stepSpring(this.earDroopL, 12, 0.65, step);
+          stepSpring(this.earDroopR, 12, 0.65, step);
+          // True Q-bouncy jelly springs (underdamped damp ~ 0.34-0.38)
+          stepSpring(this.earSquashL, 18, 0.34, step);
+          stepSpring(this.earSquashR, 18, 0.34, step);
+          stepSpring(this.earBendL, 16, 0.36, step);
+          stepSpring(this.earBendR, 16, 0.36, step);
+          stepSpring(this.earFlickL, 24, 0.30, step);
+          stepSpring(this.earFlickR, 24, 0.30, step);
           stepSpring(this.petBlend, 10, 0.8, step);
         }
       }
 
       super._tick(now);
-    }
-
-    _hideCatAll() {
-      if (!this.earNodes) return;
-      for (const n of this.earNodes) {
-        n.outer.style.display = "none";
-        n.inner.style.display = "none";
-        n.tuft.style.display = "none";
-        n.backOuter.style.display = "none";
-      }
-      this.tailPathBack.style.display = "none";
-      this.mouthEl.style.display = "none";
-      this.whiskerEls.forEach((w) => (w.style.display = "none"));
-      this.sleepTailFront.style.display = "none";
-      this.sleepTailTip.style.display = "none";
-      this.pawNodes.forEach((p) => (p.style.display = "none"));
-      this._hideCatFX();
-    }
-
-    _hideCatFX() {
-      if (!this.thoughtBubbles) return;
-      this.thoughtBubbles.forEach((b) => (b.style.display = "none"));
-      this.thoughtPawG.style.display = "none";
-      this.zzzEls.forEach((z) => (z.style.display = "none"));
-      this.acousticArcs.forEach((a) => (a.style.display = "none"));
-      this.fishEl.style.display = "none";
-      this.fishEyeEl.style.display = "none";
-      this.fishRingEl.style.display = "none";
-      this.yarnG.style.display = "none";
-      this.swipeArcEl.style.display = "none";
-      this.writeLineEl.style.display = "none";
-      this.writePawG.style.display = "none";
-      this.radarRings.forEach((r) => (r.style.display = "none"));
-      this.uploadMotes.forEach((m) => (m.style.display = "none"));
-      this.sadDropEl.style.display = "none";
-      this.heartEls.forEach((h) => (h.style.display = "none"));
     }
 
     _paint(now) {
@@ -4724,7 +4103,11 @@ engine.GROK_GEO.solids = {
 
       if (!this.earNodes) return;
       if (!this._catOpts?.enabled) {
-        this._hideCatAll();
+        for (const n of this.earNodes) {
+          n.outer.style.display = "none";
+          n.inner.style.display = "none";
+          n.backOuter.style.display = "none";
+        }
         return;
       }
 
@@ -4732,32 +4115,46 @@ engine.GROK_GEO.solids = {
       const R = geo.Re;
       const shape = geo.shapes[this.shapeName];
       const yl = clamp(this.overlay.x, 0, 1);
+      const mix = clamp(this.overlayMix.x, 0, 1);
 
-      // Adjust viewBox in cat mode so ears, paws, tail & overhead FX sit dead-center and never clip
+      // Smoothly blend viewBox between Big-Q-Ear Cat Head framing (yl=0) and Overlay framing (yl=1)
       const shrink = 1 - Dke(clamp((this.pxW - 44) / 90, 0, 1));
       const pScale = this.pose.scale || 1;
       const zCur = T.overlayViewZoom(this.ovKind, pScale);
       const zPrev = T.overlayViewZoom(this.ovPrev, pScale);
-      const mix = clamp(this.overlayMix.x, 0, 1);
       const zoom = 1 + (zCur * mix + zPrev * (1 - mix) - 1) * yl * shrink;
-      const catHalf = 145 / zoom;
-      const catMidX = 114.3;
-      const catMidY = 103.5;
+      const sizeBoost = clamp(this._catOpts.sizeScale ?? 1, 0.7, 1.45);
+      const baseHalf = lerp(144 + (sizeBoost - 1) * 26, T.VIEW_HALF, yl * 0.75);
+      const half = baseHalf / zoom;
+      const midX = T.VIEW_MID;
+      const midY = lerp(98 - (sizeBoost - 1) * 14, T.VIEW_MID, yl);
       this.svg.setAttribute(
         "viewBox",
-        `${(catMidX - catHalf).toFixed(2)} ${(catMidY - catHalf).toFixed(2)} ${(catHalf * 2).toFixed(2)} ${(catHalf * 2).toFixed(2)}`
+        `${(midX - half).toFixed(2)} ${(midY - half).toFixed(2)} ${(half * 2).toFixed(2)} ${(half * 2).toFixed(2)}`
       );
 
-      // Add extra lively posture tweaks when fullPresence is active for thinking/writing/sending/receiving
+      // Subtle purr jiggle on petting
       const petAmt = clamp(this.petBlend.x, 0, 1);
       if (petAmt > 0.01 && !this.reduceMotion) {
-        const purrX = Math.sin(now * 0.055) * 1.4 * petAmt;
-        const purrY = Math.cos(now * 0.048) * 1.1 * petAmt;
+        const px = Math.sin(now * 0.055) * 1.4 * petAmt;
+        const py = Math.cos(now * 0.048) * 1.1 * petAmt;
         const curTr = this.group.getAttribute("transform") || "";
-        this.group.setAttribute("transform", `translate(${purrX.toFixed(2)} ${purrY.toFixed(2)}) ${curTr}`);
+        this.group.setAttribute("transform", `translate(${px.toFixed(2)} ${py.toFixed(2)}) ${curTr}`);
       }
 
-      // Compute live contour ring (matching super._paint)
+      // When writing morphs this.body into an upside-down sharp pencil cone nib under the pencil barrel, tuck ears smoothly
+      const pencilAmt = this.fx ? this.fx.amount("pencil", this.ovKind, this.ovPrev, yl, mix) : 0;
+      const pencilVis = 1 - clamp(pencilAmt * 1.25, 0, 1);
+      if (pencilVis <= 0.02) {
+        for (const n of this.earNodes) {
+          n.outer.style.display = "none";
+          n.inner.style.display = "none";
+          n.backOuter.style.display = "none";
+        }
+        return;
+      }
+
+      // Live contour ring of the main circle / shape (matching super._paint)
       const morphK = K2(clamp(this.shapeSpring.x, 0, 1));
       const morphing = morphK < 0.999 && this.prevRing;
       const restRing = morphing
@@ -4769,506 +4166,138 @@ engine.GROK_GEO.solids = {
         const turnAt = FX.turnAtOf(this.shapeName, shape.path, R);
         if (turnAt) liveRing = turnAt(spinAmt);
       }
-      if (yl > 0.01) {
-        const Jc = clamp(yl / FX.P_BLEND, 0, 1);
+      const Jc = clamp(yl / FX.P_BLEND, 0, 1);
+      if (Jc > 0.001) {
         const to = FX.overlayRing(this.ovKind || this.ovPrev, R, geo.shapes.teardrop?.path);
-        liveRing = FX.lerpRing(liveRing, to, K2(Jc));
+        liveRing = Jc >= 1 ? to : FX.lerpRing(liveRing, to, K2(Jc));
       }
 
-      // Compute approximate screen eye center to derive 3D head gaze orientation
+      // Derive subtle 3D head yaw from live eye midpoint (fades to 0 when morphed into an overlay circle)
       const morphT = clamp(this.eyeMorph.x, 0, 1);
       const polys = this._currentPolys(morphT);
       const rawC0 = centroid(polys[0]);
       const rawC1 = centroid(polys[1]);
       const cr = this.eyeTopology ? M.relRot(this.pose, this.poseHome) : null;
-      const mapEyePt = (c) => {
-        if (!cr) return [c[0] + this.gazeX.x * 0.5, c[1] + this.gazeY.x * 0.5];
+      const mapEyeX = (c) => {
+        if (!cr) return c[0] + this.gazeX.x * 0.5;
         const xr = (c[0] - R) / R;
         const Fr = (R - c[1]) / R;
         const Ia = Math.sqrt(Math.max(0, 1 - xr * xr - Fr * Fr)) || 0.02;
         const li = cr[0] * xr + cr[1] * Fr + cr[2] * Ia;
-        const bl = cr[3] * xr + cr[4] * Fr + cr[5] * Ia;
-        return [
-          R + li * R * (shape.face.sx || 1) * 1.1 + this.gazeX.x * 0.45 + (this.pointer?.x || 0) * 0.4,
-          R - bl * R * (shape.face.sy || 1) + (shape.face.y || 0) + this.gazeY.x * 0.45 + (this.pointer?.y || 0) * 0.4,
-        ];
+        return R + li * R * (shape.face.sx || 1) * 1.1 + this.gazeX.x * 0.45 + (this.pointer?.x || 0) * 0.4;
       };
-      const eL = mapEyePt(rawC0);
-      const eR = mapEyePt(rawC1);
-      const eyeMidX = (eL[0] + eR[0]) / 2;
-      const eyeMidY = (eL[1] + eR[1]) / 2;
-      this._eyeScreenCache = [eL, eR];
+      const eyeMidX = (mapEyeX(rawC0) + mapEyeX(rawC1)) / 2;
+      const gazeYaw = clamp((eyeMidX - R) / R, -0.8, 0.8) * 0.18 * (1 - yl);
 
-      // 3D yaw combining subtle face gaze + full 360 spin turn
-      const gazeYaw = clamp((eyeMidX - R) / R, -0.8, 0.8) * 0.20;
-      const overlayLive = yl > 0.001 || Math.abs(this.overlayTurn.t - this.overlayTurn.x) > 0.01;
-      let cyl = overlayLive ? this.overlayTurn.x : 0;
-      if (this.extras?.turn != null) cyl += this.extras.turn;
+      // Use only full-turn 3D spins (extras.turn), not overlayTurn (which parks at odd multiples of PI to hide eyes)
+      const cyl = this.extras?.turn != null ? this.extras.turn : 0;
       const totalYaw = gazeYaw + cyl;
 
-      // LOD scaling for small avatars (24px-38px) so cat silhouette & whiskers read crisp
+      // Interpolate ear profile across shape morph AND circle overlay morph (Jc -> blob circle)
+      const curProf = BIG_Q_PROFILES[this.shapeName] || BIG_Q_PROFILES.blob;
+      const prevProf = BIG_Q_PROFILES[this.prevShape] || curProf;
+      let prof = morphing ? lerpProfile(prevProf, curProf, morphK) : { ...curProf };
+      if (Jc > 0.001) {
+        prof = lerpProfile(prof, BIG_Q_PROFILES.blob, K2(Jc));
+      }
+
+      // Small-size & shrunk-overlay readability boost so the main circle's Q-ears always read clearly
       const smallFactor = 1 - clamp((this.pxW - 26) / 42, 0, 1);
-      const earLod = (1 + 0.14 * smallFactor) * (1 + 0.32 * yl);
+      const overlayEarBoost = 1 + 0.30 * yl;
+      const scaleMul = (this._catOpts.sizeScale ?? 1) * (1 + 0.10 * smallFactor) * overlayEarBoost * pencilVis;
+      const roundMul = this._catOpts.roundScale ?? 1;
 
-      // Interpolate ear profile during shape morphing
-      const curProf = EAR_PROFILES[this.shapeName] || EAR_PROFILES.blob;
-      const prevProf = EAR_PROFILES[this.prevShape] || curProf;
-      const prof = morphing ? lerpProfile(prevProf, curProf, morphK) : { ...curProf };
-      if (this._catOpts.earStyle && this._catOpts.earStyle !== "auto") {
-        prof.kind = this._catOpts.earStyle;
+      const inertialDroop = this.reduceMotion ? 0 : clamp(this.ty.v * 0.085 * (this._catOpts.jellyScale ?? 1), -15, 15);
+      const inertialTilt = this.reduceMotion ? 0 : clamp(-this.spin.v * 0.14 * (this._catOpts.jellyScale ?? 1), -15, 15);
+
+      // Extra Q-bounce on thinking dots wave pulse!
+      let dotPopSquash = 0;
+      if ((this.ovKind === "dots" || this.ovPrev === "dots") && yl > 0.2 && this.fx) {
+        const pulse = this.fx.dotsPulse(now, 1, yl, this.reduceMotion);
+        dotPopSquash = -(pulse.pop - 1) * 0.85;
       }
 
-      // Physics inertial lag from body motion
-      const inertialDroop = this.reduceMotion ? 0 : clamp(this.ty.v * 0.075, -13, 13);
-      const inertialTilt = this.reduceMotion ? 0 : clamp(-this.spin.v * 0.13, -14, 14);
+      const baseLon = 65 * (Math.PI / 180);
+      const sinBase = Math.sin(baseLon);
 
-      // 1. Paint Dual Dynamic Cat Ears
-      const earTips = [
-        [R - 55, -20],
-        [R + 55, -20],
-      ];
-      if (this._catOpts.ears) {
-        const baseLon = 65 * (Math.PI / 180);
-        const sinBase = Math.sin(baseLon);
-        for (let i = 0; i < 2; i++) {
-          const node = this.earNodes[i];
-          const phi0 = i === 0 ? -baseLon : baseLon;
-          const phi = phi0 + totalYaw;
-          const u = clamp(Math.sin(phi) / sinBase, -1.16, 1.16);
-          const z = Math.cos(phi); // > 0 facing viewer, < 0 facing away
-          const sideSign = u >= 0 ? 1 : -1;
+      for (let i = 0; i < 2; i++) {
+        const node = this.earNodes[i];
+        const phi0 = i === 0 ? -baseLon : baseLon;
+        const phi = phi0 + totalYaw;
+        const u = clamp(Math.sin(phi) / sinBase, -1.14, 1.14);
+        const z = Math.cos(phi);
+        const sideSign = u >= 0 ? 1 : -1;
 
-          const azRad = (prof.az * Math.PI) / 180;
-          const alphaMid = -Math.PI / 2 + u * azRad;
-          const foreshorten = 0.52 + 0.48 * Math.abs(z);
-          const halfSpanRad = ((prof.span * foreshorten) / 2) * (Math.PI / 180);
+        const azRad = (prof.az * Math.PI) / 180;
+        const alphaMid = -Math.PI / 2 + u * azRad;
+        const foreshorten = 0.56 + 0.44 * Math.abs(z);
+        const halfSpanRad = ((prof.span * foreshorten * clamp(this._catOpts.sizeScale ?? 1, 0.8, 1.22)) / 2) * (Math.PI / 180);
+        const filletRad = (prof.fillet * foreshorten) * (Math.PI / 180);
 
-          const alphaIn = alphaMid - sideSign * halfSpanRad;
-          const alphaOut = alphaMid + sideSign * halfSpanRad;
+        const alphaIn = alphaMid - sideSign * halfSpanRad;
+        const alphaOut = alphaMid + sideSign * halfSpanRad;
+        const alphaFIn = alphaIn - sideSign * filletRad;
+        const alphaFOut = alphaOut + sideSign * filletRad;
 
-          const S_mid = sampleRingAtRad(liveRing, alphaMid);
-          const S_in = sampleRingAtRad(liveRing, alphaIn);
-          const S_out = sampleRingAtRad(liveRing, alphaOut);
+        const S_mid = sampleRingAtRad(liveRing, alphaMid);
+        const S_in = sampleRingAtRad(liveRing, alphaIn);
+        const S_out = sampleRingAtRad(liveRing, alphaOut);
+        const F_in = sampleRingAtRad(liveRing, alphaFIn);
+        const F_out = sampleRingAtRad(liveRing, alphaFOut);
 
-          const pitch = i === 0 ? this.earPitchL.x : this.earPitchR.x;
-          const splay = i === 0 ? this.earSplayL.x : this.earSplayR.x;
-          const droop = (i === 0 ? this.earDroopL.x : this.earDroopR.x) + inertialDroop;
-          const flick = i === 0 ? this.earFlickL.x : this.earFlickR.x;
+        const pitch = i === 0 ? this.earPitchL.x : this.earPitchR.x;
+        const splay = i === 0 ? this.earSplayL.x : this.earSplayR.x;
+        const droop = (i === 0 ? this.earDroopL.x : this.earDroopR.x) + inertialDroop;
+        const flick = i === 0 ? this.earFlickL.x : this.earFlickR.x;
+        const squash = (i === 0 ? this.earSquashL.x : this.earSquashR.x) + dotPopSquash;
+        const bend = (i === 0 ? this.earBendL.x : this.earBendR.x) + flick * 0.25;
 
-          const splayDeg = (prof.splay + splay + flick * 0.55) * u + inertialTilt;
-          const angleRad = -Math.PI / 2 + (splayDeg * Math.PI) / 180;
-          const earLen = prof.len * (1 + pitch * 0.012) * (0.86 + 0.14 * Math.abs(z));
+        const splayDeg = (prof.splay + splay + flick * 0.5) * u + inertialTilt;
+        const angleRad = -Math.PI / 2 + (splayDeg * Math.PI) / 180;
+        const earLen = prof.len * scaleMul * (1 + pitch * 0.012) * (0.86 + 0.14 * Math.abs(z));
 
-          const paths = buildEarPaths({
-            S_in,
-            S_out,
-            S_mid,
-            R,
-            earLen,
-            angleRad,
-            droop,
-            round: prof.round,
-            kind: prof.kind,
-            sideSign,
-            lodScale: earLod,
-            showTuft: prof.kind === "lynx",
-          });
-          earTips[i] = paths.tip;
+        const paths = buildBigQEar({
+          F_in, S_in, S_mid, S_out, F_out,
+          R,
+          earLen,
+          angleRad,
+          droop,
+          bend,
+          squash,
+          tipR: prof.tipR * roundMul * scaleMul,
+          bulge: prof.bulge * scaleMul,
+          sideSign,
+        });
 
-          if (z >= -0.05) {
-            // Front-facing ear
-            node.backOuter.style.display = "none";
-            node.outer.style.display = "";
-            node.outer.setAttribute("d", paths.outerD);
+        if (z >= -0.05) {
+          node.backOuter.style.display = "none";
+          node.outer.style.display = "";
+          node.outer.setAttribute("d", paths.outerD);
 
-            if (this._catOpts.innerEars && z > 0.06 && yl < 0.55) {
-              const pinnaOp = clamp((z - 0.06) / 0.34, 0, 1) * (1 - clamp(yl * 2, 0, 1));
-              node.inner.style.display = "";
-              node.inner.setAttribute("d", paths.innerD);
-              node.inner.setAttribute("opacity", pinnaOp.toFixed(3));
-            } else {
-              node.inner.style.display = "none";
-            }
-
-            if (paths.tuftD && yl < 0.5) {
-              node.tuft.style.display = "";
-              node.tuft.setAttribute("d", paths.tuftD);
-            } else {
-              node.tuft.style.display = "none";
-            }
+          if (this._catOpts.innerEars && z > 0.08 && yl < 0.5) {
+            const op = clamp((z - 0.08) / 0.35, 0, 1) * (1 - clamp(yl * 2, 0, 1));
+            node.inner.style.display = "";
+            node.inner.setAttribute("d", paths.innerD);
+            node.inner.setAttribute("opacity", op.toFixed(3));
           } else {
-            // Rotated to back of head during 3D spin — solid back of ear behind body!
-            node.outer.style.display = "none";
             node.inner.style.display = "none";
-            node.tuft.style.display = "none";
-            node.backOuter.style.display = "";
-            node.backOuter.setAttribute("d", paths.outerD);
           }
-        }
-      } else {
-        for (const n of this.earNodes) {
-          n.outer.style.display = "none";
-          n.inner.style.display = "none";
-          n.tuft.style.display = "none";
-          n.backOuter.style.display = "none";
-        }
-      }
-
-      // 2. Paint Dynamic Cheek Whiskers
-      if (this._catOpts.whiskers && yl < 0.35 && Math.cos(cyl) > -0.2) {
-        const mt = (now - this.t0) / 1000;
-        const quiver =
-          this.state === "searching" || this.state === "listening" || this.state === "curious"
-            ? Math.sin(now * 0.024) * 3.2
-            : Math.sin(mt * 1.4) * 1.1;
-        const whiskerDroop =
-          this.state === "sad" ? 9 : this.state === "sleeping" || this.state === "drowsy" ? 5 : petAmt > 0.2 ? -3 : 0;
-        const cheekY = clamp(eyeMidY + 18, 86, 168);
-        const [leftEdge, rightEdge] = M.spanPoly(liveRing, cheekY, R);
-        const showSecondPair = this.pxW >= 32;
-        const strokeW = (5.0 + smallFactor * 2.2).toFixed(2);
-
-        // Left cheek (-1) and Right cheek (+1)
-        const cheeks = [
-          { edgeX: leftEdge, dir: -1, persp: clamp(1 - (eyeMidX - R) / (R * 1.5), 0.55, 1.25) },
-          { edgeX: rightEdge, dir: 1, persp: clamp(1 + (eyeMidX - R) / (R * 1.5), 0.55, 1.25) },
-        ];
-        for (let side = 0; side < 2; side++) {
-          const ch = cheeks[side];
-          for (let row = 0; row < 2; row++) {
-            const el = this.whiskerEls[side * 2 + row];
-            if (row === 1 && !showSecondPair) {
-              el.style.display = "none";
-              continue;
-            }
-            const y0 = cheekY + (row === 0 ? -4 : 9);
-            const x0 = ch.edgeX - ch.dir * 5;
-            const wLen = (row === 0 ? 22 : 18) * ch.persp * (1 + smallFactor * 0.18);
-            const dy = (row === 0 ? -4.5 : 4.5) + whiskerDroop + quiver * (side === 0 ? 1 : -1);
-            const x1 = x0 + ch.dir * wLen;
-            const y1 = y0 + dy;
-            const cx = (x0 + x1) / 2;
-            const cy = (y0 + y1) / 2 - 2.2 + whiskerDroop * 0.25;
-            el.style.display = "";
-            el.setAttribute("stroke-width", strokeW);
-            el.setAttribute("d", `M${x0.toFixed(1)} ${y0.toFixed(1)}Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}`);
-          }
-        }
-      } else {
-        this.whiskerEls.forEach((w) => (w.style.display = "none"));
-      }
-
-      // 3. Paint Expressive Cat Tail (Back swaying tail OR Sleeping front-curled tail)
-      const isSleeping = this.state === "sleeping" || this.state === "powering-down";
-      if (this._catOpts.tail && yl < 0.35) {
-        if (isSleeping) {
-          this.tailPathBack.style.display = "none";
-          const botY = shape.bottom || 226;
-          const breath = Math.sin(((now - this.t0) / 1000) * 0.55) * 2.2;
-          const dWrap = `M64 ${(botY - 10).toFixed(1)}C92 ${(botY + 12 + breath).toFixed(1)} 146 ${(botY + 11 + breath).toFixed(1)} 172 ${(botY - 12 + breath * 0.6).toFixed(1)}`;
-          const dTip = `M158 ${(botY - 3 + breath * 0.8).toFixed(1)}Q167 ${(botY - 7 + breath * 0.7).toFixed(1)} 172 ${(botY - 12 + breath * 0.6).toFixed(1)}`;
-          this.sleepTailFront.style.display = "";
-          this.sleepTailFront.setAttribute("d", dWrap);
-          this.sleepTailTip.style.display = "";
-          this.sleepTailTip.setAttribute("d", dTip);
         } else {
-          this.sleepTailFront.style.display = "none";
-          this.sleepTailTip.style.display = "none";
-          // Place tail opposite the gaze direction so it balances the silhouette beautifully
-          const tailSide = eyeMidX >= R - 6 ? -1 : 1;
-          const baseY = clamp((shape.bottom || 226) - 42, 145, 195);
-          const [spL, spR] = M.spanPoly(liveRing, baseY, R);
-          const anchorX = (tailSide < 0 ? spL : spR) - tailSide * 10;
-          const swing = this.tailSwing.x;
-          const lift = this.tailLift.x;
-
-          const outX = anchorX + tailSide * (30 + swing * 0.25);
-          const outY = baseY - 22 - lift * 0.9;
-          const hookX = outX + tailSide * (6 + Math.sin(swing * 0.05) * 10);
-          const hookY = outY - 28 - lift * 0.6;
-          const c1x = anchorX + tailSide * 26;
-          const c1y = baseY + 4;
-          const c2x = outX + tailSide * 14;
-          const c2y = outY + 10;
-
-          this.tailPathBack.style.display = "";
-          this.tailPathBack.setAttribute("stroke-width", (16 + smallFactor * 4).toFixed(1));
-          this.tailPathBack.setAttribute(
-            "d",
-            `M${anchorX.toFixed(1)} ${baseY.toFixed(1)}C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${hookX.toFixed(1)} ${hookY.toFixed(1)}`
-          );
+          node.outer.style.display = "none";
+          node.inner.style.display = "none";
+          node.backOuter.style.display = "";
+          node.backOuter.setAttribute("d", paths.outerD);
         }
-      } else {
-        this.tailPathBack.style.display = "none";
-        this.sleepTailFront.style.display = "none";
-        this.sleepTailTip.style.display = "none";
-      }
-
-      // 4. Optional Cute ω Cat Mouth (3D-aligned below eye midpoint)
-      const showMouth = (this._catOpts.mouth || petAmt > 0.35) && yl < 0.3 && Math.cos(cyl) > 0.25;
-      if (showMouth) {
-        const dx = eR[0] - eL[0];
-        const dy = eR[1] - eL[1];
-        const eyeAngle = Math.atan2(dy, dx);
-        const eyeDist = Math.hypot(dx, dy);
-        const mx = eyeMidX - Math.sin(eyeAngle) * clamp(eyeDist * 0.26, 12, 22);
-        const my = eyeMidY + Math.cos(eyeAngle) * clamp(eyeDist * 0.26, 12, 22);
-        const sc = clamp(eyeDist / 72, 0.65, 1.15);
-        this.mouthEl.style.display = "";
-        const mouthPath =
-          this.state === "sad"
-            ? "M-8 3Q0 -3 8 3"
-            : this.state === "surprised" || this.state === "scared"
-            ? "M-4 0A4 4 0 1 0 4 0A4 4 0 1 0 -4 0"
-            : "M-9.5 -1Q-4.8 5 0 -0.5Q4.8 5 9.5 -1";
-        this.mouthEl.setAttribute(
-          "transform",
-          `translate(${mx.toFixed(1)} ${my.toFixed(1)}) rotate(${((eyeAngle * 180) / Math.PI).toFixed(1)}) scale(${sc.toFixed(2)})`
-        );
-        this.mouthEl.setAttribute("d", mouthPath);
-        this.mouthEl.setAttribute("opacity", this._catOpts.mouth ? "0.92" : (petAmt * 0.9).toFixed(2));
-      } else {
-        this.mouthEl.style.display = "none";
-      }
-
-      // 5. Working Kneading Paws ("踩奶敲代码")
-      if (this._catOpts.stateFX && this.state === "working" && yl < 0.3) {
-        const mt = (now - this.t0) / 1000;
-        const botY = (shape.bottom || 224) - 4;
-        for (let p = 0; p < 2; p++) {
-          const paw = this.pawNodes[p];
-          const phase = mt * Math.PI * 2 * 2.4 + p * Math.PI;
-          const lift = Math.max(0, Math.sin(phase)) * 13;
-          const squashPaw = 1 + Math.max(0, -Math.sin(phase)) * 0.12;
-          const px = R + (p === 0 ? -32 : 32) + (eyeMidX - R) * 0.22;
-          const py = botY - lift;
-          paw.style.display = "";
-          paw.setAttribute(
-            "transform",
-            `translate(${px.toFixed(1)} ${py.toFixed(1)}) scale(${squashPaw.toFixed(3)} ${(2 - squashPaw).toFixed(3)})`
-          );
-        }
-      } else {
-        this.pawNodes.forEach((p) => (p.style.display = "none"));
-      }
-
-      // 6. World-Space Feline State FX
-      this._hideCatFX();
-      if (!this._catOpts.stateFX) return;
-
-      const dtS = (now - this.stateAt) / 1000;
-
-      // Petting floating hearts
-      if (petAmt > 0.05 && !this.reduceMotion) {
-        for (let h = 0; h < 2; h++) {
-          const prog = (((now - (this.petUntil - 1750)) / 1100 + h * 0.42) % 1 + 1) % 1;
-          const hx = (h === 0 ? earTips[0][0] - 8 : earTips[1][0] + 8) + Math.sin(prog * 6 + h) * 7;
-          const hy = Math.min(earTips[0][1], earTips[1][1]) - 4 - prog * 28;
-          const hs = (0.7 + 0.5 * Math.sin(prog * Math.PI)) * petAmt;
-          const hop = Math.sin(prog * Math.PI) * petAmt;
-          const el = this.heartEls[h];
-          el.style.display = "";
-          el.setAttribute("transform", `translate(${hx.toFixed(1)} ${hy.toFixed(1)}) scale(${hs.toFixed(2)})`);
-          el.setAttribute("opacity", hop.toFixed(3));
-        }
-      }
-
-      if (this.state === "thinking" && this._catOpts.fullPresence) {
-        // Floating thought trail + Cat Paw Bubble above upper-right ear
-        const anchorTip = earTips[1];
-        const coords = [
-          { dx: 10, dy: -6, r: 5.2 },
-          { dx: 21, dy: -18, r: 8.0 },
-          { dx: 34, dy: -33, r: 17.5 },
-        ];
-        for (let b = 0; b < 3; b++) {
-          const c = coords[b];
-          const bob = this.reduceMotion ? 0 : Math.sin(now * 0.0042 - b * 0.85) * 3.5;
-          const pulse = this.reduceMotion ? 1 : 0.92 + 0.1 * Math.sin(now * 0.005 - b * 0.9);
-          const bx = clamp(anchorTip[0] + c.dx, 20, 236);
-          const by = clamp(anchorTip[1] + c.dy + bob, -24, 180);
-          const bel = this.thoughtBubbles[b];
-          bel.style.display = "";
-          bel.setAttribute("cx", bx.toFixed(1));
-          bel.setAttribute("cy", by.toFixed(1));
-          bel.setAttribute("r", (c.r * pulse).toFixed(2));
-          if (b === 2) {
-            this.thoughtPawG.style.display = "";
-            this.thoughtPawG.setAttribute(
-              "transform",
-              `translate(${bx.toFixed(1)} ${by.toFixed(1)}) rotate(-12) scale(${(pulse * 0.95).toFixed(3)})`
-            );
-          }
-        }
-      } else if (isSleeping) {
-        // Floating z · Z · z sleep glyphs
-        const topTipX = (earTips[0][0] + earTips[1][0]) / 2 + 24;
-        const topTipY = Math.min(earTips[0][1], earTips[1][1]) + 6;
-        for (let z = 0; z < 3; z++) {
-          const cyc = this.reduceMotion ? (z + 1) * 0.28 : (((now / 2600 + z / 3) % 1) + 1) % 1;
-          const zx = topTipX + cyc * 26 + Math.sin(cyc * Math.PI * 2 + z) * 5;
-          const zy = topTipY - cyc * 38;
-          const zs = 0.55 + cyc * 0.65;
-          const zop = Math.sin(cyc * Math.PI) * 0.92;
-          const zel = this.zzzEls[z];
-          zel.style.display = "";
-          zel.setAttribute("d", "M-7 -7L7 -7L-7 7L7 7");
-          zel.setAttribute("transform", `translate(${zx.toFixed(1)} ${zy.toFixed(1)}) scale(${zs.toFixed(2)})`);
-          zel.setAttribute("opacity", zop.toFixed(3));
-        }
-      } else if (this.state === "listening") {
-        // Acoustic sound-wave arcs pulsing near the attentive right ear
-        const tip = earTips[1];
-        for (let a = 0; a < 2; a++) {
-          const cyc = this.reduceMotion ? 0.4 + a * 0.3 : (((now / 1300 + a * 0.45) % 1) + 1) % 1;
-          const rad = 14 + cyc * 20;
-          const op = (1 - cyc) * 0.85;
-          const ael = this.acousticArcs[a];
-          ael.style.display = "";
-          ael.setAttribute(
-            "d",
-            `M${(tip[0] + rad * 0.55).toFixed(1)} ${(tip[1] - rad * 0.7).toFixed(1)}A${rad.toFixed(1)} ${rad.toFixed(1)} 0 0 1 ${(tip[0] + rad * 0.95).toFixed(1)} ${(tip[1] + rad * 0.35).toFixed(1)}`
-          );
-          ael.setAttribute("opacity", op.toFixed(3));
-        }
-      } else if (this.state === "searching") {
-        // Prowling cat radar sonar rings
-        for (let r = 0; r < 2; r++) {
-          const cyc = this.reduceMotion ? 0.35 + r * 0.4 : (((now / 1600 + r * 0.5) % 1) + 1) % 1;
-          const rad = 92 + cyc * 44;
-          const rel = this.radarRings[r];
-          rel.style.display = "";
-          rel.setAttribute("cx", `${R.toFixed(1)}`);
-          rel.setAttribute("cy", `${R.toFixed(1)}`);
-          rel.setAttribute("r", rad.toFixed(1));
-          rel.setAttribute("stroke-width", (3.8 * (1 - cyc * 0.5)).toFixed(2));
-          rel.setAttribute("opacity", ((1 - cyc) * 0.55).toFixed(3));
-        }
-      } else if (this.state === "receiving" && this._catOpts.fullPresence) {
-        // Incoming mini Fish-Treat ("小鱼干") arcing in + catch ripple
-        const RECV_DUR = 1650;
-        const tick = Math.floor((now - this.stateAt) / RECV_DUR);
-        if (tick !== this.fishTick) {
-          this.fishTick = tick;
-          this.fishDir = tick % 2 === 0 ? -0.55 : -2.55;
-        }
-        const cyc = this.reduceMotion ? 0.35 : ((((now - this.stateAt) / RECV_DUR) % 1) + 1) % 1;
-        const flyT = clamp(cyc / 0.64, 0, 1);
-        if (flyT < 1) {
-          const ease = 1 - Math.pow(1 - flyT, 2.6);
-          const dist = 136 * (1 - ease);
-          const ca = Math.cos(this.fishDir);
-          const sa = Math.sin(this.fishDir);
-          const arcLift = Math.sin(flyT * Math.PI) * 18;
-          const fx = R + ca * dist - sa * arcLift;
-          const fy = R + sa * dist + ca * arcLift;
-          const headAng = ((Math.atan2(-sa, -ca) * 180) / Math.PI).toFixed(1);
-          const sc = (0.72 + 0.38 * (1 - flyT * 0.35)).toFixed(2);
-          this.fishEl.style.display = "";
-          this.fishEl.setAttribute(
-            "d",
-            "M13 0C7 -8 -4 -8 -10 -2L-18 -8L-15 0L-18 8L-10 2C-4 8 7 8 13 0Z"
-          );
-          this.fishEl.setAttribute("transform", `translate(${fx.toFixed(1)} ${fy.toFixed(1)}) rotate(${headAng}) scale(${sc})`);
-          this.fishEl.setAttribute("opacity", clamp(flyT * 4, 0, 1).toFixed(2));
-          this.fishEyeEl.style.display = "";
-          this.fishEyeEl.setAttribute("cx", (fx - ca * 5).toFixed(1));
-          this.fishEyeEl.setAttribute("cy", (fy - sa * 5).toFixed(1));
-        } else {
-          const rip = clamp((cyc - 0.64) / 0.34, 0, 1);
-          this.fishRingEl.style.display = "";
-          this.fishRingEl.setAttribute("cx", `${R.toFixed(1)}`);
-          this.fishRingEl.setAttribute("cy", `${R.toFixed(1)}`);
-          this.fishRingEl.setAttribute("r", (86 + rip * 36).toFixed(1));
-          this.fishRingEl.setAttribute("stroke-width", (4 * (1 - rip)).toFixed(2));
-          this.fishRingEl.setAttribute("opacity", ((1 - rip) * 0.7).toFixed(3));
-        }
-      } else if (this.state === "sending" && this._catOpts.fullPresence) {
-        // Pounce & Yarn-Ball Launch
-        const cyc = this.reduceMotion ? 0.45 : ((((now - this.stateAt) / 1500) % 1) + 1) % 1;
-        const launchT = clamp((cyc - 0.22) / 0.62, 0, 1);
-        if (launchT > 0 && launchT < 1) {
-          const ease = 1 - Math.pow(1 - launchT, 2.2);
-          const yx = R + 42 + ease * 96;
-          const yy = R - 24 - ease * 88 + launchT * launchT * 22;
-          const rot = launchT * 260;
-          const sc = 1 - launchT * 0.35;
-          this.yarnG.style.display = "";
-          this.yarnG.setAttribute("transform", `translate(${yx.toFixed(1)} ${yy.toFixed(1)}) rotate(${rot.toFixed(1)}) scale(${sc.toFixed(2)})`);
-          this.yarnG.setAttribute("opacity", (1 - launchT * launchT).toFixed(3));
-        }
-        const swT = clamp((cyc - 0.18) / 0.24, 0, 1);
-        if (swT > 0 && swT < 1) {
-          this.swipeArcEl.style.display = "";
-          this.swipeArcEl.setAttribute("d", `M${(R + 34).toFixed(0)} ${(R + 18).toFixed(0)}Q${(R + 88).toFixed(0)} ${(R - 22).toFixed(0)} ${(R + 52).toFixed(0)} ${(R - 68).toFixed(0)}`);
-          this.swipeArcEl.setAttribute("opacity", ((1 - swT) * 0.85).toFixed(2));
-        }
-      } else if (this.state === "writing" && this._catOpts.fullPresence) {
-        // Cat-Paw Nib & Flowing Ink Ribbon
-        const cyc = this.reduceMotion ? 0.5 : ((((now - this.stateAt) / 2200) % 1) + 1) % 1;
-        const botY = (shape.bottom || 224) + 8;
-        if (cyc < 0.70) {
-          const t = cyc / 0.70;
-          const s = t * t * (3 - 2 * t);
-          const wx = R - 64 + 128 * s;
-          const wy = botY + Math.sin(t * Math.PI * 5) * 4.5;
-          this.writePawG.style.display = "";
-          this.writePawG.setAttribute("transform", `translate(${wx.toFixed(1)} ${(wy - 12).toFixed(1)}) rotate(${(-14 + t * 28).toFixed(1)})`);
-          this.writeLineEl.style.display = "";
-          const xEnd = wx;
-          const xStart = R - 64;
-          const mid1 = lerp(xStart, xEnd, 0.33);
-          const mid2 = lerp(xStart, xEnd, 0.66);
-          this.writeLineEl.setAttribute(
-            "d",
-            `M${xStart.toFixed(1)} ${botY.toFixed(1)}C${mid1.toFixed(1)} ${(botY - 9).toFixed(1)} ${mid2.toFixed(1)} ${(botY + 9).toFixed(1)} ${xEnd.toFixed(1)} ${wy.toFixed(1)}`
-          );
-          this.writeLineEl.setAttribute("opacity", "0.9");
-        } else {
-          const fade = 1 - (cyc - 0.70) / 0.30;
-          const backT = K2((cyc - 0.70) / 0.30);
-          const wx = R + 64 - 128 * backT;
-          const wy = botY - 12 - Math.sin(backT * Math.PI) * 16;
-          this.writePawG.style.display = "";
-          this.writePawG.setAttribute("transform", `translate(${wx.toFixed(1)} ${wy.toFixed(1)})`);
-          this.writeLineEl.style.display = "";
-          this.writeLineEl.setAttribute("opacity", (fade * 0.85).toFixed(2));
-        }
-      } else if (this.state === "uploading" && this._catOpts.fullPresence) {
-        // Ascending Paw-Bubbles orbiting upward
-        for (let m = 0; m < 3; m++) {
-          const cyc = this.reduceMotion ? 0.25 + m * 0.25 : (((now / 1800 + m / 3) % 1) + 1) % 1;
-          const ang = cyc * Math.PI * 2 + m * 2.1;
-          const mx = R + Math.sin(ang) * (54 * (1 - cyc * 0.35));
-          const my = R + 60 - cyc * 150;
-          const mr = (6.5 + Math.sin(cyc * Math.PI) * 4.5);
-          const mel = this.uploadMotes[m];
-          mel.style.display = "";
-          mel.setAttribute("cx", mx.toFixed(1));
-          mel.setAttribute("cy", my.toFixed(1));
-          mel.setAttribute("r", mr.toFixed(2));
-          mel.setAttribute("opacity", (Math.sin(cyc * Math.PI) * 0.9).toFixed(3));
-        }
-      } else if (this.state === "sad") {
-        // Subtle sweat-drop beside folded airplane ear
-        const cyc = this.reduceMotion ? 0.5 : (((dtS * 0.75) % 1) + 1) % 1;
-        const dx = earTips[1][0] + 8;
-        const dy = earTips[1][1] + 10 + cyc * 14;
-        const op = Math.sin(cyc * Math.PI) * 0.78;
-        this.sadDropEl.style.display = "";
-        this.sadDropEl.setAttribute("d", "M0 -9C4 -2 6.5 2 6.5 5.5A6.5 6.5 0 1 1 -6.5 5.5C-6.5 2 -4 -2 0 -9Z");
-        this.sadDropEl.setAttribute("transform", `translate(${dx.toFixed(1)} ${dy.toFixed(1)}) scale(0.95)`);
-        this.sadDropEl.setAttribute("opacity", op.toFixed(3));
       }
     }
   }
 
   g.NekoCharacter = NekoCharacter;
-  g.NEKO_HELPERS = { EAR_PROFILES, resolveInnerEarColor };
+  g.NEKO_HELPERS = { BIG_Q_PROFILES, resolveInnerEarColor };
 })(engine);
 
 
-/* Showcase UI Logic for Zakura Cat-Bot Avatar Redesign Preview */
+/* Showcase UI Logic v2 — Big Q-Triangle Cat Ears on Main Circle + All Original Morphs Preserved */
 (function () {
   const NekoCharacter = engine.NekoCharacter;
   const GrokCharacter = engine.GrokCharacter;
@@ -5287,110 +4316,74 @@ engine.GROK_GEO.solids = {
     { id: "violet", label: "电光紫", value: "#8b5cf6" },
     { id: "brown", label: "暖棕咖", value: "#a27952" },
     { id: "graphite", label: "石墨黑", value: "#262626" },
-    { id: "snow", label: "奶白猫", value: "#f4f4f6" },
   ];
 
   const SHAPE_PRESETS = [
-    { id: "blob", label: "水滴", family: "圆润有机耳", desc: "经典流体轮廓，耳根与顶部弧线无缝相切" },
-    { id: "squircle", label: "方圆", family: "利落流线耳", desc: "自左上/右上圆角自然生长，呈现现代赛博猫感" },
-    { id: "pebble", label: "鹅卵石", family: "圆润有机耳", desc: "宽距舒展猫耳，贴合横向鹅卵石饱满比例" },
-    { id: "hex", label: "六边形", family: "折纸切面耳", desc: "几何折线猫耳 + 三角切面耳蜗，呼应多边形棱角" },
-    { id: "gem", label: "宝石", family: "折纸切面耳", desc: "精密宝石切面猫耳，折射利落几何秩序" },
-    { id: "crystal", label: "晶石", family: "折纸切面耳", desc: "窄冠高耸晶簇耳位，保持顶部尖峰平衡" },
-    { id: "shield", label: "护盾", family: "猞猁聪明毛", desc: "警觉竖立护卫耳型，耳尖附带灵动猞猁聪明毛" },
-    { id: "cloud", label: "云朵", family: "蓬松云朵耳", desc: "双曲饱满绒球猫耳，柔和嵌入云朵波浪顶冠" },
-    { id: "teardrop", label: "露珠", family: "圆润有机耳", desc: "双耳拱卫水滴尖顶，将原本尖顶化作猫猫头顶呆毛" },
-    { id: "leaf", label: "嫩叶", family: "圆润有机耳", desc: "草系猫耳与嫩叶叶尖相映成趣" },
-    { id: "capsule", label: "胶囊", family: "圆润有机耳", desc: "窄幅高置幼猫耳距，严格匹配 0.64 修长比例" },
-    { id: "dome", label: "穹顶", family: "圆润有机耳", desc: "稳坐穹顶弧面，宛如趴卧「猫猫虫 / 母鸡蹲」姿态" },
+    { id: "blob", label: "水滴 (主圆)", desc: "默认主圆轮廓，宽基底大三角 Q 耳与脸颊弧线 G1 切线圆滑相融" },
+    { id: "squircle", label: "方圆", desc: "自左上/右上圆角自然隆起饱满大三角 Q 耳" },
+    { id: "pebble", label: "鹅卵石", desc: "贴合横向鹅卵石弧顶，宽距大三角软萌猫耳" },
+    { id: "hex", label: "六边形", desc: "保留六边形形态，顶部两侧融合圆角大三角 Q 耳" },
+    { id: "gem", label: "宝石", desc: "多面宝石轮廓与饱满 Q 弹大猫耳结合" },
+    { id: "crystal", label: "晶石", desc: "窄冠晶石比例自适应收拢耳距" },
+    { id: "shield", label: "护盾", desc: "护盾顶弧两侧挺立大三角 Q 耳" },
+    { id: "cloud", label: "云朵", desc: "超大圆角蓬松 Q 耳柔和嵌入云朵顶冠" },
+    { id: "teardrop", label: "露珠", desc: "双侧加长大三角 Q 耳拱卫露珠尖顶" },
+    { id: "leaf", label: "嫩叶", desc: "草系流线与大三角 Q 耳平滑过渡" },
+    { id: "capsule", label: "胶囊", desc: "自适应 0.64 窄幅机身的大三角幼猫耳" },
+    { id: "dome", label: "穹顶", desc: "稳坐穹顶弧面的趴卧大耳猫球轮廓" },
   ];
 
-  const RUNTIME_STATES = [
-    {
-      id: "idle",
-      label: "空闲",
-      tag: "雷达独立抖耳",
-      earNote: "自然舒展，左右耳随机独立微抖侦听环境，支持鼠标视线与耳向跟随",
-      fxNote: "慵懒呼吸起伏 + S 型慢摇猫尾 + 猫咪慢眨眼示好",
-    },
-    {
-      id: "listening",
-      label: "等待确认",
-      tag: "前倾竖耳倾听",
-      earNote: "双耳拔高并向内收拢前倾 (+7°)，配合轻微点头回应",
-      fxNote: "右耳侧浮现双层声波感应弧线 + 高举问号勾尾（对应 ask_user / 审批等待）",
-    },
-    {
-      id: "thinking",
-      label: "思考中",
-      tag: "一高一低歪头耳",
-      earNote: "左耳竖起、右耳外倾的不对称歪头揣摩姿态，保留完整猫脸辨识度",
-      fxNote: "耳尖上方浮现三阶思考气泡与跳动猫爪肉垫泡 + 尾尖规律轻弹",
-    },
-    {
-      id: "searching",
-      label: "搜索中",
-      tag: "捕猎双耳扫描",
-      earNote: "双耳如独立雷达天线交替左右旋转扫描，胡须高频嗅探颤动",
-      fxNote: "猫系声呐扩散波纹 + 周期性 360° 扑击转身星尘",
-    },
-    {
-      id: "working",
-      label: "执行中",
-      tag: "专注运动飞机耳",
-      earNote: "双耳微压后掠进入专注「运动模式」，身体富有节奏感起伏",
-      fxNote: "底部伸出两只带粉嫩肉垫的小猫爪交替高速「踩奶敲代码」",
-    },
-    {
-      id: "writing",
-      label: "写入中",
-      tag: "专注前倾执笔耳",
-      earNote: "双耳微向前拢，视线随笔迹移动",
-      fxNote: "前景小猫爪拨动流畅墨迹丝带，收笔轻抬循环书写",
-    },
-    {
-      id: "receiving",
-      label: "读取中",
-      tag: "定向迎宾抖耳",
-      earNote: "靠近飞入数据方向的一侧猫耳自动高竖迎合",
-      fxNote: "极简几何「小鱼干」沿弧线飞入投喂，接住瞬间泛起涟漪回弹",
-    },
-    {
-      id: "sending",
-      label: "发送中",
-      tag: "蓄力扑击耳",
-      earNote: "发射前瞬间压平蓄力飞机耳（猫咪扑击前摇），拍出瞬间双耳弹起",
-      fxNote: "猫爪挥出弧光，向右上方拍出一颗旋转毛线球",
-    },
-    {
-      id: "uploading",
-      label: "上传中",
-      tag: "仰望高竖耳",
-      earNote: "双耳高耸，视线仰望上方升起的数据泡",
-      fxNote: "发光浮游粒子自下方盘旋升空",
-    },
-    {
-      id: "sad",
-      label: "运行失败",
-      tag: "委屈下垂飞机耳",
-      earNote: "标志性大幅度向两侧折叠下垂的「委屈飞机耳」(-14° / 外展 +40°)",
-      fxNote: "低垂眼神 + 垂尾收拢 + 耳畔滑落微汗滴，28px 小尺寸下亦一眼可辨异常",
-    },
-    {
-      id: "sleeping",
-      label: "已断开",
-      tag: "半折休眠耳",
-      earNote: "双耳放松微向外摊，偶有极轻微梦境抖耳",
-      fxNote: "尾巴绕至身前「揣手手团成猫球」+ 均匀呼噜呼吸 + 漂浮 z·Z·z",
-    },
+  // Core 11 Zakura Bot Runtime States (preserving 100% of original engine.js morphs!)
+  const CORE_BOT_STATES = [
+    { id: "idle", label: "空闲", morph: "主圆本体", desc: "纯色极简大三角 Q 耳剪影，呼吸起伏 + 随机单侧 Q 弹抖耳" },
+    { id: "thinking", label: "思考中", morph: "三圆点波浪 (dots)", desc: "保留原版三点跳动形态：仅中间主圆保留 Q 弹大猫耳 (● 🐱 ●)，随波浪弹跳形变" },
+    { id: "listening", label: "等待确认", morph: "主圆倾听", desc: "大三角 Q 耳拔高前倾，配合原版点头动作产生果冻惯性回弹" },
+    { id: "searching", label: "搜索中", morph: "主圆扫视", desc: "原版左右大幅扫视 + 360° 转身，双侧大 Q 耳如雷达交替摆动" },
+    { id: "working", label: "执行中", morph: "主圆律动", desc: "原版 1.6Hz 专注律动 + 周期转身，大 Q 耳微后掠并随节拍 Q 弹挤压" },
+    { id: "writing", label: "写入中", morph: "原版铅笔书写 (pencil)", desc: "完整保留原版变形为胶囊铅笔书写流畅墨迹，笔尖收拢猫耳不穿模" },
+    { id: "receiving", label: "读取中", morph: "原版粒子汇聚 (receive)", desc: "保留原版外部粒子飞入主圆 + 波纹扩散，仅中心主圆带 Q 耳并在接住瞬间弹跳" },
+    { id: "sending", label: "发送中", morph: "原版发射粒子 (send)", desc: "保留原版中心主圆蓄力向右上发射粒子与波纹，主圆大 Q 耳同步蓄力弹起" },
+    { id: "uploading", label: "上传中", morph: "原版轨道停靠 (dock)", desc: "保留原版粒子飞入环绕中心主圆旋转，仅中心主圆保留 Q 弹猫耳" },
+    { id: "sad", label: "运行失败", morph: "主圆低落", desc: "大三角 Q 耳向两侧大幅折叠下垂为「委屈大飞机耳」，小尺寸下一眼可辨异常" },
+    { id: "sleeping", label: "已断开", morph: "主圆休眠", desc: "保留原版闭眼均匀呼吸姿态，大三角 Q 耳柔和外摊微垂" },
   ];
 
-  const EXTRA_MOODS = [
-    { id: "happy", label: "开心" },
-    { id: "excited", label: "兴奋" },
-    { id: "curious", label: "好奇" },
-    { id: "surprised", label: "惊讶" },
-    { id: "angry", label: "生气(炸毛耳)" },
+  // Additional Original Morphs & Reactions from engine.js
+  const EXTRA_MORPH_GROUPS = [
+    {
+      title: "原版形态变形 (Agent & Product Morphs — 仅中心主圆带大 Q 耳)",
+      items: [
+        { id: "orbit", label: "轨道环绕 (orbit)" },
+        { id: "radar", label: "声呐雷达 (radar)" },
+        { id: "progress", label: "进度圆环 (progress)" },
+        { id: "dictating", label: "语音声波 (wave)" },
+        { id: "bouncing", label: "弹力球 (ball)" },
+        { id: "spawning", label: "粒子聚拢 (gather)" },
+        { id: "loading", label: "彩带旋涡 (whirl)" },
+        { id: "humming", label: "双星伴飞 (humming)" },
+        { id: "alerting", label: "感叹告警 (bang)" },
+        { id: "notifying", label: "消息角标 (notifying)" },
+        { id: "powering-down", label: "待机呼吸 (standby)" },
+        { id: "dragging", label: "拖拽位移 (dragging)" },
+      ],
+    },
+    {
+      title: "原版情绪反馈 (Reactions — 果冻 Q 耳物理联动)",
+      items: [
+        { id: "waking", label: "苏醒抖耳 (waking)" },
+        { id: "happy", label: "开心 (happy)" },
+        { id: "excited", label: "兴奋蹦跳 (excited)" },
+        { id: "curious", label: "好奇歪头 (curious)" },
+        { id: "playful", label: "俏皮 (playful)" },
+        { id: "celebrate", label: "狂欢旋转 (celebrate)" },
+        { id: "surprised", label: "惊讶竖耳 (surprised)" },
+        { id: "angry", label: "生气飞机耳 (angry)" },
+        { id: "drowsy", label: "打盹点头 (drowsy)" },
+        { id: "confused", label: "困惑摇晃 (confused)" },
+        { id: "shy", label: "害羞垂耳 (shy)" },
+        { id: "laughing", label: "大笑颤动 (laughing)" },
+      ],
+    },
   ];
 
   function resolveEyeColor(bgColor) {
@@ -5407,27 +4400,21 @@ engine.GROK_GEO.solids = {
     return "#171717";
   }
 
-  // State of the studio
   const state = {
     mood: "idle",
     color: "#ffad12",
     shape: "blob",
     compareMode: "cat", // "cat" | "split" | "orig"
-    activeTab: "states", // "states" | "shapes" | "scenarios"
+    activeTab: "states", // "states" | "morphs" | "shapes" | "scenarios"
     catOpts: {
       enabled: true,
-      ears: true,
-      innerEars: true,
-      earStyle: "auto",
-      whiskers: true,
-      tail: true,
-      mouth: false,
-      stateFX: true,
-      fullPresence: true,
+      innerEars: false, // Pure solid silhouette by default!
+      sizeScale: 1.0,
+      roundScale: 1.0,
+      splayOffset: 0,
+      jellyScale: 1.0,
     },
     selectedBotIdx: 0,
-    simRunning: false,
-    customPhotoUrl: null,
   };
 
   const registry = {
@@ -5435,6 +4422,7 @@ engine.GROK_GEO.solids = {
     heroOrig: null,
     sizes: [],
     stateCards: [],
+    morphCards: [],
     shapeCards: [],
     inboxBots: [],
     threadHeaderActor: null,
@@ -5442,29 +4430,43 @@ engine.GROK_GEO.solids = {
   };
 
   function makeActor(svg, overrides = {}) {
-    const eye = resolveEyeColor(overrides.color || state.color);
+    const col = overrides.color || state.color;
     return new NekoCharacter(svg, {
       mode: "agent",
       state: overrides.mood || state.mood,
       shape: overrides.shape || state.shape,
-      inkFlat: overrides.color || state.color,
-      eyeColor: eye,
+      inkFlat: col,
+      eyeColor: resolveEyeColor(col),
       followPointer: !!overrides.followPointer,
-      reduceMotion: !!overrides.staticFrame,
-      ...state.catOpts,
-      ...(overrides.catOpts || {}),
+      catMode: state.catOpts.enabled,
+      innerEars: state.catOpts.innerEars,
+      earSizeScale: state.catOpts.sizeScale,
+      earRoundScale: state.catOpts.roundScale,
+      earSplayOffset: state.catOpts.splayOffset,
+      earJellyScale: state.catOpts.jellyScale,
+    });
+  }
+
+  function applyCatOpts(actor, enabledOverride) {
+    actor.setCatOptions({
+      enabled: enabledOverride ?? state.catOpts.enabled,
+      innerEars: state.catOpts.innerEars,
+      sizeScale: state.catOpts.sizeScale,
+      roundScale: state.catOpts.roundScale,
+      splayOffset: state.catOpts.splayOffset,
+      jellyScale: state.catOpts.jellyScale,
     });
   }
 
   function syncHeroAndSizes() {
     const eye = resolveEyeColor(state.color);
-    const heroEnabled = state.compareMode !== "orig" && state.catOpts.enabled;
+    const heroEnabled = state.compareMode !== "orig";
     if (registry.hero) {
       registry.hero.setInk(state.color);
       registry.hero.setEyeColor(eye);
       registry.hero.setShape(state.shape);
-      registry.hero.setState(state.mood);
-      registry.hero.setCatOptions({ ...state.catOpts, enabled: heroEnabled });
+      if (registry.hero.state !== state.mood) registry.hero.setState(state.mood);
+      applyCatOpts(registry.hero, heroEnabled);
     }
     if (registry.heroOrig) {
       const showSplit = state.compareMode === "split";
@@ -5475,44 +4477,38 @@ engine.GROK_GEO.solids = {
         registry.heroOrig.setInk(state.color);
         registry.heroOrig.setEyeColor(eye);
         registry.heroOrig.setShape(state.shape);
-        registry.heroOrig.setState(state.mood);
+        if (registry.heroOrig.state !== state.mood) registry.heroOrig.setState(state.mood);
       }
     }
     for (const item of registry.sizes) {
       item.actor.setInk(state.color);
       item.actor.setEyeColor(eye);
       item.actor.setShape(state.shape);
-      item.actor.setState(state.mood);
-      item.actor.setCatOptions({ ...state.catOpts, enabled: heroEnabled });
+      if (item.actor.state !== state.mood) item.actor.setState(state.mood);
+      applyCatOpts(item.actor, heroEnabled);
     }
 
-    // Update active state description banner
-    const info = RUNTIME_STATES.find((s) => s.id === state.mood);
+    const info = CORE_BOT_STATES.find((s) => s.id === state.mood);
     const titleEl = document.getElementById("state-note-title");
-    const earEl = document.getElementById("state-note-ear");
-    const fxEl = document.getElementById("state-note-fx");
-    if (titleEl) {
+    const descEl = document.getElementById("state-note-desc");
+    if (titleEl && descEl) {
       if (info) {
-        titleEl.textContent = `${info.label} (${info.id}) · ${info.tag}`;
-        earEl.textContent = `猫耳姿态：${info.earNote}`;
-        fxEl.textContent = `猫系元素：${info.fxNote}`;
+        titleEl.textContent = `${info.label} (${info.id}) · ${info.morph}`;
+        descEl.textContent = info.desc;
       } else {
-        const ex = EXTRA_MOODS.find((m) => m.id === state.mood);
-        titleEl.textContent = `${ex ? ex.label : state.mood} · 情绪反馈动作`;
-        earEl.textContent = "猫耳姿态：随弹簧物理惯性与头部视线实时联动";
-        fxEl.textContent = "猫系元素：胡须抖动、猫尾摆幅与眨眼节奏同步响应";
+        titleEl.textContent = `原版状态：${state.mood} · 仅主圆附带大三角 Q 弹猫耳`;
+        descEl.textContent = "100% 保留原引擎形态变化、粒子与眼神动画，主圆上的大三角 Q 耳随加速度实时果冻回弹。";
       }
     }
 
-    // Sync visible tab cards
     syncTabActors();
-    updateControlHighlights();
-    renderPhotoAvatars();
+    updateHighlights();
   }
 
   function syncTabActors() {
     const eye = resolveEyeColor(state.color);
     const onStates = state.activeTab === "states";
+    const onMorphs = state.activeTab === "morphs";
     const onShapes = state.activeTab === "shapes";
     const onScenarios = state.activeTab === "scenarios";
 
@@ -5523,11 +4519,21 @@ engine.GROK_GEO.solids = {
         item.actorLg.setInk(state.color);
         item.actorLg.setEyeColor(eye);
         item.actorLg.setShape(state.shape);
-        item.actorLg.setCatOptions({ ...state.catOpts });
+        applyCatOpts(item.actorLg, true);
         item.actorSm.setInk(state.color);
         item.actorSm.setEyeColor(eye);
         item.actorSm.setShape(state.shape);
-        item.actorSm.setCatOptions({ ...state.catOpts });
+        applyCatOpts(item.actorSm, true);
+      }
+    }
+
+    for (const item of registry.morphCards) {
+      item.actor.setPaused(!onMorphs);
+      if (onMorphs) {
+        item.actor.setInk(state.color);
+        item.actor.setEyeColor(eye);
+        item.actor.setShape(state.shape);
+        applyCatOpts(item.actor, true);
       }
     }
 
@@ -5536,49 +4542,43 @@ engine.GROK_GEO.solids = {
       if (onShapes) {
         item.actor.setInk(state.color);
         item.actor.setEyeColor(eye);
-        item.actor.setState(state.mood);
-        item.actor.setCatOptions({ ...state.catOpts });
+        if (item.actor.state !== state.mood) item.actor.setState(state.mood);
+        applyCatOpts(item.actor, true);
       }
     }
 
     for (const b of registry.inboxBots) {
       b.actor.setPaused(!onScenarios);
-      if (onScenarios) b.actor.setCatOptions({ ...state.catOpts });
+      if (onScenarios) applyCatOpts(b.actor, true);
     }
     if (registry.threadHeaderActor) {
       registry.threadHeaderActor.setPaused(!onScenarios);
-      if (onScenarios) registry.threadHeaderActor.setCatOptions({ ...state.catOpts });
+      if (onScenarios) applyCatOpts(registry.threadHeaderActor, true);
     }
     for (const ba of registry.bubbleActors) {
       ba.setPaused(!onScenarios);
-      if (onScenarios) ba.setCatOptions({ ...state.catOpts });
+      if (onScenarios) applyCatOpts(ba, true);
     }
   }
 
-  function updateControlHighlights() {
+  function updateHighlights() {
     document.querySelectorAll("[data-mood-btn]").forEach((btn) => {
-      const active = btn.getAttribute("data-mood-btn") === state.mood;
-      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("is-active", btn.getAttribute("data-mood-btn") === state.mood);
     });
     document.querySelectorAll("[data-shape-btn]").forEach((btn) => {
-      const active = btn.getAttribute("data-shape-btn") === state.shape;
-      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("is-active", btn.getAttribute("data-shape-btn") === state.shape);
     });
     document.querySelectorAll("[data-color-btn]").forEach((btn) => {
-      const active = btn.getAttribute("data-color-btn").toLowerCase() === state.color.toLowerCase();
-      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("is-active", btn.getAttribute("data-color-btn").toLowerCase() === state.color.toLowerCase());
     });
     document.querySelectorAll("[data-compare-btn]").forEach((btn) => {
-      const active = btn.getAttribute("data-compare-btn") === state.compareMode;
-      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("is-active", btn.getAttribute("data-compare-btn") === state.compareMode);
     });
     document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
-      const active = btn.getAttribute("data-tab-btn") === state.activeTab;
-      btn.classList.toggle("is-active", active);
+      btn.classList.toggle("is-active", btn.getAttribute("data-tab-btn") === state.activeTab);
     });
     document.querySelectorAll("[data-tab-panel]").forEach((panel) => {
-      const active = panel.getAttribute("data-tab-panel") === state.activeTab;
-      panel.style.display = active ? "block" : "none";
+      panel.style.display = panel.getAttribute("data-tab-panel") === state.activeTab ? "block" : "none";
     });
     document.querySelectorAll("[data-shape-card]").forEach((card) => {
       card.classList.toggle("is-selected", card.getAttribute("data-shape-card") === state.shape);
@@ -5588,185 +4588,64 @@ engine.GROK_GEO.solids = {
     });
   }
 
-  // Generate clean inline SVG data-URI sample portraits for testing photo-mode BotAvatar
-  function samplePortraitDataUri(kind, accent) {
-    if (state.customPhotoUrl && kind === "custom") return state.customPhotoUrl;
-    const svgs = {
-      anime: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffe4ec"/><stop offset="100%" stop-color="#ffd1dc"/></linearGradient></defs><rect width="120" height="120" fill="url(#g)"/><circle cx="60" cy="66" r="34" fill="#fff5ee"/><path d="M24 62C24 32 42 20 60 20C78 20 96 32 96 62C88 46 76 40 60 40C44 40 32 46 24 62Z" fill="${accent}"/><ellipse cx="47" cy="68" rx="5.2" ry="6.2" fill="#231f20"/><ellipse cx="73" cy="68" rx="5.2" ry="6.2" fill="#231f20"/><circle cx="45.2" cy="65.8" r="1.8" fill="#fff"/><circle cx="71.2" cy="65.8" r="1.8" fill="#fff"/><path d="M55 80Q57.5 83 60 80Q62.5 83 65 80" fill="none" stroke="#c96b7c" stroke-width="2.4" stroke-linecap="round"/></svg>`,
-      cyber: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#181b24"/><rect x="22" y="32" width="76" height="58" rx="18" fill="#262b38" stroke="${accent}" stroke-width="3"/><rect x="33" y="46" width="54" height="28" rx="9" fill="#0f1219"/><circle cx="48" cy="60" r="6" fill="${accent}"/><circle cx="72" cy="60" r="6" fill="${accent}"/><path d="M52 80H68" stroke="#64748b" stroke-width="3" stroke-linecap="round"/></svg>`,
-      brand: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="${accent}"/><path d="M36 40H84L44 80H84" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-    };
-    const raw = svgs[kind] || svgs.anime;
-    return "data:image/svg+xml;utf8," + encodeURIComponent(raw);
-  }
-
-  // Render Photo-Mode BotAvatar with adaptive dynamic Cat-Ear Frame!
-  function renderPhotoAvatars() {
-    const container = document.getElementById("photo-avatar-grid");
-    if (!container) return;
-    const fg = state.color;
-    const eye = resolveEyeColor(fg);
-    const inner = resolveInnerEarColor(fg, eye);
-
-    const demos = [
-      {
-        title: "自定义插画头像 · 空闲悬停抖耳",
-        sub: "圆形裁切框 + 同色系猫耳冠 + 悬停灵动抖耳",
-        img: samplePortraitDataUri(state.customPhotoUrl ? "custom" : "anime", fg),
-        mood: "idle",
-        clip: "circle",
-        fallback: false,
-      },
-      {
-        title: "赛博 Bot 图标 · 执行中猫爪角标",
-        sub: "方圆框 (Squircle) + 运动飞机耳 + 右下角活跃肉垫徽章",
-        img: samplePortraitDataUri(state.customPhotoUrl ? "custom" : "cyber", fg),
-        mood: "working",
-        clip: "squircle",
-        fallback: false,
-      },
-      {
-        title: "六边形品牌头像 · 异常飞机耳告警",
-        sub: "Hex 六边裁切 + 委屈折叠飞机耳 + 异常状态环",
-        img: samplePortraitDataUri(state.customPhotoUrl ? "custom" : "brand", fg),
-        mood: "sad",
-        clip: "hex",
-        fallback: false,
-      },
-      {
-        title: "图片加载失败 Fallback 回退态",
-        sub: "当 url 失效时无缝回退至带猫耳与斜视双眼的剪影头像",
-        img: null,
-        mood: "sleeping",
-        clip: "circle",
-        fallback: true,
-      },
-    ];
-
-    container.innerHTML = demos
-      .map((d) => {
-        const isSad = d.mood === "sad";
-        const isWork = d.mood === "working";
-        const isSleep = d.mood === "sleeping";
-        const earLeftTransform = isSad
-          ? "rotate(-34 26 24) translate(-4 6)"
-          : isWork
-          ? "rotate(-14 26 24)"
-          : "";
-        const earRightTransform = isSad
-          ? "rotate(34 74 24) translate(4 6)"
-          : isWork
-          ? "rotate(14 74 24)"
-          : "";
-        const radiusCss =
-          d.clip === "squircle"
-            ? "border-radius: 26%;"
-            : d.clip === "hex"
-            ? "clip-path: polygon(50% 0,95% 24%,95% 76%,50% 100%,5% 76%,5% 24%);"
-            : "border-radius: 9999px;";
-
-        const badgeHtml = isWork
-          ? `<span class="photo-cat-badge" style="background:${fg};color:${eye}" title="执行中 · 猫爪徽章">🐾</span>`
-          : isSad
-          ? `<span class="photo-cat-badge is-error" title="运行失败">!</span>`
-          : isSleep
-          ? `<span class="photo-cat-badge" style="background:var(--surface-3);color:var(--fg-text)">Zzz</span>`
-          : "";
-
-        const innerAvatar = d.fallback
-          ? `<div class="photo-cat-fallback" style="background:${fg};${radiusCss}">
-               <span class="fb-eye" style="background:${eye};top:30%;left:50%"></span>
-               <span class="fb-eye" style="background:${eye};top:27%;left:71%"></span>
-             </div>`
-          : `<img src="${d.img}" alt="" class="photo-cat-img" style="${radiusCss}${isSleep ? "filter:saturate(0.55) opacity(0.85);" : ""}" />`;
-
-        return `
-          <div class="sub-card photo-demo-card">
-            <div class="photo-avatar-stage">
-              <div class="photo-cat-wrap ${isSad ? "is-sad" : ""}">
-                <svg class="photo-cat-ears-svg" viewBox="0 0 100 100" aria-hidden="true">
-                  <g class="photo-ear photo-ear-l" transform="${earLeftTransform}">
-                    <path d="M16 34 L12 7 Q11 2 16 4 L37 18 Z" fill="${fg}" />
-                    <path d="M18 28 L15 11 L31 20 Z" fill="${inner}" />
-                  </g>
-                  <g class="photo-ear photo-ear-r" transform="${earRightTransform}">
-                    <path d="M84 34 L88 7 Q89 2 84 4 L63 18 Z" fill="${fg}" />
-                    <path d="M82 28 L85 11 L69 20 Z" fill="${inner}" />
-                  </g>
-                </svg>
-                ${innerAvatar}
-                ${badgeHtml}
-              </div>
-            </div>
-            <div class="photo-demo-meta">
-              <div class="photo-demo-title">${d.title}</div>
-              <div class="photo-demo-sub">${d.sub}</div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-  }
-
-  // Simulated Zakura Bot Inbox & Thread Data
   const SIM_BOTS = [
     {
       name: "Sakura 主理猫",
       color: "#ff5eb1",
       shape: "blob",
       mood: "idle",
-      subtitle: "刚刚 · 已完成日报整理喵",
+      subtitle: "空闲 · 纯色大三角 Q 耳呼吸待命",
       unread: false,
       messages: [
-        { mine: true, text: "帮我巡检一下今天 MCP 网关的延迟与错误率" },
-        { mine: false, text: "收到！双耳雷达已开启，刚刚完成了 14 个上游节点的健康检查，平均 P95 延迟 42ms，一切平稳。" },
+        { mine: true, text: "帮我巡检今天 MCP 网关的延迟与错误率" },
+        { mine: false, text: "已巡检完毕！14 个上游节点平均 P95 延迟 42ms，全部健康在线。" },
+      ],
+    },
+    {
+      name: "Amber 检索员",
+      color: "#ffad12",
+      shape: "blob",
+      mood: "thinking",
+      subtitle: "思考中 · 原版三圆点跳动（中间主圆带 Q 耳）",
+      unread: true,
+      messages: [
+        { mine: true, text: "对比一下多租户连接池在高峰期的内存占用" },
+        { mine: false, text: "正在聚合最近 24 小时的采样指标（看顶栏与左侧头像：原版三圆点波浪中仅中心主圆带 Q 弹猫耳）。" },
       ],
     },
     {
       name: "CodeNeko 架构师",
       color: "#228aff",
       shape: "squircle",
-      mood: "working",
-      subtitle: "执行中 · 正在踩奶式重构 bot-avatar.tsx",
-      unread: true,
-      messages: [
-        { mine: true, text: "把动态猫耳的状态机抽成独立物理弹簧层" },
-        { mine: false, text: "正在高速踩奶编码中！已将左右耳独立抖耳（earFlick）与 3D 转身遮挡深度解耦。" },
-      ],
-    },
-    {
-      name: "Amber 检索员",
-      color: "#ffad12",
-      shape: "hex",
-      mood: "thinking",
-      subtitle: "思考中 · 正在比对 6 篇技术文档",
+      mood: "writing",
+      subtitle: "写入中 · 原版胶囊铅笔流畅书写墨迹",
       unread: false,
       messages: [
-        { mine: true, text: "对比一下 WebSocket 与 SSE 在多 Bot 群聊下的重连开销" },
-        { mine: false, text: "容我歪头捋一捋胡须……正在汇总多租户连接池的内存占用数据。" },
+        { mine: true, text: "把猫耳组件参数整理好写入配置" },
+        { mine: false, text: "正在写入代码……保留了原版变形为铅笔书写的丝滑动效！" },
       ],
     },
     {
-      name: "Lynx 安全哨兵",
+      name: "Emerald 同步器",
       color: "#00c972",
-      shape: "shield",
-      mood: "listening",
-      subtitle: "等待确认 · 请求执行高权限容器命令",
+      shape: "pebble",
+      mood: "receiving",
+      subtitle: "读取中 · 外部粒子飞入中心 Q 耳主圆",
       unread: true,
       messages: [
-        { mine: false, text: "检测到需要重启生产侧沙箱容器，我正竖起耳朵等待你的批准确认！" },
+        { mine: false, text: "正在持续接收流式事件，每次粒子汇入主圆时大 Q 耳都会随之 Q 弹回跳。" },
       ],
     },
     {
       name: "Coral 构建助手",
       color: "#ff3e51",
-      shape: "pebble",
+      shape: "blob",
       mood: "sad",
-      subtitle: "运行失败 · 上游 API 令牌已过期",
+      subtitle: "运行失败 · 委屈大飞机耳一眼识别异常",
       unread: true,
       messages: [
-        { mine: true, text: "触发夜间镜像构建任务" },
-        { mine: false, text: "呜……（委屈飞机耳）Registry 鉴权返回 401 Unauthorized，请更新密钥后再试。" },
+        { mine: true, text: "执行夜间镜像推送" },
+        { mine: false, text: "Registry 返回 401 鉴权失败，大三角猫耳已折叠为委屈飞机耳提示异常。" },
       ],
     },
     {
@@ -5774,10 +4653,10 @@ engine.GROK_GEO.solids = {
       color: "#262626",
       shape: "dome",
       mood: "sleeping",
-      subtitle: "已断开 · Runner 离线休眠打呼噜中",
+      subtitle: "已断开 · 闭眼呼吸休眠垂耳",
       unread: false,
       messages: [
-        { mine: false, text: "当前节点处于夜间休眠维护状态，唤醒 Runner 后我将自动竖耳上线 zZz…" },
+        { mine: false, text: "Runner 离线休眠中，唤醒后大 Q 耳将立刻弹起。" },
       ],
     },
   ];
@@ -5794,8 +4673,8 @@ engine.GROK_GEO.solids = {
     const nameEl = document.getElementById("sim-header-name");
     const badgeEl = document.getElementById("sim-header-mood");
     if (nameEl) nameEl.textContent = bot.name;
-    const stInfo = RUNTIME_STATES.find((s) => s.id === bot.mood);
-    if (badgeEl) badgeEl.textContent = stInfo ? `${stInfo.label} · ${stInfo.tag}` : bot.mood;
+    const stInfo = CORE_BOT_STATES.find((s) => s.id === bot.mood);
+    if (badgeEl) badgeEl.textContent = stInfo ? `${stInfo.label} (${stInfo.morph})` : bot.mood;
 
     if (registry.threadHeaderActor) {
       const eye = resolveEyeColor(bot.color);
@@ -5805,7 +4684,6 @@ engine.GROK_GEO.solids = {
       registry.threadHeaderActor.setState(bot.mood);
     }
 
-    // Render chat messages
     for (const old of registry.bubbleActors) old.destroy();
     registry.bubbleActors = [];
     const log = document.getElementById("sim-chat-log");
@@ -5832,11 +4710,7 @@ engine.GROK_GEO.solids = {
         row.appendChild(col);
         log.appendChild(row);
 
-        const ac = makeActor(svg, {
-          mood: bot.mood,
-          color: bot.color,
-          shape: bot.shape,
-        });
+        const ac = makeActor(svg, { mood: "idle", color: bot.color, shape: bot.shape });
         ac.setPaused(state.activeTab !== "scenarios");
         avWrap.addEventListener("click", () => ac.pet());
         registry.bubbleActors.push(ac);
@@ -5846,7 +4720,6 @@ engine.GROK_GEO.solids = {
     });
   }
 
-  // Simulate full lifecycle walkthrough in chat header & inbox!
   let simTimer = null;
   function runLifecycleDemo() {
     if (simTimer) {
@@ -5860,47 +4733,32 @@ engine.GROK_GEO.solids = {
       const mood = seq[step];
       const bot = SIM_BOTS[state.selectedBotIdx];
       bot.mood = mood;
-      const stInfo = RUNTIME_STATES.find((s) => s.id === mood);
+      const stInfo = CORE_BOT_STATES.find((s) => s.id === mood);
       const badgeEl = document.getElementById("sim-header-mood");
-      if (badgeEl && stInfo) badgeEl.textContent = `${stInfo.label} · ${stInfo.tag}`;
+      if (badgeEl && stInfo) badgeEl.textContent = `${stInfo.label} (${stInfo.morph})`;
       const subEl = document.querySelector(`[data-inbox-sub="${state.selectedBotIdx}"]`);
-      if (subEl && stInfo) subEl.textContent = `${stInfo.label} · ${stInfo.tag}`;
+      if (subEl && stInfo) subEl.textContent = `${stInfo.label} · ${stInfo.morph}`;
 
       registry.threadHeaderActor?.setState(mood);
       registry.inboxBots[state.selectedBotIdx]?.actor.setState(mood);
-      registry.bubbleActors.forEach((a) => a.setState(mood));
 
       if (btn) btn.textContent = `▶ 演练中 (${step + 1}/${seq.length}): ${stInfo ? stInfo.label : mood}`;
       step++;
       if (step >= seq.length) {
         clearInterval(simTimer);
         simTimer = null;
-        if (btn) btn.textContent = "▶ 模拟完整任务状态流转";
+        if (btn) btn.textContent = "▶ 模拟完整状态形态流转";
       }
     };
     applyStep();
-    simTimer = setInterval(applyStep, 2100);
+    simTimer = setInterval(applyStep, 2200);
   }
 
   function initDOM() {
-    // 1. Mount Hero Stage
+    // 1. Hero Stage
     const heroSvg = document.getElementById("hero-neko-svg");
     registry.hero = makeActor(heroSvg, { followPointer: true });
-
-    const heroStage = document.getElementById("hero-stage-box");
-    let rubDist = 0;
-    let lastPt = null;
-    heroStage.addEventListener("click", () => registry.hero?.pet());
-    heroStage.addEventListener("pointermove", (e) => {
-      if (lastPt) {
-        rubDist += Math.hypot(e.clientX - lastPt.x, e.clientY - lastPt.y);
-        if (rubDist > 260) {
-          rubDist = 0;
-          registry.hero?.twitchEar("random");
-        }
-      }
-      lastPt = { x: e.clientX, y: e.clientY };
-    });
+    document.getElementById("hero-stage-box")?.addEventListener("click", () => registry.hero?.pet());
 
     const origSvg = document.getElementById("hero-orig-svg");
     registry.heroOrig = new GrokCharacter(origSvg, {
@@ -5913,17 +4771,16 @@ engine.GROK_GEO.solids = {
     });
     registry.heroOrig.setPaused(true);
 
-    // 2. Mount Multi-Size Strip (24, 28, 34, 44, 56, 80)
+    // 2. Size Strip
     const sizeStrip = document.getElementById("size-scale-strip");
-    const sizes = [
+    [
       { px: 24, label: "24px 角标" },
       { px: 28, label: "28px 顶栏/气泡" },
       { px: 34, label: "34px 收件箱" },
       { px: 44, label: "44px 卡片" },
-      { px: 56, label: "56px 设置预览" },
-      { px: 80, label: "80px 详情头图" },
-    ];
-    sizes.forEach((sz) => {
+      { px: 56, label: "56px 设置" },
+      { px: 80, label: "80px 详情" },
+    ].forEach((sz) => {
       const cell = document.createElement("div");
       cell.className = "size-cell";
       const box = document.createElement("span");
@@ -5931,8 +4788,8 @@ engine.GROK_GEO.solids = {
       box.style.width = `${sz.px}px`;
       box.style.height = `${sz.px}px`;
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.style.width = `${Math.round(sz.px * 1.08)}px`;
-      svg.style.height = `${Math.round(sz.px * 1.08)}px`;
+      svg.style.width = `${Math.round(sz.px * 1.1)}px`;
+      svg.style.height = `${Math.round(sz.px * 1.1)}px`;
       svg.style.overflow = "visible";
       box.appendChild(svg);
       const cap = document.createElement("span");
@@ -5941,15 +4798,14 @@ engine.GROK_GEO.solids = {
       cell.appendChild(box);
       cell.appendChild(cap);
       sizeStrip.appendChild(cell);
-
       const actor = makeActor(svg);
       box.addEventListener("click", () => actor.pet());
       registry.sizes.push({ px: sz.px, actor });
     });
 
-    // 3. Build Mood Buttons
+    // 3. Mood Buttons (Core 11 + All Extra Morphs)
     const moodGrid = document.getElementById("ctrl-mood-grid");
-    RUNTIME_STATES.forEach((m) => {
+    CORE_BOT_STATES.forEach((m) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chip-btn";
@@ -5961,8 +4817,9 @@ engine.GROK_GEO.solids = {
       });
       moodGrid.appendChild(btn);
     });
+
     const extraMoodGrid = document.getElementById("ctrl-extra-mood-grid");
-    EXTRA_MOODS.forEach((m) => {
+    EXTRA_MORPH_GROUPS[0].items.slice(0, 8).concat(EXTRA_MORPH_GROUPS[1].items.slice(0, 5)).forEach((m) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chip-btn is-subtle";
@@ -5975,7 +4832,7 @@ engine.GROK_GEO.solids = {
       extraMoodGrid.appendChild(btn);
     });
 
-    // 4. Build Color Swatches
+    // 4. Colors
     const colorRow = document.getElementById("ctrl-color-row");
     COLOR_PRESETS.forEach((c) => {
       const btn = document.createElement("button");
@@ -5984,25 +4841,21 @@ engine.GROK_GEO.solids = {
       btn.setAttribute("data-color-btn", c.value);
       btn.title = `${c.label} (${c.value})`;
       btn.style.backgroundColor = c.value;
-      const checkCol = resolveEyeColor(c.value);
-      btn.innerHTML = `<span class="swatch-dot" style="background:${checkCol}"></span>`;
+      btn.innerHTML = `<span class="swatch-dot" style="background:${resolveEyeColor(c.value)}"></span>`;
       btn.addEventListener("click", () => {
         state.color = c.value;
         const picker = document.getElementById("custom-color-input");
         if (picker) picker.value = c.value;
         syncHeroAndSizes();
       });
-      colorRow.appendChild(btn);
+      colorRow.insertBefore(btn, colorRow.lastElementChild);
     });
-    const customPicker = document.getElementById("custom-color-input");
-    if (customPicker) {
-      customPicker.addEventListener("input", (e) => {
-        state.color = e.target.value;
-        syncHeroAndSizes();
-      });
-    }
+    document.getElementById("custom-color-input")?.addEventListener("input", (e) => {
+      state.color = e.target.value;
+      syncHeroAndSizes();
+    });
 
-    // 5. Build Shape Buttons
+    // 5. Shapes
     const shapeGrid = document.getElementById("ctrl-shape-grid");
     SHAPE_PRESETS.forEach((sh) => {
       const btn = document.createElement("button");
@@ -6017,7 +4870,51 @@ engine.GROK_GEO.solids = {
       shapeGrid.appendChild(btn);
     });
 
-    // 6. Quick Action Buttons & Feature Checkboxes
+    // 6. Sliders & Toggles for Q-Ear Proportions
+    const bindSlider = (id, valId, key, fmt) => {
+      const el = document.getElementById(id);
+      const out = document.getElementById(valId);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        const v = parseFloat(el.value);
+        state.catOpts[key] = v;
+        if (out) out.textContent = fmt(v);
+        syncHeroAndSizes();
+      });
+    };
+    bindSlider("rng-size", "val-size", "sizeScale", (v) => `${Math.round(v * 100)}%`);
+    bindSlider("rng-round", "val-round", "roundScale", (v) => `${Math.round(v * 100)}%`);
+    bindSlider("rng-splay", "val-splay", "splayOffset", (v) => `${v > 0 ? "+" : ""}${v}°`);
+    bindSlider("rng-jelly", "val-jelly", "jellyScale", (v) => `${Math.round(v * 100)}%`);
+
+    document.getElementById("btn-reset-ears")?.addEventListener("click", () => {
+      state.catOpts.sizeScale = 1.0;
+      state.catOpts.roundScale = 1.0;
+      state.catOpts.splayOffset = 0;
+      state.catOpts.jellyScale = 1.0;
+      state.catOpts.innerEars = false;
+      document.getElementById("rng-size").value = "1";
+      document.getElementById("val-size").textContent = "100%";
+      document.getElementById("rng-round").value = "1";
+      document.getElementById("val-round").textContent = "100%";
+      document.getElementById("rng-splay").value = "0";
+      document.getElementById("val-splay").textContent = "0°";
+      document.getElementById("rng-jelly").value = "1";
+      document.getElementById("val-jelly").textContent = "100%";
+      document.getElementById("tog-inner").checked = false;
+      syncHeroAndSizes();
+    });
+
+    const togInner = document.getElementById("tog-inner");
+    if (togInner) {
+      togInner.checked = state.catOpts.innerEars;
+      togInner.addEventListener("change", () => {
+        state.catOpts.innerEars = togInner.checked;
+        syncHeroAndSizes();
+      });
+    }
+
+    // Quick Actions
     document.getElementById("act-pet")?.addEventListener("click", () => {
       registry.hero?.pet();
       registry.sizes.forEach((s) => s.actor.pet());
@@ -6037,32 +4934,6 @@ engine.GROK_GEO.solids = {
       registry.sizes.forEach((s) => s.actor.bounceOnce());
     });
 
-    const bindToggle = (id, key) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.checked = !!state.catOpts[key];
-      el.addEventListener("change", () => {
-        state.catOpts[key] = el.checked;
-        syncHeroAndSizes();
-      });
-    };
-    bindToggle("tog-ears", "ears");
-    bindToggle("tog-inner", "innerEars");
-    bindToggle("tog-whiskers", "whiskers");
-    bindToggle("tog-tail", "tail");
-    bindToggle("tog-fx", "stateFX");
-    bindToggle("tog-mouth", "mouth");
-    bindToggle("tog-presence", "fullPresence");
-
-    const styleSel = document.getElementById("sel-ear-style");
-    if (styleSel) {
-      styleSel.addEventListener("change", () => {
-        state.catOpts.earStyle = styleSel.value;
-        syncHeroAndSizes();
-      });
-    }
-
-    // Compare mode buttons
     document.querySelectorAll("[data-compare-btn]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.compareMode = btn.getAttribute("data-compare-btn");
@@ -6070,30 +4941,27 @@ engine.GROK_GEO.solids = {
       });
     });
 
-    // Theme toggle
     document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
       document.documentElement.classList.toggle("dark");
     });
 
-    // Tab buttons
     document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.activeTab = btn.getAttribute("data-tab-btn");
         syncTabActors();
-        updateControlHighlights();
+        updateHighlights();
       });
     });
 
-    // 7. Populate Tab 1: All 11 Runtime States Matrix
+    // Tab 1: Core 11 Bot Runtime States
     const statesMatrix = document.getElementById("states-matrix-grid");
-    RUNTIME_STATES.forEach((st) => {
+    CORE_BOT_STATES.forEach((st) => {
       const card = document.createElement("div");
       card.className = "sub-card state-card";
       card.setAttribute("data-state-card", st.id);
 
       const topRow = document.createElement("div");
       topRow.className = "state-card-top";
-
       const stagePair = document.createElement("div");
       stagePair.className = "state-stage-pair";
 
@@ -6105,7 +4973,7 @@ engine.GROK_GEO.solids = {
 
       const smWrap = document.createElement("span");
       smWrap.className = "state-sm-slot";
-      smWrap.title = "真实 28px 聊天尺寸预览";
+      smWrap.title = "真实 28px 尺寸预览";
       const svgSm = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svgSm.setAttribute("class", "avatar-svg-28");
       smWrap.appendChild(svgSm);
@@ -6120,17 +4988,14 @@ engine.GROK_GEO.solids = {
           <span class="state-name">${st.label}</span>
           <code class="state-code">${st.id}</code>
         </div>
-        <span class="ear-pill">${st.tag}</span>
+        <span class="ear-pill">${st.morph}</span>
       `;
       topRow.appendChild(stagePair);
       topRow.appendChild(badgeCol);
 
       const desc = document.createElement("div");
       desc.className = "state-desc-block";
-      desc.innerHTML = `
-        <p><strong>双耳：</strong>${st.earNote}</p>
-        <p><strong>猫系元素：</strong>${st.fxNote}</p>
-      `;
+      desc.innerHTML = `<p>${st.desc}</p>`;
 
       card.appendChild(topRow);
       card.appendChild(desc);
@@ -6140,13 +5005,52 @@ engine.GROK_GEO.solids = {
       const actorSm = makeActor(svgSm, { mood: st.id });
       card.addEventListener("click", () => {
         state.mood = st.id;
-        actorLg.pet();
+        actorLg.bounceOnce();
         syncHeroAndSizes();
       });
       registry.stateCards.push({ id: st.id, actorLg, actorSm });
     });
 
-    // 8. Populate Tab 2: All 12 Shapes Adaptation Matrix
+    // Tab 2: All Original Morphs & Reactions Gallery
+    const morphsContainer = document.getElementById("morphs-gallery-wrap");
+    EXTRA_MORPH_GROUPS.forEach((grp) => {
+      const block = document.createElement("div");
+      block.style.marginBottom = "20px";
+      const heading = document.createElement("div");
+      heading.className = "section-eyebrow";
+      heading.textContent = grp.title;
+      const grid = document.createElement("div");
+      grid.className = "matrix-grid-shapes";
+      grp.items.forEach((it) => {
+        const card = document.createElement("div");
+        card.className = "sub-card shape-card";
+        card.setAttribute("data-state-card", it.id);
+        const avBox = document.createElement("div");
+        avBox.className = "shape-card-stage";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "avatar-svg-76");
+        avBox.appendChild(svg);
+        const cap = document.createElement("div");
+        cap.className = "shape-title-row";
+        cap.innerHTML = `<span class="shape-name">${it.label}</span>`;
+        card.appendChild(avBox);
+        card.appendChild(cap);
+        grid.appendChild(card);
+
+        const actor = makeActor(svg, { mood: it.id });
+        actor.setPaused(true);
+        card.addEventListener("click", () => {
+          state.mood = it.id;
+          syncHeroAndSizes();
+        });
+        registry.morphCards.push({ id: it.id, actor });
+      });
+      block.appendChild(heading);
+      block.appendChild(grid);
+      morphsContainer.appendChild(block);
+    });
+
+    // Tab 3: All 12 Shapes Matrix
     const shapesMatrix = document.getElementById("shapes-matrix-grid");
     SHAPE_PRESETS.forEach((sh) => {
       const card = document.createElement("div");
@@ -6164,7 +5068,7 @@ engine.GROK_GEO.solids = {
       meta.innerHTML = `
         <div class="shape-title-row">
           <span class="shape-name">${sh.label}</span>
-          <span class="ear-pill">${sh.family}</span>
+          <code class="state-code">${sh.id}</code>
         </div>
         <p class="shape-desc">${sh.desc}</p>
       `;
@@ -6183,7 +5087,7 @@ engine.GROK_GEO.solids = {
       registry.shapeCards.push({ id: sh.id, actor });
     });
 
-    // 9. Populate Tab 3: Simulated Zakura Space Bot Inbox & Bot Thread
+    // Tab 4: Simulated Zakura Inbox & Thread
     const inboxList = document.getElementById("sim-inbox-list");
     SIM_BOTS.forEach((bot, idx) => {
       const row = document.createElement("button");
@@ -6202,7 +5106,7 @@ engine.GROK_GEO.solids = {
       textCol.innerHTML = `
         <span class="inbox-name-row">
           <span class="inbox-bot-name">${bot.name}</span>
-          ${bot.unread ? '<span class="inbox-unread-dot" title="未读消息"></span>' : ""}
+          ${bot.unread ? '<span class="inbox-unread-dot"></span>' : ""}
         </span>
         <span class="inbox-bot-sub" data-inbox-sub="${idx}">${bot.subtitle}</span>
       `;
@@ -6211,11 +5115,7 @@ engine.GROK_GEO.solids = {
       row.appendChild(textCol);
       inboxList.appendChild(row);
 
-      const actor = makeActor(svg, {
-        mood: bot.mood,
-        color: bot.color,
-        shape: bot.shape,
-      });
+      const actor = makeActor(svg, { mood: bot.mood, color: bot.color, shape: bot.shape });
       actor.setPaused(true);
       row.addEventListener("click", () => {
         actor.twitchEar("both");
@@ -6234,23 +5134,7 @@ engine.GROK_GEO.solids = {
       registry.threadHeaderActor.setPaused(true);
       headerSvg.addEventListener("click", () => registry.threadHeaderActor?.pet());
     }
-
     document.getElementById("btn-sim-lifecycle")?.addEventListener("click", runLifecycleDemo);
-
-    // Custom photo upload for testing BotAvatar with real user images
-    const photoInput = document.getElementById("photo-upload-input");
-    if (photoInput) {
-      photoInput.addEventListener("change", (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          state.customPhotoUrl = String(reader.result);
-          renderPhotoAvatars();
-        };
-        reader.readAsDataURL(file);
-      });
-    }
 
     selectSimBot(0);
     syncHeroAndSizes();
