@@ -33,7 +33,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ComputerRuntimeControls } from "@/components/computer-runtime-controls";
-import { SettingsHeader } from "@/components/settings-shell";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 
@@ -93,16 +92,15 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
 
   return (
     <section className="space-y-4">
-      <SettingsHeader
-        title="其他电脑"
-        description="在对话中选用的附加电脑，不改变工作区节点。"
-        actions={
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <Plus className="size-4" />
-            添加电脑
-          </Button>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          在对话中选用的附加电脑，不改变主工作区节点。
+        </p>
+        <Button size="sm" onClick={() => setOpen(true)}>
+          <Plus className="size-4" />
+          添加电脑
+        </Button>
+      </div>
 
       {error ? (
         <div

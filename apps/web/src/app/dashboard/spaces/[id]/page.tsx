@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { AgentCard } from "@/components/agent-card";
+import { AgentEditSheet } from "@/components/agent-edit-sheet";
 import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,9 +38,12 @@ const AGENT_KEYS = [
   { name: "description", weight: 1 },
 ];
 
-export default function SpaceDetailPage() {
+function SpaceDetailPageContent() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlAgentId = searchParams.get("agent");
+
   const [space, setSpace] = useState<SpaceItem | null>(null);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,6 +58,31 @@ export default function SpaceDetailPage() {
   const [editDesc, setEditDesc] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(urlAgentId);
+
+  useEffect(() => {
+    setEditingAgentId(urlAgentId);
+  }, [urlAgentId]);
+
+  const openAgent = useCallback(
+    (targetAgentId: string) => {
+      setEditingAgentId(targetAgentId);
+      router.replace(
+        `/dashboard/spaces/${encodeURIComponent(id)}?agent=${encodeURIComponent(targetAgentId)}`,
+        { scroll: false },
+      );
+    },
+    [id, router],
+  );
+
+  const closeAgent = useCallback(() => {
+    setEditingAgentId(null);
+    if (searchParams.get("agent")) {
+      router.replace(`/dashboard/spaces/${encodeURIComponent(id)}`, {
+        scroll: false,
+      });
+    }
+  }, [id, router, searchParams]);
 
   const load = useCallback(
     async (silent = false) => {
@@ -61,7 +90,7 @@ export default function SpaceDetailPage() {
       try {
         const [s, agentRows] = await Promise.all([fetchSpace(id), fetchAgents()]);
         setSpace(s);
-        setAgents(agentRows.filter((a) => (a as AgentListItem & { spaceId?: string }).spaceId === s.id));
+        setAgents(agentRows.filter((a) => a.spaceId === s.id));
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404) setNotFound(true);
@@ -130,7 +159,8 @@ export default function SpaceDetailPage() {
       });
       setCreateOpen(false);
       setAgentName("");
-      router.push(`/dashboard/spaces/${id}/agents/${res.id}/overview`);
+      await load(true);
+      openAgent(res.id);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -176,7 +206,7 @@ export default function SpaceDetailPage() {
           </div>
           <p className="text-base font-medium">还没有 Agent</p>
           <p className="mx-auto mt-1.5 max-w-xs text-center text-sm text-muted-foreground">
-            创建第一个 Agent，给它工具、记忆和工作区。
+            创建第一个 Agent，共享本空间的工具、技能与工作区。
           </p>
           <Button size="sm" className="mt-6" onClick={() => setCreateOpen(true)}>
             <Plus />
@@ -206,13 +236,32 @@ export default function SpaceDetailPage() {
                 <AgentCard
                   key={a.id}
                   agent={a}
-                  baseHref={`/dashboard/spaces/${id}/agents/${a.id}`}
+                  onSelect={(item) => openAgent(item.id)}
                 />
               ))}
             </FluidList>
           )}
         </div>
       )}
+
+      <AgentEditSheet
+        agentId={editingAgentId}
+        spaceId={space.id}
+        open={Boolean(editingAgentId)}
+        onOpenChange={(open) => {
+          if (!open) closeAgent();
+        }}
+        onUpdated={(patch) => {
+          if (!editingAgentId) return;
+          setAgents((prev) =>
+            prev.map((a) => (a.id === editingAgentId ? { ...a, ...patch } : a)),
+          );
+        }}
+        onDeleted={(deletedId) => {
+          setAgents((prev) => prev.filter((a) => a.id !== deletedId));
+          closeAgent();
+        }}
+      />
 
       {/* 设置 Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
@@ -307,5 +356,13 @@ export default function SpaceDetailPage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export default function SpaceDetailPage() {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <SpaceDetailPageContent />
+    </Suspense>
   );
 }

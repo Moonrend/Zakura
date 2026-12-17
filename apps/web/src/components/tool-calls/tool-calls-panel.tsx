@@ -209,7 +209,7 @@ function CallRow({
               item.agentId ? (
                 spaceId ? (
                   <Link
-                    href={`/dashboard/spaces/${spaceId}/settings/tool-calls`}
+                    href={`/dashboard/spaces/${encodeURIComponent(spaceId)}?agent=${encodeURIComponent(item.agentId)}`}
                     onClick={(e) => e.stopPropagation()}
                     className="hover:text-foreground hover:underline"
                   >

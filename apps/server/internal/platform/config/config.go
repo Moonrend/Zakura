@@ -16,18 +16,19 @@ const (
 )
 
 type Config struct {
-	ListenAddr        string
-	DatabaseURL       string
-	DataDir           string
-	Secret            string
-	PublicURL         string
-	WebURL            string
-	Edition           string
-	MultiTenant       bool
-	AutoMigrate       bool
-	ReadTimeout       time.Duration
-	WriteTimeout      time.Duration
-	TrustedProxyCIDRs []netip.Prefix
+	ListenAddr            string
+	DatabaseURL           string
+	DataDir               string
+	Secret                string
+	PublicURL             string
+	WebURL                string
+	Edition               string
+	MultiTenant           bool
+	AllowPrivateUpstreams bool
+	AutoMigrate           bool
+	ReadTimeout           time.Duration
+	WriteTimeout          time.Duration
+	TrustedProxyCIDRs     []netip.Prefix
 }
 
 func Load() (Config, error) {
@@ -51,19 +52,28 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	edition := env("ZAKURA_EDITION", "oss")
+	publicURL := strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8787"), "/")
+	webURL := strings.TrimRight(env("WEB_PUBLIC_URL", "http://localhost:3000"), "/")
+	defaultAllowPrivate := (!multiTenant && edition == "oss") || isLoopbackBaseURL(publicURL) || isLoopbackBaseURL(webURL)
+	allowPrivateUpstreams, err := boolEnv("ALLOW_PRIVATE_UPSTREAMS", defaultAllowPrivate)
+	if err != nil {
+		return Config{}, err
+	}
 	c := Config{
-		ListenAddr:        env("LISTEN_ADDR", ":8787"),
-		DatabaseURL:       env("DATABASE_URL", "file:./data/zakura.db"),
-		DataDir:           env("DATA_DIR", ""),
-		Secret:            os.Getenv("ZAKURA_SECRET"),
-		PublicURL:         strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8787"), "/"),
-		WebURL:            strings.TrimRight(env("WEB_PUBLIC_URL", "http://localhost:3000"), "/"),
-		Edition:           env("ZAKURA_EDITION", "oss"),
-		MultiTenant:       multiTenant,
-		AutoMigrate:       autoMigrate,
-		ReadTimeout:       readTimeout,
-		WriteTimeout:      writeTimeout,
-		TrustedProxyCIDRs: trustedProxyCIDRs,
+		ListenAddr:            env("LISTEN_ADDR", ":8787"),
+		DatabaseURL:           env("DATABASE_URL", "file:./data/zakura.db"),
+		DataDir:               env("DATA_DIR", ""),
+		Secret:                os.Getenv("ZAKURA_SECRET"),
+		PublicURL:             publicURL,
+		WebURL:                webURL,
+		Edition:               edition,
+		MultiTenant:           multiTenant,
+		AllowPrivateUpstreams: allowPrivateUpstreams,
+		AutoMigrate:           autoMigrate,
+		ReadTimeout:           readTimeout,
+		WriteTimeout:          writeTimeout,
+		TrustedProxyCIDRs:     trustedProxyCIDRs,
 	}
 	if len(c.Secret) < 32 {
 		return Config{}, errors.New("ZAKURA_SECRET must contain at least 32 bytes")
@@ -144,4 +154,17 @@ func validBaseURL(raw string) error {
 		return errors.New("invalid base URL")
 	}
 	return nil
+}
+
+func isLoopbackBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Unmap().IsLoopback()
 }

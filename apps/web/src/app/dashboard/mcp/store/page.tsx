@@ -1,10 +1,13 @@
 "use client";
 
 import { Suspense, useCallback } from "react";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { SettingsHeader } from "@/components/settings-shell";
 import { McpOfficialStorePanel } from "@/components/mcp/official-store-panel";
 import { McpStorePanel } from "@/components/mcp/store-panel";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -30,7 +33,20 @@ function McpStorePageInner() {
 
   return (
     <div className="settings-page">
-      <SettingsHeader title="MCP 商店" />
+      <SettingsHeader
+        title="MCP 商店"
+        actions={
+          <Button
+            size="sm"
+            variant="outline"
+            nativeButton={false}
+            render={<Link href="/dashboard/mcp" />}
+          >
+            <ArrowLeft className="size-3.5" />
+            返回 MCP 服务
+          </Button>
+        }
+      />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList variant="line" className="w-full justify-start sm:max-w-md">
           <TabsTrigger value="official">官方远程 MCP</TabsTrigger>

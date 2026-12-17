@@ -477,12 +477,19 @@ func (h *handler) patchAgentSkill(w http.ResponseWriter, r *http.Request) {
 		skillHTTPError(w, err)
 		return
 	}
-	ref, err := h.enableSpaceSkill(r.Context(), a.TenantID, a.ID, row, *b.Enabled)
+	now := runtimeTimeString(h.store.now())
+	if err = h.deps.Gorm.WithContext(r.Context()).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"enabled": *b.Enabled, "updated_at": now}).Error; err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	row.Enabled = *b.Enabled
+	row.UpdatedAt = now
+	dto, err := h.spaceSkillDTO(r.Context(), row)
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"skill": ref})
+	httpx.JSON(w, 200, map[string]any{"skill": dto})
 }
 func (h *handler) legacyPatchAgentSkill(w http.ResponseWriter, r *http.Request) {
 	var b struct {

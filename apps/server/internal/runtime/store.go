@@ -147,6 +147,14 @@ func (s *Store) CreateSpace(ctx context.Context, tenant string, in Space) (Space
 	if len(in.Config) == 0 {
 		in.Config = json.RawMessage(`{}`)
 	}
+	var spaceCfg map[string]any
+	if json.Unmarshal(in.Config, &spaceCfg) == nil && spaceCfg != nil {
+		discardClientSpaceApprovalEnvelope(spaceCfg)
+		if err := protectSpaceApprovals(s.deps.Secret, tenant, in.ID, spaceCfg); err != nil {
+			return Space{}, err
+		}
+		in.Config, _ = json.Marshal(spaceCfg)
+	}
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	err := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -208,6 +216,25 @@ func (s *Store) UpdateSpace(ctx context.Context, tenant, id string, patch map[st
 				if e != nil {
 					return Space{}, e
 				}
+				var incoming map[string]any
+				if json.Unmarshal(b, &incoming) != nil || incoming == nil {
+					return Space{}, errors.New("invalid space configuration")
+				}
+				current, err := s.GetSpace(ctx, tenant, id)
+				if err != nil {
+					return Space{}, err
+				}
+				existing := configMap(current.Config)
+				if err := protectSpaceApprovals(s.deps.Secret, tenant, id, existing); err != nil {
+					return Space{}, err
+				}
+				encrypted, _ := spaceApprovalGate(existing, false)["jevMigrationEnc"].(string)
+				discardClientSpaceApprovalEnvelope(incoming)
+				preserveSpaceApprovalMigration(incoming, encrypted)
+				if err := protectSpaceApprovals(s.deps.Secret, tenant, id, incoming); err != nil {
+					return Space{}, err
+				}
+				b, _ = json.Marshal(incoming)
 				v = string(b)
 			}
 			sets = append(sets, col+"=?")
@@ -294,10 +321,6 @@ func (s *Store) CreateAgent(ctx context.Context, tenant string, in Agent) (Agent
 	if json.Unmarshal(in.Config, &config) != nil || config == nil {
 		return Agent{}, errors.New("invalid agent configuration")
 	}
-	discardClientApprovalEnvelope(config)
-	if err := protectAgentApprovals(s.deps.Secret, tenant, in.ID, config); err != nil {
-		return Agent{}, err
-	}
 	in.Config, _ = json.Marshal(config)
 	in.CreatedAt = now
 	in.UpdatedAt = now
@@ -348,7 +371,6 @@ func (s *Store) UpdateAgent(ctx context.Context, tenant, id string, patch map[st
 		if json.Unmarshal(encoded, &incoming) != nil || incoming == nil {
 			return Agent{}, errors.New("invalid agent configuration")
 		}
-		discardClientApprovalEnvelope(incoming)
 		encoded, _ = json.Marshal(incoming)
 		columns := map[string]any{}
 		for key, column := range allowed {
@@ -384,9 +406,6 @@ func (s *Store) UpdateAgent(ctx context.Context, tenant, id string, patch map[st
 				var config map[string]any
 				if json.Unmarshal(b, &config) != nil || config == nil {
 					return Agent{}, errors.New("invalid agent configuration")
-				}
-				if err := protectAgentApprovals(s.deps.Secret, tenant, id, config); err != nil {
-					return Agent{}, err
 				}
 				b, _ = json.Marshal(config)
 				v = string(b)

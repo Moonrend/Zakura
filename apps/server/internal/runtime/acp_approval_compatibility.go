@@ -20,7 +20,7 @@ func (rt *acpLiveRuntime) auditedClaudeACP() bool {
 }
 
 func (rt *acpLiveRuntime) guardedApprovalPolicy(ctx context.Context) (bool, error) {
-	a, err := rt.manager.h.store.GetAgent(ctx, rt.tenantID, rt.agentID)
+	space, err := rt.manager.h.store.GetSpace(ctx, rt.tenantID, rt.spaceID)
 	if err != nil {
 		return false, err
 	}
@@ -28,7 +28,7 @@ func (rt *acpLiveRuntime) guardedApprovalPolicy(ctx context.Context) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	cfg, err := parseApprovalConfig(a.Config, fallback)
+	cfg, err := parseSpaceApprovalConfig(space.Config, fallback)
 	if err != nil {
 		return false, err
 	}

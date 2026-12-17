@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
 const createReceiptDirectory = ".docker-create-receipts"
@@ -57,6 +59,7 @@ func createStorageRoot(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
+	absolute = statefs.NormalizeDarwinSystemRoot(absolute)
 	volume := filepath.VolumeName(absolute)
 	root, err := os.OpenRoot(volume + string(filepath.Separator))
 	if err != nil {

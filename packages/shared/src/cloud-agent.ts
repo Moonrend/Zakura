@@ -5,7 +5,6 @@
  * - Run 可取消，工具调用作为一等事件展示
  */
 import type { ModelToolCall } from "./model-router.js";
-import { parseToolApprovalConfig } from "./tool-approval.js";
 
 /**
  * Agent 可调用、但不在任何用户界面展示的内部工具。
@@ -697,11 +696,6 @@ export type CloudAgentConfig = {
    * - queue：等当前 Run 整轮结束后再开新回合
    */
   followUpMode?: CloudAgentFollowUpMode;
-  /**
-   * 工具调用审批（Codex / Claude Code 式）。
-   * 默认 allow_all：全部放行；可切换 ask（询问用户）或 ai（AI 审批门控）。
-   */
-  approvals?: import("./tool-approval.js").ToolApprovalConfig;
 };
 
 export type CloudAgentRunOptions = {
@@ -806,10 +800,6 @@ export function parseCloudAgentConfig(raw: unknown): CloudAgentConfig {
   }
   if (cloud.followUpMode === "steer" || cloud.followUpMode === "queue") {
     out.followUpMode = cloud.followUpMode;
-  }
-  if (cloud.approvals && typeof cloud.approvals === "object" && !Array.isArray(cloud.approvals)) {
-    const approvals = parseToolApprovalConfig(cloud.approvals);
-    if (Object.keys(approvals).length) out.approvals = approvals;
   }
   return out;
 }

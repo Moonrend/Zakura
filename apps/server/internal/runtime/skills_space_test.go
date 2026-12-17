@@ -84,7 +84,7 @@ func TestSkillsSpaceFrontendContractsWithoutAgent(t *testing.T) {
 		t.Fatalf("binary %v %v", data, err)
 	}
 	code, out = skillRequest(t, h, p, "GET", prefix, nil)
-	if code != 200 || len(out["skills"].([]any)) != 1 || len(out["skills"].([]any)[0].(map[string]any)["agentIds"].([]any)) != 0 {
+	if code != 200 || len(out["skills"].([]any)) != 1 || out["skills"].([]any)[0].(map[string]any)["enabled"] != true || len(out["skills"].([]any)[0].(map[string]any)["agentIds"].([]any)) != 0 {
 		t.Fatalf("space list %d %#v", code, out)
 	}
 	code, out = skillRequest(t, h, p, "PATCH", prefix+"/"+skillID+"/auto-update", map[string]any{"enabled": false})
@@ -99,23 +99,27 @@ func TestSkillsSpaceFrontendContractsWithoutAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Space skills are immediately active for all Agents in the Space without agent_skills.
+	if advertised := h.enabledSpacePromptSkills(context.Background(), "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "review" || advertised[0].Path != "/skills/review/SKILL.md" {
+		t.Fatalf("enabled Space skill not advertised automatically: %#v", advertised)
+	}
 	code, out = skillRequest(t, h, p, "GET", "/agents/"+a.ID+"/skills", nil)
-	if code != 200 || out["skills"].([]any)[0].(map[string]any)["enabled"] != false {
+	if code != 200 || out["skills"].([]any)[0].(map[string]any)["enabled"] != true {
 		t.Fatalf("agent list %d %#v", code, out)
 	}
-	code, out = skillRequest(t, h, p, "PATCH", "/agents/"+a.ID+"/skills/review", map[string]any{"enabled": true})
-	if code != 200 {
-		t.Fatalf("enable %d %#v", code, out)
+	code, out = skillRequest(t, h, p, "PATCH", prefix+"/"+skillID, map[string]any{"enabled": false})
+	if code != 200 || out["skill"].(map[string]any)["enabled"] != false {
+		t.Fatalf("disable Space skill %d %#v", code, out)
 	}
-	if advertised := h.enabledSpacePromptSkills(context.Background(), "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "review" || advertised[0].Path != "/skills/review/SKILL.md" {
-		t.Fatalf("enabled skill not advertised correctly: %#v", advertised)
+	if advertised := h.enabledSpacePromptSkills(context.Background(), "tenant", a.ID); len(advertised) != 0 {
+		t.Fatalf("disabled Space skill still advertised: %#v", advertised)
 	}
-	code, out = skillRequest(t, h, p, "DELETE", "/agents/"+a.ID+"/skills/review", nil)
-	if code != 200 {
-		t.Fatalf("detach %d %#v", code, out)
+	code, out = skillRequest(t, h, p, "PATCH", prefix+"/"+skillID, map[string]any{"enabled": true, "autoUpdate": true})
+	if code != 200 || out["skill"].(map[string]any)["enabled"] != true || out["skill"].(map[string]any)["autoUpdate"] != true {
+		t.Fatalf("re-enable Space skill %d %#v", code, out)
 	}
-	if _, err = os.Stat(filepath.Join(root, "SKILL.md")); err != nil {
-		t.Fatal("Agent detach removed Space files")
+	if advertised := h.enabledSpacePromptSkills(context.Background(), "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "review" {
+		t.Fatalf("re-enabled Space skill not advertised: %#v", advertised)
 	}
 	code, out = skillRequest(t, h, p, "DELETE", prefix+"/"+skillID, nil)
 	if code != 200 {
@@ -261,8 +265,8 @@ func TestSkillsWorkspaceRegistrationAndLegacyConflict(t *testing.T) {
 	if err != nil || row.Status != "conflict" || row.Error == nil {
 		t.Fatalf("legacy conflict not persisted %#v %v", row, err)
 	}
-	if len(h.enabledSpacePromptSkills(ctx, "tenant", a.ID)) != 0 {
-		t.Fatal("legacy conflict advertised")
+	if advertised := h.enabledSpacePromptSkills(ctx, "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "local-review" {
+		t.Fatalf("expected only local-review advertised (never legacy conflict), got %#v", advertised)
 	}
 }
 func TestSkillsAutoUpdateHonorsSpaceSwitchAndReplacesFiles(t *testing.T) {

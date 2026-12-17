@@ -3,10 +3,17 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
@@ -139,12 +146,191 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 	return out, nil
 }
 
+const acpManagedKeyPrefix = "zak_acp_"
+
+func acpSetupRunsInContainer(s Space, setup acpSetup) bool {
+	return strings.TrimSpace(setup.Command) == "" || s.WorkspaceKind != "host"
+}
+
+func isACPLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
+}
+
+func acpZakuraGatewayBaseURL(publicURL string, containerAdapter bool) string {
+	trimmed := strings.TrimSpace(publicURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !u.IsAbs() || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	if containerAdapter && isACPLoopbackHost(u.Hostname()) {
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort("host.docker.internal", port)
+		} else {
+			u.Host = "host.docker.internal"
+		}
+	}
+	u.RawQuery, u.Fragment = "", ""
+	base := strings.TrimRight(u.String(), "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	return base
+}
+
+func (h *handler) acpManagedGatewayKeyActive(ctx context.Context, tenant, spaceID, rawKey string) bool {
+	key := strings.TrimSpace(rawKey)
+	if key == "" || isMaskedACPSecret(key) {
+		return false
+	}
+	if !strings.HasPrefix(key, acpManagedKeyPrefix) {
+		return true
+	}
+	sum := sha256.Sum256([]byte(key))
+	var valid int
+	now := h.store.now().UTC().Format(time.RFC3339Nano)
+	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM api_keys WHERE key_hash=? AND tenant_id=? AND space_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`), hex.EncodeToString(sum[:]), tenant, spaceID, now).Scan(&valid)
+	return err == nil && valid == 1
+}
+
+func (h *handler) mintSpaceACPGatewayKey(ctx context.Context, tenant, spaceID, userID string) (string, error) {
+	var secretBytes [32]byte
+	if _, err := rand.Read(secretBytes[:]); err != nil {
+		return "", err
+	}
+	rawKey := acpManagedKeyPrefix + base64.RawURLEncoding.EncodeToString(secretBytes[:])
+	sum := sha256.Sum256([]byte(rawKey))
+	prefix := rawKey
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+	var owner any
+	if strings.TrimSpace(userID) != "" {
+		var exists int
+		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM users WHERE id=?`), userID).Scan(&exists); err == nil && exists == 1 {
+			owner = userID
+		}
+	}
+	err := h.deps.Gorm.WithContext(ctx).Table("api_keys").Create(map[string]any{
+		"id":           h.store.id(),
+		"tenant_id":    tenant,
+		"user_id":      owner,
+		"agent_id":     nil,
+		"space_id":     spaceID,
+		"name":         "acp:zakura-gateway",
+		"key_prefix":   prefix,
+		"key_hash":     hex.EncodeToString(sum[:]),
+		"scopes":       `["gateway"]`,
+		"expires_at":   nil,
+		"last_used_at": nil,
+		"revoked_at":   nil,
+		"created_at":   runtimeTimeString(h.store.now()),
+	}).Error
+	if err != nil {
+		return "", err
+	}
+	return rawKey, nil
+}
+
+func (h *handler) ensureSpaceACPZakuraRoutes(ctx context.Context, actor httpx.Principal, s Space, parsed *acpConfig) (bool, error) {
+	hasZakuraRoute := false
+	for _, setup := range parsed.Agents {
+		if setup.ModelProvider == "zakura" {
+			hasZakuraRoute = true
+			break
+		}
+	}
+	if !hasZakuraRoute {
+		return false, nil
+	}
+	sharedManagedKey := ""
+	for _, candidate := range parsed.Agents {
+		k := strings.TrimSpace(candidate.Managed["zakura_api_key"])
+		if strings.HasPrefix(k, acpManagedKeyPrefix) && h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, k) {
+			sharedManagedKey = k
+			break
+		}
+	}
+	canMint := !actor.APIKey || (actor.SpaceID == "" && actor.AgentID == "")
+	changed := false
+	for id, setup := range parsed.Agents {
+		if setup.ModelProvider != "zakura" {
+			continue
+		}
+		if setup.Managed == nil {
+			setup.Managed = map[string]string{}
+		}
+		key := strings.TrimSpace(setup.Managed["zakura_api_key"])
+		if !h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, key) {
+			if sharedManagedKey == "" && canMint {
+				userID := ""
+				if !actor.APIKey {
+					userID = actor.UserID
+				}
+				minted, err := h.mintSpaceACPGatewayKey(ctx, s.TenantID, s.ID, userID)
+				if err != nil {
+					return false, err
+				}
+				sharedManagedKey = minted
+			}
+			if sharedManagedKey != "" {
+				setup.Managed["zakura_api_key"] = sharedManagedKey
+				key = sharedManagedKey
+				changed = true
+			}
+		}
+		expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
+		baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
+		if expectedBaseURL != "" && (baseURL == "" || (strings.HasPrefix(key, acpManagedKeyPrefix) && baseURL != expectedBaseURL)) {
+			setup.Managed["zakura_base_url"] = expectedBaseURL
+			changed = true
+		}
+		parsed.Agents[id] = setup
+	}
+	return changed, nil
+}
+
+func (h *handler) healSpaceACPZakuraRoute(ctx context.Context, s Space, cfg map[string]any, id string) (map[string]any, error) {
+	raw := acpMap(cfg)
+	parsed := parseACPConfig(raw)
+	setup, ok := parsed.Agents[id]
+	if !ok || !setup.Enabled || setup.ModelProvider != "zakura" {
+		return raw, nil
+	}
+	expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
+	key := strings.TrimSpace(setup.Managed["zakura_api_key"])
+	baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
+	keyActive := h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, key)
+	needsBaseURL := expectedBaseURL != "" && (baseURL == "" || (strings.HasPrefix(key, acpManagedKeyPrefix) && baseURL != expectedBaseURL))
+	if keyActive && !needsBaseURL {
+		return raw, nil
+	}
+	actor, _ := httpx.PrincipalFrom(ctx)
+	next, err := h.mutateSpaceACP(ctx, s.TenantID, s.ID, raw, func(previous map[string]any) (map[string]any, error) {
+		current := parseACPConfig(previous)
+		if _, err := h.ensureSpaceACPZakuraRoutes(ctx, actor, s, &current); err != nil {
+			return nil, err
+		}
+		return acpConfigJSON(current, previous), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 func (h *handler) requestACPProfile(r *http.Request) (Space, map[string]any, error) {
 	s, cfg, err := h.requestACPSpace(r)
 	if err != nil {
 		return Space{}, nil, err
 	}
-	profile, err := acpRuntimeProfile(acpMap(cfg), chi.URLParam(r, "profileId"))
+	acp, err := h.healSpaceACPZakuraRoute(r.Context(), s, cfg, chi.URLParam(r, "profileId"))
+	if err != nil {
+		return Space{}, nil, err
+	}
+	profile, err := acpRuntimeProfile(acp, chi.URLParam(r, "profileId"))
 	return s, profile, err
 }
 

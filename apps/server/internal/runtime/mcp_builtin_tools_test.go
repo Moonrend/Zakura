@@ -153,9 +153,14 @@ func TestMCPNativeMemorySkillsAndPolicyScopes(t *testing.T) {
 	if _, err := call(p, "memory_remember", map[string]any{"agentId": a.ID, "content": "disabled"}); err == nil {
 		t.Fatal("disabled memory accepted a write")
 	}
-	h.deps.Gorm.Table("agents").Where("id=?", a.ID).Updates(map[string]any{"enable_memory": true, "config_json": `{"cloud":{"approvals":{"policy":"allow_all","alwaysDeny":["memory_remember"]}}}`})
+	h.deps.Gorm.Table("agents").Where("id=?", a.ID).Update("enable_memory", true)
+	h.deps.Gorm.Table("spaces").Where("id=?", space.ID).Update("config_json", `{"approvals":{"policy":"allow_all","alwaysDeny":["memory_remember"]}}`)
 	if _, err := call(p, "memory_remember", map[string]any{"agentId": a.ID, "content": "denied"}); err == nil {
-		t.Fatal("Agent approval deny bypassed")
+		t.Fatal("Space approval deny bypassed")
+	}
+	h.deps.Gorm.Table("spaces").Where("id=?", space.ID).Update("config_json", `{"approvals":{"policy":"ai"}}`)
+	if _, err := call(p, "shell_exec", map[string]any{"command": "pwd"}); err == nil || !strings.Contains(err.Error(), "requires approval") {
+		t.Fatalf("Space AI approval bypassed for non-read-only MCP call: %v", err)
 	}
 	now := runtimeTimeString(h.store.now())
 	for i, s := range []Space{space, other} {
@@ -164,7 +169,7 @@ func TestMCPNativeMemorySkillsAndPolicyScopes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		row := spaceSkill{ID: fmt.Sprintf("installed-%d", i), TenantID: "tenant", SpaceID: s.ID, SkillID: skill.ID, Name: "guide", Status: "installed", Path: "/skills/guide", FilesJSON: string(rawJSON(files)), Revision: "1", CreatedAt: now, UpdatedAt: now}
+		row := spaceSkill{ID: fmt.Sprintf("installed-%d", i), TenantID: "tenant", SpaceID: s.ID, SkillID: skill.ID, Name: "guide", Enabled: true, Status: "installed", Path: "/skills/guide", FilesJSON: string(rawJSON(files)), Revision: "1", CreatedAt: now, UpdatedAt: now}
 		if err := d.Gorm.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -182,15 +187,18 @@ func TestMCPNativeMemorySkillsAndPolicyScopes(t *testing.T) {
 	}
 	bound := p
 	bound.AgentID = a.ID
-	if _, err := call(bound, "read_skill", map[string]any{"name": "guide"}); err == nil {
-		t.Fatal("Agent could read an unenabled skill")
+	if err := d.Gorm.Table("space_skills").Where("space_id=? AND name='guide'", space.ID).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO agent_skills(id,tenant_id,agent_id,skill_id,name,enabled,path,status,created_at,updated_at) SELECT 'agent-guide',tenant_id,?,skill_id,name,true,path,'installed',?,? FROM space_skills WHERE space_id=?`, a.ID, now, now, space.ID); err != nil {
+	if _, err := call(bound, "read_skill", map[string]any{"name": "guide"}); err == nil {
+		t.Fatal("Agent could read a disabled Space skill")
+	}
+	if err := d.Gorm.Table("space_skills").Where("space_id=? AND name='guide'", space.ID).Update("enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	result, err = call(bound, "read_skill", map[string]any{"name": "guide"})
 	if err != nil || !strings.Contains(string(result), space.ID) {
-		t.Fatalf("enabled Agent skill unavailable: %s %v", result, err)
+		t.Fatalf("enabled Space skill unavailable: %s %v", result, err)
 	}
 	result, err = h.dispatchAgentTool(ctx, "tenant", a.ID, "", "skill", "read_skill", json.RawMessage(`{"name":"guide"}`))
 	if err != nil || !strings.Contains(string(result), space.ID) {

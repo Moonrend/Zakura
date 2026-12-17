@@ -32,10 +32,7 @@ func (h *handler) runSkillTool(ctx context.Context, tenant, space, agent, name s
 	if err := h.canonicalizeSpaceSkills(ctx, tenant, space); err != nil {
 		return nil, err
 	}
-	query := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("tenant_id=? AND space_id=? AND status='installed'", tenant, space)
-	if agent != "" {
-		query = query.Where("EXISTS (SELECT 1 FROM agent_skills a JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id WHERE a.tenant_id=space_skills.tenant_id AND g.space_id=space_skills.space_id AND a.agent_id=? AND a.skill_id=space_skills.skill_id AND a.name=space_skills.name AND a.enabled=?)", agent, true)
-	}
+	query := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("tenant_id=? AND space_id=? AND status='installed' AND enabled=?", tenant, space, true)
 	if name == "read_skill" {
 		if strings.TrimSpace(params.Name) == "" {
 			return nil, errors.New("skill name required")

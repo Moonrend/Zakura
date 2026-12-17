@@ -305,7 +305,7 @@ export function SkillInstallDialog({
           ) : null}
 
           <div className="space-y-3 px-4 py-3 sm:px-5">
-            {spaceId ? <p className="text-xs text-muted-foreground">安装到当前 Space。随后可在各 Agent 的技能页启用。</p> : <AgentTargetPicker
+            {spaceId ? <p className="text-xs text-muted-foreground">安装到当前 Space 并默认启用，空间内所有 Agent 自动共享。</p> : <AgentTargetPicker
               agents={agents}
               value={agentTarget}
               onChange={setAgentTarget}

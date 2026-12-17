@@ -2,7 +2,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -287,6 +286,16 @@ func (h *handler) performSkillInstall(w http.ResponseWriter, r *http.Request, sp
 		}
 	}
 	installs := []map[string]any{}
+	if b.Enabled != nil {
+		for _, row := range installed {
+			if row.Enabled != *b.Enabled {
+				if err := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"enabled": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
+					failInstall(err)
+					return
+				}
+			}
+		}
+	}
 	enabled := true
 	if b.Enabled != nil {
 		enabled = *b.Enabled
@@ -294,53 +303,13 @@ func (h *handler) performSkillInstall(w http.ResponseWriter, r *http.Request, sp
 	for _, a := range agents {
 		for _, skill := range skills {
 			row := installed[a.SpaceID+"/"+skill.ID]
-			ref, err := h.enableSpaceSkill(ctx, tenant, a.ID, row, enabled)
-			if err != nil {
-				failInstall(err)
-				return
-			}
-			installs = append(installs, ref)
+			installs = append(installs, map[string]any{"id": row.ID, "agentId": a.ID, "skillId": row.SkillID, "name": row.Name, "enabled": enabled, "path": row.Path, "version": row.Version, "status": row.Status, "error": row.Error})
 		}
 	}
 	httpx.JSON(w, 201, map[string]any{"skills": skills, "installs": installs, "warnings": warnings})
 }
 func (h *handler) installExistingSkills(w http.ResponseWriter, r *http.Request, skillID string, names, agentIDs []string, all bool) {
 	h.performSkillInstall(w, r, "", skillInstallBody{SkillID: skillID, Names: names, AgentIDs: agentIDs, All: all})
-}
-func (h *handler) enableSpaceSkill(ctx context.Context, tenant, agent string, row spaceSkill, enabled bool) (map[string]any, error) {
-	unlock := lockSkillSpace(tenant, row.SpaceID)
-	defer unlock()
-	now := runtimeTimeString(h.store.now())
-	id := h.store.id()
-	var ref models.AgentSkill
-	err := h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockSpaceSkillTx(tx, tenant, row.SpaceID); err != nil {
-			return err
-		}
-		var current spaceSkill
-		if err := tx.Where("id=? AND tenant_id=? AND space_id=? AND status='installed'", row.ID, tenant, row.SpaceID).Take(&current).Error; err != nil {
-			return err
-		}
-		var old models.AgentSkill
-		e := tx.Where("tenant_id=? AND agent_id=? AND name=?", tenant, agent, row.Name).Take(&old).Error
-		if e == nil && old.SkillID != row.SkillID {
-			return errSkillConflict
-		}
-		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		ref = models.AgentSkill{ID: &id, TenantID: tenant, AgentID: agent, SkillID: row.SkillID, Name: row.Name, Enabled: enabled, Path: current.Path, Version: current.Version, Status: "installed", CreatedAt: now, UpdatedAt: now}
-		if e == nil {
-			ref.ID = old.ID
-			ref.CreatedAt = old.CreatedAt
-			return tx.Model(&models.AgentSkill{}).Where("id=?", *old.ID).Updates(map[string]any{"enabled": enabled, "path": current.Path, "version": current.Version, "status": "installed", "error": nil, "updated_at": now}).Error
-		}
-		return tx.Create(&ref).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"id": ref.ID, "agentId": agent, "skillId": ref.SkillID, "name": ref.Name, "enabled": ref.Enabled, "path": ref.Path, "version": ref.Version, "status": ref.Status, "error": ref.Error}, nil
 }
 func (h *handler) listAgentSkills(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.skillAgent(w, r)
@@ -356,15 +325,6 @@ func (h *handler) listAgentSkills(w http.ResponseWriter, r *http.Request) {
 		skillHTTPError(w, err)
 		return
 	}
-	refs := []models.AgentSkill{}
-	if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND agent_id=?", a.TenantID, a.ID).Find(&refs).Error; err != nil {
-		skillHTTPError(w, err)
-		return
-	}
-	byName := map[string]models.AgentSkill{}
-	for _, ref := range refs {
-		byName[ref.Name] = ref
-	}
 	out := []map[string]any{}
 	for _, row := range rows {
 		dto, err := h.spaceSkillDTO(r.Context(), row)
@@ -372,12 +332,10 @@ func (h *handler) listAgentSkills(w http.ResponseWriter, r *http.Request) {
 			skillHTTPError(w, err)
 			return
 		}
-		ref := byName[row.Name]
-		enabled := ref.SkillID == row.SkillID && ref.Enabled
 		dto["id"] = row.ID
 		dto["skillId"] = row.SkillID
 		dto["agentId"] = a.ID
-		dto["enabled"] = enabled
+		dto["enabled"] = row.Enabled && row.Status == "installed"
 		dto["path"] = row.Path
 		out = append(out, dto)
 	}

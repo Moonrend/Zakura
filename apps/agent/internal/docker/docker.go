@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -24,11 +25,31 @@ type Ping struct {
 
 func dockerBin() string { return Binary() }
 
+func runDockerOutput(cmd *exec.Cmd) (stdout, stderr []byte, err error) {
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return outBuf.Bytes(), errBuf.Bytes(), err
+}
+
+func combineDockerError(stdout, stderr []byte) string {
+	msg := strings.TrimSpace(string(stderr))
+	if out := strings.TrimSpace(string(stdout)); out != "" {
+		if msg == "" {
+			msg = out
+		} else {
+			msg += "\n" + out
+		}
+	}
+	return msg
+}
+
 func Probe() Ping {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, dockerBin(), "version", "--format", "{{.Server.Version}}")
-	out, err := cmd.CombinedOutput()
+	cmd := CommandContext(ctx, "version", "--format", "{{.Server.Version}}")
+	out, errOut, err := runDockerOutput(cmd)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return Ping{OK: false, Error: ErrUnavailable.Error()}
@@ -36,7 +57,7 @@ func Probe() Ping {
 		if ctx.Err() != nil {
 			return Ping{OK: false, Error: "Docker 响应超时，请检查 Docker Engine / Desktop 是否已启动"}
 		}
-		detail := strings.TrimSpace(string(out))
+		detail := combineDockerError(out, errOut)
 		if detail == "" {
 			detail = err.Error()
 		}
@@ -177,7 +198,7 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		return ContainerInfo{}, fmt.Errorf("image 不能为空")
 	}
 	if replace && spec.Name != "" {
-		_ = exec.CommandContext(ctx, dockerBin(), "rm", "-f", spec.Name).Run()
+		_ = CommandContext(ctx, "rm", "-f", spec.Name).Run()
 	}
 	args := []string{"run", "-d"}
 	if spec.StdinOpen {
@@ -230,12 +251,19 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	}
 	args = append(args, spec.Image)
 	args = append(args, spec.Command...)
-	cmd := exec.CommandContext(ctx, dockerBin(), args...)
-	out, err := cmd.CombinedOutput()
+	cmd := CommandContext(ctx, args...)
+	// Keep stdout separate from stderr: on Apple Silicon (arm64), running a
+	// linux/amd64 image prints a platform mismatch WARNING to stderr while
+	// writing the container ID to stdout.
+	out, errOut, err := runDockerOutput(cmd)
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("docker run: %s", strings.TrimSpace(string(out)))
+		return ContainerInfo{}, fmt.Errorf("docker run: %s", combineDockerError(out, errOut))
 	}
-	id := strings.TrimSpace(string(out))
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) == 0 {
+		return ContainerInfo{}, fmt.Errorf("docker run: empty container ID")
+	}
+	id := lines[len(lines)-1]
 	return Inspect(ctx, id)
 }
 
@@ -248,7 +276,7 @@ func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if err := Require(); err != nil {
 		return ContainerInfo{}, err
 	}
-	out, err := exec.CommandContext(ctx, dockerBin(), "start", idOrName).CombinedOutput()
+	out, err := CommandContext(ctx, "start", idOrName).CombinedOutput()
 	if err != nil {
 		return ContainerInfo{}, fmt.Errorf("docker start: %s", strings.TrimSpace(string(out)))
 	}
@@ -263,7 +291,7 @@ func Stop(ctx context.Context, idOrName string, remove bool) error {
 	if err := Require(); err != nil {
 		return err
 	}
-	out, err := exec.CommandContext(ctx, dockerBin(), "stop", idOrName).CombinedOutput()
+	out, err := CommandContext(ctx, "stop", idOrName).CombinedOutput()
 	if err != nil {
 		if dockerContainerAbsent(out) {
 			return nil
@@ -271,7 +299,7 @@ func Stop(ctx context.Context, idOrName string, remove bool) error {
 		return fmt.Errorf("docker stop: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	if remove {
-		out, err = exec.CommandContext(ctx, dockerBin(), "rm", idOrName).CombinedOutput()
+		out, err = CommandContext(ctx, "rm", idOrName).CombinedOutput()
 		if err != nil && !dockerContainerAbsent(out) {
 			return fmt.Errorf("docker rm: %s: %w", strings.TrimSpace(string(out)), err)
 		}
@@ -298,7 +326,7 @@ func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 }
 
 func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, error) {
-	out, err := exec.CommandContext(ctx, dockerBin(), append([]string{"inspect"}, ids...)...).Output()
+	out, err := CommandContext(ctx, append([]string{"inspect"}, ids...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -360,7 +388,7 @@ func Logs(ctx context.Context, idOrName string, tail int) (string, error) {
 		return "", err
 	}
 	args := []string{"logs", "--tail", fmt.Sprintf("%d", tail), idOrName}
-	out, err := exec.CommandContext(ctx, dockerBin(), args...).CombinedOutput()
+	out, err := CommandContext(ctx, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -368,7 +396,7 @@ func Copy(ctx context.Context, src, dest string) error {
 	if err := Require(); err != nil {
 		return err
 	}
-	out, err := exec.CommandContext(ctx, dockerBin(), "cp", src, dest).CombinedOutput()
+	out, err := CommandContext(ctx, "cp", src, dest).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("docker cp: %s", strings.TrimSpace(string(out)))
 	}
@@ -383,9 +411,9 @@ func List(ctx context.Context, label string) ([]ContainerInfo, error) {
 	if label != "" {
 		args = append(args, "--filter", "label="+label)
 	}
-	out, err := exec.CommandContext(ctx, dockerBin(), args...).CombinedOutput()
+	out, errOut, err := runDockerOutput(CommandContext(ctx, args...))
 	if err != nil {
-		return nil, fmt.Errorf("docker ps: %s", strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("docker ps: %s", combineDockerError(out, errOut))
 	}
 	var list []ContainerInfo
 	ids := strings.Fields(string(out))

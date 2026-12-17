@@ -10,7 +10,6 @@ import { api } from "@/lib/api";
 import { listRuntimeNodes, workspaceNodeUnavailableReason, type RuntimeNode } from "@/lib/runners";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { SettingsHeader } from "@/components/settings-shell";
 import { WorkspaceDesktop } from "@/components/workspace-desktop";
 import { FilePanel } from "@/components/chat/file-panel";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -41,6 +40,10 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
   const [disks, setDisks] = useState<WorkspaceDisk[]>([]);
   const search = useSearchParams();
   const [diskId, setDiskId] = useState(search.get("disk") ?? "new");
+  useEffect(() => {
+    const requestedDisk = search.get("disk");
+    if (requestedDisk) setDiskId(requestedDisk);
+  }, [search]);
   const [deletion, setDeletion] = useState<{ instanceId: string; requestId: string; legacy: boolean; base: string } | null>(null);
   const [deleteDisk, setDeleteDisk] = useState(false);
   const [target, setTarget] = useState("");
@@ -142,7 +145,10 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
     finally { lock.current = false; setBusy(false); }
   }
   return <section className="space-y-4">
-    <SettingsHeader title="工作区" actions={<Button size="sm" variant="ghost" nativeButton={false} render={<Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/disks`} />}>管理数据盘</Button>} />
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-xs text-muted-foreground">空间主工作区容器，承载代码执行、文件系统与远程桌面。</p>
+      <Button size="sm" variant="ghost" nativeButton={false} render={<Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=disks`} />}>管理数据盘</Button>
+    </div>
     <Dialog open={Boolean(deletion)} onOpenChange={open => { if (!open && !busy) setDeletion(null); }}><DialogContent><DialogHeader><DialogTitle>删除工作区？</DialogTitle><DialogDescription>立即停止平台访问。节点离线时，远端容器可能仍在运行，后台会在节点上线后清理。可以先在其他在线节点用新盘创建工作区。</DialogDescription></DialogHeader>
       {!deletion?.legacy && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={deleteDisk} disabled={busy} onChange={event => setDeleteDisk(event.target.checked)} /><span>同时永久删除数据盘</span></label>}
       <p className="text-sm text-muted-foreground">{deletion?.legacy ? "保留旧工作区文件。平台将撤销访问并记录待核对的远端资源。" : deleteDisk ? diskDeletionDescription : "保留盘中的文件。原节点确认释放后，可以在数据盘页面选择此盘重建。"}</p>

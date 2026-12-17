@@ -196,31 +196,6 @@ export async function saveAgentProviders(
   });
 }
 
-export type SpaceWebProviderOptions = {
-  webSearch: AgentProviderOptions["webSearch"] & {
-    configured: boolean;
-    source: string;
-    space: { enabled: boolean; defaultEngine: string | null };
-    effective: { enabled: boolean; defaultEngine: string | null };
-  };
-  webFetch: AgentProviderOptions["webFetch"] & {
-    configured: boolean;
-    source: string;
-    space: { enabled: boolean; defaultBackend: string | null };
-    effective: { enabled: boolean; defaultBackend: string | null };
-  };
-};
-
-export async function fetchSpaceWebProviders(id: string) {
-  return api<SpaceWebProviderOptions>(`/api/spaces/${encodeURIComponent(id)}/providers`, { cacheTtlMs: false });
-}
-export async function saveSpaceWebProviders(
-  id: string,
-  body: Pick<Parameters<typeof saveAgentProviders>[1], "webSearch" | "webFetch">,
-) {
-  return api<SpaceWebProviderOptions>(`/api/spaces/${encodeURIComponent(id)}/providers`, { method: "PUT", json: body });
-}
-
 export async function fetchAgentProgress(id: string) {
   return api<{
     agent: { lastError: string | null };
@@ -228,11 +203,3 @@ export async function fetchAgentProgress(id: string) {
     progress: ProgressSnapshot;
   }>(`/api/agents/${id}/progress`, { cacheTtlMs: false });
 }
-
-export const AGENT_SUBNAV = [
-  { href: "overview", label: "概况" },
-  { href: "settings", label: "设置" },
-  { href: "approvals", label: "工具审批" },
-  { href: "memory", label: "记忆" },
-  { href: "skills", label: "技能" },
-] as const;

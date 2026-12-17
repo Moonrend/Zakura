@@ -8,18 +8,33 @@ import (
 	"testing"
 )
 
-func TestEffectiveWebSpaceInheritanceAndAgentNarrowing(t *testing.T) {
+func TestEffectiveWebGlobalConfigAndSpaceSwitch(t *testing.T) {
 	h, agentID := newWebHandler(t)
 	ctx := context.Background()
 	agent, _ := h.store.GetAgent(ctx, "tenant", agentID)
-	if err := h.putSetting(ctx, "tenant:tenant", "web-search", map[string]any{"defaultEngine": "tavily", "engines": map[string]any{"tavily": map[string]any{"apiKey": "test"}, "serper": map[string]any{"apiKey": "test"}}}); err != nil {
+	if err := h.putSetting(ctx, "tenant:tenant", "web-search", map[string]any{
+		"defaultEngine": "tavily",
+		"engines": map[string]any{
+			"tavily": map[string]any{"enabled": true, "slots": []any{map[string]any{"usePlatform": false, "apiKey": "slot-tavily-key"}}},
+			"serper": map[string]any{"apiKey": "flat-serper-key"},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webSearch": map[string]any{"defaultEngine": "serper"}, "webFetch": map[string]any{"enabled": false}}); err != nil {
+	if err := h.putSetting(ctx, "tenant:tenant", "web-fetch", map[string]any{
+		"defaultBackend": "firecrawl",
+		"backends": map[string]any{
+			"firecrawl": map[string]any{"enabled": true, "slots": []any{map[string]any{"usePlatform": false, "apiKey": "slot-fc-key"}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Space and Agent defaultEngine/defaultBackend overrides are ignored; Space only has an on/off toggle.
+	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webSearch": map[string]any{"defaultEngine": "serper"}, "webFetch": map[string]any{"defaultBackend": "native", "allowPrivateHosts": true}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.store.updateAgentConfig(ctx, "tenant", agentID, nil, func(cfg map[string]any) error {
-		cfg["providers"] = map[string]any{"webFetch": map[string]any{"enabled": true}}
+		cfg["providers"] = map[string]any{"webSearch": map[string]any{"enabled": false, "defaultEngine": "serper"}, "webFetch": map[string]any{"enabled": false, "allowPrivateHosts": true}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -28,27 +43,44 @@ func TestEffectiveWebSpaceInheritanceAndAgentNarrowing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if effective.search.ID != "serper" || effective.searchSource != "space" || effective.fetchEnabled {
-		t.Fatalf("wrong inheritance %#v", effective)
+	if effective.search.ID != "tavily" || effective.search.APIKey != "slot-tavily-key" || effective.searchSource != "tenant" || !effective.searchEnabled {
+		t.Fatalf("unexpected search config: %#v", effective)
+	}
+	if effective.fetch.ID != "firecrawl" || effective.fetch.APIKey != "slot-fc-key" || effective.fetch.BaseURL != "https://api.firecrawl.dev" || !effective.fetchEnabled || effective.fetch.AllowPrivateHosts {
+		t.Fatalf("unexpected fetch config: %#v", effective)
+	}
+
+	// Turning off Space web switch disables both web_search and web_fetch.
+	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"web": map[string]any{"enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
+	effective, err = h.effectiveWeb(ctx, "tenant", agent.SpaceID, agentID)
+	if err != nil || effective.searchEnabled || effective.fetchEnabled {
+		t.Fatalf("Space switch off should disable search and fetch: %v %#v", err, effective)
 	}
 	options, err := h.webProviderOptions(ctx, "tenant", agent.SpaceID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	search := options["webSearch"].(map[string]any)
-	if search["status"] != "ready" || search["source"] != "space" || len(search["engines"].([]map[string]any)) != 2 {
-		t.Fatal(search)
+	webOpt := options["web"].(map[string]any)
+	if webOpt["enabled"] != false || webOpt["searchReady"] != false || webOpt["fetchReady"] != false || webOpt["searchConfigured"] != true || webOpt["fetchConfigured"] != true || webOpt["defaultEngine"] != "tavily" || webOpt["defaultBackend"] != "firecrawl" {
+		t.Fatalf("unexpected web options when disabled: %#v", webOpt)
 	}
-	// An Agent cannot re-enable its Space's disabled tool, nor enable private
-	// host access denied by tenant policy.
-	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webFetch": map[string]any{"enabled": true, "allowPrivateHosts": true}}); err != nil {
+
+	// Turning Space web switch back on restores both tools.
+	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"web": map[string]any{"enabled": true}}); err != nil {
 		t.Fatal(err)
 	}
-	effective, err = h.effectiveWeb(ctx, "tenant", agent.SpaceID, agentID)
-	if err != nil || effective.fetch.AllowPrivateHosts {
-		t.Fatalf("agent broadened private-host policy %v %#v", err, effective.fetch)
+	options, err = h.webProviderOptions(ctx, "tenant", agent.SpaceID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	webOpt = options["web"].(map[string]any)
+	if webOpt["enabled"] != true || webOpt["searchReady"] != true || webOpt["fetchReady"] != true {
+		t.Fatalf("unexpected web options when enabled: %#v", webOpt)
 	}
 }
+
 func TestEffectiveWebZeroAgentTruthfulConfigured(t *testing.T) {
 	h, agentID := newWebHandler(t)
 	ctx := context.Background()
@@ -62,13 +94,14 @@ func TestEffectiveWebZeroAgentTruthfulConfigured(t *testing.T) {
 	}
 	search := options["webSearch"].(map[string]any)
 	fetch := options["webFetch"].(map[string]any)
-	if search["status"] != "unconfigured" || search["configured"] != false || len(search["engines"].([]map[string]any)) != 0 {
+	webOpt := options["web"].(map[string]any)
+	if search["status"] != "unconfigured" || search["configured"] != false || len(search["engines"].([]map[string]any)) != 0 || webOpt["searchReady"] != false {
 		t.Fatal(search)
 	}
-	if fetch["status"] != "ready" || fetch["effective"].(map[string]any)["defaultBackend"] != "native" {
+	if fetch["status"] != "ready" || fetch["effective"].(map[string]any)["defaultBackend"] != "native" || webOpt["fetchReady"] != true {
 		t.Fatal(fetch)
 	}
-	if err = h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webFetch": map[string]any{"defaultBackend": "missing"}}); err != nil {
+	if err = h.putSetting(ctx, "tenant:tenant", "web-fetch", map[string]any{"defaultBackend": "missing"}); err != nil {
 		t.Fatal(err)
 	}
 	options, err = h.webProviderOptions(ctx, "tenant", agent.SpaceID, "")
@@ -76,6 +109,7 @@ func TestEffectiveWebZeroAgentTruthfulConfigured(t *testing.T) {
 		t.Fatalf("invented configured backend %v %#v", err, options)
 	}
 }
+
 func TestWebConcurrentPartialSaveKeepsSiblings(t *testing.T) {
 	h, agentID := newWebHandler(t)
 	ctx := context.Background()
@@ -91,12 +125,16 @@ func TestWebConcurrentPartialSaveKeepsSiblings(t *testing.T) {
 	start := make(chan struct{})
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
-	for _, patch := range []map[string]any{{"webSearch": map[string]any{"enabled": false}}, {"webSearch": map[string]any{"defaultEngine": "serper"}}} {
+	for _, patch := range []map[string]any{{"web": map[string]any{"enabled": false}}, {"mcp": map[string]any{"exposeWorkspaceFs": false}}} {
 		wg.Add(1)
 		go func(patch map[string]any) {
 			defer wg.Done()
 			<-start
-			errs <- h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, patch)
+			if mcpPatch, ok := patch["mcp"]; ok {
+				errs <- h.mergeSpaceMCPProviders(ctx, "tenant", agent.SpaceID, mcpPatch)
+			} else {
+				errs <- h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, patch)
+			}
 		}(patch)
 	}
 	close(start)
@@ -110,20 +148,16 @@ func TestWebConcurrentPartialSaveKeepsSiblings(t *testing.T) {
 	space, _ := h.store.GetSpace(ctx, "tenant", agent.SpaceID)
 	var cfg map[string]any
 	_ = json.Unmarshal(space.Config, &cfg)
-	search := nestedMap(cfg, "providers", "webSearch")
-	if cfg["unrelated"] != "keep" || nestedMap(cfg, "providers", "mcp")["mode"] != "selected" || search["enabled"] != false || search["defaultEngine"] != "serper" {
+	providers := nestedMap(cfg, "providers")
+	webCfg := nestedMap(providers, "web")
+	if cfg["unrelated"] != "keep" || nestedMap(providers, "mcp")["mode"] != "selected" || nestedMap(providers, "mcp")["exposeWorkspaceFs"] != false || webCfg["enabled"] != false {
 		t.Fatal(cfg)
 	}
-	if err = h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webSearch": map[string]any{"defaultEngine": nil}}); err != nil {
-		t.Fatal(err)
-	}
-	space, _ = h.store.GetSpace(ctx, "tenant", agent.SpaceID)
-	cfg = configMap(space.Config)
-	search = nestedMap(cfg, "providers", "webSearch")
-	if _, ok := search["defaultEngine"]; ok || search["enabled"] != false {
-		t.Fatal(search)
+	if _, hasLegacy := providers["webSearch"]; hasLegacy {
+		t.Fatalf("legacy webSearch not cleared: %#v", providers)
 	}
 }
+
 func TestWebPolicyPlatformCannotBeBroadened(t *testing.T) {
 	h, agentID := newWebHandler(t)
 	ctx := context.Background()
@@ -131,7 +165,7 @@ func TestWebPolicyPlatformCannotBeBroadened(t *testing.T) {
 	if err := h.putSetting(ctx, "platform", platformAgentWebDefaultsKey, map[string]any{"webSearchEnabled": false, "webFetchEnabled": false}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"webSearch": map[string]any{"enabled": true}, "webFetch": map[string]any{"enabled": true}}); err != nil {
+	if err := h.mergeSpaceWebProviders(ctx, "tenant", agent.SpaceID, map[string]any{"web": map[string]any{"enabled": true}}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := h.effectiveWeb(ctx, "tenant", agent.SpaceID, agentID)

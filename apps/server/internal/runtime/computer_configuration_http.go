@@ -37,7 +37,7 @@ func computerSecretField(key string) bool {
 
 func (h *handler) readComputerConfiguration(r *http.Request) (computers.Computer, map[string]string, string, error) {
 	p := principal(r)
-	c := computers.Computer{TenantID: p.TenantID, SpaceID: chi.URLParam(r, "id"), ID: chi.URLParam(r, "cid")}
+	c := computers.Computer{TenantID: p.TenantID, SpaceID: chi.URLParam(r, "id"), ID: computerIDParam(r)}
 	var sealed, caps string
 	// Read the editable fields and their envelope together. Otherwise another
 	// edit between two reads could pair stale policy with its newer CAS token.
@@ -93,7 +93,7 @@ func (h *handler) updateComputer(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "invalid computer name")
 			return
 		}
-		if err := h.computerStore().Rename(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "cid"), *in.Name); err != nil {
+		if err := h.computerStore().Rename(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), computerIDParam(r), *in.Name); err != nil {
 			computerStatusError(w, err)
 			return
 		}

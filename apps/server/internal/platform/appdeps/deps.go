@@ -49,7 +49,12 @@ type Dependencies struct {
 	RecordUsage            func(context.Context, UsageRecord) error
 	Redis                  RedisCache
 	ProviderTestPrivate    bool // Loopback provider fixtures only; production leaves this false.
+	AllowPrivateUpstreams  bool
 	TrustedProxyCIDRs      []netip.Prefix
+}
+
+func (d *Dependencies) AllowPrivateProviders() bool {
+	return d != nil && (d.AllowPrivateUpstreams || d.ProviderTestPrivate)
 }
 
 type UsageRecord struct {

@@ -1,9 +1,19 @@
 "use client";
 
-import { useParams } from "next/navigation";
-import { ComputerCatalog } from "@/components/computer-catalog";
+import { useEffect } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { PageLoading } from "@/components/ui/progress-linear";
 
-export default function SpaceComputersPage() {
+export default function SpaceComputersRedirectPage() {
   const { id } = useParams<{ id: string }>();
-  return <ComputerCatalog spaceId={id} />;
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!id) return;
+    router.replace(
+      `/dashboard/spaces/${encodeURIComponent(id)}/settings/computer?tab=computers`,
+    );
+  }, [id, router]);
+
+  return <PageLoading />;
 }

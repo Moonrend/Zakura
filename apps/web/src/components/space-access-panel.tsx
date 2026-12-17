@@ -82,7 +82,17 @@ function Disclosure({ title, children }: { title: string; children: React.ReactN
   );
 }
 
-export function SpaceAccessPanel({ space, initialProtocol = "mcp" }: { space: SpaceItem; initialProtocol?: ConnectProtocol }) {
+export function SpaceAccessPanel({
+  space,
+  initialProtocol = "mcp",
+  onProtocolChange,
+  hideProtocolTabs = false,
+}: {
+  space: SpaceItem;
+  initialProtocol?: ConnectProtocol;
+  onProtocolChange?: (protocol: ConnectProtocol) => void;
+  hideProtocolTabs?: boolean;
+}) {
   const [protocol, setProtocol] = useState<ConnectProtocol>(initialProtocol);
   const [meta, setMeta] = useState<ConnectMeta | null>(null);
   const [keys, setKeys] = useState<AccessKey[]>([]);
@@ -180,11 +190,22 @@ export function SpaceAccessPanel({ space, initialProtocol = "mcp" }: { space: Sp
 
   return (
     <div className="space-y-7">
-      <Tabs value={protocol} onValueChange={(value) => setProtocol(value as ConnectProtocol)} className="gap-4">
-        <TabsList variant="line" aria-label="接入方式">
-          <TabsTrigger value="mcp" className="px-3">MCP</TabsTrigger>
-          <TabsTrigger value="gateway" className="px-3">AI Gateway</TabsTrigger>
-        </TabsList>
+      <Tabs
+        value={protocol}
+        onValueChange={(value) => {
+          if (value === "mcp" || value === "gateway") {
+            setProtocol(value);
+            onProtocolChange?.(value);
+          }
+        }}
+        className="gap-4"
+      >
+        {!hideProtocolTabs ? (
+          <TabsList variant="line" aria-label="接入方式">
+            <TabsTrigger value="mcp" className="px-3">MCP</TabsTrigger>
+            <TabsTrigger value="gateway" className="px-3">AI Gateway</TabsTrigger>
+          </TabsList>
+        ) : null}
         <TabsContent value="mcp" className="space-y-3">
           <p className="text-sm text-muted-foreground">在远程 MCP 客户端中填写此地址，使用 Streamable HTTP。</p>
           <div className="space-y-1.5">

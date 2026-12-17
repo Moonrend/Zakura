@@ -119,3 +119,127 @@ func TestACPConfigLegacyProfilesResolveUntilSpaceIsConfigured(t *testing.T) {
 		t.Fatal("deleted legacy profile came back from Agent config")
 	}
 }
+
+func TestACPZakuraRouteAutoProvisionsAndHealsSpaceGatewayKey(t *testing.T) {
+	d := testDeps(t)
+	d.PublicURL = "http://localhost:8787"
+	token := seedTenant(t, d, "tenant")
+	store := NewStore(d)
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	RegisterRoutes(router, d)
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	// 1. UI-style save with modelProvider: "zakura" and no zakura_api_key / zakura_base_url.
+	endpoint := server.URL + "/api/spaces/" + space.ID + "/acp/config"
+	saveBody := map[string]any{
+		"agents": map[string]any{
+			"opencode": map[string]any{
+				"enabled":       true,
+				"setupMode":     "api_key",
+				"modelProvider": "zakura",
+				"managed":       map[string]any{"model": "gpt-5"},
+			},
+			"host-cli": map[string]any{
+				"enabled":       true,
+				"command":       "custom-acp",
+				"setupMode":     "self",
+				"modelProvider": "zakura",
+				"managed":       map[string]any{},
+			},
+		},
+	}
+	code, out := doJSON(t, server.Client(), http.MethodPut, endpoint, token, saveBody)
+	if code != http.StatusOK {
+		t.Fatalf("put zakura acp config: %d %#v", code, out)
+	}
+	respCfg := out["config"].(map[string]any)["agents"].(map[string]any)["opencode"].(map[string]any)
+	respManaged := respCfg["managed"].(map[string]any)
+	if !isMaskedACPSecret(respManaged["zakura_api_key"].(string)) {
+		t.Fatalf("expected masked zakura_api_key in response, got %#v", respManaged)
+	}
+	if respManaged["zakura_base_url"] != "http://host.docker.internal:8787/v1" {
+		t.Fatalf("expected container gateway URL, got %#v", respManaged["zakura_base_url"])
+	}
+
+	// Host-executed custom command on host workspace keeps localhost.
+	hostManaged := out["config"].(map[string]any)["agents"].(map[string]any)["host-cli"].(map[string]any)["managed"].(map[string]any)
+	if hostManaged["zakura_base_url"] != "http://localhost:8787/v1" {
+		t.Fatalf("expected host gateway URL, got %#v", hostManaged["zakura_base_url"])
+	}
+
+	// Verify persisted raw key works on /v1/models and cannot access /api/spaces.
+	fresh, _ := store.GetSpace(context.Background(), "tenant", space.ID)
+	var persisted map[string]any
+	_ = json.Unmarshal(fresh.Config, &persisted)
+	parsed := parseACPConfig(acpMap(persisted))
+	mintedKey := parsed.Agents["opencode"].Managed["zakura_api_key"]
+	if !strings.HasPrefix(mintedKey, acpManagedKeyPrefix) {
+		t.Fatalf("expected %s key, got %q", acpManagedKeyPrefix, mintedKey)
+	}
+	if parsed.Agents["host-cli"].Managed["zakura_api_key"] != mintedKey {
+		t.Fatalf("expected profiles in same Space to reuse Space gateway key")
+	}
+	code, modelsOut := doJSON(t, server.Client(), http.MethodGet, server.URL+"/v1/models", mintedKey, nil)
+	if code != http.StatusOK {
+		t.Fatalf("minted gateway key rejected by /v1/models: %d %#v", code, modelsOut)
+	}
+	code, _ = doJSON(t, server.Client(), http.MethodGet, server.URL+"/api/spaces", mintedKey, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("gateway-only key must not access control-plane API, got %d", code)
+	}
+
+	// Re-saving masked config preserves the minted key and base URL.
+	maskedConfig := out["config"].(map[string]any)
+	code, out = doJSON(t, server.Client(), http.MethodPut, endpoint, token, maskedConfig)
+	if code != http.StatusOK {
+		t.Fatalf("masked re-save: %d %#v", code, out)
+	}
+	fresh, _ = store.GetSpace(context.Background(), "tenant", space.ID)
+	_ = json.Unmarshal(fresh.Config, &persisted)
+	if parseACPConfig(acpMap(persisted)).Agents["opencode"].Managed["zakura_api_key"] != mintedKey {
+		t.Fatalf("masked re-save overwrote minted key")
+	}
+	h := &handler{deps: d, store: store}
+	if _, err := h.acpProfile(context.Background(), "tenant", agent.ID, "opencode"); err != nil {
+		t.Fatalf("acpProfile after save: %v", err)
+	}
+
+	// 2. Existing Space saved without zakura_api_key / zakura_base_url self-heals on acpProfile,
+	// while a scoped API key caller is not allowed to mint new API keys.
+	otherSpace, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "LegacyZakura", WorkspaceKind: "local"})
+	otherAgent, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "B", SpaceID: otherSpace.ID})
+	if err := h.saveSpaceACP(context.Background(), "tenant", otherSpace.ID, map[string]any{
+		"agents": map[string]any{
+			"codex": map[string]any{
+				"enabled":       true,
+				"setupMode":     "api_key",
+				"modelProvider": "zakura",
+				"managed":       map[string]any{"model": "gpt-5"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scopedCtx := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: otherSpace.ID, APIKeyScopes: `["*"]`})
+	if _, err := h.acpProfile(scopedCtx, "tenant", otherAgent.ID, "codex"); err == nil {
+		t.Fatal("scoped API key must not mint a new Space gateway key")
+	}
+	userCtx := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", UserID: "user-1", Role: "owner"})
+	runtimeProfile, err := h.acpProfile(userCtx, "tenant", otherAgent.ID, "codex")
+	if err != nil {
+		t.Fatalf("expected existing Space to self-heal on acpProfile, got: %v", err)
+	}
+	env := stringMap(runtimeProfile["env"])
+	if !strings.HasPrefix(env["OPENAI_API_KEY"], acpManagedKeyPrefix) || env["OPENAI_BASE_URL"] != "http://host.docker.internal:8787/v1" {
+		t.Fatalf("unexpected healed launch env: %#v", env)
+	}
+}

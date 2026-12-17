@@ -7,8 +7,27 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// NormalizeDarwinSystemRoot rewrites macOS's immutable SIP-protected root
+// symlinks (/var, /tmp, /etc -> /private/...) while preserving all user-level
+// symlink segments so openat/no-follow checks continue to reject symlink swaps.
+func NormalizeDarwinSystemRoot(path string) string {
+	if runtime.GOOS != "darwin" {
+		return path
+	}
+	for _, prefix := range []string{"/var", "/tmp", "/etc"} {
+		if path == prefix {
+			return "/private" + prefix
+		}
+		if strings.HasPrefix(path, prefix+"/") {
+			return "/private" + path
+		}
+	}
+	return path
+}
 
 func Child(parent *os.Root, name string) (*os.Root, error) {
 	before, err := parent.Lstat(name)
@@ -44,6 +63,7 @@ func OpenRoot(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
+	absolute = NormalizeDarwinSystemRoot(absolute)
 	volume := filepath.VolumeName(absolute)
 	root, err := os.OpenRoot(volume + string(filepath.Separator))
 	if err != nil {

@@ -2596,11 +2596,27 @@ export function ChatApp() {
             } catch (cause) { toast.error(cause instanceof Error ? cause.message : String(cause)); }
           }} />
           <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
-            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => { botNavigation.current++; setBotTab(bot); setBotAccountOpen(false); }}>{bot ? "Bots" : "对话"}</button>)}
+            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => {
+              setBotAccountOpen(false);
+              if (bot === botTab) return;
+              botNavigation.current++;
+              setBotTab(bot);
+              if (!bot) {
+                const spaceAgents = agents.filter(item => item.spaceId === agent?.spaceId);
+                const targetAgent = (agentId ? spaceAgents.find(item => item.id === agentId) : undefined) ?? spaceAgents[0];
+                setBotThreadId(null);
+                setActiveProject(null);
+                handleNewSession(null);
+                if (targetAgent && targetAgent.id !== agentId) {
+                  pendingSessionRef.current = null;
+                  setAgentId(targetAgent.id);
+                }
+              }
+            }}>{bot ? "Bots" : "对话"}</button>)}
           </div>
           {!botTab && <AgentSelect agents={agents.filter(item => item.spaceId === agent?.spaceId)} value={agentId} label="切换 Agent" onChange={id => { setAgentId(id); closeNavOnMobile(); }} />}
         </div>
-        {botTab ? agent?.spaceId && <SpaceBotInbox selectedMood={displayMood} key={agent.spaceId} space={agent.spaceId} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async bot => {
+        {botTab ? agent?.spaceId && <SpaceBotInbox selectedMood={displayMood} key={agent.spaceId} space={agent.spaceId} preferred={agentId} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={(sessionId && botThreadId === sessionId) || activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async (bot, options) => {
           const navigation = ++botNavigation.current;
           const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
           if (navigation !== botNavigation.current) return;
@@ -2610,7 +2626,8 @@ export function ChatApp() {
             pendingSessionRef.current = { agentId: bot.id, sessionId: session.sessionId };
             setAgentId(bot.id);
           }
-          goPane("chat"); closeNavOnMobile();
+          goPane("chat");
+          if (!options?.auto) closeNavOnMobile();
         }} /> : <>
         {/* 新对话 + 搜索 */}
         <div className="flex flex-col gap-1 p-2">
@@ -3405,6 +3422,19 @@ export function ChatApp() {
         onFollowUpModeChange={(v) => {
           setFollowUpMode(v);
           saveSettingsNow({ followUpMode: v });
+        }}
+        onAgentUpdated={(patch) => {
+          if (!agentId) return;
+          setAgents((prev) =>
+            prev.map((a) => (a.id === agentId ? { ...a, ...patch } : a)),
+          );
+        }}
+        onAgentDeleted={(deletedId) => {
+          setAgents((prev) => {
+            const next = prev.filter((a) => a.id !== deletedId);
+            if (agentId === deletedId) setAgentId(next[0]?.id ?? null);
+            return next;
+          });
         }}
       />
     </div>

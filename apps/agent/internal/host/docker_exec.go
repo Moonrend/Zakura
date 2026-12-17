@@ -14,7 +14,6 @@ import (
 
 // StartDockerExec 交互式 docker exec -i，复用 PtySession 的管道接口。
 func StartDockerExec(container string, command []string, workdir string, env map[string]string) (*LiveStream, error) {
-	bin := docker.Binary()
 	ctx, cancel := context.WithCancel(context.Background())
 	args := []string{"exec", "-i"}
 	if workdir != "" {
@@ -25,7 +24,7 @@ func StartDockerExec(container string, command []string, workdir string, env map
 	}
 	args = append(args, container)
 	args = append(args, command...)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := docker.CommandContext(ctx, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -55,7 +54,11 @@ func StartDockerExecTTY(container string, command []string, workdir string, env 
 		return nil, fmt.Errorf("invalid terminal size")
 	}
 	bin := docker.Binary()
-	return StartPty(os.TempDir(), ExecParams{Command: append([]string{bin}, args...), Env: map[string]string{"TERM": "xterm-256color"}}, cols, rows)
+	execEnv := map[string]string{"TERM": "xterm-256color"}
+	if sock := docker.DiscoverSocket(); sock != "" {
+		execEnv["DOCKER_HOST"] = sock
+	}
+	return StartPty(os.TempDir(), ExecParams{Command: append([]string{bin}, args...), Env: execEnv}, cols, rows)
 }
 
 func dockerTTYArgs(container string, command []string, workdir string, env map[string]string) ([]string, error) {
@@ -86,9 +89,8 @@ func wrapPipes(id string, stdin io.WriteCloser, stdout io.ReadCloser, cmd *exec.
 
 // StartDockerAttach 接到容器 PID1 的 stdio（ACP adapter 用）。
 func StartDockerAttach(container string) (*LiveStream, error) {
-	bin := docker.Binary()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bin, "attach", "--sig-proxy=false", container)
+	cmd := docker.CommandContext(ctx, "attach", "--sig-proxy=false", container)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()

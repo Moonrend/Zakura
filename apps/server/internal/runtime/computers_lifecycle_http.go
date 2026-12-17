@@ -122,7 +122,7 @@ func (h *handler) computerLifecycleScope(w http.ResponseWriter, r *http.Request)
 	if !h.manageComputerScope(w, r) {
 		return computers.Computer{}, false
 	}
-	c, err := h.computerStore().Get(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "cid"))
+	c, err := h.computerStore().Get(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), computerIDParam(r))
 	if err != nil {
 		computerStatusError(w, err)
 		return computers.Computer{}, false
@@ -168,7 +168,7 @@ func (h *handler) reserveComputerRuntime(w http.ResponseWriter, r *http.Request)
 		httpx.Error(w, http.StatusBadRequest, "a session is required for this computer provider")
 		return
 	}
-	result, err := h.computerStore().ReserveRuntime(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "cid"), session, time.Now())
+	result, err := h.computerStore().ReserveRuntime(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), computerIDParam(r), session, time.Now())
 	if err != nil {
 		computerLifecycleError(w, err)
 		return
@@ -176,7 +176,7 @@ func (h *handler) reserveComputerRuntime(w http.ResponseWriter, r *http.Request)
 	httpx.JSON(w, 200, h.publicComputerRuntime(r.Context(), result))
 }
 func (h *handler) computerRuntimeTarget(r *http.Request, incarnation string) computers.Target {
-	return computers.Target{TenantID: principal(r).TenantID, SpaceID: chi.URLParam(r, "id"), ComputerID: chi.URLParam(r, "cid"), RuntimeID: chi.URLParam(r, "rid"), Incarnation: incarnation}
+	return computers.Target{TenantID: principal(r).TenantID, SpaceID: chi.URLParam(r, "id"), ComputerID: computerIDParam(r), RuntimeID: chi.URLParam(r, "rid"), Incarnation: incarnation}
 }
 func (h *handler) getComputerRuntime(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.computerLifecycleScope(w, r); !ok {

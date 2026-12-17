@@ -253,7 +253,11 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	}
 	bootstrap := base + "/api/runtime-nodes/" + url.PathEscape(id) + "/bootstrap.sh" + query
 	script := runnerShellInstaller(base, token, kind, tailscaleSetup)
-	return map[string]any{"compose": "", "filename": "install.sh", "script": script, "dockerRun": "", "enableTailscale": enableTailscale, "tsHostname": tsHostname, "slug": slug, "hasAuthKey": enableTailscale, "meshConnected": enableTailscale, "bootstrapUrl": bootstrap, "installCurl": "curl -fsSL " + shellQuote(bootstrap) + " | sudo sh", "installShUrl": bootstrap, "installPs1Url": base + "/api/runtime-nodes/" + url.PathEscape(id) + "/install.ps1?token=" + url.QueryEscape(token) + "&kind=" + kind, "needsReinstall": false}
+	curlCmd := "curl -fsSL "
+	if u, err := url.Parse(base); err == nil && (strings.EqualFold(u.Hostname(), "localhost") || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
+		curlCmd = "curl --noproxy 'localhost,127.0.0.1,::1' -fsSL "
+	}
+	return map[string]any{"compose": "", "filename": "install.sh", "script": script, "dockerRun": "", "enableTailscale": enableTailscale, "tsHostname": tsHostname, "slug": slug, "hasAuthKey": enableTailscale, "meshConnected": enableTailscale, "bootstrapUrl": bootstrap, "installCurl": curlCmd + shellQuote(bootstrap) + " | sudo sh", "installShUrl": bootstrap, "installPs1Url": base + "/api/runtime-nodes/" + url.PathEscape(id) + "/install.ps1?token=" + url.QueryEscape(token) + "&kind=" + kind, "needsReinstall": false}
 }
 
 func (h *handler) runnerTailscaleMeta(ctx context.Context, tenantID string) (string, bool) {

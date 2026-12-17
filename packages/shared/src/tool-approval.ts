@@ -34,11 +34,48 @@ export type ToolApprovalAiProvider = "jev" | "llm";
 export type ToolApprovalScope = "risky" | "all";
 
 export type SpaceToolApprovalConfig = {
+  /** 审批策略：allow_all（自动允许）| always_ask（始终人工审批）| ai（AI 审批门控） */
+  policy: ToolApprovalPolicy;
+  /** AI 审批范围：risky（有风险或未知的调用）| all（全部调用） */
   scope: ToolApprovalScope;
+  /** 自动允许已知只读工具（默认 true） */
   autoAllowReadOnly?: boolean;
+  /** 自动允许的低风险工具匹配器 */
   safeTools: string[];
+  /** 需要审查的高风险工具匹配器 */
   dangerousTools: string[];
+  /** 显式 allow / deny / ask 规则 */
+  rules?: ToolApprovalRule[];
+  /** 记住的允许匹配器 */
+  alwaysAllow?: string[];
+  /** 记住的拒绝匹配器 */
+  alwaysDeny?: string[];
+  /** AI 门控配置 */
+  aiGate?: ToolApprovalAiGateConfig;
+  /** 人工审批超时秒数（默认 300；0 = 不限时） */
+  askTimeoutSeconds?: number;
 };
+
+export function parseSpaceToolApprovalConfig(raw: unknown): SpaceToolApprovalConfig {
+  const base = parseToolApprovalConfig(raw);
+  const o = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const scope: ToolApprovalScope = o.scope === "all" ? "all" : "risky";
+  const autoAllowReadOnly = typeof o.autoAllowReadOnly === "boolean" ? o.autoAllowReadOnly : true;
+  const safeTools = parseMatcherList(o.safeTools) ?? [];
+  const dangerousTools = parseMatcherList(o.dangerousTools) ?? [];
+  return {
+    policy: resolveApprovalPolicy(base),
+    scope,
+    autoAllowReadOnly,
+    safeTools,
+    dangerousTools,
+    ...(base.rules ? { rules: base.rules } : {}),
+    ...(base.alwaysAllow ? { alwaysAllow: base.alwaysAllow } : {}),
+    ...(base.alwaysDeny ? { alwaysDeny: base.alwaysDeny } : {}),
+    ...(base.aiGate ? { aiGate: base.aiGate } : {}),
+    ...(base.askTimeoutSeconds !== undefined ? { askTimeoutSeconds: base.askTimeoutSeconds } : {}),
+  };
+}
 
 export type ToolApprovalAiGateConfig = {
   /** 继承 Space；默认仅审查有风险或未知的调用。 */

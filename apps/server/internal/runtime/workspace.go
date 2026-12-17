@@ -48,6 +48,11 @@ func (h *handler) workspaceFor(ctx context.Context, tenant, agent string) (works
 		return workspaceFS{}, e
 	}
 	abs, e := filepath.Abs(root)
+	if e == nil {
+		if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+			abs = resolved
+		}
+	}
 	return workspaceFS{root: abs}, e
 }
 func (f workspaceFS) resolve(name string, existing bool) (string, error) {
@@ -59,7 +64,11 @@ func (f workspaceFS) resolve(name string, existing bool) (string, error) {
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", errors.New("path escapes workspace")
 	}
-	joined := filepath.Join(f.root, clean)
+	root := f.root
+	if resolvedRoot, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+		root = resolvedRoot
+	}
+	joined := filepath.Join(root, clean)
 	parent := joined
 	if !existing {
 		parent = filepath.Dir(joined)
@@ -72,7 +81,7 @@ func (f workspaceFS) resolve(name string, existing bool) (string, error) {
 			return "", e
 		}
 	}
-	rel, e := filepath.Rel(f.root, real)
+	rel, e := filepath.Rel(root, real)
 	if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("symlink escapes workspace")
 	}

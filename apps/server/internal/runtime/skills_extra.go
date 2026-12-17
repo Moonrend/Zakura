@@ -239,11 +239,7 @@ func (h *handler) installRecommendedSkills(ctx context.Context, tenant, agentID 
 		if err = h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND name=? AND builtin=true", tenant, def.Name).Take(&m).Error; err != nil {
 			continue
 		}
-		row, err := h.installSpaceSnapshot(ctx, tenant, a.SpaceID, skillFromModel(m))
-		if err != nil {
-			continue
-		}
-		_, _ = h.enableSpaceSkill(ctx, tenant, agentID, row, true)
+		_, _ = h.installSpaceSnapshot(ctx, tenant, a.SpaceID, skillFromModel(m))
 	}
 }
 func (h *handler) legacyInstallRecommendedSkills(ctx context.Context, tenant, agentID string) {

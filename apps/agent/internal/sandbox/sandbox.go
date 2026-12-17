@@ -17,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
 const MaxOutputBytes = 256 * 1024
@@ -115,6 +118,7 @@ func buildArgs(root string, p ExecParams, name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	absolute = statefs.NormalizeDarwinSystemRoot(absolute)
 	canonical, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox workspace: %w", err)
@@ -181,10 +185,26 @@ func buildArgs(root string, p ExecParams, name string) ([]string, error) {
 // The Docker client receives no inherited credentials, proxy or application secrets.
 // Only a local default daemon is supported; remote/context overrides are excluded.
 func dockerCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	if isSystemDarwinDockerBinary(bin) {
+		if sock := docker.DiscoverDarwinUnixSocket(nil); sock != "" {
+			args = append([]string{"--host=" + sock}, args...)
+		}
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent"}
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
+}
+
+func isSystemDarwinDockerBinary(bin string) bool {
+	for _, prefix := range []string{"/usr/local/", "/opt/homebrew/", "/Applications/"} {
+		if strings.HasPrefix(bin, prefix) {
+			if info, err := os.Stat("/var/run/docker.sock"); err != nil || info.Mode()&os.ModeSocket == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func Run(ctx context.Context, root string, p ExecParams) (ExecResult, error) {
@@ -250,6 +270,14 @@ func run(ctx context.Context, root string, p ExecParams, out, errout *cappedWrit
 	inspect.Stdout = &imageVolumes
 	inspect.Stderr = &cappedWriter{}
 	if err := inspect.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			result.ExitCode = -1
+			return result, nil
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			result.ExitCode = -1
+			return result, ctx.Err()
+		}
 		return result, errors.New("sandbox image unavailable or policy inspection failed; host execution refused")
 	}
 	volumes, tooLarge := imageVolumes.snapshot()

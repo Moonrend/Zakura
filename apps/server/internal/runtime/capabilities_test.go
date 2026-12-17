@@ -27,7 +27,7 @@ func TestComposerInventoryAndSessionToolDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO agent_skills(id,tenant_id,agent_id,skill_id,name,enabled,path,status,created_at,updated_at) VALUES('agent-skill','tenant',?,'skill','review',TRUE,'/skills/review','installed',?,?)`, agent.ID, now, now)
+	_, err = d.DB.Exec(`INSERT INTO space_skills(id,tenant_id,space_id,skill_id,name,enabled,revision,files_json,path,auto_update,status,created_at,updated_at) VALUES('space-skill','tenant',?,'skill','review',TRUE,'rev1','[]','/skills/review',TRUE,'installed',?,?)`, space.ID, now, now)
 	if err != nil {
 		t.Fatal(err)
 	}

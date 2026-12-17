@@ -1,21 +1,22 @@
 "use client";
 
-import { AgentSelect } from "@/components/agent-select";
 import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
-  AlarmClock,
   ArrowLeft,
-  ArrowUpCircle,
+  Blocks,
   Bot,
   Brain,
+  Building2,
   Cable,
   ChevronRight,
+  Contact,
+  Container,
   Cpu,
-  FolderKanban,
   Globe,
+  HardDrive,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -26,20 +27,12 @@ import {
   Server,
   Settings2,
   Shield,
-  SlidersHorizontal,
-  Contact,
-  Users,
-  UserRound,
-  Wrench,
-  HardDrive,
-  Building2,
   ShieldCheck,
-  Route,
-  Container,
-  Blocks,
+  SlidersHorizontal,
+  UserRound,
+  Users,
 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
-import { AGENT_SUBNAV, fetchAgents, type AgentListItem } from "@/lib/agents";
 import { SPACE_SUBNAV } from "@/lib/space-subnav";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -98,55 +91,19 @@ type NavEntry = {
   label: string;
   icon: IconComp;
   isActive?: (pathname: string) => boolean;
+  showImageUpdates?: boolean;
   children?: SubNavItem[];
 };
 
-const AGENT_ICONS: Record<string, IconComp> = {
-  overview: LayoutDashboard,
-  settings: Settings2,
-  approvals: ShieldCheck,
-  memory: Brain,
-  skills: Blocks,
-};
-
 const SPACE_ICONS: Record<string, IconComp> = {
-  platforms: MessageSquare,
-  connect: Plug,
-  acp: Bot,
-  gateway: Route,
-  projects: FolderKanban,
-  skills: Blocks,
-  computer: Monitor,
-  disks: HardDrive,
-  computers: Monitor,
   mcp: Cable,
-  web: Globe,
-  automation: AlarmClock,
-  "tool-calls": Wrench,
+  skills: Blocks,
+  approvals: ShieldCheck,
+  computer: Monitor,
+  connect: Plug,
 };
-
-const RESERVED_AGENT_SEGMENTS = new Set(["new"]);
-
-function parseAgentId(pathname: string): string | null {
-  const m = pathname.match(/^\/dashboard\/agents\/([^/]+)/);
-  if (!m) return null;
-  if (RESERVED_AGENT_SEGMENTS.has(m[1])) return null;
-  return m[1];
-}
 
 const RESERVED_SPACE_SEGMENTS = new Set(["new"]);
-
-/** 空间内 agent 详情页：/dashboard/spaces/<spaceId>/agents/<agentId>/... */
-function parseSpaceAgentRoute(
-  pathname: string,
-): { spaceId: string; agentId: string } | null {
-  const m = pathname.match(/^\/dashboard\/spaces\/([^/]+)\/agents\/([^/]+)/);
-  if (!m) return null;
-  if (RESERVED_SPACE_SEGMENTS.has(m[1]) || RESERVED_SPACE_SEGMENTS.has(m[2])) {
-    return null;
-  }
-  return { spaceId: m[1], agentId: m[2] };
-}
 
 /** Space 详情 / 配置页：/dashboard/spaces/<id> 或 /dashboard/spaces/<id>/settings/... */
 function parseSpaceId(pathname: string): string | null {
@@ -158,78 +115,6 @@ function parseSpaceId(pathname: string): string | null {
 
 function defaultActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
-}
-
-function serverSectionActive(pathname: string) {
-  return (
-    pathname.startsWith("/dashboard/runners") ||
-    pathname.startsWith("/dashboard/network") ||
-    pathname.startsWith("/dashboard/platform-services")
-  );
-}
-
-function advancedSectionActive(pathname: string) {
-  return (
-    pathname.startsWith("/dashboard/policies") ||
-    pathname.startsWith("/dashboard/keys")
-  );
-}
-
-function buildServerChildren(showPlatformServices: boolean): SubNavItem[] {
-  const children: SubNavItem[] = [
-    {
-      href: "/dashboard/runners",
-      label: "设备",
-      icon: HardDrive,
-      isActive: (path) =>
-        path === "/dashboard/runners" ||
-        (path.startsWith("/dashboard/runners/") &&
-          !path.startsWith("/dashboard/runners/upgrades")),
-    },
-    {
-      href: "/dashboard/runners/upgrades",
-      label: "升级中心",
-      icon: ArrowUpCircle,
-      isActive: (path) =>
-        path === "/dashboard/runners/upgrades" ||
-        path.startsWith("/dashboard/runners/upgrades/"),
-      showImageUpdates: true,
-    },
-    {
-      href: "/dashboard/network",
-      label: "网络概览",
-      icon: Network,
-      isActive: (path) => path === "/dashboard/network",
-    },
-    {
-      href: "/dashboard/network/mesh",
-      label: "组网",
-      icon: Cable,
-    },
-    {
-      href: "/dashboard/network/exposure",
-      label: "端口暴露",
-      icon: Globe,
-    },
-    {
-      href: "/dashboard/network/active",
-      label: "活跃暴露",
-      icon: Activity,
-    },
-    {
-      href: "/dashboard/network/security",
-      label: "网络安全",
-      icon: Shield,
-    },
-  ];
-  if (showPlatformServices) {
-    children.push({
-      href: "/dashboard/platform-services",
-      label: "自托管服务",
-      icon: Container,
-    });
-  }
-  return children;
 }
 
 function NavFlyout({
@@ -264,33 +149,24 @@ function NavFlyout({
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel>{entry.label}</DropdownMenuLabel>
-          <DropdownMenuItem render={<Link href={entry.href} />}>
-            <Icon />
-            <span>概览</span>
-          </DropdownMenuItem>
+          {children.map((child) => {
+            const ChildIcon = child.icon;
+            const active = child.isActive
+              ? child.isActive(pathname)
+              : defaultActive(pathname, child.href);
+            return (
+              <DropdownMenuItem
+                key={child.href}
+                render={<Link href={child.href} />}
+                className={cn(active && "bg-accent")}
+              >
+                <ChildIcon />
+                <span>{child.label}</span>
+                {child.showImageUpdates ? <ImageUpdateIndicator /> : null}
+              </DropdownMenuItem>
+            );
+          })}
         </DropdownMenuGroup>
-        {children.length > 0 ? <DropdownMenuSeparator /> : null}
-        {children.length > 0 ? (
-          <DropdownMenuGroup>
-            {children.map((child) => {
-              const ChildIcon = child.icon;
-              const active = child.isActive
-                ? child.isActive(pathname)
-                : defaultActive(pathname, child.href);
-              return (
-                <DropdownMenuItem
-                  key={child.href}
-                  render={<Link href={child.href} />}
-                  className={cn(active && "bg-accent")}
-                >
-                  <ChildIcon />
-                  <span>{child.label}</span>
-                  {child.showImageUpdates ? <ImageUpdateIndicator /> : null}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuGroup>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -303,7 +179,7 @@ const ExpandableNavItem = memo(function ExpandableNavItem({
   entry: NavEntry;
   pathname: string;
 }) {
-  const { state, isMobile } = useSidebar();
+  const { state, isMobile, setOpenMobile } = useSidebar();
   const collapsed = state === "collapsed" && !isMobile;
   const Icon = entry.icon;
   const children = entry.children ?? [];
@@ -317,16 +193,21 @@ const ExpandableNavItem = memo(function ExpandableNavItem({
     if (parentActive) setOpen(true);
   }, [parentActive]);
 
+  function closeMobile() {
+    if (isMobile) setOpenMobile(false);
+  }
+
   if (!hasChildren) {
     return (
       <SidebarMenuItem>
         <SidebarMenuButton
           isActive={parentActive}
           tooltip={entry.label}
-          render={<Link href={entry.href} />}
+          render={<Link href={entry.href} onClick={closeMobile} />}
         >
           <Icon />
           <span>{entry.label}</span>
+          {entry.showImageUpdates ? <ImageUpdateIndicator /> : null}
         </SidebarMenuButton>
       </SidebarMenuItem>
     );
@@ -379,7 +260,7 @@ const ExpandableNavItem = memo(function ExpandableNavItem({
                 <SidebarMenuSubItem key={child.href}>
                   <SidebarMenuSubButton
                     isActive={active}
-                    render={<Link href={child.href} />}
+                    render={<Link href={child.href} onClick={closeMobile} />}
                   >
                     <ChildIcon />
                     <span>{child.label}</span>
@@ -446,7 +327,6 @@ function TenantHeader({
   tenant: string;
   multiTenant: boolean;
 }) {
-  const router = useRouter();
   const [tenantList, setTenantList] = useState<
     Array<{ tenant: { id: string; name: string }; role: string }>
   >([]);
@@ -511,8 +391,6 @@ function TenantHeader({
               ))}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            {/* A navigation item, so render it as a link like every other one
-                in this file — a router.push here loses copy-link / new-tab. */}
             <DropdownMenuItem render={<Link href="/dashboard/settings/teams" />}>
               管理团队…
             </DropdownMenuItem>
@@ -524,131 +402,6 @@ function TenantHeader({
         </div>
       )}
     </div>
-  );
-}
-
-/** Agent 配置独立侧边栏：顶栏返回 + 配置子导航 */
-function AgentConfigSidebar({
-  agentId,
-  pathname,
-  spaceId,
-}: {
-  agentId: string;
-  pathname: string;
-  spaceId?: string;
-}) {
-  const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebar();
-  const [agents, setAgents] = useState<AgentListItem[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    void (async () => {
-      try {
-        const rows = await fetchAgents();
-        if (!cancelled) setAgents(rows);
-      } catch {
-        if (!cancelled) setAgents([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId]);
-
-  const current = agents.find((a) => a.id === agentId);
-  const activeSeg =
-    AGENT_SUBNAV.find((s) => pathname.endsWith(`/${s.href}`))?.href ?? "overview";
-
-  const backHref = spaceId ? `/dashboard/spaces/${spaceId}` : "/dashboard/spaces";
-
-  const navItems = useMemo(
-    () =>
-      AGENT_SUBNAV.map((item) => ({
-        href: spaceId
-          ? `/dashboard/spaces/${spaceId}/agents/${agentId}/${item.href}`
-          : `/dashboard/agents/${agentId}/${item.href}`,
-        label: item.label,
-        icon: AGENT_ICONS[item.href] ?? Settings2,
-        seg: item.href,
-      })),
-    [agentId, spaceId],
-  );
-
-  function closeMobile() {
-    if (isMobile) setOpenMobile(false);
-  }
-
-  return (
-    <>
-      <SidebarHeader className="gap-2 border-b border-sidebar-border px-3 py-3">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip={spaceId ? "返回 Space" : "返回 Spaces"}
-              render={<Link href={backHref} onClick={closeMobile} />}
-            >
-              <ArrowLeft />
-              <span>返回</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-
-        <div className="min-w-0 px-1 group-data-[collapsible=icon]:hidden">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            Agent 配置
-          </div>
-          {loading && !current ? (
-            <ProgressLinear indeterminate className="mt-2 max-w-24" />
-          ) : agents.length > 1 ? (
-            <AgentSelect agents={agents} value={agentId} label="切换 Agent" className="mt-1" onChange={id => {
-              router.push(spaceId
-                ? `/dashboard/spaces/${spaceId}/agents/${id}/${activeSeg}`
-                : `/dashboard/agents/${id}/${activeSeg}`);
-              closeMobile();
-            }} />
-          ) : (
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm font-medium">
-              <Bot className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">{current?.name ?? "Agent"}</span>
-            </div>
-          )}
-        </div>
-      </SidebarHeader>
-
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>配置</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active =
-                  pathname === item.href || pathname.endsWith(`/${item.seg}`);
-                return (
-                  <SidebarMenuItem key={item.seg}>
-                    <SidebarMenuButton
-                      isActive={active}
-                      tooltip={item.label}
-                      render={<Link href={item.href} onClick={closeMobile} />}
-                    >
-                      <Icon />
-                      <span>{item.label}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
-
-      <SidebarUserFooter />
-    </>
   );
 }
 
@@ -736,7 +489,7 @@ function SpaceConfigSidebar({
                     <DropdownMenuItem
                       key={s.id}
                       onClick={() => {
-                        router.push(`/dashboard/spaces/${s.id}/settings`);
+                        router.push(`/dashboard/spaces/${s.id}`);
                         closeMobile();
                       }}
                     >
@@ -940,8 +693,14 @@ function PlatformSidebar({
         icon: MessageSquare,
         isActive: (path) => path === "/chat" || path.startsWith("/chat/"),
       },
-      /* connectors 已移入 agent 内部页面，顶层入口移除 */
-      /* skills 已移入 agent 内部页面，顶层入口移除 */
+      {
+        id: "models",
+        href: "/dashboard/models",
+        label: "模型",
+        icon: Cpu,
+        isActive: (path) =>
+          path === "/dashboard/models" || path.startsWith("/dashboard/models/"),
+      },
       {
         id: "web",
         href: "/dashboard/web",
@@ -951,42 +710,50 @@ function PlatformSidebar({
           path === "/dashboard/web" || path.startsWith("/dashboard/web/"),
       },
       {
-        id: "server",
-        href: "/dashboard/runners",
-        label: "服务器",
-        icon: Server,
-        isActive: serverSectionActive,
-        children: buildServerChildren(showPlatformServices),
+        id: "mcp",
+        href: "/dashboard/mcp",
+        label: "MCP",
+        icon: Cable,
+        isActive: (path) =>
+          path === "/dashboard/mcp" || path.startsWith("/dashboard/mcp/"),
       },
       {
         id: "memory",
         href: "/dashboard/memory",
         label: "记忆",
         icon: Brain,
-      },
-      /* mcp 已移入 agent 内部页面，顶层入口移除；
-         /dashboard/mcp/* 详情、商店、导入页面仍可通过 agent MCP 页链接访问 */
-      {
-        id: "models",
-        href: "/dashboard/models",
-        label: "模型",
-        icon: Cpu,
         isActive: (path) =>
-          path === "/dashboard/models" || path.startsWith("/dashboard/models/"),
-        children: [
-          {
-            href: "/dashboard/models",
-            label: "模型",
-            icon: Route,
-            isActive: (path) => path === "/dashboard/models",
-          },
-          {
-            href: "/dashboard/models/upstreams",
-            label: "上游",
-            icon: Server,
-          },
-        ],
+          path === "/dashboard/memory" || path.startsWith("/dashboard/memory/"),
       },
+      {
+        id: "runners",
+        href: "/dashboard/runners",
+        label: "服务器",
+        icon: Server,
+        showImageUpdates: true,
+        isActive: (path) =>
+          path === "/dashboard/runners" ||
+          path.startsWith("/dashboard/runners/"),
+      },
+      {
+        id: "network",
+        href: "/dashboard/network",
+        label: "网络",
+        icon: Network,
+        isActive: (path) =>
+          path === "/dashboard/network" ||
+          path.startsWith("/dashboard/network/"),
+      },
+      ...(showPlatformServices
+        ? [
+            {
+              id: "platform-services",
+              href: "/dashboard/platform-services",
+              label: "自托管服务",
+              icon: Container,
+            } satisfies NavEntry,
+          ]
+        : []),
       {
         id: "tool-calls",
         href: "/dashboard/tool-calls",
@@ -994,35 +761,15 @@ function PlatformSidebar({
         icon: Activity,
       },
       {
-        id: "advanced",
-        href: "/dashboard/policies",
-        label: "高级",
-        icon: SlidersHorizontal,
-        isActive: advancedSectionActive,
-        children: [
-          {
-            href: "/dashboard/policies",
-            label: "策略",
-            icon: Shield,
-          },
-          {
-            href: "/dashboard/keys",
-            label: "Keys",
-            icon: KeyRound,
-          },
-          {
-            href: "/dashboard/settings/oauth-clients",
-            label: "OAuth 客户端",
-            icon: KeyRound,
-          },
-        ],
-      },
-      {
         id: "settings",
         href: "/dashboard/settings/team",
         label: "设置",
         icon: Settings2,
-        isActive: (path) => path.startsWith("/dashboard/settings/") || path.startsWith("/dashboard/people"),
+        isActive: (path) =>
+          path.startsWith("/dashboard/settings/") ||
+          path.startsWith("/dashboard/people") ||
+          path.startsWith("/dashboard/policies") ||
+          path.startsWith("/dashboard/keys"),
         children: [
           {
             href: "/dashboard/settings/account",
@@ -1043,6 +790,21 @@ function PlatformSidebar({
             href: "/dashboard/settings/identity",
             label: "身份",
             icon: ShieldCheck,
+          },
+          {
+            href: "/dashboard/policies",
+            label: "策略",
+            icon: SlidersHorizontal,
+          },
+          {
+            href: "/dashboard/keys",
+            label: "Keys",
+            icon: KeyRound,
+          },
+          {
+            href: "/dashboard/settings/oauth-clients",
+            label: "OAuth 客户端",
+            icon: KeyRound,
           },
           {
             href: "/dashboard/settings/audit",
@@ -1117,23 +879,13 @@ export function AppSidebar({
   isPlatformAdmin?: boolean;
 }) {
   const pathname = usePathname();
-  const spaceAgent = parseSpaceAgentRoute(pathname);
-  const agentId = spaceAgent ? null : parseAgentId(pathname);
-  const spaceId = spaceAgent ? null : parseSpaceId(pathname);
+  const spaceId = parseSpaceId(pathname);
   const inAdmin =
     multiTenant && isPlatformAdmin && pathname.startsWith("/dashboard/admin");
 
   return (
     <Sidebar collapsible="icon" variant="inset">
-      {spaceAgent ? (
-        <AgentConfigSidebar
-          agentId={spaceAgent.agentId}
-          spaceId={spaceAgent.spaceId}
-          pathname={pathname}
-        />
-      ) : agentId ? (
-        <AgentConfigSidebar agentId={agentId} pathname={pathname} />
-      ) : spaceId ? (
+      {spaceId ? (
         <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
       ) : inAdmin ? (
         <AdminSidebar pathname={pathname} />

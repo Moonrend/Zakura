@@ -72,7 +72,11 @@ func (h *handler) mcpBuiltinTools(ctx context.Context, p httpx.Principal, space 
 	}
 	// Keep native entry points visible even while the Space computer is offline.
 	// Dispatch reports unavailable capabilities without selecting another Space.
-	definitions := builtinToolDefinitions(agent, true, false, h.platformWebToolDefaults(ctx))
+	webDefaults, err := h.spaceWebToolDefaults(ctx, p.TenantID, space)
+	if err != nil {
+		return nil, err
+	}
+	definitions := builtinToolDefinitions(agent, true, false, webDefaults)
 	out := []agentTool{}
 	for _, tool := range definitions {
 		if (!mcpSpaceBuiltin(tool.Name) && !mcpAgentBuiltin(tool.Name)) || !policies.builtinAllowed(tool.Name) {
@@ -156,25 +160,28 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 			return nil, policyErr
 		}
 		_ = json.Unmarshal(raw, &args)
-		a, err := h.store.GetAgent(ctx, p.TenantID, agentID)
-		if err != nil {
+		if _, err := h.store.GetAgent(ctx, p.TenantID, agentID); err != nil {
 			return nil, err
 		}
-		// An MCP connection has no interactive Agent run in which to ask. Never
-		// silently bypass an Agent's deny/ask/AI approval configuration.
-		approval, err := parseApprovalConfig(a.Config, "allow_all")
-		if err != nil {
+	}
+	spaceRecord, err := h.store.GetSpace(ctx, p.TenantID, space)
+	if err != nil {
+		return nil, err
+	}
+	// An MCP connection has no interactive Agent run in which to ask. Never
+	// silently bypass the Space's deny/ask/AI approval configuration.
+	approval, err := parseSpaceApprovalConfig(spaceRecord.Config, "allow_all")
+	if err != nil {
+		return nil, err
+	}
+	if approval.decision(name, raw) != "allow" {
+		return nil, errors.New("tool requires approval through an Agent run")
+	}
+	if agentID != "" && mcpAgentBuiltin(name) {
+		if err := h.authorizeAgentTool(ctx, p.TenantID, agentID, "", name, raw); err != nil {
 			return nil, err
 		}
-		if approval.decision(name, raw) != "allow" {
-			return nil, errors.New("tool requires approval through an Agent run")
-		}
-		if mcpAgentBuiltin(name) {
-			if err := h.authorizeAgentTool(ctx, p.TenantID, agentID, "", name, raw); err != nil {
-				return nil, err
-			}
-			return h.runBuiltinToolForSession(ctx, p.TenantID, agentID, "", "", name, raw)
-		}
+		return h.runBuiltinToolForSession(ctx, p.TenantID, agentID, "", "", name, raw)
 	}
 	if name == "list_skills" || name == "read_skill" {
 		return h.runSkillTool(ctx, p.TenantID, space, agentID, name, raw)

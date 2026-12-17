@@ -33,6 +33,11 @@ func TestAutomationApprovalMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows.Close()
+			skillRows, err := conn.DB.QueryContext(ctx, "SELECT enabled FROM space_skills LIMIT 0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			skillRows.Close()
 			if dialect == "postgres" {
 				var dataType string
 				if err = conn.DB.QueryRowContext(ctx, "SELECT data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='agent_schedules' AND column_name='bypass_tool_approval'").Scan(&dataType); err != nil {
@@ -40,6 +45,12 @@ func TestAutomationApprovalMigration(t *testing.T) {
 				}
 				if dataType != "boolean" {
 					t.Fatalf("bypass column type=%s", dataType)
+				}
+				if err = conn.DB.QueryRowContext(ctx, "SELECT data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='space_skills' AND column_name='enabled'").Scan(&dataType); err != nil {
+					t.Fatal(err)
+				}
+				if dataType != "boolean" {
+					t.Fatalf("space_skills.enabled column type=%s", dataType)
 				}
 			}
 		})

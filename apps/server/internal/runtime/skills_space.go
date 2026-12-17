@@ -37,6 +37,7 @@ type spaceSkill struct {
 	SpaceID    string  `gorm:"column:space_id" json:"spaceId"`
 	SkillID    string  `gorm:"column:skill_id" json:"skillId"`
 	Name       string  `gorm:"column:name" json:"name"`
+	Enabled    bool    `gorm:"column:enabled" json:"enabled"`
 	Version    *string `gorm:"column:version" json:"version"`
 	Revision   string  `gorm:"column:revision" json:"revision"`
 	FilesJSON  string  `gorm:"column:files_json" json:"-"`
@@ -87,6 +88,7 @@ func (h *handler) registerSpaceSkills(r chi.Router) {
 	r.Post("/spaces/{spaceId}/skills/install", h.installSkill)
 	r.Post("/spaces/{spaceId}/skills/register", h.registerSpaceSkill)
 	r.Get("/spaces/{spaceId}/skills/{skillId}", h.getSpaceSkill)
+	r.Patch("/spaces/{spaceId}/skills/{skillId}", h.patchSpaceSkill)
 	r.Post("/spaces/{spaceId}/skills/{skillId}/update", h.updateSpaceSkill)
 	r.Patch("/spaces/{spaceId}/skills/{skillId}/auto-update", h.patchSpaceSkillAutoUpdate)
 	r.Delete("/spaces/{spaceId}/skills/{skillId}", h.deleteSpaceSkill)
@@ -132,9 +134,10 @@ func (h *handler) canonicalizeSpaceSkills(ctx context.Context, tenant, space str
 		Name    string  `gorm:"column:name"`
 		SkillID string  `gorm:"column:skill_id"`
 		Version *string `gorm:"column:version"`
+		Enabled bool    `gorm:"column:enabled"`
 	}
 	var rows []legacySkillRef
-	if err := h.deps.Gorm.WithContext(ctx).Table("agent_skills AS a").Select("a.name,a.skill_id,a.version").Joins("JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id").Where("a.tenant_id=? AND g.space_id=?", tenant, space).Order("a.name,a.skill_id").Scan(&rows).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Table("agent_skills AS a").Select("a.name,a.skill_id,a.version,a.enabled").Joins("JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id").Where("a.tenant_id=? AND g.space_id=?", tenant, space).Order("a.name,a.skill_id").Scan(&rows).Error; err != nil {
 		return err
 	}
 	groups := map[string][]legacySkillRef{}
@@ -155,7 +158,11 @@ func (h *handler) canonicalizeSpaceSkills(ctx context.Context, tenant, space str
 		}
 		status := "installed"
 		message := ""
+		enabled := false
 		for _, ref := range refs {
+			if ref.Enabled {
+				enabled = true
+			}
 			if ref.SkillID != refs[0].SkillID || !sameSkillVersion(ref.Version, refs[0].Version) {
 				status = "conflict"
 				message = "legacy Agent references disagree on source or revision"
@@ -174,7 +181,7 @@ func (h *handler) canonicalizeSpaceSkills(ctx context.Context, tenant, space str
 		}
 		filesRaw, _ := json.Marshal(files)
 		now := runtimeTimeString(h.store.now())
-		row := spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: refs[0].SkillID, Name: name, Version: refs[0].Version, Revision: skillRevision(files), FilesJSON: string(filesRaw), Path: "/skills/" + name, AutoUpdate: source.AutoUpdate, Status: status, CreatedAt: now, UpdatedAt: now}
+		row := spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: refs[0].SkillID, Name: name, Enabled: enabled, Version: refs[0].Version, Revision: skillRevision(files), FilesJSON: string(filesRaw), Path: "/skills/" + name, AutoUpdate: source.AutoUpdate, Status: status, CreatedAt: now, UpdatedAt: now}
 		if message != "" {
 			row.Error = &message
 		}
@@ -187,7 +194,7 @@ func (h *handler) canonicalizeSpaceSkills(ctx context.Context, tenant, space str
 
 func (h *handler) spaceSkillRecord(ctx context.Context, tenant, space, id string) (spaceSkill, error) {
 	var row spaceSkill
-	err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND space_id=? AND (skill_id=? OR id=?)", tenant, space, id, id).Take(&row).Error
+	err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND space_id=? AND (skill_id=? OR id=? OR name=?)", tenant, space, id, id, id).Take(&row).Error
 	return row, err
 }
 func (h *handler) spaceSkillDTO(ctx context.Context, row spaceSkill) (map[string]any, error) {
@@ -215,8 +222,12 @@ func (h *handler) spaceSkillDTO(ctx context.Context, row spaceSkill) (map[string
 	_ = json.Unmarshal(raw, &dto)
 	delete(dto, "files")
 	ids := []string{}
-	err := h.deps.Gorm.WithContext(ctx).Table("agent_skills AS a").Joins("JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id").Where("a.tenant_id=? AND g.space_id=? AND a.skill_id=? AND a.name=? AND a.enabled=?", row.TenantID, row.SpaceID, row.SkillID, row.Name, true).Order("a.agent_id").Pluck("a.agent_id", &ids).Error
+	var err error
+	if row.Enabled && row.Status == "installed" {
+		err = h.deps.Gorm.WithContext(ctx).Model(&models.Agent{}).Where("tenant_id=? AND space_id=?", row.TenantID, row.SpaceID).Order("id").Pluck("id", &ids).Error
+	}
 	dto["agentIds"] = ids
+	dto["enabled"] = row.Enabled
 	dto["spaceId"] = row.SpaceID
 	dto["installationId"] = row.ID
 	dto["revision"] = row.Revision
@@ -330,7 +341,7 @@ func (h *handler) installSpaceSnapshot(ctx context.Context, tenant, space string
 		}()
 		raw, _ := json.Marshal(files)
 		now := runtimeTimeString(h.store.now())
-		result = spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: skill.ID, Name: skill.Name, Version: skill.Version, Revision: revision, FilesJSON: string(raw), Path: "/skills/" + skill.Name, AutoUpdate: skill.AutoUpdate, Status: "installed", CreatedAt: now, UpdatedAt: now}
+		result = spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: skill.ID, Name: skill.Name, Enabled: true, Version: skill.Version, Revision: revision, FilesJSON: string(raw), Path: "/skills/" + skill.Name, AutoUpdate: skill.AutoUpdate, Status: "installed", CreatedAt: now, UpdatedAt: now}
 		if err = tx.Create(&result).Error; err != nil {
 			return err
 		}
@@ -431,6 +442,48 @@ func (h *handler) deleteSpaceSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"ok": true})
+}
+func (h *handler) patchSpaceSkill(w http.ResponseWriter, r *http.Request) {
+	space, ok := h.authorizeSkillSpace(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Enabled    *bool `json:"enabled"`
+		AutoUpdate *bool `json:"autoUpdate"`
+	}
+	if httpx.DecodeJSON(r, &b) != nil || (b.Enabled == nil && b.AutoUpdate == nil) {
+		httpx.Error(w, 400, "enabled or autoUpdate is required")
+		return
+	}
+	tenant := principal(r).TenantID
+	row, err := h.spaceSkillRecord(r.Context(), tenant, space, chi.URLParam(r, "skillId"))
+	if err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	updates := map[string]any{"updated_at": runtimeTimeString(h.store.now())}
+	if b.Enabled != nil {
+		updates["enabled"] = *b.Enabled
+	}
+	if b.AutoUpdate != nil {
+		updates["auto_update"] = *b.AutoUpdate
+	}
+	if err = h.deps.Gorm.WithContext(r.Context()).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(updates).Error; err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	row, err = h.spaceSkillRecord(r.Context(), tenant, space, row.ID)
+	if err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	dto, err := h.spaceSkillDTO(r.Context(), row)
+	if err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	httpx.JSON(w, 200, map[string]any{"skill": dto})
 }
 func (h *handler) patchSpaceSkillAutoUpdate(w http.ResponseWriter, r *http.Request) {
 	space, ok := h.authorizeSkillSpace(w, r)
@@ -571,7 +624,7 @@ func (h *handler) enabledSpacePromptSkills(ctx context.Context, tenant, agent st
 		Description string `gorm:"column:description"`
 		Path        string `gorm:"column:path"`
 	}
-	err = h.deps.Gorm.WithContext(ctx).Table("agent_skills AS a").Select("i.name,s.description,i.path").Joins("JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id").Joins("JOIN space_skills i ON i.space_id=g.space_id AND i.tenant_id=a.tenant_id AND i.name=a.name AND i.skill_id=a.skill_id").Joins("JOIN skills s ON s.id=i.skill_id AND s.tenant_id=i.tenant_id").Where("a.tenant_id=? AND a.agent_id=? AND a.enabled=? AND i.status='installed'", tenant, agent, true).Order("i.name").Scan(&rows).Error
+	err = h.deps.Gorm.WithContext(ctx).Table("space_skills AS i").Select("i.name,s.description,i.path").Joins("JOIN skills s ON s.id=i.skill_id AND s.tenant_id=i.tenant_id").Where("i.tenant_id=? AND i.space_id=? AND i.enabled=? AND i.status='installed'", tenant, a.SpaceID, true).Order("i.name").Scan(&rows).Error
 	if err != nil {
 		return nil
 	}
@@ -700,7 +753,7 @@ func (h *handler) registerWorkspaceSnapshot(ctx context.Context, tenant, space, 
 	unlock := lockSkillSpace(tenant, space)
 	defer unlock()
 	now := runtimeTimeString(h.store.now())
-	row := spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: skill.ID, Name: name, Version: skill.Version, Revision: skillRevision(files), FilesJSON: string(raw), Path: "/skills/" + name, AutoUpdate: false, Status: "installed", CreatedAt: now, UpdatedAt: now}
+	row := spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: skill.ID, Name: name, Enabled: true, Version: skill.Version, Revision: skillRevision(files), FilesJSON: string(raw), Path: "/skills/" + name, AutoUpdate: false, Status: "installed", CreatedAt: now, UpdatedAt: now}
 	err = h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockSpaceSkillTx(tx, tenant, space); err != nil {
 			return err

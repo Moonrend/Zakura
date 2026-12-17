@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"regexp"
 	"strings"
@@ -22,17 +21,18 @@ type approvalRule struct {
 	ID      string `json:"id"`
 	Matcher string `json:"matcher"`
 	Action  string `json:"action"`
+	Note    string `json:"note,omitempty"`
 }
 
 type approvalAIConfig struct {
-	Scope               string   `json:"scope"`
-	Provider            string   `json:"provider"`
-	RouteID             string   `json:"routeId"`
-	RouteAlias          string   `json:"routeAlias"`
-	LLMModel            string   `json:"llmModel"`
-	ConfidenceThreshold *float64 `json:"confidenceThreshold"`
-	EscalateOnDeny      *bool    `json:"escalateOnDeny"`
-	MigrationPending    bool     `json:"jevMigrationPending"`
+	Scope               string   `json:"scope,omitempty"`
+	Provider            string   `json:"provider,omitempty"`
+	RouteID             string   `json:"routeId,omitempty"`
+	RouteAlias          string   `json:"routeAlias,omitempty"`
+	LLMModel            string   `json:"llmModel,omitempty"`
+	ConfidenceThreshold *float64 `json:"confidenceThreshold,omitempty"`
+	EscalateOnDeny      *bool    `json:"escalateOnDeny,omitempty"`
+	MigrationPending    bool     `json:"jevMigrationPending,omitempty"`
 }
 
 type toolApprovalConfig struct {
@@ -40,51 +40,11 @@ type toolApprovalConfig struct {
 	Scope           approvalScopeConfig `json:"-"`
 	BypassAlwaysAsk bool                `json:"-"`
 	Policy          string              `json:"policy"`
-	Rules           []approvalRule      `json:"rules"`
-	AlwaysAllow     []string            `json:"alwaysAllow"`
-	AlwaysDeny      []string            `json:"alwaysDeny"`
-	AI              approvalAIConfig    `json:"aiGate"`
-	Timeout         *int                `json:"askTimeoutSeconds"`
-}
-
-func parseApprovalConfig(raw json.RawMessage, fallback string) (toolApprovalConfig, error) {
-	cfg := toolApprovalConfig{Policy: fallback}
-	var root struct {
-		Cloud struct {
-			Approvals json.RawMessage `json:"approvals"`
-		} `json:"cloud"`
-	}
-	if len(raw) != 0 && json.Unmarshal(raw, &root) != nil {
-		return cfg, errors.New("tool approval configuration is invalid")
-	}
-	if len(root.Cloud.Approvals) > 0 && string(root.Cloud.Approvals) != "null" {
-		if json.Unmarshal(root.Cloud.Approvals, &cfg) != nil {
-			return cfg, errors.New("tool approval configuration is invalid")
-		}
-	}
-	if cfg.Policy == "ask" {
-		cfg.Policy = "always_ask"
-	}
-	switch cfg.Policy {
-	case "allow_all", "always_ask", "ai":
-	default:
-		return cfg, errors.New("tool approval policy is invalid")
-	}
-	for _, rule := range cfg.Rules {
-		if rule.Matcher == "" || (rule.Action != "allow" && rule.Action != "deny" && rule.Action != "ask") {
-			return cfg, errors.New("tool approval rule is invalid")
-		}
-	}
-	if cfg.Timeout != nil && (*cfg.Timeout < 0 || *cfg.Timeout > 86400) {
-		return cfg, errors.New("tool approval timeout is invalid")
-	}
-	if cfg.AI.Scope != "" && cfg.AI.Scope != "inherit" && cfg.AI.Scope != "risky" && cfg.AI.Scope != "all" {
-		return cfg, errors.New("tool approval AI scope is invalid")
-	}
-	if n := cfg.AI.ConfidenceThreshold; n != nil && (math.IsNaN(*n) || *n < 0 || *n > 1) {
-		return cfg, errors.New("tool approval confidence is invalid")
-	}
-	return cfg, nil
+	Rules           []approvalRule      `json:"rules,omitempty"`
+	AlwaysAllow     []string            `json:"alwaysAllow,omitempty"`
+	AlwaysDeny      []string            `json:"alwaysDeny,omitempty"`
+	AI              approvalAIConfig    `json:"aiGate,omitempty"`
+	Timeout         *int                `json:"askTimeoutSeconds,omitempty"`
 }
 
 func approvalMatcher(matcher, name string, args json.RawMessage) bool {

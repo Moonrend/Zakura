@@ -144,10 +144,10 @@ func TestInstallRecommendedBuiltinSkills(t *testing.T) {
 	h := &handler{deps: d, store: store}
 	h.installRecommendedSkills(context.Background(), "tenant", agent.ID)
 	var count int64
-	if err := d.Gorm.WithContext(context.Background()).Model(&models.AgentSkill{}).Where("tenant_id = ? AND agent_id = ?", "tenant", agent.ID).Count(&count).Error; err != nil {
+	if err := d.Gorm.WithContext(context.Background()).Model(&spaceSkill{}).Where("tenant_id = ? AND space_id = ? AND enabled = ? AND status = 'installed'", "tenant", space.ID, true).Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
-	if count != 7 {
+	if count != 7 || len(h.enabledSpacePromptSkills(context.Background(), "tenant", agent.ID)) != 7 {
 		t.Fatalf("recommended skills installed = %d, want 7", count)
 	}
 }

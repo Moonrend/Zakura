@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -56,10 +55,10 @@ func imageID(ctx context.Context, name string) (id, digest string, err error) {
 	if err := Require(); err != nil {
 		return "", "", err
 	}
-	cmd := exec.CommandContext(ctx, dockerBin(), "image", "inspect", name, "--format", "{{.Id}}\t{{json .RepoDigests}}")
-	out, err := cmd.CombinedOutput()
+	cmd := CommandContext(ctx, "image", "inspect", name, "--format", "{{.Id}}\t{{json .RepoDigests}}")
+	out, errOut, err := runDockerOutput(cmd)
 	if err != nil {
-		return "", "", fmt.Errorf("docker image inspect: %s", strings.TrimSpace(string(out)))
+		return "", "", fmt.Errorf("docker image inspect: %s", combineDockerError(out, errOut))
 	}
 	line := strings.TrimSpace(string(out))
 	id, rest, _ := strings.Cut(line, "\t")
@@ -72,8 +71,8 @@ func imageID(ctx context.Context, name string) (id, digest string, err error) {
 }
 
 func containerImageID(ctx context.Context, idOrName string) (string, error) {
-	cmd := exec.CommandContext(ctx, dockerBin(), "inspect", idOrName, "--format", "{{.Image}}")
-	out, err := cmd.CombinedOutput()
+	cmd := CommandContext(ctx, "inspect", idOrName, "--format", "{{.Image}}")
+	out, _, err := runDockerOutput(cmd)
 	if err != nil {
 		return "", err
 	}

@@ -879,15 +879,21 @@ func (h *handler) putAgentProviders(w http.ResponseWriter, r *http.Request) {
 		if providers == nil {
 			providers = map[string]any{}
 		}
-		if err := mergeWebProviderPatch(providers, patch); err != nil {
-			return err
-		}
+		delete(providers, "web")
+		delete(providers, "webSearch")
+		delete(providers, "webFetch")
 		cfg["providers"] = providers
 		return nil
 	})
 	if err != nil {
 		statusErr(w, err)
 		return
+	}
+	if _, hasWeb := patch["web"]; hasWeb || patch["webSearch"] != nil || patch["webFetch"] != nil {
+		if err := h.mergeSpaceWebProviders(r.Context(), p.TenantID, agent.SpaceID, patch); err != nil {
+			statusErr(w, err)
+			return
+		}
 	}
 	if value, ok := patch["mcp"]; ok {
 		if err := h.mergeSpaceMCPProviders(r.Context(), p.TenantID, agent.SpaceID, value); err != nil {

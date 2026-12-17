@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { formatAbsolute, formatRelative } from "@/lib/format";
+import { chatSessionHref } from "@/lib/nav";
 import {
   fetchMyUsage,
   fetchUserUsage,
@@ -139,7 +140,7 @@ export function UserUsagePanel({
                 <TableRow key={s.id}>
                   <TableCell className="font-medium">
                     <Link
-                      href={`/dashboard/agents/${s.agentId}`}
+                      href={chatSessionHref(s.agentId, s.id)}
                       className="hover:underline"
                     >
                       {s.title || "未命名"}

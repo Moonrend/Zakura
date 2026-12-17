@@ -57,14 +57,14 @@ func TestPublicAgentConfigReplacementCanChangeExecutionPolicy(t *testing.T) {
 func TestConfigRoutesRetryWithoutLosingExecutionPolicy(t *testing.T) {
 	for _, kind := range []string{"cloud", "providers"} {
 		t.Run(kind, func(t *testing.T) {
-			h, agentID := newWebHandlerWithConfig(t, `{"executionMode":"host","cloud":{"model":"old","remove":"old"},"providers":{"webFetch":{"enabled":false}}}`)
+			h, agentID := newWebHandlerWithConfig(t, `{"executionMode":"host","cloud":{"model":"old","remove":"old"},"providers":{"custom":{"enabled":false}}}`)
 			var raced atomic.Bool
 			callback := "test:agent-policy-race"
 			if err := h.deps.Gorm.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 				if tx.Statement.Table != "agents" || len(tx.Statement.Selects) != 1 || tx.Statement.Selects[0] != "config_json" || raced.Swap(true) {
 					return
 				}
-				_, err := h.deps.DB.Exec(`UPDATE agents SET config_json=? WHERE id=?`, `{"executionMode":"sandbox","cloud":{"model":"newer","remove":"old"},"providers":{"webFetch":{"enabled":true}}}`, agentID)
+				_, err := h.deps.DB.Exec(`UPDATE agents SET config_json=? WHERE id=?`, `{"executionMode":"sandbox","cloud":{"model":"newer","remove":"old"},"providers":{"custom":{"enabled":true}}}`, agentID)
 				if err != nil {
 					t.Errorf("concurrent save: %v", err)
 				}
@@ -75,7 +75,7 @@ func TestConfigRoutesRetryWithoutLosingExecutionPolicy(t *testing.T) {
 			body := `{"systemPrompt":"hello","remove":null}`
 			method := h.updateCloudConfig
 			if kind == "providers" {
-				body = `{"webSearch":{"enabled":true},"enableMemory":false}`
+				body = `{"web":{"enabled":false},"enableMemory":false}`
 				method = h.putAgentProviders
 			}
 			request := httptest.NewRequest(http.MethodPut, "/api/agents/"+agentID+"/"+kind, strings.NewReader(body))
@@ -94,15 +94,18 @@ func TestConfigRoutesRetryWithoutLosingExecutionPolicy(t *testing.T) {
 			}
 			cloud := config["cloud"].(map[string]any)
 			providers := config["providers"].(map[string]any)
-			if cloud["model"] != "newer" || providers["webFetch"].(map[string]any)["enabled"] != true {
+			if cloud["model"] != "newer" || providers["custom"].(map[string]any)["enabled"] != true {
 				t.Fatalf("unrelated settings changed: %#v", config)
 			}
 			if kind == "cloud" {
 				if cloud["systemPrompt"] != "hello" || cloud["remove"] != nil {
 					t.Fatalf("cloud patch not applied: %#v", cloud)
 				}
-			} else if providers["webSearch"].(map[string]any)["enabled"] != true || a.EnableMemory {
-				t.Fatalf("provider patch not applied: %#v memory=%v", providers, a.EnableMemory)
+			} else {
+				space, spaceErr := h.store.GetSpace(context.Background(), "tenant", a.SpaceID)
+				if spaceErr != nil || spaceWebEnabled(nestedMap(configMap(space.Config), "providers")) || a.EnableMemory {
+					t.Fatalf("provider patch not applied: space=%s memory=%v err=%v", space.Config, a.EnableMemory, spaceErr)
+				}
 			}
 		})
 	}

@@ -224,6 +224,7 @@ export function UpstreamModelSetup({
     try {
       const result = await api<{ models: RemoteModel[]; message?: string }>(
         `/api/model-upstreams/${upstreamId}/models`,
+        { cacheTtlMs: false },
       );
       const existingIds = new Set(
         modelsRef.current.map((model) => model.nativeModel),

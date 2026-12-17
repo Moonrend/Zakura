@@ -35,11 +35,15 @@ func TestPlatformWebDefaultsDisableWebTools(t *testing.T) {
 	}
 }
 
-func TestAgentExplicitEnabledCannotBroadenPlatformDisabled(t *testing.T) {
-	h, agentID := newWebHandlerWithConfig(t, `{"providers":{"webSearch":{"enabled":true}}}`)
+func TestSpaceExplicitEnabledCannotBroadenPlatformDisabled(t *testing.T) {
+	h, agentID := newWebHandler(t)
+	record, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
+	if err := h.mergeSpaceWebProviders(context.Background(), "tenant", record.SpaceID, map[string]any{"web": map[string]any{"enabled": true}}); err != nil {
+		t.Fatal(err)
+	}
 	setPlatformAgentWebDefaults(t, h, `{"webSearchEnabled":false}`)
 	if _, err := h.webSearchConfig(context.Background(), "tenant", agentID); err == nil || err.Error() != "web search is disabled for this agent" {
-		t.Fatalf("agent override must not broaden policy: %v", err)
+		t.Fatalf("Space toggle must not broaden platform policy: %v", err)
 	}
 }
 
@@ -99,7 +103,7 @@ func TestBuildAgentProvidersInheritsPlatformDefaults(t *testing.T) {
 	}
 }
 
-func TestBuildAgentProvidersAgentOverridesPlatformDefaults(t *testing.T) {
+func TestBuildAgentProvidersIgnoresLegacyAgentOverrides(t *testing.T) {
 	h, agentID := newWebHandlerWithConfig(t, `{"providers":{"webSearch":{"enabled":true,"defaultEngine":"tavily"}}}`)
 	setPlatformAgentWebDefaults(t, h, `{"webSearchEnabled":false,"searchEngine":"searxng"}`)
 	record, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
@@ -108,7 +112,8 @@ func TestBuildAgentProvidersAgentOverridesPlatformDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	search := options["webSearch"].(map[string]any)["agent"].(map[string]any)
-	if search["enabled"] != false || search["defaultEngine"] != "tavily" {
-		t.Fatalf("agent selection cannot broaden the disabled parent policy: %#v", search)
+	effective := options["webSearch"].(map[string]any)["effective"].(map[string]any)
+	if search["enabled"] != false || search["defaultEngine"] != nil || effective["defaultEngine"] != "searxng" {
+		t.Fatalf("legacy agent selection must not override global policy or engine: %#v effective=%#v", search, effective)
 	}
 }

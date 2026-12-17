@@ -18,13 +18,10 @@ type cloudConfig struct {
 	AutoTitle          bool
 	MaxToolResultChars int
 	FollowUpMode       string
-	Approvals          toolApprovalConfig
-	ApprovalError      error
 }
 
 func parseCloudConfig(raw json.RawMessage) cloudConfig {
 	cfg := cloudConfig{EnableTools: true, AutoMemory: true, AutoTitle: true}
-	cfg.Approvals, cfg.ApprovalError = parseApprovalConfig(raw, "allow_all")
 	var root map[string]any
 	if json.Unmarshal(raw, &root) != nil || root == nil {
 		return cfg

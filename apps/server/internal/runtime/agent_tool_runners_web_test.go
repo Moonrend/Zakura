@@ -208,7 +208,7 @@ func TestRunWebSearchDefaultEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID, Config: json.RawMessage(`{"providers":{"webSearch":{"defaultEngine":"serper"}}}`)})
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +225,11 @@ func TestRunWebSearchDefaultEngine(t *testing.T) {
 	defer serper.Close()
 	h := &handler{deps: d, store: store}
 	if err := h.putSetting(context.Background(), "tenant:tenant", "web-search", map[string]any{
-		"defaultEngine": "tavily",
-		"engines":       map[string]any{"tavily": map[string]any{"apiKey": "t", "baseUrl": tavily.URL}, "serper": map[string]any{"apiKey": "s", "baseUrl": serper.URL}},
+		"defaultEngine": "serper",
+		"engines": map[string]any{
+			"tavily": map[string]any{"apiKey": "t", "baseUrl": tavily.URL},
+			"serper": map[string]any{"enabled": true, "slots": []any{map[string]any{"usePlatform": false, "apiKey": "s", "baseUrl": serper.URL}}},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +254,11 @@ func TestRunWebSearchNotConfigured(t *testing.T) {
 }
 
 func TestRunWebSearchDisabled(t *testing.T) {
-	h, agentID := newWebHandlerWithConfig(t, `{"providers":{"webSearch":{"enabled":false}}}`)
+	h, agentID := newWebHandler(t)
+	record, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
+	if err := h.mergeSpaceWebProviders(context.Background(), "tenant", record.SpaceID, map[string]any{"web": map[string]any{"enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
 	_, err := h.runWebSearch(context.Background(), "tenant", agentID, json.RawMessage(`{"query":"q"}`))
 	if err == nil || err.Error() != "web search is disabled for this agent" {
 		t.Fatalf("expected disabled error, got %v", err)
@@ -280,10 +287,14 @@ func TestAgentToolCatalogWebTools(t *testing.T) {
 }
 
 func TestAgentToolCatalogWebToolsDisabled(t *testing.T) {
-	h, agentID := newWebHandlerWithConfig(t, `{"providers":{"webSearch":{"enabled":false},"webFetch":{"enabled":false}}}`)
+	h, agentID := newWebHandler(t)
+	record, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
+	if err := h.mergeSpaceWebProviders(context.Background(), "tenant", record.SpaceID, map[string]any{"web": map[string]any{"enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
 	names := catalogToolNames(t, h, agentID)
 	if names["web_search"] || names["web_fetch"] {
-		t.Fatalf("web tools should be hidden when disabled: %#v", names)
+		t.Fatalf("web tools should be hidden when disabled on Space: %#v", names)
 	}
 }
 

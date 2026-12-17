@@ -25,8 +25,8 @@ func TestACPVerifiedApprovalCompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = manager.h.store.updateAgentConfig(ctx, "tenant", a.ID, nil, func(cfg map[string]any) error {
-				cfg["cloud"] = map[string]any{"approvals": map[string]any{"policy": policy}}
+			_, err = manager.h.store.mutateSpaceConfig(ctx, "tenant", a.SpaceID, func(cfg map[string]any) error {
+				cfg["approvals"] = map[string]any{"policy": policy}
 				return nil
 			})
 			if err != nil {

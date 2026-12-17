@@ -565,3 +565,28 @@ func TestAgentTerminalTicketUsesCanonicalSpaceGate(t *testing.T) {
 		t.Fatal("workspace ticket accepted by the computer proxy")
 	}
 }
+
+func TestServerComputerTerminalTicketHandlesPercentEncodedID(t *testing.T) {
+	rig := newWorkspaceProxyRig(t)
+	h, space := rig.h, rig.space
+	router := chi.NewRouter()
+	router.Post("/spaces/{id}/computers/{cid}/terminal-ticket", h.computerTerminalTicket)
+	encodedID := url.PathEscape("server:" + space.ID)
+	req := httptest.NewRequest(http.MethodPost, "/spaces/"+space.ID+"/computers/"+encodedID+"/terminal-ticket", nil)
+	req = req.WithContext(httpx.WithPrincipal(req.Context(), acpLoginPrincipal()))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("percent-encoded server computer ticket: %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Ticket string `json:"ticket"`
+		URL    string `json:"url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.URL, "/api/spaces/"+space.ID+"/workspace-terminal-proxy") {
+		t.Fatalf("expected canonical workspace terminal proxy URL, got %s", out.URL)
+	}
+}

@@ -31,11 +31,11 @@ func TestToolApprovalJevExecutionPaths(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 				defer cancel()
 				node := "node"
-				space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Jev execution", RuntimeNodeID: &node, WorkspaceKind: "host"})
+				space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Jev execution", RuntimeNodeID: &node, WorkspaceKind: "host", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID, "escalateOnDeny": scenario == "escalate-allow"}}})})
 				if err != nil {
 					t.Fatal(err)
 				}
-				a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID, "escalateOnDeny": scenario == "escalate-allow"}}}})})
+				a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -151,8 +151,8 @@ func TestToolApprovalJevExecutionPaths(t *testing.T) {
 				case "cancel":
 					stop()
 				case "policy-changed":
-					_, err = store.updateAgentConfig(ctx, "tenant", a.ID, nil, func(cfg map[string]any) error {
-						cfg["cloud"].(map[string]any)["approvals"].(map[string]any)["policy"] = "always_ask"
+					_, err = store.mutateSpaceConfig(ctx, "tenant", space.ID, func(cfg map[string]any) error {
+						cfg["approvals"].(map[string]any)["policy"] = "always_ask"
 						return nil
 					})
 				case "target-changed":
@@ -174,8 +174,8 @@ func TestToolApprovalJevExecutionPaths(t *testing.T) {
 					default:
 					}
 					if scenario == "human-policy-changed" {
-						_, err = store.updateAgentConfig(ctx, "tenant", a.ID, nil, func(cfg map[string]any) error {
-							cfg["cloud"].(map[string]any)["approvals"].(map[string]any)["policy"] = "always_ask"
+						_, err = store.mutateSpaceConfig(ctx, "tenant", space.ID, func(cfg map[string]any) error {
+							cfg["approvals"].(map[string]any)["policy"] = "always_ask"
 							return nil
 						})
 						if err != nil {

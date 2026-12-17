@@ -23,6 +23,8 @@ func TestApprovalScopeDecisions(t *testing.T) {
 		cfg                    toolApprovalConfig
 	}{
 		{"read", "fs_read", `{}`, "allow", toolApprovalConfig{Policy: "ai"}},
+		{"list-skills", "list_skills", `{}`, "allow", toolApprovalConfig{Policy: "ai"}},
+		{"read-skill", "read_skill", `{"name":"review"}`, "allow", toolApprovalConfig{Policy: "ai"}},
 		{"search", "re_web_search", `{}`, "allow", toolApprovalConfig{Policy: "ai"}},
 		{"acp-read", "fs/read_text_file", `{}`, "allow", toolApprovalConfig{Policy: "ai"}},
 		{"write", "fs_write", `{}`, "ai", toolApprovalConfig{Policy: "ai"}},
@@ -57,7 +59,7 @@ func TestApprovalScopeReadOnlyWithoutEvaluation(t *testing.T) {
 	s, a, session, run := approvalFixture(t, map[string]any{"policy": "ai"})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	for _, name := range []string{"fs_read", "web_search"} {
+	for _, name := range []string{"fs_read", "web_search", "list_skills", "read_skill"} {
 		check, err := s.toolExecutionGuard(ctx, "tenant", a.ID, session.ID, run.ID, name, name, json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +84,7 @@ func TestApprovalScopeChangeInvalidatesApproval(t *testing.T) {
 	}()
 	id := waitApproval(t, s.store, session.ID)
 	_, err := s.store.mutateSpaceConfig(ctx, "tenant", a.SpaceID, func(cfg map[string]any) error {
-		cfg["approvals"] = map[string]any{"dangerousTools": []string{"fs_read"}}
+		cfg["approvals"] = map[string]any{"policy": "always_ask", "dangerousTools": []string{"fs_read"}}
 		return nil
 	})
 	if err != nil {
@@ -152,8 +154,8 @@ func TestAutomationApprovalBypassAdmission(t *testing.T) {
 				_, _ = io.WriteString(w, textCompletion("done"))
 			})
 			ctx := context.Background()
-			_, err := s.store.updateAgentConfig(ctx, "tenant", a.ID, nil, func(cfg map[string]any) error {
-				cfg["cloud"] = map[string]any{"approvals": map[string]any{"policy": "always_ask"}}
+			_, err := s.store.mutateSpaceConfig(ctx, "tenant", a.SpaceID, func(cfg map[string]any) error {
+				cfg["approvals"] = map[string]any{"policy": "always_ask"}
 				return nil
 			})
 			if err != nil {
@@ -232,16 +234,18 @@ func TestSpaceApprovalConfigHTTP(t *testing.T) {
 		return w
 	}
 	owner := httpx.Principal{TenantID: "tenant", Role: "owner"}
-	if w := request(http.MethodGet, "", owner); w.Code != 200 || !strings.Contains(w.Body.String(), `"scope":"risky"`) {
+	if w := request(http.MethodGet, "", owner); w.Code != 200 || !strings.Contains(w.Body.String(), `"scope":"risky"`) || !strings.Contains(w.Body.String(), `"policy":"allow_all"`) {
 		t.Fatalf("default=%d %s", w.Code, w.Body.String())
 	}
-	if w := request(http.MethodPut, `{"dangerousTools":["fs_read"],"safeTools":["mcp__docs__*"]}`, owner); w.Code != 200 {
+	if w := request(http.MethodPut, `{"policy":"ai","dangerousTools":["fs_read"],"safeTools":["mcp__docs__*"],"alwaysAllow":["web_search"],"alwaysDeny":["shell_exec"],"askTimeoutSeconds":120,"rules":[{"id":"r1","matcher":"fs_write","action":"ask"}],"aiGate":{"provider":"jev","routeId":"route-1","confidenceThreshold":0.8,"jevMigrationEnc":"client-injected"}}`, owner); w.Code != 200 {
 		t.Fatalf("save=%d %s", w.Code, w.Body.String())
+	} else if strings.Contains(w.Body.String(), "jevMigrationEnc") || !strings.Contains(w.Body.String(), `"policy":"ai"`) || !strings.Contains(w.Body.String(), `"routeId":"route-1"`) {
+		t.Fatalf("saved body=%s", w.Body.String())
 	}
-	if w := request(http.MethodPut, `{"scope":"all"}`, owner); w.Code != 200 || !strings.Contains(w.Body.String(), "fs_read") {
+	if w := request(http.MethodPut, `{"scope":"all"}`, owner); w.Code != 200 || !strings.Contains(w.Body.String(), "fs_read") || !strings.Contains(w.Body.String(), `"policy":"ai"`) {
 		t.Fatalf("merge=%d %s", w.Code, w.Body.String())
 	}
-	for _, body := range []string{`{"scope":"invalid"}`, `{"safeTools":[""]}`, `{"autoAllowReadOnly":"yes"}`, `{"policy":"allow_all"}`} {
+	for _, body := range []string{`{"scope":"invalid"}`, `{"safeTools":[""]}`, `{"autoAllowReadOnly":"yes"}`, `{"policy":"invalid"}`, `{"unsupported":true}`} {
 		if w := request(http.MethodPut, body, owner); w.Code != 400 {
 			t.Fatalf("invalid=%s code=%d", body, w.Code)
 		}

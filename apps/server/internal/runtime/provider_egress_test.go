@@ -46,6 +46,31 @@ func TestPublicProviderURLRejectsPrivateDestinations(t *testing.T) {
 	}
 }
 
+func TestPrivateProviderModeAllowsLocalhostWhileBlockingMetadataAndUnspecified(t *testing.T) {
+	allowed := map[string]string{
+		"http://127.0.0.1:3425/v1":          "http://127.0.0.1:3425/v1/models",
+		"http://localhost:11434/v1":         "http://localhost:11434/v1/models",
+		"http://host.docker.internal:8000":  "http://host.docker.internal:8000/v1/models",
+		"http://192.168.1.10:8080/v1":       "http://192.168.1.10:8080/v1/models",
+	}
+	for base, want := range allowed {
+		got, err := providerURL(base, "/v1/models", true)
+		if err != nil || got.String() != want {
+			t.Fatalf("providerURL(%q) = (%v, %v), want %q", base, got, err, want)
+		}
+	}
+	for _, unsafe := range []string{
+		"http://169.254.169.254/latest/meta-data",
+		"http://0.0.0.0:3425/v1",
+		"http://[::]:3425/v1",
+		"http://224.0.0.1/v1",
+	} {
+		if _, err := providerURL(unsafe, "/v1/models", true); err == nil {
+			t.Fatalf("private provider mode accepted unsafe address %q", unsafe)
+		}
+	}
+}
+
 func TestProviderDialRejectsPrivateDNSAnswers(t *testing.T) {
 	for _, answers := range [][]netip.Addr{
 		{netip.MustParseAddr("10.0.0.7")},

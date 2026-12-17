@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -49,26 +48,26 @@ func RecreateStale(ctx context.Context, image string) (RecreateResult, error) {
 		}
 		spec.Image = image
 		bak := spec.Name + ".bak"
-		_ = exec.CommandContext(ctx, dockerBin(), "rm", "-f", bak).Run()
+		_ = CommandContext(ctx, "rm", "-f", bak).Run()
 		if spec.Name != "" {
-			_ = exec.CommandContext(ctx, dockerBin(), "rename", spec.Name, bak).Run()
+			_ = CommandContext(ctx, "rename", spec.Name, bak).Run()
 		}
 		info, err := Run(ctx, spec)
 		if err != nil {
 			if spec.Name != "" {
-				_ = exec.CommandContext(ctx, dockerBin(), "rename", bak, spec.Name).Run()
+				_ = CommandContext(ctx, "rename", bak, spec.Name).Run()
 			}
 			res.Failed = append(res.Failed, c.Name+": "+err.Error())
 			continue
 		}
-		_ = exec.CommandContext(ctx, dockerBin(), "rm", "-f", bak).Run()
+		_ = CommandContext(ctx, "rm", "-f", bak).Run()
 		res.Recreated = append(res.Recreated, info)
 	}
 	return res, nil
 }
 
 func specFromContainer(ctx context.Context, id string) (RunSpec, error) {
-	cmd := exec.CommandContext(ctx, dockerBin(), "inspect", id)
+	cmd := CommandContext(ctx, "inspect", id)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return RunSpec{}, fmt.Errorf("inspect: %s", strings.TrimSpace(string(out)))

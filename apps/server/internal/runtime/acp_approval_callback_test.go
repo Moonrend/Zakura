@@ -94,8 +94,8 @@ func TestACPPermissionNeverSubstitutesPermanentOptions(t *testing.T) {
 			if scenario == "no-single-deny" {
 				policy = "ai"
 			}
-			if _, err := manager.h.store.updateAgentConfig(context.Background(), "tenant", agent.ID, nil, func(cfg map[string]any) error {
-				cfg["cloud"] = map[string]any{"approvals": map[string]any{"policy": policy, "alwaysDeny": []string{"denied"}}}
+			if _, err := manager.h.store.mutateSpaceConfig(context.Background(), "tenant", agent.SpaceID, func(cfg map[string]any) error {
+				cfg["approvals"] = map[string]any{"policy": policy, "alwaysDeny": []string{"denied"}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -145,11 +145,11 @@ func TestACPPlatformCallbacksRequireSharedApproval(t *testing.T) {
 				seedTenant(t, d, "tenant")
 				store := NewStore(d)
 				node := "node"
-				space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Callbacks", RuntimeNodeID: &node, WorkspaceKind: "host"})
+				space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Callbacks", RuntimeNodeID: &node, WorkspaceKind: "host", Config: json.RawMessage(`{"approvals":{"policy":"always_ask","alwaysAllow":["*"]}}`)})
 				if err != nil {
 					t.Fatal(err)
 				}
-				a, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID, Config: json.RawMessage(`{"cloud":{"approvals":{"policy":"always_ask","alwaysAllow":["*"]}}}`)})
+				a, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 				if err != nil {
 					t.Fatal(err)
 				}

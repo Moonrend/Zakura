@@ -136,7 +136,7 @@ func (h *handler) deleteComputer(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	space := chi.URLParam(r, "id")
-	computer := chi.URLParam(r, "cid")
+	computer := computerIDParam(r)
 	if err := h.prepareComputerDeletion(r.Context(), p.TenantID, space, computer); err != nil {
 		computerStatusError(w, err)
 		return

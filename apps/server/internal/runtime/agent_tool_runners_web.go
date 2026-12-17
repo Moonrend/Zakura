@@ -145,25 +145,113 @@ func (h *handler) platformServiceEndpoint(ctx context.Context, key string) strin
 	return strings.TrimSuffix(strings.TrimSpace(*row.EndpointURL), "/")
 }
 
-func agentProviderConfig(record Agent, key string) map[string]any {
-	cfg := map[string]any{}
-	_ = json.Unmarshal(record.Config, &cfg)
-	return nestedMap(cfg, "providers", key)
+type webEntrySlot struct {
+	apiKey      string
+	baseURL     string
+	usePlatform bool
+	extra       map[string]any
+}
+
+func extractWebEntrySlots(entry map[string]any) ([]webEntrySlot, bool) {
+	raw, exists := entry["slots"]
+	if !exists || raw == nil {
+		return nil, false
+	}
+	parseSlotMap := func(m map[string]any) (webEntrySlot, bool) {
+		if enabled, ok := m["enabled"].(bool); ok && !enabled {
+			return webEntrySlot{}, false
+		}
+		extra := nestedMap(m, "extra")
+		base := firstNonEmpty(mapStringValue(m["baseUrl"]), mapStringValue(extra["baseUrl"]), mapStringValue(extra["endpoint"]))
+		return webEntrySlot{
+			apiKey:      strings.TrimSpace(mapStringValue(m["apiKey"])),
+			baseURL:     strings.TrimSuffix(strings.TrimSpace(base), "/"),
+			usePlatform: mapBoolValue(m["usePlatform"]),
+			extra:       extra,
+		}, true
+	}
+	var slots []webEntrySlot
+	switch list := raw.(type) {
+	case []any:
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				if slot, active := parseSlotMap(m); active {
+					slots = append(slots, slot)
+				}
+			}
+		}
+		return slots, true
+	case []map[string]any:
+		for _, m := range list {
+			if slot, active := parseSlotMap(m); active {
+				slots = append(slots, slot)
+			}
+		}
+		return slots, true
+	}
+	return nil, false
 }
 
 func webSearchEngineFromEntry(h *handler, ctx context.Context, id string, entry map[string]any) (webSearchEngine, bool) {
 	if enabled, ok := entry["enabled"].(bool); ok && !enabled {
 		return webSearchEngine{}, false
 	}
-	engine := webSearchEngine{ID: id, APIKey: strings.TrimSpace(mapStringValue(entry["apiKey"])), BaseURL: strings.TrimSuffix(strings.TrimSpace(mapStringValue(entry["baseUrl"])), "/")}
+	engine := webSearchEngine{
+		ID:      id,
+		APIKey:  strings.TrimSpace(mapStringValue(entry["apiKey"])),
+		BaseURL: strings.TrimSuffix(strings.TrimSpace(mapStringValue(entry["baseUrl"])), "/"),
+	}
+	slots, hasSlots := extractWebEntrySlots(entry)
 	switch id {
 	case "tavily", "serper", "brave", "bing":
+		if engine.APIKey == "" {
+			for _, slot := range slots {
+				if slot.apiKey != "" {
+					engine.APIKey = slot.apiKey
+					if engine.BaseURL == "" {
+						engine.BaseURL = slot.baseURL
+					}
+					break
+				}
+			}
+		}
 		if engine.APIKey == "" {
 			return webSearchEngine{}, false
 		}
 	case "jina":
+		if engine.APIKey == "" && engine.BaseURL == "" && len(slots) > 0 {
+			chosen := slots[0]
+			for _, slot := range slots {
+				if slot.apiKey != "" || slot.baseURL != "" {
+					chosen = slot
+					break
+				}
+			}
+			engine.APIKey = chosen.apiKey
+			engine.BaseURL = chosen.baseURL
+		}
+		if hasSlots && len(slots) == 0 && !mapBoolValue(entry["enabled"]) && engine.APIKey == "" && engine.BaseURL == "" {
+			return webSearchEngine{}, false
+		}
 	case "searxng":
 		if engine.BaseURL == "" {
+			for _, slot := range slots {
+				if slot.baseURL != "" {
+					engine.BaseURL = slot.baseURL
+					if engine.APIKey == "" {
+						engine.APIKey = slot.apiKey
+					}
+					break
+				}
+				if slot.usePlatform && h != nil {
+					if ep := h.platformServiceEndpoint(ctx, "searxng"); ep != "" {
+						engine.BaseURL = ep
+						break
+					}
+				}
+			}
+		}
+		if engine.BaseURL == "" && h != nil {
 			engine.BaseURL = h.platformServiceEndpoint(ctx, "searxng")
 		}
 		if engine.BaseURL == "" {
@@ -390,7 +478,11 @@ func webSearchJina(ctx context.Context, engine webSearchEngine, query string, li
 	if base == "" {
 		base = "https://s.jina.ai"
 	}
-	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/"+url.PathEscape(query), nil, nil)
+	var headers map[string]string
+	if engine.APIKey != "" {
+		headers = map[string]string{"Authorization": "Bearer " + engine.APIKey}
+	}
+	raw, status, err := webSearchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/"+url.PathEscape(query), nil, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -716,7 +808,11 @@ func fetchJinaReader(ctx context.Context, backend webFetchBackend, rawURL string
 	if base == "" {
 		base = "https://r.jina.ai"
 	}
-	raw, status, err := webFetchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/r/"+rawURL, nil, map[string]string{"Accept": "text/plain"})
+	headers := map[string]string{"Accept": "text/plain"}
+	if backend.APIKey != "" {
+		headers["Authorization"] = "Bearer " + backend.APIKey
+	}
+	raw, status, err := webFetchRequest(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/r/"+rawURL, nil, headers)
 	if err != nil {
 		return "", err
 	}

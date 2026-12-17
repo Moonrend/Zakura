@@ -31,11 +31,11 @@ func TestACPCallbacksFSAndTerminalLifecycle(t *testing.T) {
 	seedTenant(t, d, "tenant")
 	node := "node"
 	store := NewStore(d)
-	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Server", WorkspaceKind: "host", RuntimeNodeID: &node})
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Server", WorkspaceKind: "host", RuntimeNodeID: &node, Config: json.RawMessage(`{"approvals":{"policy":"allow_all"}}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID, Config: json.RawMessage(`{"cloud":{"approvals":{"policy":"allow_all"}}}`)})
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

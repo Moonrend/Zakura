@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/sandbox"
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
 var sandboxSpaceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
@@ -24,6 +25,7 @@ func (h *Handler) sandboxRoot(spaceID string) (string, error) {
 	if err != nil || h.StorageRoot == "" {
 		return "", fmt.Errorf("sandbox storage root is unavailable")
 	}
+	root = statefs.NormalizeDarwinSystemRoot(root)
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil || resolved != root {
 		return "", fmt.Errorf("sandbox storage root must be an existing non-symlink directory")

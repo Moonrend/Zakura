@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -103,7 +102,7 @@ func PullWithProgress(ctx context.Context, image string, onProgress func(PullEve
 	if err := Require(); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, dockerBin(), "pull", image)
+	cmd := CommandContext(ctx, "pull", image)
 	out := &pullOutput{onProgress: onProgress}
 	var err error
 	if onProgress == nil {

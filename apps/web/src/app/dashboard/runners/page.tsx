@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
+  ArrowUpCircle,
   Cpu,
   Globe,
   Loader2,
@@ -31,6 +32,7 @@ import {
 } from "@/components/tailscale-mesh-panel";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
+import { ImageUpdateIndicator } from "@/components/image-update-status";
 import { SettingsHeader, TableActions } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -152,6 +154,16 @@ export default function RunnersPage() {
             >
               <RefreshCw className={refreshing ? "animate-spin" : undefined} />
               刷新
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              nativeButton={false}
+              render={<Link href="/dashboard/runners/upgrades" />}
+            >
+              <ArrowUpCircle />
+              升级中心
+              <ImageUpdateIndicator className="ml-0.5" />
             </Button>
             <Button
               size="sm"

@@ -53,7 +53,9 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	}
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer "+cfg.Token)
-	c, _, err := websocket.DefaultDialer.DialContext(ctx, u, hdr)
+	dialer := *websocket.DefaultDialer
+	dialer.Proxy = sys.LoopbackAwareProxy
+	c, _, err := dialer.DialContext(ctx, u, hdr)
 	if err != nil {
 		return err
 	}

@@ -36,7 +36,7 @@ func NewGateway(store *Store) *Gateway {
 	transport.MaxIdleConns = 256
 	transport.MaxIdleConnsPerHost = 64
 	transport.ResponseHeaderTimeout = 90 * time.Second
-	allowPrivate := store.deps.ProviderTestPrivate
+	allowPrivate := store != nil && store.deps.AllowPrivateProviders()
 	return &Gateway{store: store, client: &http.Client{Transport: transport}, providerClient: newProviderHTTPClient(allowPrivate), allowPrivate: allowPrivate, captureSlots: make(chan struct{}, gatewayCaptureSlots)}
 }
 
@@ -165,7 +165,7 @@ func (g *Gateway) providerHTTPClient() *http.Client {
 	if g.providerClient != nil {
 		return g.providerClient
 	}
-	return newProviderHTTPClient(false)
+	return newProviderHTTPClient(g.allowPrivate)
 }
 
 // endpointFor maps a client operation onto the upstream's native endpoint. The

@@ -155,6 +155,7 @@ var ordered = []migration{
 	{33, "gateway_response_turns", "ALTER TABLE gateway_response_links ADD COLUMN turn_json TEXT;", ""},
 	{34, "retire_embedded_runner", retireEmbeddedRunnerSQL, ""},
 	{35, "bot_file_contents", `CREATE TABLE zakurabot_file_contents (file_id TEXT PRIMARY KEY REFERENCES zakurabot_files(id) ON DELETE CASCADE, data BLOB NOT NULL); UPDATE cloud_agent_sessions SET kind='system' WHERE kind='chat' AND id IN (SELECT session_id FROM agent_channel_threads WHERE external_thread_key LIKE 'zakurabot:%');`, ""},
+	{36, "space_skills_enabled", "ALTER TABLE space_skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;", "ALTER TABLE space_skills ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;"},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

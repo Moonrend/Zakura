@@ -367,8 +367,13 @@ func (h *handler) putACPConfig(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	actor := principal(r)
 	next, err := h.mutateSpaceACP(r.Context(), s.TenantID, s.ID, acpMap(cfg), func(previous map[string]any) (map[string]any, error) {
-		return acpConfigJSON(mergeACPConfig(parseACPConfig(previous), parseACPConfig(incoming)), previous), nil
+		merged := mergeACPConfig(parseACPConfig(previous), parseACPConfig(incoming))
+		if _, err := h.ensureSpaceACPZakuraRoutes(r.Context(), actor, s, &merged); err != nil {
+			return nil, err
+		}
+		return acpConfigJSON(merged, previous), nil
 	})
 	if err != nil {
 		statusErr(w, err)
@@ -396,6 +401,7 @@ func (h *handler) putACPProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid profile id")
 		return
 	}
+	actor := principal(r)
 	var saved acpSetup
 	_, err = h.mutateSpaceACP(r.Context(), s.TenantID, s.ID, acpMap(cfg), func(previous map[string]any) (map[string]any, error) {
 		parsed := parseACPConfig(previous)
@@ -403,6 +409,10 @@ func (h *handler) putACPProfile(w http.ResponseWriter, r *http.Request) {
 		one := acpConfig{Agents: map[string]acpSetup{id: parseACPSetup(id, profile, true)}}
 		saved = mergeACPConfig(parsed, one).Agents[id]
 		parsed.Agents[id] = saved
+		if _, err := h.ensureSpaceACPZakuraRoutes(r.Context(), actor, s, &parsed); err != nil {
+			return nil, err
+		}
+		saved = parsed.Agents[id]
 		return acpConfigJSON(parsed, previous), nil
 	})
 	if err != nil {
@@ -436,11 +446,15 @@ func (h *handler) deleteACPProfile(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 func (h *handler) acpProfile(ctx context.Context, tenant, agent, id string) (map[string]any, error) {
-	_, cfg, err := h.acpSpace(ctx, tenant, agent, "")
+	s, cfg, err := h.acpSpace(ctx, tenant, agent, "")
 	if err != nil {
 		return nil, err
 	}
-	return acpRuntimeProfile(acpMap(cfg), id)
+	acp, err := h.healSpaceACPZakuraRoute(ctx, s, cfg, id)
+	if err != nil {
+		return nil, err
+	}
+	return acpRuntimeProfile(acp, id)
 }
 func (h *handler) probeACPProfile(w http.ResponseWriter, r *http.Request) {
 	s, profile, err := h.requestACPProfile(r)

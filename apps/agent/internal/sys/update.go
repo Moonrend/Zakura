@@ -276,7 +276,10 @@ func downloadFile(ctx context.Context, url string, dest io.Writer, idleTimeout t
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = LoopbackAwareProxy
+	client := &http.Client{Transport: transport}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", context.Cause(ctx)

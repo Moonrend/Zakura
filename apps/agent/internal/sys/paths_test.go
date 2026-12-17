@@ -1,6 +1,8 @@
 package sys
 
 import (
+	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"testing"
@@ -20,5 +22,25 @@ func TestDefaultDataDirNotHardcodedVarZakura(t *testing.T) {
 		if !strings.Contains(d, "Application Support") && !strings.Contains(d, "zakura") {
 			t.Fatalf("macOS 数据目录异常: %s", d)
 		}
+	}
+}
+
+func TestLoopbackDetectionAndProxyBypass(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("NO_PROXY", "")
+	for _, raw := range []string{"http://localhost:8787/api", "http://127.0.0.1:8787/api", "http://[::1]:8787/api"} {
+		if !IsLoopbackURL(raw) {
+			t.Fatalf("expected loopback URL: %s", raw)
+		}
+		u, _ := url.Parse(raw)
+		proxyURL, err := LoopbackAwareProxy(&http.Request{URL: u})
+		if err != nil || proxyURL != nil {
+			t.Fatalf("loopback URL %s routed through proxy: %v %v", raw, proxyURL, err)
+		}
+	}
+	SetServerURL("http://localhost:8787")
+	defer SetServerURL("")
+	if got := primaryIP(); got != "127.0.0.1" {
+		t.Fatalf("expected 127.0.0.1 for loopback server, got %q", got)
 	}
 }

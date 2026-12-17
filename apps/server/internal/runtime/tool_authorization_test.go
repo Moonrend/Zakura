@@ -38,7 +38,7 @@ func TestToolApprovalGuardsPreToolHooks(t *testing.T) {
 				case "hook-cancelled":
 					cancel()
 				case "hook-policy":
-					return "", s.store.deps.Gorm.Table("agents").Where("id=?", a.ID).Update("config_json", `{"cloud":{"approvals":{"policy":"always_ask","alwaysDeny":["fs_read"]}}}`).Error
+					return "", s.store.deps.Gorm.Table("spaces").Where("id=?", a.SpaceID).Update("config_json", `{"approvals":{"policy":"always_ask","alwaysDeny":["fs_read"]}}`).Error
 				case "hook-target":
 					return "", s.store.deps.Gorm.Table("spaces").Where("id=?", a.SpaceID).Update("runtime_node_id", "replacement").Error
 				}

@@ -154,25 +154,40 @@ type acpConfig struct {
 }
 
 func acpStrings(value any, limit int) []string {
-	list, _ := value.([]any)
 	out := []string{}
-	for _, item := range list {
-		if text, ok := item.(string); ok {
+	switch list := value.(type) {
+	case []string:
+		for _, text := range list {
 			out = append(out, text)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
 		}
-		if limit > 0 && len(out) >= limit {
-			break
+	case []any:
+		for _, item := range list {
+			if text, ok := item.(string); ok {
+				out = append(out, text)
+			}
+			if limit > 0 && len(out) >= limit {
+				break
+			}
 		}
 	}
 	return out
 }
 
 func acpStringMap(value any) map[string]string {
-	object, _ := value.(map[string]any)
 	out := map[string]string{}
-	for key, item := range object {
-		if text, ok := item.(string); ok {
+	switch object := value.(type) {
+	case map[string]string:
+		for key, text := range object {
 			out[key] = text
+		}
+	case map[string]any:
+		for key, item := range object {
+			if text, ok := item.(string); ok {
+				out[key] = text
+			}
 		}
 	}
 	return out
@@ -233,7 +248,18 @@ func parseACPConfig(raw map[string]any) acpConfig {
 	if policy, _ := raw["permissionPolicy"].(string); policy == "allow" {
 		cfg.PermissionPolicy = "allow"
 	}
-	if grants, ok := raw["permissionGrants"].([]any); ok {
+	switch grants := raw["permissionGrants"].(type) {
+	case []acpGrant:
+		for _, g := range grants {
+			if strings.TrimSpace(g.Kind) == "" {
+				continue
+			}
+			cfg.PermissionGrants = append(cfg.PermissionGrants, acpGrant{Kind: strings.TrimSpace(g.Kind), PathPrefix: strings.ReplaceAll(strings.TrimSpace(g.PathPrefix), `\`, "/")})
+			if len(cfg.PermissionGrants) >= 200 {
+				break
+			}
+		}
+	case []any:
 		for _, item := range grants {
 			rec, _ := item.(map[string]any)
 			kind, _ := rec["kind"].(string)
@@ -431,6 +457,9 @@ func mergeACPConfig(existing, incoming acpConfig) acpConfig {
 				if value, present := next.Managed[key]; !present || value == "" || isMaskedACPSecret(value) {
 					managed[key] = prevValue
 				}
+			}
+			if next.ModelProvider == "zakura" && strings.TrimSpace(managed["zakura_base_url"]) == "" && strings.TrimSpace(prev.Managed["zakura_base_url"]) != "" {
+				managed["zakura_base_url"] = prev.Managed["zakura_base_url"]
 			}
 		}
 		next.Managed = managed

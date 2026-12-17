@@ -30,12 +30,12 @@ func TestToolApprovalJevDecisionMatrix(t *testing.T) {
 				store, _, upstream, route, calls := jevFixture(t, answer)
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
-				space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Jev approval"})
+				gate := map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID, "escalateOnDeny": scenario == "escalate-deny"}
+				space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Jev approval", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": gate}})})
 				if err != nil {
 					t.Fatal(err)
 				}
-				gate := map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID, "escalateOnDeny": scenario == "escalate-deny"}
-				a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": gate}}})})
+				a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,11 +98,11 @@ func TestToolApprovalJevDecisionMatrix(t *testing.T) {
 
 func TestToolApprovalJevPolicyChangeDuringEvaluation(t *testing.T) {
 	store, gateway, _, route, _ := jevFixture(t, strings.Replace(validJevAnswer, `"confidence":0.61`, `"confidence":0.95`, 1))
-	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Policy change"})
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "Policy change", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}}})})
+	a, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +121,8 @@ func TestToolApprovalJevPolicyChangeDuringEvaluation(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		_, updateErr := store.updateAgentConfig(req.Context(), "tenant", a.ID, nil, func(cfg map[string]any) error {
-			cfg["cloud"].(map[string]any)["approvals"].(map[string]any)["policy"] = "always_ask"
+		_, updateErr := store.mutateSpaceConfig(req.Context(), "tenant", space.ID, func(cfg map[string]any) error {
+			cfg["approvals"].(map[string]any)["policy"] = "always_ask"
 			return nil
 		})
 		if updateErr != nil {
@@ -148,11 +148,11 @@ func TestToolApprovalJevReceivesBoundedContext(t *testing.T) {
 			store, gateway, _, route, _ := jevFixture(t, strings.Replace(validJevAnswer, `"confidence":0.61`, `"confidence":0.95`, 1))
 			ctx := context.Background()
 			node := "workspace-node"
-			space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Review", RuntimeNodeID: &node, WorkspaceKind: "host"})
+			space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Review", RuntimeNodeID: &node, WorkspaceKind: "host", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}})})
 			if err != nil {
 				t.Fatal(err)
 			}
-			a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"systemPrompt": "private-system-sentinel", "approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}}})})
+			a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"systemPrompt": "private-system-sentinel"}})})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -88,11 +88,11 @@ func TestToolApprovalLegacyLLMDecisionMatrix(t *testing.T) {
 			if _, err := store.CreateRoute(ctx, "tenant", ModelRoute{Name: "Default", Capability: "chat", UpstreamID: other.ID, Model: "default-model", IsDefault: true, Priority: 100, Weight: 100}); err != nil {
 				t.Fatal(err)
 			}
-			space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Legacy approval"})
+			space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Legacy approval", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "llm", "scope": "all", "routeId": route.ID, "escalateOnDeny": false}}})})
 			if err != nil {
 				t.Fatal(err)
 			}
-			a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "llm", "scope": "all", "routeId": route.ID, "escalateOnDeny": false}}}})})
+			a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -135,9 +135,19 @@ export async function api<T = unknown>(path: string, init?: ApiInit): Promise<T>
       ? 0
       : (init?.cacheTtlMs ?? DEFAULT_GET_TTL_MS);
 
-  if (ttl > 0) {
+  if (ttl > 0 && !init?.signal?.aborted) {
     const hit = responseCache.get(key);
     if (hit && hit.expires > Date.now()) return hit.data as T;
+  }
+
+  // 带 AbortSignal 的请求不参与 in-flight 去重：避免调用方 A abort 后导致共享同一 promise 的调用方 B 收到 AbortError，
+  // 也避免调用方 B 复用无 signal 的请求而无法响应自身的 signal。
+  if (init?.signal) {
+    const data = await executeRequest<T>(path, init);
+    if (ttl > 0) {
+      responseCache.set(key, { expires: Date.now() + ttl, data });
+    }
+    return data;
   }
 
   const pending = inflight.get(key);

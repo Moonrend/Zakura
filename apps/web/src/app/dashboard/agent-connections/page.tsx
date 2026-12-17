@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { fetchAgents } from "@/lib/agents";
 
-/** 旧入口：跳转到某个 Agent 的平台子页 */
 export default function AgentConnectionsRedirectPage() {
   const router = useRouter();
 
@@ -14,15 +13,11 @@ export default function AgentConnectionsRedirectPage() {
     void fetchAgents()
       .then((agents) => {
         if (cancelled) return;
-        if (agents[0]) {
-          const first = agents[0];
-          if (first.spaceId) {
-            router.replace(
-              `/dashboard/spaces/${first.spaceId}/settings/platforms`,
-            );
-          } else {
-            router.replace(`/dashboard/agents/${first.id}`);
-          }
+        const first = agents.find((a) => a.spaceId) ?? agents[0];
+        if (first?.spaceId) {
+          router.replace(
+            `/dashboard/spaces/${encodeURIComponent(first.spaceId)}/settings/connect?tab=platforms`,
+          );
         } else {
           router.replace("/dashboard/spaces");
         }

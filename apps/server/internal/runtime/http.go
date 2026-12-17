@@ -47,7 +47,7 @@ type handler struct {
 
 func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecycle {
 	h := &handler{deps: deps, store: NewStore(deps), mcpSessions: map[string]spaceMCPSession{}, otelLimits: newOTelLimiter()}
-	if err := h.store.protectStoredAgentApprovals(deps.RunContext()); err != nil {
+	if err := h.store.protectStoredSpaceApprovals(deps.RunContext()); err != nil {
 		panic(fmt.Errorf("initialize tool approval protection: %w", err))
 	}
 	if _, err := h.store.RecoverRuns(deps.RunContext()); err != nil {
@@ -102,6 +102,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Get("/api/spaces/{id}/workspace-terminal-proxy", h.spaceTerminalProxy)
 	r.Get("/api/spaces/{id}/computers/{cid}/terminal-proxy", h.computerTerminalProxy)
 	r.Get("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
+	r.Head("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
 	r.Handle("/api/socket.io", http.HandlerFunc(h.socketIO))
 	r.Handle("/api/socket.io/", http.HandlerFunc(h.socketIO))
 	r.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
@@ -422,6 +423,12 @@ func (h *handler) patchSpace(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	if _, hasConfig := p["config"]; hasConfig {
+		if e = h.acp.enforceApprovalPolicies(principal(r).TenantID, "", x.ID); e != nil {
+			statusErr(w, e)
+			return
+		}
+	}
 	httpx.JSON(w, 200, h.spaceDTO(r.Context(), principal(r).TenantID, x))
 }
 func (h *handler) deleteSpace(w http.ResponseWriter, r *http.Request) {
@@ -582,10 +589,6 @@ func (h *handler) patchAgent(w http.ResponseWriter, r *http.Request) {
 	delete(p, "restart")
 	x, e := h.store.UpdateAgent(r.Context(), actor.TenantID, current.ID, p)
 	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	if e = h.acp.enforceApprovalPolicies(actor.TenantID, current.ID, ""); e != nil {
 		statusErr(w, e)
 		return
 	}
@@ -904,34 +907,9 @@ func (h *handler) cloudConfig(w http.ResponseWriter, r *http.Request) {
 	if cloud == nil {
 		cloud = map[string]any{}
 	}
-	approvals, _ := cloud["approvals"].(map[string]any)
-	if approvals == nil {
-		approvals = map[string]any{}
-		cloud["approvals"] = approvals
-	}
-	if policy, _ := approvals["policy"].(string); policy == "" {
-		var acpSessions int64
-		if err := h.deps.Gorm.WithContext(r.Context()).Table("cloud_agent_sessions").Where("tenant_id=? AND agent_id=? AND kind='acp'", a.TenantID, a.ID).Count(&acpSessions).Error; err != nil {
-			statusErr(w, err)
-			return
-		}
-		if acpSessions > 0 {
-			_, raw, err := h.acpSpace(r.Context(), a.TenantID, a.ID, a.SpaceID)
-			if err != nil {
-				statusErr(w, err)
-				return
-			}
-			if parseACPConfig(acpMap(raw)).PermissionPolicy != "allow" {
-				approvals["policy"] = "always_ask"
-			}
-		}
-	}
-	if approvals["policy"] == "ask" {
-		approvals["policy"] = "always_ask"
-	}
+	delete(cloud, "approvals")
 	var routes int64
 	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelRoute{}).Where("tenant_id=? AND capability='chat' AND status='ready'", principal(r).TenantID).Count(&routes).Error
-	redactCloudApprovals(cloud)
 	httpx.JSON(w, 200, map[string]any{"cloud": cloud, "hasChatRoute": routes > 0})
 }
 func (h *handler) updateCloudConfig(w http.ResponseWriter, r *http.Request) {
@@ -940,12 +918,7 @@ func (h *handler) updateCloudConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	if approvals, ok := patch["approvals"].(map[string]any); ok {
-		if gate, ok := approvals["aiGate"].(map[string]any); ok {
-			delete(gate, "jevMigrationEnc")
-			delete(gate, "jevMigrationPending")
-		}
-	}
+	delete(patch, "approvals")
 	p := principal(r)
 	var cloud map[string]any
 	_, e := h.store.updateAgentConfig(r.Context(), p.TenantID, chi.URLParam(r, "id"), nil, func(cfg map[string]any) error {
@@ -953,21 +926,8 @@ func (h *handler) updateCloudConfig(w http.ResponseWriter, r *http.Request) {
 		if cloud == nil {
 			cloud = map[string]any{}
 		}
+		delete(cloud, "approvals")
 		mergeConfigPatch(cloud, patch)
-		if approvals, ok := cloud["approvals"].(map[string]any); ok {
-			if policy, _ := approvals["policy"].(string); policy == "ask" {
-				approvals["policy"] = "always_ask"
-			}
-			if gate, ok := approvals["aiGate"].(map[string]any); ok {
-				if err := protectLegacyJevGate(h.deps.Secret, p.TenantID, chi.URLParam(r, "id"), gate); err != nil {
-					return err
-				}
-			}
-			encoded, _ := json.Marshal(map[string]any{"cloud": cloud})
-			if _, err := parseApprovalConfig(encoded, "allow_all"); err != nil {
-				return err
-			}
-		}
 		cfg["cloud"] = cloud
 		return nil
 	})
@@ -975,11 +935,6 @@ func (h *handler) updateCloudConfig(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	if e = h.acp.enforceApprovalPolicies(p.TenantID, chi.URLParam(r, "id"), ""); e != nil {
-		statusErr(w, e)
-		return
-	}
-	redactCloudApprovals(cloud)
 	httpx.JSON(w, 200, map[string]any{"cloud": cloud})
 }
 func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
@@ -989,13 +944,20 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	_ = h.canonicalizeSpaceSkills(r.Context(), p.TenantID, agent.SpaceID)
 	type skillRow struct {
 		Name        string `gorm:"column:name"`
 		Title       string `gorm:"column:title"`
 		Description string `gorm:"column:description"`
 	}
 	var skillRows []skillRow
-	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT s.name AS name,s.title AS title,s.description AS description FROM agent_skills a JOIN skills s ON s.id=a.skill_id WHERE a.tenant_id=? AND a.agent_id=? AND a.enabled=TRUE AND a.status<>'error' ORDER BY s.name`, p.TenantID, agent.ID).Scan(&skillRows).Error; e != nil {
+	if e := h.deps.Gorm.WithContext(r.Context()).
+		Table("space_skills AS i").
+		Select("i.name AS name,s.title AS title,s.description AS description").
+		Joins("JOIN skills s ON s.id=i.skill_id AND s.tenant_id=i.tenant_id").
+		Where("i.tenant_id=? AND i.space_id=? AND i.enabled=? AND i.status='installed'", p.TenantID, agent.SpaceID, true).
+		Order("i.name").
+		Scan(&skillRows).Error; e != nil {
 		statusErr(w, e)
 		return
 	}

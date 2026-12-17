@@ -29,17 +29,15 @@ func (h *handler) authorizeAgentTool(ctx context.Context, tenant, agent, session
 		return errors.New("memory is not enabled for this agent")
 	}
 	if name == "web_search" || name == "web_fetch" {
-		var config map[string]any
-		if len(a.Config) > 0 && json.Unmarshal(a.Config, &config) != nil {
-			return errors.New("invalid agent configuration")
+		webDefaults, err := h.spaceWebToolDefaults(ctx, tenant, a.SpaceID)
+		if err != nil {
+			return err
 		}
-		providers, _ := config["providers"].(map[string]any)
-		defaults := h.platformWebToolDefaults(ctx)
-		key, fallback := "webSearch", defaults.webSearchEnabled
+		enabled := webDefaults.webSearchEnabled
 		if name == "web_fetch" {
-			key, fallback = "webFetch", defaults.webFetchEnabled
+			enabled = webDefaults.webFetchEnabled
 		}
-		if !providerToolEnabled(providers, key, fallback) {
+		if !enabled {
 			return fmt.Errorf("tool %s is disabled for this agent", name)
 		}
 	}

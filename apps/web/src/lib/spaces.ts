@@ -1,12 +1,28 @@
 import { api } from "@/lib/api";
-import type { SpaceToolApprovalConfig } from "@zakura/shared";
+import {
+  parseSpaceToolApprovalConfig,
+  type SpaceToolApprovalConfig,
+} from "@zakura/shared";
 
-export function fetchSpaceApprovals(id: string) {
-  return api<SpaceToolApprovalConfig>(`/api/spaces/${encodeURIComponent(id)}/approvals`);
+export async function fetchSpaceApprovals(
+  id: string,
+): Promise<SpaceToolApprovalConfig> {
+  const raw = await api<unknown>(
+    `/api/spaces/${encodeURIComponent(id)}/approvals`,
+    { cacheTtlMs: false },
+  );
+  return parseSpaceToolApprovalConfig(raw);
 }
 
-export function saveSpaceApprovals(id: string, patch: Partial<SpaceToolApprovalConfig>) {
-  return api<SpaceToolApprovalConfig>(`/api/spaces/${encodeURIComponent(id)}/approvals`, { method: "PUT", json: patch });
+export async function saveSpaceApprovals(
+  id: string,
+  patch: Partial<SpaceToolApprovalConfig>,
+): Promise<SpaceToolApprovalConfig> {
+  const raw = await api<unknown>(
+    `/api/spaces/${encodeURIComponent(id)}/approvals`,
+    { method: "PUT", json: patch },
+  );
+  return parseSpaceToolApprovalConfig(raw);
 }
 
 export type SpaceItem = {
@@ -28,7 +44,28 @@ export type SpaceItem = {
   updatedAt: string;
 };
 
+export type SpaceWebStatus = {
+  enabled: boolean;
+  searchConfigured: boolean;
+  fetchConfigured: boolean;
+  defaultEngine: string | null;
+  defaultBackend: string | null;
+};
+
 export type SpaceProviderOptions = {
+  web?: SpaceWebStatus;
+  webSearch?: {
+    status?: string;
+    tenantDefaultEngine?: string | null;
+    tenantDefaultEngineName?: string | null;
+    space?: { enabled?: boolean };
+  };
+  webFetch?: {
+    status?: string;
+    tenantDefaultBackend?: string | null;
+    tenantDefaultBackendName?: string | null;
+    space?: { enabled?: boolean };
+  };
   mcp: {
     mode: "all" | "selected";
     exposeWorkspaceFs?: boolean;
@@ -87,23 +124,30 @@ export async function deleteSpace(id: string): Promise<void> {
 }
 
 export async function fetchSpaceProviders(id: string): Promise<SpaceProviderOptions> {
-  return api<SpaceProviderOptions>(`/api/spaces/${encodeURIComponent(id)}/providers`);
+  return api<SpaceProviderOptions>(
+    `/api/spaces/${encodeURIComponent(id)}/providers`,
+    { cacheTtlMs: false },
+  );
 }
 
 export async function saveSpaceProviders(
   id: string,
   body: {
-    mcp: {
+    web?: { enabled: boolean };
+    mcp?: {
       mode?: "all" | "selected";
       instanceIds?: string[];
       exposeWorkspaceFs?: boolean;
     };
   },
 ): Promise<SpaceProviderOptions> {
-  return api<SpaceProviderOptions>(`/api/spaces/${encodeURIComponent(id)}/providers`, {
-    method: "PUT",
-    json: body,
-  });
+  return api<SpaceProviderOptions>(
+    `/api/spaces/${encodeURIComponent(id)}/providers`,
+    {
+      method: "PUT",
+      json: body,
+    },
+  );
 }
 
 export async function createSpaceKey(id: string, name: string): Promise<SpaceKey> {

@@ -339,7 +339,7 @@ func (h *handler) bridgeComputerTerminal(ctx context.Context, bridge *workspaceB
 func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	spaceID := chi.URLParam(r, "id")
-	computerID := chi.URLParam(r, "cid")
+	computerID := computerIDParam(r)
 	if !computerScopeAllowed(p, spaceID, "") {
 		httpx.Error(w, http.StatusForbidden, "computer scope denied")
 		return
@@ -558,7 +558,7 @@ func (h *handler) watchComputerTerminal(ctx context.Context, bridge *workspaceBr
 // ready state and an intact PTY capability before any shell is started.
 func (h *handler) computerTerminalProxy(w http.ResponseWriter, r *http.Request) {
 	spaceID := chi.URLParam(r, "id")
-	computerID := chi.URLParam(r, "cid")
+	computerID := computerIDParam(r)
 	ticket, err := h.verifyComputerTicket(r.Context(), r.URL.Query().Get("token"), spaceID, computerID)
 	if err != nil {
 		httpx.Error(w, http.StatusUnauthorized, "invalid ticket")

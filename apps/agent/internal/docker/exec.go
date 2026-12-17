@@ -56,7 +56,7 @@ func ExecWithOptions(ctx context.Context, id string, command []string, workdir s
 	}
 	args = append(args, id)
 	args = append(args, command...)
-	cmd := exec.CommandContext(ctx, dockerBin(), args...)
+	cmd := CommandContext(ctx, args...)
 	budget := &execOutputBudget{remaining: options.MaxOutputBytes, limited: options.MaxOutputBytes > 0}
 	out, errOut := &execOutput{budget: budget}, &execOutput{budget: budget}
 	cmd.Stdout, cmd.Stderr = out, errOut

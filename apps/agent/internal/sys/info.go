@@ -2,14 +2,53 @@ package sys
 
 import (
 	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"runtime"
+	"strings"
+	"sync/atomic"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 )
 
 // Version 由 -ldflags 注入。
 var Version = "dev"
+
+var configuredServerURL atomic.Value
+
+// SetServerURL records the active control-plane URL so local loopback runs
+// bind node-reported endpoints to 127.0.0.1 regardless of Wi-Fi changes.
+func SetServerURL(raw string) {
+	configuredServerURL.Store(strings.TrimSpace(raw))
+}
+
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func IsLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return IsLoopbackHost(u.Hostname())
+}
+
+// LoopbackAwareProxy bypasses HTTP_PROXY / HTTPS_PROXY / ALL_PROXY when talking
+// to a local loopback control plane, avoiding macOS proxy tool interception.
+func LoopbackAwareProxy(req *http.Request) (*url.URL, error) {
+	if req != nil && req.URL != nil && IsLoopbackHost(req.URL.Hostname()) {
+		return nil, nil
+	}
+	return http.ProxyFromEnvironment(req)
+}
 
 type DiskInfo struct {
 	TotalBytes uint64 `json:"totalBytes"`
@@ -96,14 +135,58 @@ func currentBin() string {
 }
 
 func primaryIP() string {
+	serverURL, _ := configuredServerURL.Load().(string)
+	if serverURL == "" {
+		serverURL = os.Getenv("ZAKURA_AGENT_SERVER")
+	}
+	if IsLoopbackURL(serverURL) {
+		return "127.0.0.1"
+	}
 	// UDP 拨号取本机出口地址；Windows 上 Get-NetRoute.NextHop 是网关不是本机 IP。
-	c, err := net.Dial("udp", "1.1.1.1:80")
+	if c, err := net.Dial("udp", "1.1.1.1:80"); err == nil {
+		defer c.Close()
+		if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP != nil && !a.IP.IsUnspecified() {
+			return a.IP.String()
+		}
+	}
+	if ip := firstInterfaceUnicastIP(); ip != "" {
+		return ip
+	}
+	return "127.0.0.1"
+}
+
+func firstInterfaceUnicastIP() string {
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
-	defer c.Close()
-	if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP != nil {
-		return a.IP.String()
+	var fallbackV6 string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || ip.IsLoopback() || !ip.IsGlobalUnicast() {
+				continue
+			}
+			if v4 := ip.To4(); v4 != nil {
+				return v4.String()
+			}
+			if fallbackV6 == "" {
+				fallbackV6 = ip.String()
+			}
+		}
 	}
-	return ""
+	return fallbackV6
 }

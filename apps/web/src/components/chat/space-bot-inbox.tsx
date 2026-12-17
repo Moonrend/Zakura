@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { labels, type Mood } from "./agent-character/state";
@@ -12,12 +12,13 @@ import { cn } from "@/lib/utils";
 
 export type SpaceBot = { id: string; name: string; description?: string; spaceId: string; spaceName: string; avatarUrl?:string; avatarColor?:string; avatarShape?:string; status?:string; preview?:string };
 
-export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccount }: {
+export function SpaceBotInbox({ space, selected, preferred, selectedMood, open, mobileAccount }: {
   mobileAccount: ReactNode;
   space: string;
   selected: string | null;
+  preferred?: string | null;
   selectedMood: Mood;
-  open: (bot: SpaceBot) => Promise<void>;
+  open: (bot: SpaceBot, options?: { auto?: boolean }) => Promise<void>;
 }) {
   const activity = useBotInboxActivity(space);
   const [searching,setSearching] = useState(false);
@@ -30,7 +31,15 @@ export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccou
   const [name, setName] = useState("");
   const [members, setMembers] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const preferredRef = useRef(preferred);
+  preferredRef.current = preferred;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const autoOpenedRef = useRef(false);
   useEffect(() => {
+    autoOpenedRef.current = false;
     const controller = new AbortController();
     let pending = false;
     async function refresh() {
@@ -38,7 +47,23 @@ export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccou
       pending = true;
       try {
         const result = await api<{ bots: SpaceBot[]; canManage: boolean }>(`/api/zakurabot/bots?spaceId=${encodeURIComponent(space)}`, { cacheTtlMs: false, signal: controller.signal });
-        if (!controller.signal.aborted) { setBots(result.bots); setCanManage(result.canManage); setError(""); }
+        if (!controller.signal.aborted) {
+          setBots(result.bots);
+          setCanManage(result.canManage);
+          setError("");
+          if (!autoOpenedRef.current) {
+            autoOpenedRef.current = true;
+            const alreadySelected = selectedRef.current && result.bots.some(bot => bot.id === selectedRef.current);
+            if (!alreadySelected) {
+              const target = (preferredRef.current ? result.bots.find(bot => bot.id === preferredRef.current) : undefined) ?? result.bots[0];
+              if (target) {
+                void openRef.current(target, { auto: true }).catch(cause => {
+                  if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+                });
+              }
+            }
+          }
+        }
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
       } finally { pending = false; }
@@ -77,6 +102,7 @@ export function SpaceBotInbox({ space, selected, selectedMood, open, mobileAccou
       const mood = selected === bot.id && selectedMood !== "idle" ? selectedMood : activity ? activity[bot.id] ?? "idle" : bot.status === "busy" ? "working" : "idle";
       const subtitle = mood === "idle" || mood === "sending" ? bot.preview || bot.description : labels[mood];
       return <button type="button" key={bot.id} disabled={opening !== null} aria-busy={opening === bot.id} aria-pressed={selected === bot.id} className={cn("flex min-h-20 w-full items-center gap-4 rounded-lg px-3 py-2 md:min-h-[58px] md:gap-[9px] md:px-2 text-left hover:bg-muted", selected === bot.id && "bg-muted")} onClick={async () => {
+      autoOpenedRef.current = true;
       setOpening(bot.id);
       try { await open(bot); }
       catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }

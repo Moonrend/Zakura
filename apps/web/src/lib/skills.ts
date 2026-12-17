@@ -5,7 +5,7 @@ import type {
   AgentSkillRecord,
   SkillAutoUpdateStatus,
   SkillCacheStatus,
-  SkillRecord,
+  SkillRecord as SharedSkillRecord,
   SkillRepoSummary,
   SkillResolveResult,
   SkillSearchItem,
@@ -24,11 +24,15 @@ function skillsPath(spaceId?: string): string {
   return spaceId ? `/api/spaces/${encodeURIComponent(spaceId)}/skills` : "/api/skills";
 }
 
+export type SkillRecord = SharedSkillRecord & {
+  enabled?: boolean;
+  installationId?: string;
+};
+
 export type {
   AgentSkillRecord,
   SkillAutoUpdateStatus,
   SkillCacheStatus,
-  SkillRecord,
   SkillRepoSummary,
   SkillResolveResult,
   SkillSearchItem,
@@ -166,8 +170,49 @@ export async function resolveSkillSource(source: string, spaceId?: string): Prom
 }
 
 export async function listSkills(spaceId?: string): Promise<SkillRecord[]> {
-  const res = await api<{ skills: SkillRecord[] }>(skillsPath(spaceId));
-  return res.skills;
+  const res = await api<{ skills: SkillRecord[] }>(skillsPath(spaceId), {
+    cacheTtlMs: false,
+  });
+  return res.skills ?? [];
+}
+
+export async function listSpaceSkills(
+  spaceId: string,
+): Promise<{ skills: SkillRecord[]; unregistered: string[] }> {
+  const res = await api<{ skills?: SkillRecord[]; unregistered?: string[] }>(
+    skillsPath(spaceId),
+    { cacheTtlMs: false },
+  );
+  return {
+    skills: res.skills ?? [],
+    unregistered: res.unregistered ?? [],
+  };
+}
+
+export async function setSpaceSkillEnabled(
+  spaceId: string,
+  skillId: string,
+  enabled: boolean,
+): Promise<SkillRecord | undefined> {
+  const res = await api<{ skill?: SkillRecord }>(
+    `${skillsPath(spaceId)}/${encodeURIComponent(skillId)}`,
+    {
+      method: "PATCH",
+      json: { enabled },
+    },
+  );
+  return res.skill;
+}
+
+export async function readSpaceSkillFile(
+  spaceId: string,
+  skillId: string,
+  path = "SKILL.md",
+): Promise<{ path: string; content: string }> {
+  const qs = `?path=${encodeURIComponent(path)}`;
+  return api<{ path: string; content: string }>(
+    `${skillsPath(spaceId)}/${encodeURIComponent(skillId)}/file${qs}`,
+  );
 }
 
 export async function getSkill(

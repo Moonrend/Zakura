@@ -58,6 +58,17 @@ func publicProviderIP(addr netip.Addr) bool {
 	return true
 }
 
+func allowedProviderIP(addr netip.Addr, allowPrivate bool) bool {
+	if !allowPrivate {
+		return publicProviderIP(addr)
+	}
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	return !addr.IsUnspecified() && !addr.IsMulticast() && !addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast()
+}
+
 func validateProviderURL(u *url.URL, allowPrivate bool) error {
 	if u == nil || u.Host == "" || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return errors.New("upstream baseUrl must be an absolute http(s) URL")
@@ -72,7 +83,7 @@ func validateProviderURL(u *url.URL, allowPrivate bool) error {
 	if !allowPrivate && (host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")) {
 		return errors.New("unsafe upstream address")
 	}
-	if addr, err := netip.ParseAddr(host); err == nil && !allowPrivate && !publicProviderIP(addr) {
+	if addr, err := netip.ParseAddr(host); err == nil && !allowedProviderIP(addr, allowPrivate) {
 		return errors.New("unsafe upstream address")
 	}
 	return nil
@@ -115,12 +126,12 @@ func (h *handler) providerURL(baseURL, endpoint string) (*url.URL, error) {
 	if h != nil && h.service != nil && h.service.gateway != nil {
 		return h.service.gateway.providerURL(baseURL, endpoint)
 	}
-	return providerURL(baseURL, endpoint, false)
+	return providerURL(baseURL, endpoint, h != nil && h.deps.AllowPrivateProviders())
 }
 
 func resolveProviderIPs(ctx context.Context, host string, lookup providerLookup, allowPrivate bool) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		if !allowPrivate && !publicProviderIP(addr) {
+		if !allowedProviderIP(addr, allowPrivate) {
 			return nil, errors.New("unsafe upstream address")
 		}
 		return []netip.Addr{addr.Unmap()}, nil
@@ -130,7 +141,7 @@ func resolveProviderIPs(ctx context.Context, host string, lookup providerLookup,
 		return nil, errors.New("upstream host could not be resolved")
 	}
 	for _, addr := range addrs {
-		if !allowPrivate && !publicProviderIP(addr) {
+		if !allowedProviderIP(addr, allowPrivate) {
 			return nil, errors.New("upstream host resolved to a non-public address")
 		}
 	}

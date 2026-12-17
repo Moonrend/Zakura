@@ -34,7 +34,13 @@ func DefaultDataDir() string {
 		return filepath.Join(home, "AppData", "Local", "zakura", "agent")
 	case "darwin":
 		if isPrivileged() {
-			return "/Library/Application Support/zakura/agent"
+			const legacy = "/Library/Application Support/zakura/agent"
+			if info, err := os.Stat(legacy); err == nil && info.IsDir() {
+				return legacy
+			}
+			// /private/var is canonical (no /var symlink) and shared by default in
+			// Docker Desktop, OrbStack, and Colima/Lima on macOS.
+			return "/private/var/lib/zakura/agent"
 		}
 		return filepath.Join(home, "Library", "Application Support", "zakura", "agent")
 	default:

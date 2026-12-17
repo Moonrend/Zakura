@@ -14,7 +14,7 @@ import (
 )
 
 func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
-	for _, scenario := range []string{"cloud", "agent", "space-fallback", "watcher", "mode-update", "config-update", "cleanup-failure", "allow-all"} {
+	for _, scenario := range []string{"space-approvals", "space-patch", "space-fallback", "watcher", "mode-update", "config-update", "cleanup-failure", "allow-all"} {
 		t.Run(scenario, func(t *testing.T) {
 			entered := make(chan struct{}, 1)
 			fake := &fakeACPAdapter{onRPC: func(_ string, rpc map[string]any, _ func(any)) bool {
@@ -55,7 +55,7 @@ func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
 				t.Fatal("prompt not started")
 			}
 			policy := "always_ask"
-			if scenario == "agent" || scenario == "config-update" {
+			if scenario == "space-patch" || scenario == "config-update" {
 				policy = "ai"
 			}
 			if scenario == "allow-all" {
@@ -67,16 +67,22 @@ func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
 				fake.mu.Unlock()
 			}
 			switch scenario {
-			case "cloud", "agent", "space-fallback", "cleanup-failure":
+			case "space-approvals", "space-patch", "space-fallback", "cleanup-failure":
 				router := chi.NewRouter()
-				router.Put("/agents/{id}/cloud", h.updateCloudConfig)
-				router.Patch("/agents/{id}", h.patchAgent)
+				router.Put("/spaces/{id}/approvals", h.spaceApprovalConfig)
+				router.Patch("/spaces/{id}", h.patchSpace)
 				router.Put("/spaces/{spaceId}/acp/config", h.putACPConfig)
-				method, path := http.MethodPut, "/agents/"+agent.ID+"/cloud"
-				body := `{"approvals":{"policy":"` + policy + `"}}`
-				if scenario == "agent" {
-					method, path = http.MethodPatch, "/agents/"+agent.ID
-					body = `{"config":{"cloud":{"approvals":{"policy":"ai"}}}}`
+				method, path := http.MethodPut, "/spaces/"+agent.SpaceID+"/approvals"
+				body := `{"policy":"` + policy + `"}`
+				if scenario == "space-patch" {
+					method, path = http.MethodPatch, "/spaces/"+agent.SpaceID
+					current, getErr := h.store.GetSpace(ctx, "tenant", agent.SpaceID)
+					if getErr != nil {
+						t.Fatal(getErr)
+					}
+					nextCfg := configMap(current.Config)
+					nextCfg["approvals"] = map[string]any{"policy": "ai"}
+					body = string(rawJSON(map[string]any{"config": nextCfg}))
 				}
 				if scenario == "space-fallback" {
 					path = "/spaces/" + agent.SpaceID + "/acp/config"
@@ -93,8 +99,8 @@ func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
 					t.Fatalf("policy save=%d %s", w.Code, w.Body.String())
 				}
 			default:
-				_, err = h.store.updateAgentConfig(ctx, "tenant", agent.ID, nil, func(cfg map[string]any) error {
-					cfg["cloud"] = map[string]any{"approvals": map[string]any{"policy": policy}}
+				_, err = h.store.mutateSpaceConfig(ctx, "tenant", agent.SpaceID, func(cfg map[string]any) error {
+					cfg["approvals"] = map[string]any{"policy": policy}
 					return nil
 				})
 				if err != nil {

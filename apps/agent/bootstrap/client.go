@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
+	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/workspace"
 )
 
@@ -30,7 +31,9 @@ func Wait(ctx context.Context, server, bootstrapDirectory, stateDirectory, incar
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "http" && u.Scheme != "https" || !workspace.ValidIdentity(incarnation) {
 		return Credential{}, errors.New("invalid bootstrap server or node identity")
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = sys.LoopbackAwareProxy
+	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for {
 		if err := ctx.Err(); err != nil {
 			return Credential{}, err

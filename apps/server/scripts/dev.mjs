@@ -35,10 +35,26 @@ const defaults = {
   DATABASE_URL: "file:./data/zakura.db",
   PUBLIC_BASE_URL: "http://localhost:8787",
   WEB_PUBLIC_URL: "http://localhost:3001",
+  ALLOW_PRIVATE_UPSTREAMS: "true",
   CGO_ENABLED: "1",
 };
 for (const [key, value] of Object.entries(defaults)) {
   if (!process.env[key]) process.env[key] = value;
+}
+
+const agentRoot = path.join(root, "..", "agent");
+const agentVersionFile = path.join(agentRoot, "dist", "VERSION");
+if (!existsSync(agentVersionFile) && existsSync(path.join(agentRoot, "scripts", "pack.sh"))) {
+  console.log("[dev] packing zakura-agent binaries ...");
+  const pack = spawnSync("bash", ["scripts/pack.sh"], {
+    cwd: agentRoot,
+    env: process.env,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  if (pack.status !== 0) {
+    process.exit(pack.status ?? 1);
+  }
 }
 
 mkdirSync(path.join(root, "data"), { recursive: true });

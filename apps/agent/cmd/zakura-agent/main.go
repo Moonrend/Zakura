@@ -44,6 +44,7 @@ func main() {
 	if *kind != "computer" && *kind != "server" {
 		*kind = "computer"
 	}
+	sys.SetServerURL(*server)
 	if err := host.EnsureDir(*data); err != nil {
 		log.Fatal(err)
 	}

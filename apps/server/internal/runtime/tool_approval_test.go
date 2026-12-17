@@ -15,11 +15,11 @@ func approvalFixture(t *testing.T, config map[string]any) (*Service, Agent, Sess
 	seedTenant(t, d, "tenant")
 	store := NewStore(d)
 	ctx := context.Background()
-	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Approval"})
+	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Approval", Config: rawJSON(map[string]any{"approvals": config})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": config}})})
+	agent, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func waitApproval(t *testing.T, s *Store, session string) string {
 
 func TestToolApprovalStrictRulesAndReadOnly(t *testing.T) {
 	for _, legacy := range []string{"ask", "always_ask"} {
-		cfg, err := parseApprovalConfig(rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": legacy, "alwaysAllow": []string{"*"}, "rules": []any{map[string]any{"matcher": "*", "action": "allow"}}}}}), "allow_all")
+		cfg, err := parseSpaceApprovalConfig(rawJSON(map[string]any{"approvals": map[string]any{"policy": legacy, "alwaysAllow": []string{"*"}, "rules": []any{map[string]any{"matcher": "*", "action": "allow"}}}}), "allow_all")
 		if err != nil || cfg.decision("fs_read", json.RawMessage(`{"path":"/workspace/a"}`)) != "ask" {
 			t.Fatalf("strict bypass %s: %+v %v", legacy, cfg, err)
 		}
@@ -63,7 +63,7 @@ func TestToolApprovalStrictRulesAndReadOnly(t *testing.T) {
 			t.Fatal("explicit deny lost")
 		}
 	}
-	if _, err := parseApprovalConfig(json.RawMessage(`{"cloud":{"approvals":{"policy":"broken"}}}`), "allow_all"); err == nil {
+	if _, err := parseSpaceApprovalConfig(json.RawMessage(`{"approvals":{"policy":"broken"}}`), "allow_all"); err == nil {
 		t.Fatal("invalid policy allowed")
 	}
 	if approvalMatcher("Bash(git status*)", "shell_exec", json.RawMessage(`{"command":"rm -rf /;git status"}`)) {
@@ -134,7 +134,12 @@ func TestToolApprovalCancellationAndTargetChange(t *testing.T) {
 			} else {
 				if scenario == "tools-disabled" {
 					_, err := s.store.updateAgentConfig(ctx, "tenant", a.ID, nil, func(cfg map[string]any) error {
-						cfg["cloud"].(map[string]any)["enableTools"] = false
+						cloud, _ := cfg["cloud"].(map[string]any)
+						if cloud == nil {
+							cloud = map[string]any{}
+						}
+						cloud["enableTools"] = false
+						cfg["cloud"] = cloud
 						return nil
 					})
 					if err != nil {
@@ -167,11 +172,11 @@ func TestToolApprovalJevLowConfidenceBecomesHuman(t *testing.T) {
 	store, _, _, route, _ := jevFixture(t, validJevAnswer)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "AI"})
+	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "AI", Config: rawJSON(map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID, Config: rawJSON(map[string]any{"cloud": map[string]any{"approvals": map[string]any{"policy": "ai", "aiGate": map[string]any{"provider": "jev", "scope": "all", "routeId": route.ID}}}})})
+	a, err := store.CreateAgent(ctx, "tenant", Agent{Name: "A", SpaceID: space.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

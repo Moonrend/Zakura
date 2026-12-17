@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"strconv"
 	"strings"
@@ -17,7 +16,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	if !createName.MatchString(name) || !path.IsAbs(dataRoot) || path.Clean(dataRoot) != dataRoot {
 		return fmt.Errorf("invalid workspace volume configuration")
 	}
-	version, err := exec.CommandContext(ctx, dockerBin(), "version", "--format", "{{json .}}").Output()
+	version, err := CommandContext(ctx, "version", "--format", "{{json .}}").Output()
 	if err != nil {
 		return fmt.Errorf("workspace Docker version preflight failed")
 	}
@@ -37,7 +36,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	if err != nil || !createName.MatchString(hostname) {
 		return fmt.Errorf("node container identity is unavailable")
 	}
-	raw, err := exec.CommandContext(ctx, dockerBin(), "container", "inspect", hostname).Output()
+	raw, err := CommandContext(ctx, "container", "inspect", hostname).Output()
 	if err != nil {
 		return fmt.Errorf("cannot inspect node container; keep its default Docker hostname")
 	}
@@ -68,7 +67,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	if !matched {
 		return fmt.Errorf("node is not mounted on the configured workspace volume")
 	}
-	raw, err = exec.CommandContext(ctx, dockerBin(), "volume", "inspect", name).Output()
+	raw, err = CommandContext(ctx, "volume", "inspect", name).Output()
 	if err != nil {
 		return fmt.Errorf("workspace volume inspection failed")
 	}

@@ -1,15 +1,15 @@
 "use client";
 
-import { useAgentDetail } from "@/components/agent-detail-context";
-import { ToolCallsPanel } from "@/components/tool-calls/tool-calls-panel";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { PageLoading } from "@/components/ui/progress-linear";
 
-export default function AgentToolCallsPage() {
-  const { id } = useAgentDetail();
-  return (
-    <ToolCallsPanel
-      title="调用记录"
-      agentId={id}
-      showAgentFilter={false}
-    />
-  );
+export default function SpaceToolCallsRedirectPage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace("/dashboard/tool-calls");
+  }, [router]);
+
+  return <PageLoading />;
 }

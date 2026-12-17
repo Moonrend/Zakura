@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -12,6 +13,17 @@ import (
 
 func (h *handler) computerStore() computers.Store {
 	return computers.Store{DB: h.deps.DB, Rebind: h.deps.Rebind}
+}
+
+// computerIDParam decodes the {cid} path parameter. Chi preserves RawPath
+// percent-encoding (e.g. "server%3A<spaceID>" from encodeURIComponent), so
+// callers must unescape before querying the computers table.
+func computerIDParam(r *http.Request) string {
+	raw := chi.URLParam(r, "cid")
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		return decoded
+	}
+	return raw
 }
 
 func (h *handler) registerComputers(r chi.Router) {

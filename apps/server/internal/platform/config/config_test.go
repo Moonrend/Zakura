@@ -52,8 +52,41 @@ func TestLoadValidConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AutoMigrate || !cfg.MultiTenant || cfg.ReadTimeout.String() != "20s" || cfg.WriteTimeout.String() != "2m0s" || len(cfg.TrustedProxyCIDRs) != 2 {
+	if cfg.AutoMigrate || !cfg.MultiTenant || cfg.AllowPrivateUpstreams || cfg.ReadTimeout.String() != "20s" || cfg.WriteTimeout.String() != "2m0s" || len(cfg.TrustedProxyCIDRs) != 2 {
 		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestLoadAllowPrivateUpstreamsDefaultsAndOverride(t *testing.T) {
+	t.Setenv("ZAKURA_SECRET", "0123456789abcdef0123456789abcdef")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AllowPrivateUpstreams {
+		t.Fatal("single-tenant OSS should allow private upstreams by default")
+	}
+
+	// Local debug mode on loopback allows private upstreams even when testing SaaS/multi-tenant.
+	t.Setenv("ZAKURA_EDITION", "saas")
+	t.Setenv("MULTI_TENANT", "true")
+	t.Setenv("PUBLIC_BASE_URL", "http://127.0.0.1:8787")
+	t.Setenv("WEB_PUBLIC_URL", "http://localhost:3001")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AllowPrivateUpstreams {
+		t.Fatal("loopback debug configuration should allow private upstreams by default")
+	}
+
+	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "false")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AllowPrivateUpstreams {
+		t.Fatal("explicit ALLOW_PRIVATE_UPSTREAMS=false was ignored")
 	}
 }
 

@@ -645,6 +645,7 @@ export {
   TOOL_APPROVAL_REASON_LABEL,
   parseToolApprovalPolicy,
   parseToolApprovalConfig,
+  parseSpaceToolApprovalConfig,
   resolveApprovalPolicy,
   resolveConfidenceThreshold,
   resolveAskTimeoutSeconds,

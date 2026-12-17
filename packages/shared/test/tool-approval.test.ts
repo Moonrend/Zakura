@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   approvalRuleHits,
+  parseSpaceToolApprovalConfig,
   parseToolApprovalConfig,
   resolveApprovalPolicy,
   resolveAskTimeoutSeconds,
@@ -90,4 +91,28 @@ test("approvalRuleHits 复用 Claude 钩子匹配语法", () => {
   assert.equal(approvalRuleHits("*", "anything"), true);
   assert.equal(approvalRuleHits("", "anything"), true);
   assert.equal(approvalRuleHits("web_search", "re_shell_exec"), false);
+});
+
+test("parseSpaceToolApprovalConfig unifies policy, scope, matchers, and AI gate at Space level", () => {
+  const empty = parseSpaceToolApprovalConfig({});
+  assert.equal(empty.policy, "allow_all");
+  assert.equal(empty.scope, "risky");
+  assert.equal(empty.autoAllowReadOnly, true);
+  assert.deepEqual(empty.safeTools, []);
+  assert.deepEqual(empty.dangerousTools, []);
+
+  const configured = parseSpaceToolApprovalConfig({
+    policy: "ai",
+    scope: "all",
+    autoAllowReadOnly: false,
+    safeTools: ["mcp__docs__*", ""],
+    dangerousTools: ["Bash(git push*)"],
+    aiGate: { provider: "jev", routeId: "r-eval", routeAlias: "jev-1" },
+  });
+  assert.equal(configured.policy, "ai");
+  assert.equal(configured.scope, "all");
+  assert.equal(configured.autoAllowReadOnly, false);
+  assert.deepEqual(configured.safeTools, ["mcp__docs__*"]);
+  assert.deepEqual(configured.dangerousTools, ["Bash(git push*)"]);
+  assert.equal(configured.aiGate?.routeId, "r-eval");
 });
