@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  ALL_SESSION_KINDS,
+  DEFAULT_VISIBLE_KINDS,
+  isAllVisibleKinds,
+  isDefaultVisibleKinds,
+  kindsForSidebar,
+  matchesVisibleKinds,
+  normalizeVisibleKinds,
+  resolveInitialBotMode,
+  resolveSessionKindBadge,
+  syncChatUrl,
+  toggleVisibleKind,
+} from "@/components/chat/chat-helpers";
+
+test("resolveInitialBotMode preserves bot mode on refresh and bare /chat reopen", () => {
+  // Refreshing a Bot mode URL with mode=bot keeps Bot mode even if savedMode differs
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: "bot",
+      urlAgent: "agent-1",
+      urlSession: "sess-1",
+      hasPendingPrompt: false,
+      savedMode: "agent",
+    }),
+    true,
+  );
+
+  // Refreshing a Bot mode URL without an active session (e.g. empty space) keeps Bot mode
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: "bot",
+      urlAgent: null,
+      urlSession: null,
+      hasPendingPrompt: false,
+      savedMode: null,
+    }),
+    true,
+  );
+
+  // Reopening bare /chat restores saved Bot mode
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: null,
+      urlSession: null,
+      hasPendingPrompt: false,
+      savedMode: "bot",
+    }),
+    true,
+  );
+
+  // Bot group agents always open in Bot mode unless explicitly overridden by prompt/mode=agent
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: "group-1",
+      urlSession: null,
+      hasPendingPrompt: false,
+      savedMode: "agent",
+      isBotGroup: true,
+    }),
+    true,
+  );
+});
+
+test("resolveInitialBotMode stays in agent mode for agent deep links, prompts, and saved agent mode", () => {
+  // Explicit agent deep link without mode=bot opens in Agent mode even if last saved mode was bot
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: "agent-1",
+      urlSession: "sess-normal",
+      hasPendingPrompt: false,
+      savedMode: "bot",
+    }),
+    false,
+  );
+
+  // Pending guided prompt always opens in Agent mode
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: "bot",
+      urlAgent: "agent-1",
+      urlSession: null,
+      hasPendingPrompt: true,
+      savedMode: "bot",
+    }),
+    false,
+  );
+
+  // Explicit mode=agent overrides savedMode and bot group
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: "agent",
+      urlAgent: "agent-1",
+      urlSession: null,
+      hasPendingPrompt: false,
+      savedMode: "bot",
+      isBotGroup: true,
+    }),
+    false,
+  );
+
+  // Bare /chat with saved agent mode stays in Agent mode
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: null,
+      urlSession: null,
+      hasPendingPrompt: false,
+      savedMode: "agent",
+    }),
+    false,
+  );
+});
+
+test("default visible conversation kinds include both chat and acp", () => {
+  assert.deepEqual([...DEFAULT_VISIBLE_KINDS], ["chat", "acp"]);
+  assert.equal(isDefaultVisibleKinds(["chat", "acp"]), true);
+  assert.equal(isDefaultVisibleKinds(["chat"]), false);
+  assert.equal(isAllVisibleKinds(ALL_SESSION_KINDS), true);
+  assert.equal(isAllVisibleKinds(DEFAULT_VISIBLE_KINDS), false);
+
+  assert.equal(matchesVisibleKinds({ kind: "chat" }, DEFAULT_VISIBLE_KINDS), true);
+  assert.equal(matchesVisibleKinds({ kind: "acp" }, DEFAULT_VISIBLE_KINDS), true);
+  assert.equal(matchesVisibleKinds({ kind: "delegate" }, DEFAULT_VISIBLE_KINDS), false);
+  assert.equal(matchesVisibleKinds({ kind: "subagent" }, DEFAULT_VISIBLE_KINDS), false);
+  assert.equal(matchesVisibleKinds({ kind: "system" }, DEFAULT_VISIBLE_KINDS), false);
+});
+
+test("normalizeVisibleKinds, toggleVisibleKind, and kindsForSidebar behave safely", () => {
+  assert.deepEqual(normalizeVisibleKinds(null), ["chat", "acp"]);
+  assert.deepEqual(normalizeVisibleKinds([]), ["chat", "acp"]);
+  assert.deepEqual(normalizeVisibleKinds(["invalid", "acp", "chat", "acp"]), [
+    "chat",
+    "acp",
+  ]);
+
+  // Toggling adds/removes kinds in canonical order and refuses to uncheck the last kind
+  const withDelegate = toggleVisibleKind(["chat", "acp"], "delegate");
+  assert.deepEqual(withDelegate, ["chat", "acp", "delegate"]);
+  const onlyAcp = toggleVisibleKind(["chat", "acp"], "chat");
+  assert.deepEqual(onlyAcp, ["acp"]);
+  assert.deepEqual(toggleVisibleKind(onlyAcp, "acp"), ["acp"]);
+
+  assert.deepEqual(kindsForSidebar(["chat", "acp"]), ["chat", "acp"]);
+  assert.equal(kindsForSidebar(ALL_SESSION_KINDS), "all");
+});
+
+test("resolveSessionKindBadge resolves distinct labels for ACP, delegate, subagent, bot, automation, gateway, and chat", () => {
+  assert.equal(
+    resolveSessionKindBadge({ kind: "chat", origin: {}, title: "Hello" }),
+    null,
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge(
+      { kind: "acp", origin: { acpProfileId: "codex" }, title: "Fix bug" },
+      [{ id: "codex", label: "Codex" }],
+    ),
+    { variant: "acp", label: "Codex", tooltip: "ACP · Codex" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({ kind: "acp", origin: {}, title: "ACP chat" }),
+    { variant: "acp", label: "ACP", tooltip: "ACP 对话" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({ kind: "delegate", origin: {}, title: "Delegated: task" }),
+    { variant: "delegate", label: "委派", tooltip: "跨 Agent 委派对话" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({ kind: "subagent", origin: {}, title: "Subtask" }),
+    { variant: "subagent", label: "子代理", tooltip: "对话派生的子代理记录" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({
+      kind: "system",
+      origin: { platform: "zakurabot" },
+      title: "Zakura Bot",
+    }),
+    { variant: "bot", label: "Bot", tooltip: "Zakura Bot 对话记录" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({
+      kind: "system",
+      origin: {},
+      title: "Automation: cron",
+    }),
+    { variant: "automation", label: "定时", tooltip: "自动化定时任务记录" },
+  );
+  assert.deepEqual(
+    resolveSessionKindBadge({
+      kind: "chat",
+      origin: { channel: "openai-gateway" },
+      title: "External",
+    }),
+    { variant: "gateway", label: "Gateway", tooltip: "AI Gateway 外部客户端对话" },
+  );
+});
+
+test("syncChatUrl writes and clears mode=bot and space alongside agent and session params", () => {
+  const originalWindow = globalThis.window;
+  let currentPath = "/chat";
+  const replaced: string[] = [];
+
+  (globalThis as unknown as { window: unknown }).window = {
+    location: {
+      get href() {
+        return `https://example.test${currentPath}`;
+      },
+      get pathname() {
+        return new URL(`https://example.test${currentPath}`).pathname;
+      },
+      get search() {
+        return new URL(`https://example.test${currentPath}`).search;
+      },
+    },
+    history: {
+      replaceState(_state: unknown, _title: string, next: string) {
+        currentPath = next;
+        replaced.push(next);
+      },
+    },
+  };
+
+  try {
+    syncChatUrl("bot-1", "sess-1", { botMode: true, spaceId: "space-1" });
+    assert.equal(
+      currentPath,
+      "/chat?agent=bot-1&session=sess-1&mode=bot&space=space-1",
+    );
+
+    // Empty-space Bot mode keeps space & mode without needing a fake agent id
+    syncChatUrl(null, null, { botMode: true, spaceId: "space-2" });
+    assert.equal(currentPath, "/chat?mode=bot&space=space-2");
+
+    // Calling again with identical state does not push duplicate history updates
+    const countAfterBot = replaced.length;
+    syncChatUrl(null, null, { botMode: true, spaceId: "space-2" });
+    assert.equal(replaced.length, countAfterBot);
+
+    // Switching back to Agent mode removes mode=bot and space
+    syncChatUrl("agent-2", null, { botMode: false });
+    assert.equal(currentPath, "/chat?agent=agent-2");
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window: unknown }).window = originalWindow;
+    }
+  }
+});

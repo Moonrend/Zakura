@@ -22,40 +22,232 @@ import {
 import type { ContextWindowInfo } from "./context-window";
 
 export const AGENT_KEY = "zakura_chat_agent";
+export const CHAT_MODE_KEY = "zakura_chat_mode";
+export const BOT_SPACE_KEY = "zakura_chat_bot_space";
+export const BOT_AGENT_KEY = "zakura_chat_bot_agent";
+export const KIND_FILTER_KEY = "zakura_chat_session_kinds";
 export const REASONING_KEY = "zakura_chat_reasoning";
 export const DRAFT_KEY_PREFIX = "zakura_chat_draft";
 
-/** 对话列表：chat 过滤时仍拉项目里的子代理/系统会话，方便归组。 */
-export function kindsForSidebar(filter: CloudAgentSessionKind | "all"): SessionKindsFilter {
-  if (filter === "all") return "all";
-  if (filter === "chat") return ["chat", "subagent", "delegate", "acp", "system"];
-  return [filter];
+/** 默认展示的对话类型：日常对话 + ACP 对话（均为用户主动发起的会话） */
+export const DEFAULT_VISIBLE_KINDS: readonly CloudAgentSessionKind[] = ["chat", "acp"];
+
+/** 全部会话类型（按用户关注度排序） */
+export const ALL_SESSION_KINDS: readonly CloudAgentSessionKind[] = [
+  "chat",
+  "acp",
+  "delegate",
+  "subagent",
+  "system",
+];
+
+export type SessionKindFilterItem = {
+  value: CloudAgentSessionKind;
+  label: string;
+  description: string;
+  group: "primary" | "secondary";
+};
+
+export const KIND_FILTER_ITEMS: readonly SessionKindFilterItem[] = [
+  {
+    value: "chat",
+    label: SESSION_KIND_LABELS.chat,
+    description: "日常聊天与接入渠道",
+    group: "primary",
+  },
+  {
+    value: "acp",
+    label: SESSION_KIND_LABELS.acp,
+    description: "Claude Code、Codex 等外部 Agent",
+    group: "primary",
+  },
+  {
+    value: "delegate",
+    label: SESSION_KIND_LABELS.delegate,
+    description: "跨 Agent 委派任务",
+    group: "secondary",
+  },
+  {
+    value: "subagent",
+    label: SESSION_KIND_LABELS.subagent,
+    description: "对话派生的子任务",
+    group: "secondary",
+  },
+  {
+    value: "system",
+    label: SESSION_KIND_LABELS.system,
+    description: "定时任务与 Bot 记录",
+    group: "secondary",
+  },
+];
+
+export function normalizeVisibleKinds(raw: unknown): CloudAgentSessionKind[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_VISIBLE_KINDS];
+  const allowed = new Set<string>(ALL_SESSION_KINDS);
+  const picked = new Set<CloudAgentSessionKind>();
+  for (const item of raw) {
+    if (typeof item === "string" && allowed.has(item)) {
+      picked.add(item as CloudAgentSessionKind);
+    }
+  }
+  if (picked.size === 0) return [...DEFAULT_VISIBLE_KINDS];
+  return ALL_SESSION_KINDS.filter((kind) => picked.has(kind));
 }
 
-/** 把当前 agent/session 写回地址栏，刷新后仍停在同一对话；新对话则清掉 session */
-export function syncChatUrl(agentId: string | null, sessionId: string | null) {
+export function toggleVisibleKind(
+  current: readonly CloudAgentSessionKind[],
+  target: CloudAgentSessionKind,
+): CloudAgentSessionKind[] {
+  const next = new Set(current);
+  if (next.has(target)) {
+    if (next.size <= 1) return [...current];
+    next.delete(target);
+  } else {
+    next.add(target);
+  }
+  return ALL_SESSION_KINDS.filter((kind) => next.has(kind));
+}
+
+export function isDefaultVisibleKinds(
+  kinds: readonly CloudAgentSessionKind[],
+): boolean {
+  return (
+    kinds.length === DEFAULT_VISIBLE_KINDS.length &&
+    DEFAULT_VISIBLE_KINDS.every((kind) => kinds.includes(kind))
+  );
+}
+
+export function isAllVisibleKinds(
+  kinds: readonly CloudAgentSessionKind[],
+): boolean {
+  return ALL_SESSION_KINDS.every((kind) => kinds.includes(kind));
+}
+
+export function matchesVisibleKinds(
+  session: Pick<CloudSession, "kind">,
+  visibleKinds: readonly CloudAgentSessionKind[],
+): boolean {
+  if (!session.kind) return visibleKinds.includes("chat");
+  return visibleKinds.includes(session.kind);
+}
+
+export type SessionKindBadge = {
+  variant: "acp" | "delegate" | "subagent" | "bot" | "automation" | "system" | "gateway";
+  label: string;
+  tooltip: string;
+};
+
+export function resolveSessionKindBadge(
+  session: Pick<CloudSession, "kind" | "origin" | "title">,
+  acpRuntimes: ReadonlyArray<{ id: string; label: string }> = [],
+): SessionKindBadge | null {
+  if (session.origin?.channel === "openai-gateway") {
+    return {
+      variant: "gateway",
+      label: "Gateway",
+      tooltip: "AI Gateway 外部客户端对话",
+    };
+  }
+  if (session.kind === "acp") {
+    const profileId = session.origin?.acpProfileId?.trim();
+    const runtimeLabel = profileId
+      ? acpRuntimes.find((r) => r.id === profileId)?.label || profileId
+      : "ACP";
+    return {
+      variant: "acp",
+      label: runtimeLabel,
+      tooltip: runtimeLabel === "ACP" ? "ACP 对话" : `ACP · ${runtimeLabel}`,
+    };
+  }
+  if (session.kind === "delegate") {
+    return {
+      variant: "delegate",
+      label: SESSION_KIND_LABELS.delegate,
+      tooltip: "跨 Agent 委派对话",
+    };
+  }
+  if (session.kind === "subagent") {
+    return {
+      variant: "subagent",
+      label: SESSION_KIND_LABELS.subagent,
+      tooltip: "对话派生的子代理记录",
+    };
+  }
+  if (session.kind === "system") {
+    if (session.origin?.platform === "zakurabot") {
+      return {
+        variant: "bot",
+        label: "Bot",
+        tooltip: "Zakura Bot 对话记录",
+      };
+    }
+    if (session.title?.startsWith("Automation:")) {
+      return {
+        variant: "automation",
+        label: "定时",
+        tooltip: "自动化定时任务记录",
+      };
+    }
+    return {
+      variant: "system",
+      label: SESSION_KIND_LABELS.system,
+      tooltip: "系统对话记录",
+    };
+  }
+  return null;
+}
+
+export function resolveInitialBotMode(input: {
+  urlMode: string | null;
+  urlAgent: string | null;
+  urlSession: string | null;
+  hasPendingPrompt: boolean;
+  savedMode: string | null;
+  isBotGroup?: boolean;
+}): boolean {
+  if (input.hasPendingPrompt) return false;
+  if (input.urlMode === "bot") return true;
+  if (input.urlMode === "agent") return false;
+  if (input.isBotGroup) return true;
+  if (input.urlAgent || input.urlSession) return false;
+  return input.savedMode === "bot";
+}
+
+/** 根据多选类型构建后端查询参数：全选传 "all"，否则只拉所选类型，避免大量系统会话挤掉日常与 ACP 对话。 */
+export function kindsForSidebar(
+  visibleKinds: readonly CloudAgentSessionKind[],
+): SessionKindsFilter {
+  const normalized = normalizeVisibleKinds(visibleKinds);
+  if (isAllVisibleKinds(normalized)) return "all";
+  return normalized;
+}
+
+/** 把当前 agent/session/mode/space 写回地址栏，刷新后仍停在同一对话与模式；新对话则清掉 session */
+export function syncChatUrl(
+  agentId: string | null,
+  sessionId: string | null,
+  options?: { botMode?: boolean; spaceId?: string | null },
+) {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
   if (agentId) url.searchParams.set("agent", agentId);
   else url.searchParams.delete("agent");
   if (sessionId) url.searchParams.set("session", sessionId);
   else url.searchParams.delete("session");
+  if (options?.botMode) {
+    url.searchParams.set("mode", "bot");
+    if (options.spaceId) url.searchParams.set("space", options.spaceId);
+    else url.searchParams.delete("space");
+  } else {
+    url.searchParams.delete("mode");
+    url.searchParams.delete("space");
+  }
   const next = url.searchParams.toString()
     ? `${url.pathname}?${url.searchParams.toString()}`
     : url.pathname;
   const current = `${window.location.pathname}${window.location.search}`;
   if (next !== current) window.history.replaceState({}, "", next);
 }
-
-/** 侧栏会话类型过滤选项（chat 为默认视图；其余为系统产生的对话记录） */
-export const KIND_FILTER_OPTIONS: Array<{ value: CloudAgentSessionKind | "all"; label: string }> = [
-  { value: "chat", label: SESSION_KIND_LABELS.chat },
-  { value: "subagent", label: SESSION_KIND_LABELS.subagent },
-  { value: "delegate", label: SESSION_KIND_LABELS.delegate },
-  { value: "acp", label: SESSION_KIND_LABELS.acp },
-  { value: "system", label: SESSION_KIND_LABELS.system },
-  { value: "all", label: "全部类型" },
-];
 
 /** 正在看的会话即使被移出当前文件夹也钉在列表里，避免行卸载打断重命名。 */
 export function pinViewingSession<T extends { id: string }>(

@@ -14,21 +14,28 @@ import { toast } from "sonner";
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowRightLeft,
   Bot,
   Check,
+  Cpu,
   AlarmClock,
   Ellipsis,
   FileClock,
   FolderKanban,
   FolderOpen,
+  GitBranch,
   LayoutDashboard,
   ListFilter,
+  MessageSquare,
   PanelLeft,
+  RotateCcw,
   Search,
   Settings2,
   SquarePen,
   Square,
+  Terminal,
   Loader2,
+  X,
 } from "lucide-react";
 import type {
   CloudAgentEvent,
@@ -67,6 +74,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -157,11 +165,23 @@ import {
 
 import {
   AGENT_KEY,
+  CHAT_MODE_KEY,
+  BOT_SPACE_KEY,
+  BOT_AGENT_KEY,
+  KIND_FILTER_KEY,
   REASONING_KEY,
   DRAFT_KEY_PREFIX,
+  DEFAULT_VISIBLE_KINDS,
+  ALL_SESSION_KINDS,
+  KIND_FILTER_ITEMS,
+  normalizeVisibleKinds,
+  toggleVisibleKind,
+  isDefaultVisibleKinds,
+  isAllVisibleKinds,
+  matchesVisibleKinds,
+  resolveInitialBotMode,
   kindsForSidebar,
   syncChatUrl,
-  KIND_FILTER_OPTIONS,
   groupSessions,
   pinViewingSession,
   latestCompaction,
@@ -317,8 +337,16 @@ export function ChatApp() {
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
   const [botAccountOpen, setBotAccountOpen] = useState(false);
   const [botTab, setBotTab] = useState(false);
+  const [botSpaceId, setBotSpaceId] = useState<string | null>(null);
+  const botTabRef = useRef(botTab);
+  botTabRef.current = botTab;
   const botNavigation = useRef(0);
+  const lastBotBySpaceRef = useRef<Map<string, string>>(new Map());
+  const autoBotFromInitialSessionRef = useRef(false);
+  const [agentReloadTick, setAgentReloadTick] = useState(0);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
   const [agentId, setAgentId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<CloudSession[]>([]);
   const [projects, setProjects] = useState<AgentProject[]>([]);
@@ -330,8 +358,18 @@ export function ChatApp() {
   const [newProjectBusy, setNewProjectBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionAgentId, setSessionAgentId] = useState<string | null>(null);
-  /** 会话类型过滤：chat=日常对话；subagent/delegate/system=系统产生的对话记录 */
-  const [kindFilter, setKindFilter] = useState<CloudAgentSessionKind | "all">("chat");
+  const sessionAgentIdRef = useRef<string | null>(null);
+  sessionAgentIdRef.current = sessionAgentId;
+  /** 会话类型多选过滤：默认展示日常对话 + ACP 对话；可按需勾选委派/子代理/系统 */
+  const [visibleKinds, setVisibleKinds] = useState<CloudAgentSessionKind[]>(() => {
+    if (typeof window === "undefined") return [...DEFAULT_VISIBLE_KINDS];
+    try {
+      const raw = localStorage.getItem(KIND_FILTER_KEY);
+      return raw ? normalizeVisibleKinds(JSON.parse(raw)) : [...DEFAULT_VISIBLE_KINDS];
+    } catch {
+      return [...DEFAULT_VISIBLE_KINDS];
+    }
+  });
   const [events, setEvents] = useState<CloudAgentEvent[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -441,7 +479,7 @@ export function ChatApp() {
   // 在 starting 状态下做轻量级兜底轮询，就绪或失败后立即停止。
   const acpStarting = acpRuntime?.state === "starting" || Boolean(acpPreparingProfileId);
   useEffect(() => {
-    if (!agentId || !sessionId || !acpStarting || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
+    if (!agentId || !sessionId || sessionAgentId !== agentId || !acpStarting || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
     let cancelled = false;
     let timer: number | undefined;
     const aid = agentId;
@@ -621,6 +659,7 @@ export function ChatApp() {
   /** 每个会话各自的输入草稿；切换会话不丢已敲的字 */
   const draftsRef = useRef<Map<string, string>>(new Map());
   const draftKeyRef = useRef<string>("__new__");
+  const draftAgentRef = useRef<string | null>(null);
   const latestInputRef = useRef("");
   const agentDefaultsRef = useRef<{ model: string; modelRouteId: string | null }>({
     model: "",
@@ -635,7 +674,7 @@ export function ChatApp() {
   const autoPromptSentRef = useRef(false);
   const focusComposerAfterPromptRef = useRef(false);
   /** 最新类型过滤值（供稳定回调读取，避免依赖引发的重订阅） */
-  const kindFilterRef = useRef<CloudAgentSessionKind | "all">("chat");
+  const visibleKindsRef = useRef<CloudAgentSessionKind[]>(visibleKinds);
   const eventsRef = useRef<CloudAgentEvent[]>([]);
   eventsRef.current = events;
 
@@ -644,7 +683,7 @@ export function ChatApp() {
     userId: meUser?.id ?? null,
     agentId,
     project: activeProject,
-    sessionId,
+    sessionId: sessionId && agentId && sessionAgentId === agentId ? sessionId : null,
     pane: mainPane,
     filePath: mainPane === "files" ? (collabFile?.path ?? fileRequest?.path ?? null) : null,
     fileDir: mainPane === "files" ? Boolean(collabFile?.dir ?? fileRequest?.dir) : false,
@@ -655,7 +694,10 @@ export function ChatApp() {
     ready: yjsReady,
   } = useSessionDoc({
     agentId,
-    sessionId: agentId && gatewaySpaceId(agentId) ? null : sessionId,
+    sessionId:
+      agentId && sessionId && sessionAgentId === agentId && !gatewaySpaceId(agentId)
+        ? sessionId
+        : null,
     textareaRef: composerRef,
     onValueChange: setInput,
   });
@@ -667,6 +709,9 @@ export function ChatApp() {
     [peers, meUser?.id],
   );
   const agent = agents.find((a) => a.id === agentId) ?? null;
+  const currentSpaceId = botTab
+    ? (botSpaceId ?? agent?.spaceId ?? null)
+    : (agent?.spaceId ?? null);
   const switcherSpaces = useMemo(
     () =>
       agents
@@ -868,20 +913,22 @@ export function ChatApp() {
     });
   }, []);
   const listedForSidebar = useMemo(() => {
+    const matchesKind = (s: CloudSession) =>
+      isGatewaySession || matchesVisibleKinds(s, visibleKinds);
     const raw = activeProject
-      ? sessions.filter(
-          (s) => s.project === activeProject && (kindFilter === "all" || s.kind === kindFilter),
-        )
-      : sessions.filter(
-          (s) => !s.project && (kindFilter === "all" || s.kind === kindFilter),
-        );
+      ? sessions.filter((s) => s.project === activeProject && matchesKind(s))
+      : sessions.filter((s) => !s.project && matchesKind(s));
     const viewing = sessionId ? sessions.find((s) => s.id === sessionId) : null;
-    return pinViewingSession(raw, kindFilter === "all" || viewing?.kind === kindFilter ? viewing : null);
-  }, [activeProject, sessions, kindFilter, sessionId]);
+    return pinViewingSession(
+      raw,
+      viewing && (matchesKind(viewing) || viewing.id === sessionId) ? viewing : null,
+    );
+  }, [activeProject, sessions, visibleKinds, sessionId, isGatewaySession]);
   const projectRows = useMemo(() => {
     const by = new Map<string, CloudSession[]>();
     for (const s of sessions) {
       if (!s.project) continue;
+      if (!isGatewaySession && !matchesVisibleKinds(s, visibleKinds)) continue;
       const list = by.get(s.project) ?? [];
       list.push(s);
       by.set(s.project, list);
@@ -902,7 +949,7 @@ export function ChatApp() {
           sessions: by.get(slug) ?? [],
         };
       });
-  }, [projects, sessions]);
+  }, [projects, sessions, visibleKinds, isGatewaySession]);
   const listedProjects = useMemo(() => {
     const have = new Set(projects.map((p) => p.slug));
     const extra: AgentProject[] = projectRows
@@ -1023,37 +1070,15 @@ export function ChatApp() {
                     });
         const params = new URLSearchParams(window.location.search);
         const fromUrl = params.get("agent");
-        const saved = localStorage.getItem(AGENT_KEY);
-        const ref = fromUrl || saved;
-        const [spaces, matched] = await Promise.all([
-          fetchSpaces(),
-          ref && !ref.startsWith("gateway:") ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`) : Promise.resolve([]),
-        ]);
-        const preferred = (ref && gatewaySpaceId(ref)) || matched.find(item => item.id === ref || item.slug === ref)?.spaceId;
-        const space = spaces.find(item => item.id === preferred) || spaces.find(item => item.isDefault) || spaces[0];
-        const agentList = space ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`) : [];
-        const list: AgentListItem[] = [...agentList, ...spaces.map((space) => ({
-          id: `gateway:${space.id}`, name: `${space.name} · AI Gateway`, slug: `gateway:${space.id}`,
-          spaceId: space.id, spaceName: space.name, enableComputer: false, enableMemory: false,
-        }))];
-        if (cancelled) return;
-        setAgents(list);
-        setAuthed(true);
-        const initial =
-          list.find((a) => a.id === fromUrl || a.slug === fromUrl) ??
-          list.find((a) => a.id === saved) ??
-          agentList[0] ?? list.find(item => item.spaceId === space?.id) ?? list[0] ??
-          null;
-        // ?session=<id> 深链（如从工具调用跳转到子代理会话）
+        const fromUrlMode = params.get("mode");
+        const fromUrlSpace = params.get("space");
         const fromUrlSession = params.get("session");
-        if (initial && fromUrlSession) {
-          pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
-        }
-        // ?prompt= 引导试用：新开对话并自动发送
         const fromPrompt = params.get("prompt");
+        let hasPendingPrompt = false;
         if (fromPrompt?.trim()) {
           pendingPromptRef.current = fromPrompt.trim();
           autoPromptSentRef.current = false;
+          hasPendingPrompt = true;
         } else {
           try {
             const stored = sessionStorage.getItem("zakura_pending_prompt");
@@ -1061,11 +1086,133 @@ export function ChatApp() {
               pendingPromptRef.current = stored.trim();
               autoPromptSentRef.current = false;
               sessionStorage.removeItem("zakura_pending_prompt");
+              hasPendingPrompt = true;
             }
           } catch {
             /* ignore */
           }
         }
+        const saved = localStorage.getItem(AGENT_KEY);
+        const savedMode = localStorage.getItem(CHAT_MODE_KEY);
+        const savedBotSpace = localStorage.getItem(BOT_SPACE_KEY);
+        const savedBotAgent = localStorage.getItem(BOT_AGENT_KEY);
+        const preliminaryBotMode = resolveInitialBotMode({
+          urlMode: fromUrlMode,
+          urlAgent: fromUrl,
+          urlSession: fromUrlSession,
+          hasPendingPrompt,
+          savedMode,
+        });
+        const ref = preliminaryBotMode
+          ? (fromUrl || (!fromUrlSpace ? savedBotAgent : null))
+          : (fromUrl || saved);
+        const [spaces, matched] = await Promise.all([
+          fetchSpaces(),
+          ref && !ref.startsWith("gateway:") ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`) : Promise.resolve([]),
+        ]);
+        const matchedRef = ref
+          ? matched.find((item) => item.id === ref || item.slug === ref) ?? null
+          : null;
+        const matchedIsBotGroup = Boolean(
+          matchedRef &&
+            (Array.isArray(matchedRef.config?.botGroupMembers) ||
+              matchedRef.description === "Bot group"),
+        );
+        const initialBotMode = resolveInitialBotMode({
+          urlMode: fromUrlMode,
+          urlAgent: fromUrl,
+          urlSession: fromUrlSession,
+          hasPendingPrompt,
+          savedMode,
+          isBotGroup: matchedIsBotGroup,
+        });
+        const preferredSpace = initialBotMode
+          ? (fromUrlSpace ||
+              (fromUrl && gatewaySpaceId(fromUrl)) ||
+              matchedRef?.spaceId ||
+              savedBotSpace ||
+              null)
+          : ((ref && gatewaySpaceId(ref)) || matchedRef?.spaceId || null);
+        const space =
+          spaces.find((item) => item.id === preferredSpace) ||
+          spaces.find((item) => item.isDefault) ||
+          spaces[0];
+        const agentList = space
+          ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`)
+          : [];
+        const list: AgentListItem[] = [
+          ...agentList,
+          ...spaces.map((s) => ({
+            id: `gateway:${s.id}`,
+            name: `${s.name} · AI Gateway`,
+            slug: `gateway:${s.id}`,
+            spaceId: s.id,
+            spaceName: s.name,
+            enableComputer: false,
+            enableMemory: false,
+          })),
+        ];
+        if (cancelled) return;
+        const isBotGroupItem = (item: AgentListItem) =>
+          Array.isArray(item.config?.botGroupMembers) ||
+          item.description === "Bot group";
+        let initial: AgentListItem | null = null;
+        if (initialBotMode) {
+          const fromUrlBot =
+            fromUrl && !fromUrl.startsWith("gateway:")
+              ? list.find(
+                  (a) =>
+                    (a.id === fromUrl || a.slug === fromUrl) &&
+                    (!space || a.spaceId === space.id),
+                ) ?? null
+              : null;
+          const savedBot =
+            !fromUrl && savedBotAgent && (!fromUrlSpace || fromUrlSpace === space?.id)
+              ? list.find(
+                  (a) =>
+                    a.id === savedBotAgent &&
+                    !a.id.startsWith("gateway:") &&
+                    (!space || a.spaceId === space.id),
+                ) ?? null
+              : null;
+          initial = fromUrlBot ?? savedBot;
+          if (initial && space) {
+            lastBotBySpaceRef.current.set(space.id, initial.id);
+          }
+          if (
+            initial &&
+            fromUrlSession &&
+            (!fromUrl || initial.id === fromUrl || initial.slug === fromUrl)
+          ) {
+            pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
+          }
+        } else {
+          const normalSpaceAgents = agentList.filter((a) => !isBotGroupItem(a));
+          const nonBotGroupList = list.filter((a) => !isBotGroupItem(a));
+          initial =
+            nonBotGroupList.find((a) => a.id === fromUrl || a.slug === fromUrl) ??
+            nonBotGroupList.find((a) => a.id === saved) ??
+            normalSpaceAgents[0] ??
+            nonBotGroupList.find((item) => item.spaceId === space?.id) ??
+            nonBotGroupList[0] ??
+            null;
+          if (
+            initial &&
+            fromUrlSession &&
+            (!fromUrl || initial.id === fromUrl || initial.slug === fromUrl)
+          ) {
+            pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
+          }
+        }
+        autoBotFromInitialSessionRef.current =
+          !initialBotMode &&
+          !fromUrlMode &&
+          Boolean(initial && fromUrlSession) &&
+          !hasPendingPrompt;
+        setAgents(list);
+        setBotTab(initialBotMode);
+        setBotSpaceId(initialBotMode ? (space?.id ?? null) : null);
+        setAuthed(true);
         setAgentId(initial?.id ?? null);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -1082,9 +1229,12 @@ export function ChatApp() {
 
   const refreshSessions = useCallback(async () => {
     if (!agentId) return [];
-    const kinds = kindsForSidebar(kindFilterRef.current);
-    const res = await listCloudSessions(agentId, { kinds, limit: 200 });
-    setSessions(res.sessions);
+    const targetAgent = agentId;
+    const kinds = kindsForSidebar(visibleKindsRef.current);
+    const res = await listCloudSessions(targetAgent, { kinds, limit: 200 });
+    if (acpAuthAgentRef.current === targetAgent) {
+      setSessions(res.sessions);
+    }
     return res.sessions;
   }, [agentId]);
 
@@ -1228,7 +1378,19 @@ export function ChatApp() {
     async (aid: string, sid: string, requestId: number) => {
       const res = await getCloudSession(aid, sid, 0);
       if (requestId !== pendingSessionRequestRef.current) return;
-      setBotThreadId(res.session.origin?.platform === "zakurabot" ? sid : null);
+      const isZakuraBot = res.session.origin?.platform === "zakurabot";
+      setBotThreadId(isZakuraBot ? sid : null);
+      if (autoBotFromInitialSessionRef.current) {
+        autoBotFromInitialSessionRef.current = false;
+        if (isZakuraBot) {
+          const matchedAgent = agentsRef.current.find((a) => a.id === aid);
+          if (matchedAgent?.spaceId) {
+            setBotSpaceId(matchedAgent.spaceId);
+            lastBotBySpaceRef.current.set(matchedAgent.spaceId, aid);
+          }
+          setBotTab(true);
+        }
+      }
       const prevSid = sessionIdRef.current;
       if (prevSid !== null && prevSid !== sid) {
         setTranscriptSwitchTick((n) => n + 1);
@@ -1266,7 +1428,7 @@ export function ChatApp() {
               : "default",
         );
       }
-      draftsRef.current.set(sid, res.session.draftText ?? "");
+      draftsRef.current.set(`${aid}:${sid}`, res.session.draftText ?? "");
       setDraftRuntimeId(
         res.session.kind === "acp" && res.session.origin?.acpProfileId
           ? res.session.origin.acpProfileId
@@ -1395,7 +1557,7 @@ export function ChatApp() {
     const aid = agentId;
     const sid = sessionIdRef.current;
     const beforeSeq = oldestSeqRef.current;
-    if (!aid || !sid || beforeSeq <= 0) return;
+    if (!aid || !sid || sessionAgentIdRef.current !== aid || beforeSeq <= 0) return;
     if (loadingOlderRef.current || !hasMoreHistoryRef.current) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
@@ -1432,6 +1594,13 @@ export function ChatApp() {
     }
   }, [agentId, scrollEl]);
 
+  const resetConversationEvents = useCallback(() => {
+    setEvents([]);
+    setHasMoreHistory(false);
+    hasMoreHistoryRef.current = false;
+    oldestSeqRef.current = 0;
+  }, []);
+
   /** 点侧栏/顶栏头像：跳到对方正在看的位置（只跳一次，不持续跟随） */
   const applyPeerLocation = useCallback(
     (peer: PresenceLocation) => {
@@ -1447,14 +1616,27 @@ export function ChatApp() {
         });
       }
       if (!peer.sessionId || !peer.agentId) return;
+      if (botTabRef.current) {
+        setBotTab(false);
+        setBotThreadId(null);
+      }
       if (peer.agentId === agentId) {
         if (peer.sessionId !== sessionId) void loadSession(peer.agentId, peer.sessionId);
         return;
       }
+      pendingSessionRequestRef.current += 1;
+      setPendingSessionId(null);
+      setSessionId(null);
+      setSessionAgentId(null);
+      sessionIdRef.current = null;
+      setSessions([]);
+      setProjects([]);
+      setAcpRuntime(null);
+      resetConversationEvents();
       pendingSessionRef.current = { agentId: peer.agentId, sessionId: peer.sessionId };
       setAgentId(peer.agentId);
     },
-    [agentId, loadSession, sessionId],
+    [agentId, loadSession, resetConversationEvents, sessionId],
   );
 
   const goToPeer = useCallback(
@@ -1466,13 +1648,6 @@ export function ChatApp() {
     },
     [applyPeerLocation, closeNavOnMobile, peers],
   );
-
-  const resetConversationEvents = useCallback(() => {
-    setEvents([]);
-    setHasMoreHistory(false);
-    hasMoreHistoryRef.current = false;
-    oldestSeqRef.current = 0;
-  }, []);
 
   useEffect(() => {
     if (!scrollEl) return;
@@ -1505,8 +1680,35 @@ export function ChatApp() {
   // —— 切换 Agent：加载会话/配置/模型 ——
   useEffect(() => {
     if (!agentId || !authed) return;
+    const inBotMode = botTabRef.current;
     setAgentReady(false);
-    localStorage.setItem(AGENT_KEY, agentId);
+    try {
+      if (inBotMode) {
+        if (!gatewaySpaceId(agentId)) localStorage.setItem(BOT_AGENT_KEY, agentId);
+      } else {
+        localStorage.setItem(AGENT_KEY, agentId);
+      }
+    } catch {
+      /* ignore */
+    }
+    // 切换目标 Agent 时立刻清掉上一个 Agent 的会话状态，避免异步加载窗口内任何请求带着旧 sessionId 命中 404
+    if (sessionAgentIdRef.current !== agentId) {
+      pendingSessionRequestRef.current += 1;
+      setPendingSessionId(null);
+      setSessionId(null);
+      setSessionAgentId(null);
+      sessionIdRef.current = null;
+      setBotThreadId(null);
+      setAcpRuntime(null);
+      resetConversationEvents();
+      setQueue([]);
+      seqRef.current = 0;
+      queueSeqRef.current = 0;
+      if (!inBotMode) {
+        setSessions([]);
+        setProjects([]);
+      }
+    }
     for (const url of Object.values(previewsRef.current)) URL.revokeObjectURL(url);
     previewsRef.current = {};
     setAttachmentPreviews({});
@@ -1519,9 +1721,34 @@ export function ChatApp() {
     let cancelled = false;
     (async () => {
       try {
+        if (inBotMode) {
+          const [cfg, chatModels] = await Promise.all([
+            getCloudConfig(agentId),
+            listChatModels(),
+          ]);
+          if (cancelled) return;
+          setHasChatRoute(cfg.hasChatRoute);
+          setModel(cfg.cloud.model ?? "");
+          setModelRouteId(cfg.cloud.modelRouteId ?? null);
+          agentDefaultsRef.current = {
+            model: cfg.cloud.model ?? "",
+            modelRouteId: cfg.cloud.modelRouteId ?? null,
+          };
+          setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
+          setModels(chatModels);
+          const pending = pendingSessionRef.current;
+          pendingSessionRef.current = null;
+          if (pending && pending.agentId === agentId) {
+            if (sessionIdRef.current !== pending.sessionId) {
+              await loadSession(agentId, pending.sessionId);
+            }
+          }
+          if (!cancelled) setAgentReady(true);
+          return;
+        }
         const [list, cfg, chatModels, projectRes] = await Promise.all([
           listCloudSessions(agentId, {
-            kinds: kindsForSidebar(kindFilterRef.current),
+            kinds: kindsForSidebar(visibleKindsRef.current),
             limit: 200,
           }).then((r) => r.sessions),
           getCloudConfig(agentId),
@@ -1567,14 +1794,14 @@ export function ChatApp() {
         setActiveProject(null);
         setSettingsProject(null);
         setHasChatRoute(cfg.hasChatRoute);
-                setModel(cfg.cloud.model ?? "");
+        setModel(cfg.cloud.model ?? "");
         setModelRouteId(cfg.cloud.modelRouteId ?? null);
         agentDefaultsRef.current = {
           model: cfg.cloud.model ?? "",
           modelRouteId: cfg.cloud.modelRouteId ?? null,
         };
-                                setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
-                setModels(chatModels);
+        setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
+        setModels(chatModels);
         const pending = pendingSessionRef.current;
         pendingSessionRef.current = null;
         // 有待发送 prompt 时开新会话草稿，避免挂在旧对话上
@@ -1585,7 +1812,9 @@ export function ChatApp() {
           seqRef.current = 0;
           setSessions(list);
         } else if (pending && pending.agentId === agentId) {
-          await loadSession(agentId, pending.sessionId);
+          if (sessionIdRef.current !== pending.sessionId) {
+            await loadSession(agentId, pending.sessionId);
+          }
         } else if (pendingSessionRequestRef.current === reqAtStart) {
           setSessionId(null);
           setSessionAgentId(null);
@@ -1595,19 +1824,37 @@ export function ChatApp() {
         }
         if (!cancelled) setAgentReady(true);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [agentId, authed, loadSession, resetConversationEvents]);
+  }, [agentId, authed, agentReloadTick, loadSession, resetConversationEvents]);
 
-  // agentReady 后再同步 URL，避免首屏加载深链 session 前被清掉
   useEffect(() => {
-    if (!authed || !agentReady) return;
-    syncChatUrl(agentId, sessionId);
-  }, [authed, agentReady, agentId, sessionId]);
+    if (!authed) return;
+    try {
+      localStorage.setItem(CHAT_MODE_KEY, botTab ? "bot" : "agent");
+      if (botTab && currentSpaceId) {
+        localStorage.setItem(BOT_SPACE_KEY, currentSpaceId);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [authed, botTab, currentSpaceId]);
+
+  // agentReady 后再同步 URL，避免首屏加载深链 session 前被清掉；Bot 模式空 Space（无 agentId）也同步
+  useEffect(() => {
+    if (!authed) return;
+    if (!agentReady && !(botTab && currentSpaceId && !agentId)) return;
+    syncChatUrl(agentId, sessionId, {
+      botMode: botTab,
+      spaceId: botTab ? currentSpaceId : null,
+    });
+  }, [authed, agentReady, agentId, sessionId, botTab, currentSpaceId]);
 
   // 引导深链：Agent 就绪后自动发送首条消息
   useEffect(() => {
@@ -1658,30 +1905,33 @@ export function ChatApp() {
     });
   }, [sending, sessionId, scrollToBottom]);
 
-  // —— 类型过滤变化：重载列表并校正选中会话 ——
+  // —— 类型过滤变化：持久化并重载列表（不打断当前正在查看的对话） ——
   useEffect(() => {
-    const prev = kindFilterRef.current;
-    kindFilterRef.current = kindFilter;
-    if (prev === kindFilter || !agentId || !authed) return;
+    const prevKey = visibleKindsRef.current.join(",");
+    const nextKey = visibleKinds.join(",");
+    visibleKindsRef.current = visibleKinds;
+    try {
+      localStorage.setItem(KIND_FILTER_KEY, JSON.stringify(visibleKinds));
+    } catch {
+      /* ignore */
+    }
+    if (prevKey === nextKey || !agentId || !authed || botTabRef.current || gatewaySpaceId(agentId)) return;
+    const targetAgent = agentId;
+    let cancelled = false;
     void (async () => {
       try {
-        const list = await refreshSessions();
-        // 草稿态（新对话未落库）：只刷新列表，不自动选中
-        if (!sessionId) return;
-        if (list.some((s) => s.id === sessionId)) return;
-        if (list[0]) await loadSession(agentId, list[0].id);
-        else {
-          setSessionId(null);
-          setSessionAgentId(null);
-          resetConversationEvents();
-          seqRef.current = 0;
-        }
+        await refreshSessions();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (!cancelled && acpAuthAgentRef.current === targetAgent) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅响应过滤变化
-  }, [kindFilter]);
+  }, [visibleKinds]);
 
   // —— 会话事件订阅（重连与 afterSeq 续传由传输层处理）——
   useEffect(() => {
@@ -1820,8 +2070,8 @@ export function ChatApp() {
   useEffect(() => {
     if (!agentId || isGatewaySession) return;
     const expectedKey = sessionId ?? "__new__";
-    // 会话刚切换但恢复 effect 尚未执行时，不能把旧会话的输入写到新 key。
-    if (draftKeyRef.current !== expectedKey) return;
+    // 会话或 Agent 刚切换但恢复 effect 尚未执行时，不能把旧会话的输入写到新 key 或发到新 Agent。
+    if (draftKeyRef.current !== expectedKey || draftAgentRef.current !== agentId) return;
     const persistText = editStashRef.current?.input ?? input;
     const key = `${DRAFT_KEY_PREFIX}:${agentId}:${draftKeyRef.current}`;
     try {
@@ -1830,37 +2080,49 @@ export function ChatApp() {
     } catch {
       // 存储空间不足时，服务端同步仍然继续。
     }
-    // sessionId 变化时，恢复 effect 还需要先切换 draftKey，避免把旧输入短暂写进新会话。
-    if (!sessionId) return;
+    // 只有 session 明确归属当前 agentId 时才同步到服务端，杜绝切换瞬间用旧 sessionId 命中 404
+    if (!sessionId || !sessionMatchesAgent) return;
     if (yjsReady) return;
+    const targetAgent = agentId;
+    const targetSession = sessionId;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      void updateCloudSession(agentId, sessionId, { draftText: persistText }).catch((err) => {
+      if (cancelled) return;
+      void updateCloudSession(targetAgent, targetSession, { draftText: persistText }).catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) return;
         toast.error(err instanceof Error ? err.message : String(err));
       });
     }, 350);
-    return () => window.clearTimeout(timer);
-  }, [agentId, input, sessionId, yjsReady, editingTarget, isGatewaySession]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [agentId, input, sessionId, sessionMatchesAgent, yjsReady, editingTarget, isGatewaySession]);
 
   useEffect(() => {
     if (!sessionId) return;
     setDraftProject(activeSession?.project ?? null);
   }, [sessionId, activeSession?.project]);
 
-  // 切换会话时把当前草稿存起来，并恢复目标会话的草稿
+  // 切换会话或 Agent 时把当前草稿存起来，并恢复目标会话的草稿
   useEffect(() => {
     const nextKey = sessionId ?? "__new__";
-    if (draftKeyRef.current === nextKey) return;
+    if (draftKeyRef.current === nextKey && draftAgentRef.current === agentId) return;
     const stash = editStashRef.current;
     const pending = stash ? stash.input : latestInputRef.current;
-    if (pending.trim()) draftsRef.current.set(draftKeyRef.current, pending);
-    else draftsRef.current.delete(draftKeyRef.current);
+    const prevDraftSlot = `${draftAgentRef.current ?? ""}:${draftKeyRef.current}`;
+    if (pending.trim()) draftsRef.current.set(prevDraftSlot, pending);
+    else draftsRef.current.delete(prevDraftSlot);
     if (stash) {
       editStashRef.current = null;
       setPaused(false);
       setEditingTarget(null);
     }
     draftKeyRef.current = nextKey;
-    let restored = draftsRef.current.get(nextKey) ?? "";
+    draftAgentRef.current = agentId;
+    const nextDraftSlot = `${agentId ?? ""}:${nextKey}`;
+    let restored = draftsRef.current.get(nextDraftSlot) ?? "";
     if (!restored && agentId) {
       try {
         restored = localStorage.getItem(`${DRAFT_KEY_PREFIX}:${agentId}:${nextKey}`) ?? "";
@@ -1894,10 +2156,25 @@ export function ChatApp() {
   }, []);
 
   async function openSearchHit(hit: CloudSearchHit) {
+    autoBotFromInitialSessionRef.current = false;
+    botNavigation.current++;
+    if (botTab) {
+      setBotTab(false);
+      setBotThreadId(null);
+    }
     setActiveProject(hit.project ?? null);
     setDraftProject(hit.project ?? null);
     setMainPane("chat");
     if (hit.agentId !== agentId) {
+      pendingSessionRequestRef.current += 1;
+      setPendingSessionId(null);
+      setSessionId(null);
+      setSessionAgentId(null);
+      sessionIdRef.current = null;
+      setSessions([]);
+      setProjects([]);
+      setAcpRuntime(null);
+      resetConversationEvents();
       pendingSessionRef.current = { agentId: hit.agentId, sessionId: hit.id };
       setAgentId(hit.agentId);
     } else {
@@ -1941,60 +2218,89 @@ export function ChatApp() {
   }
 
   function handleSelectSwitcherTarget(_spaceId: string, nextAgentId: string) {
+    autoBotFromInitialSessionRef.current = false;
     botNavigation.current++;
     setBotAccountOpen(false);
     const wasBotTab = botTab;
-    if (wasBotTab) {
-      setBotTab(false);
-      setBotThreadId(null);
-      setActiveProject(null);
-      goPane("chat");
+    if (!wasBotTab && nextAgentId === agentId) {
+      closeNavOnMobile();
+      return;
     }
+    // 切换 Agent / 退出 Bot 模式时同步清空当前会话状态，二者互不对应、互不串台
+    pendingSessionRequestRef.current += 1;
+    pendingSessionRef.current = null;
+    setPendingSessionId(null);
+    setBotTab(false);
+    setBotSpaceId(null);
+    setBotThreadId(null);
+    setSessionId(null);
+    setSessionAgentId(null);
+    sessionIdRef.current = null;
+    setActiveProject(null);
+    setSettingsProject(null);
+    setDraftProject(null);
+    setAcpPreparingProfileId(null);
+    setAcpRuntime(null);
+    setEditingTarget(null);
+    resetConversationEvents();
+    setVariantByMessage({});
+    setBranchByParent({});
+    setQueue([]);
+    seqRef.current = 0;
+    queueSeqRef.current = 0;
+    clearAttachments();
+    setSelectedSkills([]);
+    setSessions([]);
+    setProjects([]);
+    goPane("chat");
+    setTranscriptSwitchTick((n) => n + 1);
     if (nextAgentId !== agentId) {
-      pendingSessionRef.current = null;
-      setTranscriptSwitchTick((n) => n + 1);
       setAgentId(nextAgentId);
-    } else if (wasBotTab) {
-      handleNewSession(null);
+    } else {
+      // Bot 模式中恰好选中过同 ID 的 Bot 时，切回 Agent 模式必须重新拉取完整 Agent 会话与配置
+      setAgentReloadTick((n) => n + 1);
     }
     closeNavOnMobile();
   }
 
   function handleSelectSwitcherBot(targetSpaceId: string) {
+    autoBotFromInitialSessionRef.current = false;
     setBotAccountOpen(false);
     goPane("chat");
     setSidebarOpen(true);
-    if (botTab && agent?.spaceId === targetSpaceId) {
+    if (botTab && currentSpaceId === targetSpaceId) {
       return;
     }
+    // Bot 模式与 Agent 模式彼此独立：进入 Bot 模式只绑定目标 Space，不沿用 Agent 模式的会话或 Agent 选中态
     botNavigation.current++;
+    pendingSessionRequestRef.current += 1;
+    pendingSessionRef.current = null;
+    setPendingSessionId(null);
     setBotTab(true);
+    setBotSpaceId(targetSpaceId);
+    setBotThreadId(null);
+    setSessionId(null);
+    setSessionAgentId(null);
+    sessionIdRef.current = null;
+    setAgentId(null);
+    setAgentReady(false);
+    setSessions([]);
+    setProjects([]);
     setActiveProject(null);
-    if (agent?.spaceId !== targetSpaceId) {
-      setBotThreadId(null);
-      pendingSessionRequestRef.current += 1;
-      setPendingSessionId(null);
-      setSessionId(null);
-      setSessionAgentId(null);
-      sessionIdRef.current = null;
-      resetConversationEvents();
-      const spaceAgents = agents.filter(
-        (item) =>
-          item.spaceId === targetSpaceId &&
-          !item.id.startsWith("gateway:") &&
-          !Array.isArray(item.config?.botGroupMembers) &&
-          item.description !== "Bot group",
-      );
-      const fallbackTarget =
-        spaceAgents[0] ??
-        agents.find((item) => item.spaceId === targetSpaceId) ??
-        null;
-      if (fallbackTarget && fallbackTarget.id !== agentId) {
-        pendingSessionRef.current = null;
-        setTranscriptSwitchTick((n) => n + 1);
-        setAgentId(fallbackTarget.id);
-      }
-    }
+    setSettingsProject(null);
+    setDraftProject(null);
+    setAcpPreparingProfileId(null);
+    setAcpRuntime(null);
+    setEditingTarget(null);
+    resetConversationEvents();
+    setVariantByMessage({});
+    setBranchByParent({});
+    setQueue([]);
+    seqRef.current = 0;
+    queueSeqRef.current = 0;
+    clearAttachments();
+    setSelectedSkills([]);
+    setTranscriptSwitchTick((n) => n + 1);
   }
 
   function enterProject(slug: string) {
@@ -2639,7 +2945,7 @@ export function ChatApp() {
 
     bindValueChange("");
     latestInputRef.current = "";
-    draftsRef.current.delete(draftKeyRef.current);
+    draftsRef.current.delete(`${draftAgentRef.current ?? ""}:${draftKeyRef.current}`);
     previewsRef.current = {};
     setAttachmentPreviews({});
     setAttachments([]);
@@ -2759,7 +3065,7 @@ export function ChatApp() {
     liveRef.current.model = value;
     liveRef.current.modelRouteId = routeId;
     try {
-      if (sessionId) {
+      if (sessionId && sessionMatchesAgent) {
         await updateCloudSession(agentId, sessionId, {
           model: value,
           modelRouteId: routeId || null,
@@ -2779,8 +3085,9 @@ export function ChatApp() {
   function handleReasoningChange(value: ComposerReasoningValue) {
     setReasoning(value);
     liveRef.current.reasoning = value;
-    if (sessionId && agentId) {
+    if (sessionId && agentId && sessionMatchesAgent) {
       void updateCloudSession(agentId, sessionId, { reasoning: value }).catch((err) => {
+        if (err instanceof ApiError && err.status === 404) return;
         toast.error(err instanceof Error ? err.message : String(err));
       });
     } else {
@@ -2902,11 +3209,11 @@ export function ChatApp() {
         )}
       >
         {/* Space & Agent 两级悬浮切换器（子菜单含 Bot 切换） */}
-        <div className={cn("p-2 pb-0", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
+        <div className={cn("p-2 pb-0", botTab && currentSpaceId && !botAccountOpen && "max-md:hidden")}>
           <SpaceAgentSwitcher
             spaces={switcherSpaces}
             agents={agents}
-            currentSpaceId={agent?.spaceId ?? null}
+            currentSpaceId={currentSpaceId}
             currentAgentId={agentId}
             isBotTab={botTab}
             onEnsureSpaceAgents={ensureSpaceAgents}
@@ -2917,20 +3224,32 @@ export function ChatApp() {
         <AnimatePresence mode="wait" initial={false}>
         {botTab ? (
           <motion.div
-            key={`sidebar-bots:${agent?.spaceId ?? "none"}`}
+            key={`sidebar-bots:${currentSpaceId ?? "none"}`}
             initial={{ opacity: 0, x: 10 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 10 }}
             transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            {agent?.spaceId && <SpaceBotInbox selectedMood={displayMood} key={agent.spaceId} space={agent.spaceId} preferred={agentId} onBotsLoaded={syncLoadedBots} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? agentId : null} open={async (bot, options) => {
+            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? agentId : null} open={async (bot, options) => {
               const navigation = ++botNavigation.current;
               const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
-              if (navigation !== botNavigation.current) return;
-              if (bot.id === agentId) await loadSession(bot.id, session.sessionId);
-              else {
-                if (!agents.some(item => item.id === bot.id)) setAgents(items => [...items, { ...bot, slug: bot.id, enableComputer: false, enableMemory: true }]);
+              if (navigation !== botNavigation.current || !botTabRef.current) return;
+              lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
+              setBotSpaceId(bot.spaceId);
+              if (bot.id === agentId) {
+                await loadSession(bot.id, session.sessionId);
+              } else {
+                pendingSessionRequestRef.current += 1;
+                setPendingSessionId(null);
+                setSessionId(null);
+                setSessionAgentId(null);
+                sessionIdRef.current = null;
+                setBotThreadId(null);
+                resetConversationEvents();
+                if (!agentsRef.current.some(item => item.id === bot.id)) {
+                  setAgents(items => [...items, { ...bot, slug: bot.id, enableComputer: false, enableMemory: true }]);
+                }
                 pendingSessionRef.current = { agentId: bot.id, sessionId: session.sessionId };
                 setAgentId(bot.id);
               }
@@ -3017,41 +3336,170 @@ export function ChatApp() {
                   : "Ctrl+K"}
               </kbd>
             </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label="会话类型筛选"
-                    title={
-                      kindFilter === "all"
-                        ? "全部类型"
-                        : SESSION_KIND_LABELS[kindFilter]
-                    }
-                    className={cn(
-                      "shrink-0 rounded-lg p-1.5 hover:bg-muted/60",
-                      kindFilter !== "chat"
-                        ? "text-primary"
-                        : "text-muted-foreground",
-                    )}
-                  />
-                }
-              >
-                <ListFilter className="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-32">
-                {KIND_FILTER_OPTIONS.map((opt) => (
-                  <DropdownMenuItem
-                    key={opt.value}
-                    onClick={() => setKindFilter(opt.value)}
-                  >
-                    <span className="min-w-0 flex-1">{opt.label}</span>
-                    {kindFilter === opt.value && <Check className="h-3.5 w-3.5" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {!isGatewaySession && (
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="对话类型筛选"
+                      title={
+                        isAllVisibleKinds(visibleKinds)
+                          ? "对话类型：全部"
+                          : `对话类型：${visibleKinds.map((k) => SESSION_KIND_LABELS[k]).join("、")}`
+                      }
+                      className={cn(
+                        "relative shrink-0 rounded-lg p-1.5 transition-colors duration-150 ease-fluid",
+                        !isDefaultVisibleKinds(visibleKinds)
+                          ? "bg-muted text-foreground hover:bg-muted/80"
+                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                      )}
+                    />
+                  }
+                >
+                  <ListFilter className="h-4 w-4" />
+                  {!isDefaultVisibleKinds(visibleKinds) ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 size-1.5 rounded-full bg-foreground"
+                    />
+                  ) : null}
+                </PopoverTrigger>
+                <PopoverContent align="end" side="bottom" sideOffset={6} className="w-64 rounded-2xl p-1.5">
+                  <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-1.5">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      显示对话类型
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {!isAllVisibleKinds(visibleKinds) ? (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleKinds([...ALL_SESSION_KINDS])}
+                          className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+                        >
+                          全部
+                        </button>
+                      ) : null}
+                      {!isDefaultVisibleKinds(visibleKinds) ? (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleKinds([...DEFAULT_VISIBLE_KINDS])}
+                          className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+                        >
+                          <RotateCcw className="size-2.5" />
+                          默认
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {(["primary", "secondary"] as const).map((group, groupIdx) => {
+                    const groupItems = KIND_FILTER_ITEMS.filter((item) => item.group === group);
+                    return (
+                      <div key={group}>
+                        {groupIdx > 0 ? (
+                          <div className="mx-2 my-1 border-t border-border/60" />
+                        ) : null}
+                        <div className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-medium text-muted-foreground/75">
+                          {group === "primary" ? "常用对话" : "协作与系统"}
+                        </div>
+                        <div className="space-y-0.5">
+                          {groupItems.map((item) => {
+                            const checked = visibleKinds.includes(item.value);
+                            const isLastChecked = checked && visibleKinds.length === 1;
+                            const Icon =
+                              item.value === "chat"
+                                ? MessageSquare
+                                : item.value === "acp"
+                                  ? Terminal
+                                  : item.value === "delegate"
+                                    ? ArrowRightLeft
+                                    : item.value === "subagent"
+                                      ? GitBranch
+                                      : Cpu;
+                            return (
+                              <button
+                                key={item.value}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={checked}
+                                disabled={isLastChecked}
+                                onClick={() =>
+                                  setVisibleKinds((prev) => toggleVisibleKind(prev, item.value))
+                                }
+                                className={cn(
+                                  "flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors duration-150 ease-fluid",
+                                  checked
+                                    ? "bg-selected/35 text-foreground"
+                                    : "text-foreground/80 hover:bg-hover hover:text-foreground",
+                                  isLastChecked && "cursor-default",
+                                )}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                                    <Icon className="size-3.5" />
+                                  </span>
+                                  <span className="min-w-0">
+                                    <span className="block truncate text-xs font-medium leading-tight">
+                                      {item.label}
+                                    </span>
+                                    <span className="mt-0.5 block truncate text-[10px] leading-tight text-muted-foreground">
+                                      {item.description}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors",
+                                    checked
+                                      ? "border-foreground bg-foreground text-background"
+                                      : "border-border/80 bg-transparent",
+                                  )}
+                                >
+                                  {checked ? <Check className="size-2.5 stroke-[2.75]" /> : null}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </PopoverContent>
+              </Popover>
+            )}
           </div>
+          {!isGatewaySession && !isDefaultVisibleKinds(visibleKinds) ? (
+            <div className="flex flex-wrap items-center gap-1 px-1 pt-0.5">
+              {visibleKinds.map((kind) => {
+                const canRemove = visibleKinds.length > 1;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    disabled={!canRemove}
+                    onClick={() => setVisibleKinds((prev) => toggleVisibleKind(prev, kind))}
+                    title={canRemove ? `隐藏${SESSION_KIND_LABELS[kind]}` : "至少保留一种类型"}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/65 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85 transition-colors",
+                      canRemove && "hover:bg-muted hover:text-foreground",
+                    )}
+                  >
+                    <span>{SESSION_KIND_LABELS[kind]}</span>
+                    {canRemove ? <X className="size-2.5 text-muted-foreground" /> : null}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setVisibleKinds([...DEFAULT_VISIBLE_KINDS])}
+                className="ml-auto inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+              >
+                <RotateCcw className="size-2.5" />
+                默认
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* 会话列表 */}
@@ -3109,7 +3557,7 @@ export function ChatApp() {
         )}
         </AnimatePresence>
         {/* 底部 */}
-        <div className={cn("border-t border-sidebar-border p-2", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
+        <div className={cn("border-t border-sidebar-border p-2", botTab && currentSpaceId && !botAccountOpen && "max-md:hidden")}>
           {meUser ? (
             <Link
               href="/dashboard/settings/account"
@@ -3172,7 +3620,7 @@ export function ChatApp() {
                   }
                   spaces={switcherSpaces}
                   agents={agents}
-                  currentSpaceId={agent?.spaceId ?? null}
+                  currentSpaceId={currentSpaceId}
                   currentAgentId={agentId}
                   isBotTab={botTab}
                   onEnsureSpaceAgents={ensureSpaceAgents}
@@ -3259,6 +3707,12 @@ export function ChatApp() {
             mainPane === "chat" ? "animate-session-switch" : "hidden",
           )}
         >
+        {botTab ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+            <Bot className="size-7 text-muted-foreground/60" />
+            <p>{agentId ? "正在载入 Bot 对话…" : "从左侧选择一个 Bot 开始对话"}</p>
+          </div>
+        ) : <>
         <div
           ref={scrollRef}
           className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
@@ -3699,6 +4153,7 @@ export function ChatApp() {
             emptyConversation ? "grow-[0.82]" : "grow-0",
           )}
         />
+        </>}
       </div>
 
       <AnimatePresence mode="wait">
@@ -3752,7 +4207,9 @@ export function ChatApp() {
             onOpenSession={(sid) => {
               if (!agentId) return;
               goPane("chat");
-              setKindFilter("system");
+              setVisibleKinds((prev) =>
+                prev.includes("system") ? prev : normalizeVisibleKinds([...prev, "system"]),
+              );
               void loadSession(agentId, sid);
               closeNavOnMobile();
             }}

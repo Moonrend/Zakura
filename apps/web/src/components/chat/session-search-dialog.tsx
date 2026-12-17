@@ -15,6 +15,7 @@ import {
   type CloudSession,
 } from "@/lib/cloud-agent";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
+import { resolveSessionKindBadge } from "./chat-helpers";
 
 export function SessionSearchDialog({
   open,
@@ -100,7 +101,9 @@ export function SessionSearchDialog({
             <p className="px-1 py-6 text-center text-sm text-muted-foreground">无匹配对话</p>
           ) : (
             <div className="flex min-w-0 flex-col gap-0.5 pb-1">
-              {merged.map((hit) => (
+              {merged.map((hit) => {
+                const badge = resolveSessionKindBadge(hit);
+                return (
                 <button
                   key={hit.id}
                   type="button"
@@ -112,6 +115,14 @@ export function SessionSearchDialog({
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{hit.title}</span>
+                    {badge ? (
+                      <span
+                        title={badge.tooltip}
+                        className="max-w-[5.5rem] shrink-0 truncate rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+                      >
+                        {badge.label}
+                      </span>
+                    ) : null}
                     {hit.project ? (
                       <span className="max-w-[7rem] shrink-0 truncate text-[11px] text-muted-foreground">
                         {hit.project}
@@ -129,7 +140,8 @@ export function SessionSearchDialog({
                     </span>
                   ) : null}
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

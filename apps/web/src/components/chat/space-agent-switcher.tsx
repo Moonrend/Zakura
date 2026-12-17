@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -117,6 +118,7 @@ export function SpaceAgentSwitcher({
   const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const loadedSpacesRef = useRef<Set<string>>(new Set());
   const requestSeqRef = useRef(0);
+  const shouldAutoOpenSecondaryRef = useRef(false);
 
   useEffect(() => {
     for (const item of agents) {
@@ -170,10 +172,12 @@ export function SpaceAgentSwitcher({
   }, [spaces.length, variant]);
 
   const closeAll = useCallback(() => {
+    shouldAutoOpenSecondaryRef.current = false;
     setOpen(false);
   }, []);
 
   const closeSecondary = useCallback(() => {
+    shouldAutoOpenSecondaryRef.current = false;
     setLayer2(null);
   }, []);
 
@@ -196,6 +200,11 @@ export function SpaceAgentSwitcher({
     [onEnsureSpaceAgents],
   );
 
+  const currentSpace = useMemo(
+    () => spaces.find((s) => s.id === currentSpaceId) ?? spaces[0] ?? null,
+    [spaces, currentSpaceId],
+  );
+
   const handleToggleOpen = useCallback(() => {
     if (open) {
       closeAll();
@@ -203,14 +212,14 @@ export function SpaceAgentSwitcher({
     }
     const pos = computeTriggerAnchor();
     if (!pos) return;
+    shouldAutoOpenSecondaryRef.current = Boolean(currentSpace?.id);
+    if (currentSpace?.id) {
+      ensureSpaceLoaded(currentSpace.id);
+    }
     setLayer1Pos(pos);
     setLayer2(null);
-    if (isBotTab) {
-      const targetId = currentSpaceId ?? spaces[0]?.id;
-      if (targetId) ensureSpaceLoaded(targetId);
-    }
     setOpen(true);
-  }, [open, closeAll, computeTriggerAnchor, isBotTab, currentSpaceId, spaces, ensureSpaceLoaded]);
+  }, [open, closeAll, computeTriggerAnchor, currentSpace?.id, ensureSpaceLoaded]);
 
   const openSecondaryForSpace = useCallback(
     (spaceId: string) => {
@@ -224,15 +233,17 @@ export function SpaceAgentSwitcher({
       const rowRect = rowEl.getBoundingClientRect();
 
       // Normalize against any in-flight spring scale/translation on Layer 1
-      // so fast clicks still land Layer 2 on the exact settled row coordinate.
+      // so fast clicks and auto-open still land Layer 2 on the exact settled row coordinate.
       const currentScale =
         l1Rect.width > 0 ? l1Rect.width / layer1Pos.width : 1;
-      const relativeRowTop =
-        (rowRect.top - l1Rect.top) / (currentScale || 1);
+      const safeScale = currentScale || 1;
+      const relativeRowTop = (rowRect.top - l1Rect.top) / safeScale;
       const baseL1Top =
         layer1Pos.originY === "top" && layer1Pos.top !== undefined
           ? layer1Pos.top
-          : l1Rect.top;
+          : layer1Pos.bottom !== undefined
+            ? window.innerHeight - layer1Pos.bottom - l1Rect.height / safeScale
+            : l1Rect.top;
       const settledRowTop = baseL1Top + relativeRowTop;
 
       let top = Math.round(settledRowTop - ROW_INSET);
@@ -260,6 +271,21 @@ export function SpaceAgentSwitcher({
     },
     [layer1Pos, ensureSpaceLoaded],
   );
+
+  // 打开切换器时自动展开当前所在 Space 的二级弹窗（定位到当前 Agent / Bot / AI Gateway）
+  useLayoutEffect(() => {
+    if (!open || !layer1Pos || !shouldAutoOpenSecondaryRef.current) return;
+    const targetId = currentSpace?.id;
+    if (!targetId) {
+      shouldAutoOpenSecondaryRef.current = false;
+      return;
+    }
+    const rowEl = rowRefs.current.get(targetId);
+    if (!layer1Ref.current || !rowEl) return;
+    shouldAutoOpenSecondaryRef.current = false;
+    rowEl.scrollIntoView({ block: "nearest" });
+    openSecondaryForSpace(targetId);
+  }, [open, layer1Pos, currentSpace?.id, openSecondaryForSpace]);
 
   // Re-anchor smoothly if viewport resizes while open.
   useEffect(() => {
@@ -291,13 +317,6 @@ export function SpaceAgentSwitcher({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, layer2, closeAll]);
 
-  const currentSpace = useMemo(
-    () => spaces.find((s) => s.id === currentSpaceId) ?? spaces[0] ?? null,
-    [spaces, currentSpaceId],
-  );
-
-  const lockToCurrentSpace = Boolean(isBotTab && currentSpace);
-
   const isCurrentGateway = Boolean(
     currentAgentId && gatewaySpaceId(currentAgentId),
   );
@@ -312,12 +331,8 @@ export function SpaceAgentSwitcher({
 
   const activeSpace = useMemo(
     () =>
-      lockToCurrentSpace
-        ? currentSpace
-        : layer2
-          ? spaces.find((s) => s.id === layer2.spaceId) ?? null
-          : null,
-    [lockToCurrentSpace, currentSpace, spaces, layer2],
+      layer2 ? spaces.find((s) => s.id === layer2.spaceId) ?? null : null,
+    [spaces, layer2],
   );
 
   const activeSpaceAgents = useMemo(
@@ -355,9 +370,7 @@ export function SpaceAgentSwitcher({
       ? "AI Gateway"
       : currentAgent?.name ?? "选择 Agent";
 
-  const secondarySubtitle = isBotTab
-    ? "切换当前空间角色"
-    : (currentSpace?.name ?? "选择空间");
+  const secondarySubtitle = currentSpace?.name ?? "选择空间";
 
   const resolvedHeaderLabel =
     headerLabel || (isBotTab ? "Bot" : primaryTitle);
@@ -572,154 +585,6 @@ export function SpaceAgentSwitcher({
                   />
 
                   {/* Layer 1: Primary Floating Popover Anchored at Click Position */}
-                  {lockToCurrentSpace && activeSpace ? (
-                    <motion.div
-                      ref={layer1Ref}
-                      role="dialog"
-                      aria-label="切换当前空间角色与网关"
-                      initial={{
-                        opacity: 0,
-                        scale: 0.96,
-                        y: layer1Pos.originY === "top" ? -6 : 6,
-                      }}
-                      animate={{
-                        opacity: 1,
-                        scale: 1,
-                        y: 0,
-                      }}
-                      exit={{
-                        opacity: 0,
-                        scale: 0.96,
-                        y: layer1Pos.originY === "top" ? -5 : 5,
-                        transition: closeTransition,
-                      }}
-                      transition={openTransition}
-                      style={{
-                        position: "fixed",
-                        left: layer1Pos.left,
-                        ...(layer1Pos.originY === "top"
-                          ? { top: layer1Pos.top }
-                          : { bottom: layer1Pos.bottom }),
-                        width: layer1Pos.width,
-                        transformOrigin:
-                          layer1Pos.originY === "top"
-                            ? "top left"
-                            : "bottom left",
-                      }}
-                      className="z-[71] overflow-hidden rounded-2xl border border-border/80 bg-popover p-1.5 text-popover-foreground shadow-surface-5"
-                    >
-                      <div className="scrollbar-subtle max-h-[min(56vh,340px)] space-y-0.5 overflow-y-auto">
-                        <div className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-muted-foreground">
-                          Agents
-                        </div>
-                        {loadingSpaceId === activeSpace.id &&
-                        activeSpaceAgents.length === 0 ? (
-                          <div className="space-y-1 px-1 py-1">
-                            <div className="h-9 animate-pulse rounded-xl bg-muted/60" />
-                            <div className="h-9 animate-pulse rounded-xl bg-muted/40" />
-                          </div>
-                        ) : activeSpaceAgents.length === 0 ? (
-                          <div className="px-2.5 py-2 text-xs text-muted-foreground">
-                            暂无 Agent
-                          </div>
-                        ) : (
-                          activeSpaceAgents.map((item) => {
-                            const selected =
-                              !isBotTab && currentAgentId === item.id;
-                            const initial =
-                              item.name.trim().slice(0, 1).toUpperCase() || "A";
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() =>
-                                  handlePickTarget(activeSpace.id, item.id)
-                                }
-                                className={cn(
-                                  "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left",
-                                  "transition-colors duration-150 ease-fluid",
-                                  selected
-                                    ? "bg-selected/45 text-foreground"
-                                    : "text-foreground/90 hover:bg-hover",
-                                )}
-                              >
-                                <span className="flex min-w-0 items-center gap-2.5">
-                                  <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-[11px] font-medium text-foreground">
-                                    {initial}
-                                  </span>
-                                  <span className="min-w-0">
-                                    <span className="block truncate text-sm font-medium leading-snug">
-                                      {item.name}
-                                    </span>
-                                    {item.description ? (
-                                      <span className="block truncate text-xs text-muted-foreground">
-                                        {item.description}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                </span>
-                                {selected ? (
-                                  <Check className="size-3.5 shrink-0 text-foreground" />
-                                ) : null}
-                              </button>
-                            );
-                          })
-                        )}
-
-                        <div className="mx-2 my-1 border-t border-border/60" />
-
-                        <button
-                          type="button"
-                          aria-pressed={true}
-                          onClick={() => handlePickBot(activeSpace.id)}
-                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-selected/45 px-2.5 py-2 text-left text-foreground transition-colors duration-150 ease-fluid"
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5">
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                              <Bot className="size-3.5" />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="block truncate text-sm font-medium leading-snug">
-                                Bot
-                              </span>
-                              <span className="block truncate text-xs text-muted-foreground">
-                                空间 Bot 与群聊对话
-                              </span>
-                            </span>
-                          </span>
-                          <Check className="size-3.5 shrink-0 text-foreground" />
-                        </button>
-
-                        <button
-                          type="button"
-                          aria-pressed={false}
-                          onClick={() =>
-                            handlePickTarget(
-                              activeSpace.id,
-                              `gateway:${activeSpace.id}`,
-                            )
-                          }
-                          className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-foreground/90 transition-colors duration-150 ease-fluid hover:bg-hover"
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5">
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                              <Route className="size-3.5" />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="block truncate text-sm font-medium leading-snug">
-                                AI Gateway
-                              </span>
-                              <span className="block truncate text-xs text-muted-foreground">
-                                外部客户端网关对话
-                              </span>
-                            </span>
-                          </span>
-                        </button>
-                      </div>
-                    </motion.div>
-                  ) : (
-                    <>
                   <motion.div
                     ref={layer1Ref}
                     role="dialog"
@@ -1045,8 +910,6 @@ export function SpaceAgentSwitcher({
                       </motion.div>
                     ) : null}
                   </AnimatePresence>
-                    </>
-                  )}
                 </motion.div>
               ) : null}
             </AnimatePresence>,

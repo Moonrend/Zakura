@@ -2,11 +2,18 @@
 
 import {
   Archive,
+  ArrowRightLeft,
+  Bot,
   Check,
+  Clock,
+  Cpu,
+  GitBranch,
   GitFork,
   Loader2,
   MoreHorizontal,
   Pencil,
+  Route,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { motion } from "framer-motion";
@@ -21,8 +28,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SESSION_KIND_LABELS, type CloudSession } from "@/lib/cloud-agent";
+import { type CloudSession } from "@/lib/cloud-agent";
 import { chatSessionHref, shouldLetBrowserHandleClick } from "@/lib/nav";
+import { resolveSessionKindBadge, type SessionKindBadge } from "./chat-helpers";
 import { PresenceAvatars } from "./presence-avatars";
 import type { PresenceLocation } from "@zakura/shared";
 
@@ -59,6 +67,37 @@ const SESSION_INDICATOR_SPRING = {
   mass: 0.7,
 };
 
+function SessionKindPill({ badge }: { badge: SessionKindBadge }) {
+  const Icon =
+    badge.variant === "acp"
+      ? Terminal
+      : badge.variant === "delegate"
+        ? ArrowRightLeft
+        : badge.variant === "subagent"
+          ? GitBranch
+          : badge.variant === "bot"
+            ? Bot
+            : badge.variant === "automation"
+              ? Clock
+              : badge.variant === "gateway"
+                ? Route
+                : Cpu;
+  return (
+    <span
+      title={badge.tooltip}
+      className={cn(
+        "inline-flex max-w-[5.75rem] shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-none",
+        badge.variant === "acp"
+          ? "border border-border/75 bg-muted/85 text-foreground/80"
+          : "bg-muted/75 text-muted-foreground",
+      )}
+    >
+      <Icon className="size-2.5 shrink-0 opacity-75" />
+      <span className="truncate">{badge.label}</span>
+    </span>
+  );
+}
+
 /** 侧边栏单条会话：内联重命名 + 操作菜单（Fork / 移动 / 归档 / 删除） */
 export function ChatSessionRow({
   session: s,
@@ -84,6 +123,7 @@ export function ChatSessionRow({
 }: ChatSessionRowProps) {
   const activeTargetId = pendingSessionId ?? sessionId;
   const isActive = activeTargetId !== null && s.id === activeTargetId;
+  const kindBadge = resolveSessionKindBadge(s, acpRuntimes);
   return (
     <div
       aria-busy={s.id === pendingSessionId || undefined}
@@ -145,22 +185,8 @@ export function ChatSessionRow({
               onCloseNav();
             }}
           >
-            <span className="truncate">{s.title}</span>
-            {s.kind === "acp" && s.origin?.acpProfileId ? (
-              <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                {acpRuntimes.find((r) => r.id === s.origin?.acpProfileId)?.label ||
-                  s.origin?.acpProfileId}
-              </span>
-            ) : s.kind && s.kind !== "chat" ? (
-              <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                {SESSION_KIND_LABELS[s.kind] ?? s.kind}
-              </span>
-            ) : null}
-            {s.origin?.channel === "openai-gateway" ? (
-              <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                Gateway
-              </span>
-            ) : null}
+            <span className="min-w-0 flex-1 truncate">{s.title}</span>
+            {kindBadge ? <SessionKindPill badge={kindBadge} /> : null}
             {s.project && s.project !== listProject ? (
               <span className="max-w-[5.5rem] shrink-0 truncate text-[10px] text-muted-foreground">
                 {s.project}
