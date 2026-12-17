@@ -36,15 +36,20 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 			return "", err
 		}
 	}
-	var pulled map[string]any
-	if err = target.runner.call(ctx, "docker.pull", map[string]any{"image": target.image}, &pulled); err != nil {
+	pullCtx, cancelPull := context.WithTimeout(context.WithoutCancel(ctx), computerImagePullTimeout)
+	defer cancelPull()
+	if runCtx := h.deps.RunContext(); runCtx != nil {
+		stop := context.AfterFunc(runCtx, cancelPull)
+		defer func() { _ = stop() }()
+	}
+	if err = ensureACPAdapterImage(pullCtx, target.runner, target.image); err != nil {
 		return "", err
 	}
 	var container acpSidecarContainer
 	// The adapter PID1 waits on its open stdin. Login happens in a distinct exec
 	// TTY; JSON-RPC attach remains non-TTY. No socket, ports, privilege or arbitrary
 	// host path is granted, and no runtime/chat container is reused or removed.
-	err = h.createWorkspaceSidecar(ctx, target.runner, target.exec, map[string]any{
+	err = h.createWorkspaceSidecar(pullCtx, target.runner, target.exec, map[string]any{
 		"name": name, "image": target.image, "stdinOpen": true, "restart": "no", "workingDir": "/workspace", "env": env,
 		"labels": acpLoginLabels(target.ticket, name),
 	}, &container)

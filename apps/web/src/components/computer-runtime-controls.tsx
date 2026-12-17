@@ -1,16 +1,11 @@
 "use client";
 
 import { useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import { Terminal } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-
-const WorkspaceTerminalDialog = dynamic(
-  () => import("@/components/workspace-terminal-dialog").then((m) => m.WorkspaceTerminalDialog),
-  { ssr: false },
-);
+import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 
 // Providers whose transport actually attaches an interactive shell, mirroring
 // the backend capability grants.

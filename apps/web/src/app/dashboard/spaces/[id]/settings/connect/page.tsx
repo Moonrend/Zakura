@@ -9,10 +9,9 @@ import { useSpaceSettings } from "@/components/space-settings-layout";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchAgents } from "@/lib/agents";
-import type { ConnectProtocol } from "@/lib/space-connect";
 import { fetchSpace, type SpaceItem } from "@/lib/spaces";
 
-type ConnectTopTab = "platforms" | "mcp" | "gateway";
+type ConnectTopTab = "platforms" | "access";
 
 function SpaceConnectPageContent() {
   const { spaceId } = useSpaceSettings();
@@ -21,13 +20,9 @@ function SpaceConnectPageContent() {
   const rawTab = searchParams.get("tab");
 
   const activeTab: ConnectTopTab =
-    rawTab === "gateway"
-      ? "gateway"
-      : rawTab === "mcp" || rawTab === "access"
-        ? "mcp"
-        : "platforms";
-  const initialProtocol: ConnectProtocol =
-    activeTab === "gateway" ? "gateway" : "mcp";
+    rawTab === "access" || rawTab === "mcp" || rawTab === "gateway"
+      ? "access"
+      : "platforms";
 
   const [space, setSpace] = useState<SpaceItem | null>(null);
   const [members, setMembers] = useState<{
@@ -85,7 +80,7 @@ function SpaceConnectPageContent() {
   }, [spaceId]);
 
   const setUrlTab = useCallback(
-    (tabValue: "platforms" | "mcp" | "gateway") => {
+    (tabValue: ConnectTopTab) => {
       const base = `/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/connect`;
       router.replace(`${base}?tab=${tabValue}`, { scroll: false });
     },
@@ -106,15 +101,14 @@ function SpaceConnectPageContent() {
       <Tabs
         value={activeTab}
         onValueChange={(next) => {
-          if (next === "platforms" || next === "mcp" || next === "gateway") {
+          if (next === "platforms" || next === "access") {
             setUrlTab(next);
           }
         }}
       >
         <TabsList variant="line" className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="platforms">消息平台</TabsTrigger>
-          <TabsTrigger value="mcp">MCP</TabsTrigger>
-          <TabsTrigger value="gateway">AI Gateway</TabsTrigger>
+          <TabsTrigger value="access">客户端与网关</TabsTrigger>
         </TabsList>
 
         <TabsContent value="platforms" className="mt-4 space-y-3">
@@ -129,14 +123,8 @@ function SpaceConnectPageContent() {
           />
         </TabsContent>
 
-        <TabsContent value={activeTab === "gateway" ? "gateway" : "mcp"} className="mt-4">
-          <SpaceAccessPanel
-            key={space.id}
-            space={space}
-            initialProtocol={initialProtocol}
-            hideProtocolTabs
-            onProtocolChange={(protocol) => setUrlTab(protocol)}
-          />
+        <TabsContent value="access" className="mt-4">
+          <SpaceAccessPanel key={space.id} space={space} />
         </TabsContent>
       </Tabs>
     </div>

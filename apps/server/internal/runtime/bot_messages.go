@@ -171,7 +171,7 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 			return nil, err
 		}
 		recipient, err := h.store.GetAgent(ctx, tenant, origin.SenderAgentID)
-		if err != nil || recipient.SpaceID != sender.SpaceID {
+		if err != nil || sender.SpaceID == "" || recipient.SpaceID != sender.SpaceID {
 			return nil, ErrNotFound
 		}
 		sid, err := h.store.peerInbox(ctx, tenant, sender, recipient.ID)
@@ -185,6 +185,14 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 	} else {
 		author := agent
 		if origin.Platform == "group-member" && sess.Kind == "delegate" {
+			memberAgent, err := h.store.GetAgent(ctx, tenant, agent)
+			if err != nil || memberAgent.SpaceID == "" {
+				return nil, ErrNotFound
+			}
+			parentAgent, err := h.store.GetAgent(ctx, tenant, origin.ParentAgent)
+			if err != nil || parentAgent.SpaceID != memberAgent.SpaceID {
+				return nil, ErrNotFound
+			}
 			parent, err := h.store.GetSession(ctx, tenant, origin.ParentAgent, origin.ParentSession)
 			if err != nil || parent.ActiveRunID == nil || *parent.ActiveRunID != origin.ParentRun {
 				return nil, ErrConflict

@@ -1,10 +1,21 @@
 "use client";
 
-import { BadgeCheck, Check, Download, GitFork, HardDrive, Package, Star } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { PageLoading } from "@/components/ui/progress-linear";
+import {
+  BadgeCheck,
+  Check,
+  Download,
+  GitFork,
+  HardDrive,
+  Package,
+  Star,
+} from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { formatCount, type SkillSearchItem, type SkillStoreId } from "@/lib/skills";
+import {
+  formatCount,
+  type SkillSearchItem,
+  type SkillStoreId,
+} from "@/lib/skills";
 
 const STORE_ICON: Record<SkillStoreId, typeof Package> = {
   builtin: Package,
@@ -31,30 +42,27 @@ export function SkillCard({
       type="button"
       onClick={onOpen}
       className={cn(
-        "group flex w-full flex-col gap-2 rounded-lg bg-card p-3.5 text-left shadow-surface-2 transition-[box-shadow] duration-150 ease-fluid hover:shadow-surface-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:p-4",
+        "group flex h-full w-full flex-col gap-2.5 rounded-xl bg-card p-3.5 text-left shadow-surface-2 transition-[box-shadow,transform] duration-150 ease-fluid hover:shadow-surface-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:p-4",
         className,
       )}
     >
       <div className="flex w-full items-start gap-2.5">
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted text-muted-foreground">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-muted-foreground dark:bg-muted/70">
           <Icon className="size-4" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span
-              className="truncate text-sm font-medium"
+              className="truncate text-sm font-medium text-foreground"
               title={item.name}
             >
               {item.name}
             </span>
             {item.installed ? (
-              <Badge
-                variant="secondary"
-                className="shrink-0 gap-0.5 px-1 text-[10px] text-success"
-              >
-                <Check className="size-2.5" />
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-success">
+                <Check className="size-3" />
                 已装
-              </Badge>
+              </span>
             ) : null}
           </span>
           <span
@@ -72,15 +80,15 @@ export function SkillCard({
         </p>
       ) : null}
 
-      <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
+      <div className="mt-auto flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] text-muted-foreground">
         {installs ? (
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 tabular-nums">
             <Download className="size-3" />
             {installs}
           </span>
         ) : null}
         {stars ? (
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 tabular-nums">
             <Star className="size-3" />
             {stars}
           </span>
@@ -91,7 +99,7 @@ export function SkillCard({
             缓存
           </span>
         ) : null}
-        <span className="ml-auto text-foreground/70 group-hover:text-foreground">
+        <span className="ml-auto text-foreground/70 transition-colors group-hover:text-foreground">
           {item.installed ? "重装 →" : "安装 →"}
         </span>
       </div>
@@ -101,8 +109,25 @@ export function SkillCard({
 
 export function SkillCardSkeleton() {
   return (
-    <div className="flex flex-col gap-2 rounded-lg bg-card shadow-surface-2 p-3.5 sm:p-4">
-      <PageLoading />
+    <div
+      aria-hidden="true"
+      className="flex h-full flex-col gap-2.5 rounded-xl bg-card p-3.5 shadow-surface-2 sm:p-4"
+    >
+      <div className="flex items-start gap-2.5">
+        <Skeleton className="mt-0.5 size-8 shrink-0 rounded-lg" />
+        <div className="min-w-0 flex-1 space-y-1.5 pt-0.5">
+          <Skeleton className="h-4 w-2/5 rounded-md" />
+          <Skeleton className="h-3 w-3/5 rounded-md" />
+        </div>
+      </div>
+      <div className="space-y-1.5 pt-0.5">
+        <Skeleton className="h-3.5 w-full rounded-md" />
+        <Skeleton className="h-3.5 w-4/5 rounded-md" />
+      </div>
+      <div className="mt-auto flex items-center justify-between pt-1">
+        <Skeleton className="h-3 w-14 rounded-md" />
+        <Skeleton className="h-3 w-12 rounded-md" />
+      </div>
     </div>
   );
 }

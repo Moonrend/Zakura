@@ -43,9 +43,9 @@ export default function PersonPage() {
   if (!person) {
     return (
       <div className="space-y-4">
-        <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/people" />}>
+        <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
           <ArrowLeft />
-          返回成员
+          返回团队与成员
         </Button>
         <p className="text-sm text-muted-foreground">找不到这个人，可能已经离开团队。</p>
       </div>
@@ -57,9 +57,9 @@ export default function PersonPage() {
 
   return (
     <div className="space-y-6">
-      <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/people" />}>
+      <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
         <ArrowLeft />
-        成员
+        团队与成员
       </Button>
 
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start">

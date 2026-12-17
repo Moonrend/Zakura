@@ -120,6 +120,7 @@ export type TimelineItem =
       content: string;
       platform: string;
       botName?: string;
+      senderAgentId?: string;
       seq: number;
       runId?: string | null;
     }
@@ -617,7 +618,9 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       items.push({ kind: "bot", attachments:parseTimelineAttachments(p.attachments), id: typeof p.messageId === "string" ? p.messageId : ev.id,
         content: typeof p.content === "string" ? p.content : "",
         platform: typeof p.platform === "string" ? p.platform : "bot",
-        botName: typeof p.botName === "string" ? p.botName : undefined, seq: ev.seq, runId: ev.runId });
+        botName: typeof p.botName === "string" ? p.botName : undefined,
+        ...(typeof p.senderAgentId === "string" && p.senderAgentId ? { senderAgentId: p.senderAgentId } : {}),
+        seq: ev.seq, runId: ev.runId });
       continue;
     }
     if (ev.type === "reasoning_delta") {

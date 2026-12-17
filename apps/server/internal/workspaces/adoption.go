@@ -144,6 +144,9 @@ func (s Store) adoptLegacyTx(ctx context.Context, tx *sql.Tx, tenant, space, dis
 	if _, err = tx.ExecContext(ctx, s.query(`UPDATE computer_workspace_leases SET workspace_instance_id=?,workspace_generation=1 WHERE tenant_id=? AND space_id=?`), instanceID, tenant, space); err != nil {
 		return Instance{}, err
 	}
+	if _, err = tx.ExecContext(ctx, s.query(`UPDATE computer_workspace_shared_leases SET workspace_instance_id=?,workspace_generation=1 WHERE tenant_id=? AND space_id=?`), instanceID, tenant, space); err != nil {
+		return Instance{}, err
+	}
 	if _, err = tx.ExecContext(ctx, s.query(`UPDATE workspace_connections SET workspace_instance_id=? WHERE tenant_id=? AND space_id=?`), instanceID, tenant, space); err != nil {
 		return Instance{}, err
 	}

@@ -46,7 +46,13 @@ func (h *handler) mcpOwnerSpace(ctx context.Context, inst mcpInstance) (string, 
 		return "", errors.New("invalid MCP configuration")
 	}
 	if cfg.Command == "" {
+		if owner := canonicalMCPOwnerSpaceID(inst.OwnerSpaceID, inst.Config); owner != "" {
+			return owner, nil
+		}
 		return cfg.Owner, nil
+	}
+	if cfg.Owner == "" && inst.OwnerSpaceID != nil && strings.TrimSpace(*inst.OwnerSpaceID) != "" {
+		cfg.Owner = strings.TrimSpace(*inst.OwnerSpaceID)
 	}
 	var spaces []string
 	if err := h.deps.Gorm.WithContext(ctx).Table("agent_bindings").Where("tenant_id=? AND instance_id=?", inst.TenantID, inst.ID).Distinct().Pluck("space_id", &spaces).Error; err != nil {
@@ -89,6 +95,9 @@ func (h *handler) ValidateMCPBinding(ctx context.Context, tenant, space, id stri
 	}
 	if _, err = h.store.GetSpace(ctx, tenant, space); err != nil {
 		return err
+	}
+	if canonicalMCPInstallScope(inst.InstallScope, inst.Config, inst.AgentID, inst.OwnerAgentID) == "agent" {
+		return errors.New("agent-scoped MCP cannot be bound to a Space")
 	}
 	if _, stdio := stdioBodyFromConfig(inst.Config); stdio {
 		owner, e := h.mcpOwnerSpace(ctx, inst)
@@ -174,6 +183,8 @@ func (policies mcpPolicies) operationAllowed(inst mcpInstance, method, name stri
 }
 
 func (h *handler) registerSpaceMCP(r chi.Router) {
+	r.Get("/spaces/{spaceId}/mcp", h.listSpaceMCP)
+	r.Patch("/spaces/{spaceId}/mcp/{instanceId}", h.patchSpaceMCP)
 	r.Get("/spaces/{spaceId}/mcp/inventory", h.spaceMCPInventory)
 	r.Get("/spaces/{spaceId}/mcp/capabilities", h.spaceMCPCapabilities)
 }
@@ -190,34 +201,52 @@ func (h *handler) spaceMCPInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows []struct {
-		ID        string  `gorm:"column:id"`
-		Name      string  `gorm:"column:name"`
-		Status    string  `gorm:"column:status"`
-		Ref       string  `gorm:"column:component_ref"`
-		Config    string  `gorm:"column:config_json"`
-		LastError *string `gorm:"column:last_error"`
+		ID           string  `gorm:"column:id"`
+		AgentID      *string `gorm:"column:agent_id"`
+		InstallScope string  `gorm:"column:install_scope"`
+		OwnerSpaceID *string `gorm:"column:owner_space_id"`
+		OwnerAgentID *string `gorm:"column:owner_agent_id"`
+		Name         string  `gorm:"column:name"`
+		Status       string  `gorm:"column:status"`
+		Ref          string  `gorm:"column:component_ref"`
+		Config       string  `gorm:"column:config_json"`
+		LastError    *string `gorm:"column:last_error"`
 	}
-	err = h.deps.Gorm.WithContext(r.Context()).Table("component_instances i").Select("i.id,i.name,i.status,i.component_ref,i.config_json,i.last_error").Where("i.tenant_id=? AND i.component_type='mcp' AND (i.agent_id IN (SELECT id FROM agents WHERE tenant_id=? AND space_id=?) OR i.id IN (SELECT instance_id FROM agent_bindings WHERE tenant_id=? AND space_id=?))", p.TenantID, p.TenantID, space, p.TenantID, space).Order("i.name,i.id").Find(&rows).Error
+	query := h.deps.Gorm.WithContext(r.Context()).Table("component_instances i").Select("i.id,i.agent_id,i.install_scope,i.owner_space_id,i.owner_agent_id,i.name,i.status,i.component_ref,i.config_json,i.last_error")
+	if agent == "" {
+		err = query.Where("i.tenant_id=? AND i.component_type='mcp' AND (i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND i.id IN (SELECT instance_id FROM agent_bindings WHERE tenant_id=? AND space_id=? AND agent_id IS NULL)", p.TenantID, p.TenantID, space).Order("i.name,i.id").Find(&rows).Error
+	} else {
+		err = query.Where("i.tenant_id=? AND i.component_type='mcp' AND ((i.owner_agent_id=? OR i.agent_id=?) OR ((i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND i.id IN (SELECT instance_id FROM agent_bindings WHERE tenant_id=? AND space_id=? AND agent_id IS NULL)))", p.TenantID, agent, agent, p.TenantID, space).Order("i.name,i.id").Find(&rows).Error
+	}
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
+	spaceOverrides, _ := h.loadScopedPluginOverrides(r.Context(), p.TenantID, "mcp", "space", space)
+	var agentOverrides map[string]bool
+	if agent != "" {
+		agentOverrides, _ = h.loadScopedPluginOverrides(r.Context(), p.TenantID, "mcp", "agent", agent)
+	}
 	out := []map[string]any{}
 	for _, row := range rows {
-		if !policies.instanceAllowed(row.ID) {
+		rawCfg := json.RawMessage(row.Config)
+		installScope := canonicalMCPInstallScope(row.InstallScope, rawCfg, row.AgentID, row.OwnerAgentID)
+		ownerAgent := canonicalMCPOwnerAgentID(row.OwnerAgentID, rawCfg, row.AgentID)
+		isAgentOwned := installScope == "agent" || ownerAgent != ""
+		if isMCPDisabledByOverrides(spaceOverrides, agentOverrides, row.ID, isAgentOwned) || !policies.instanceAllowed(row.ID) {
 			continue
 		}
 		kind := "http"
-		owner := ""
+		owner := canonicalMCPOwnerSpaceID(row.OwnerSpaceID, rawCfg)
 		conflict := ""
-		if _, stdio := stdioBodyFromConfig(json.RawMessage(row.Config)); stdio {
+		if _, stdio := stdioBodyFromConfig(rawCfg); stdio {
 			kind = "stdio"
-			owner, err = h.mcpOwnerSpace(r.Context(), mcpInstance{ID: row.ID, TenantID: p.TenantID, Config: json.RawMessage(row.Config)})
+			owner, err = h.mcpOwnerSpace(r.Context(), mcpInstance{ID: row.ID, TenantID: p.TenantID, AgentID: row.AgentID, InstallScope: row.InstallScope, OwnerSpaceID: row.OwnerSpaceID, OwnerAgentID: row.OwnerAgentID, Config: rawCfg})
 			if err != nil {
 				conflict = err.Error()
 			}
 		}
-		out = append(out, map[string]any{"id": row.ID, "name": row.Name, "slug": row.Ref, "status": row.Status, "kind": kind, "ownerSpaceId": nullString(owner), "ownershipError": nullString(conflict), "lastError": row.LastError})
+		out = append(out, map[string]any{"id": row.ID, "type": "mcp", "name": row.Name, "slug": row.Ref, "status": row.Status, "kind": kind, "installScope": installScope, "ownerSpaceId": nullString(owner), "ownerAgentId": nullString(ownerAgent), "ownershipError": nullString(conflict), "lastError": row.LastError})
 	}
 	httpx.JSON(w, 200, map[string]any{"spaceId": space, "instances": out})
 }

@@ -31,6 +31,7 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -46,6 +47,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchField } from "@/components/ui/search-field";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -55,6 +63,18 @@ import {
 } from "@/components/ui/table";
 
 const COL_COUNT = 6;
+
+const STATUS_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "active", label: "正常" },
+  { value: "suspended", label: "已封禁" },
+];
+
+const ONBOARDING_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "completed", label: "已完成" },
+  { value: "pending", label: "未完成" },
+];
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminTenantsPage() {
@@ -131,30 +151,54 @@ export default function AdminTenantsPage() {
           className="w-full sm:w-64"
           aria-label="搜索团队"
         />
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          状态
-          <select
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span>状态</span>
+          <Select
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            items={STATUS_OPTIONS}
+            onValueChange={(value) => {
+              if (value) setStatus(value);
+            }}
           >
-            <option value="all">全部</option>
-            <option value="active">正常</option>
-            <option value="suspended">已封禁</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          引导
-          <select
+            <SelectTrigger
+              aria-label="筛选团队状态"
+              className="min-w-24 text-xs text-foreground"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span>引导</span>
+          <Select
             value={onboarding}
-            onChange={(e) => setOnboarding(e.target.value)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            items={ONBOARDING_OPTIONS}
+            onValueChange={(value) => {
+              if (value) setOnboarding(value);
+            }}
           >
-            <option value="all">全部</option>
-            <option value="completed">已完成</option>
-            <option value="pending">未完成</option>
-          </select>
-        </label>
+            <SelectTrigger
+              aria-label="筛选引导状态"
+              className="min-w-24 text-xs text-foreground"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ONBOARDING_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </ListToolbar>
 
       {list.error ? (
@@ -382,6 +426,9 @@ function CreateTenantDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建团队</DialogTitle>
+          <DialogDescription className="sr-only">
+            创建新的平台团队并指定所有者
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -468,6 +515,9 @@ function RenameTenantDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>重命名团队</DialogTitle>
+          <DialogDescription className="sr-only">
+            修改团队显示名称
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor="rename-tenant">团队名称</Label>

@@ -76,6 +76,7 @@ type CleanupSnapshot struct {
 	Locator        Locator           `json:"locator"`
 	Create         *CreateEvidence   `json:"create,omitempty"`
 	Lease          json.RawMessage   `json:"lease,omitempty"`
+	SharedLeases   []json.RawMessage `json:"sharedLeases,omitempty"`
 	Containers     []json.RawMessage `json:"containers,omitempty"`
 	Connections    []json.RawMessage `json:"connections,omitempty"`
 	Authentication []json.RawMessage `json:"authentication,omitempty"`

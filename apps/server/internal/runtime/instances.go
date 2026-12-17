@@ -2,16 +2,11 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -23,16 +18,19 @@ import (
 )
 
 type Instance struct {
-	ID        string          `json:"id"`
-	AgentID   *string         `json:"agentId"`
-	Type      string          `json:"type"`
-	Ref       string          `json:"ref"`
-	Name      string          `json:"name"`
-	Config    json.RawMessage `json:"config"`
-	Status    string          `json:"status"`
-	LastError *string         `json:"lastError"`
-	CreatedAt string          `json:"createdAt"`
-	UpdatedAt string          `json:"updatedAt"`
+	ID           string          `json:"id"`
+	AgentID      *string         `json:"agentId"`
+	InstallScope string          `json:"installScope"`
+	OwnerSpaceID *string         `json:"ownerSpaceId"`
+	OwnerAgentID *string         `json:"ownerAgentId"`
+	Type         string          `json:"type"`
+	Ref          string          `json:"ref"`
+	Name         string          `json:"name"`
+	Config       json.RawMessage `json:"config"`
+	Status       string          `json:"status"`
+	LastError    *string         `json:"lastError"`
+	CreatedAt    string          `json:"createdAt"`
+	UpdatedAt    string          `json:"updatedAt"`
 }
 
 func (h *handler) registerInstances(r chi.Router) {
@@ -47,11 +45,6 @@ func (h *handler) registerInstances(r chi.Router) {
 	r.Get("/instances/{id}/runtime", h.instanceRuntime)
 	r.Get("/instances/reconcile", h.reconcileInstances)
 	r.Post("/instances/reconcile", h.reconcileInstances)
-	r.Get("/agents/{id}/bindings", h.listBindings)
-	r.Post("/agents/{id}/bindings", h.createBinding)
-	r.Delete("/agents/{id}/bindings/{instanceId}", h.deleteBinding)
-	r.Get("/agents/{id}/providers", h.agentProviders)
-	r.Put("/agents/{id}/providers", h.putAgentProviders)
 	r.Get("/spaces/{id}/bindings", h.listSpaceBindings)
 	r.Post("/spaces/{id}/bindings", h.createSpaceBinding)
 	r.Delete("/spaces/{id}/bindings/{instanceId}", h.deleteSpaceBinding)
@@ -66,26 +59,15 @@ func (h *handler) registerInstances(r chi.Router) {
 	r.Get("/instances/{id}/containers/{containerId}/logs", h.containerLogs)
 }
 func (h *handler) getInstance(ctx context.Context, tenant, id string) (Instance, error) {
-	var c struct {
-		ID        string  `gorm:"column:id"`
-		AgentID   *string `gorm:"column:agent_id"`
-		Type      string  `gorm:"column:component_type"`
-		Ref       string  `gorm:"column:component_ref"`
-		Name      string  `gorm:"column:name"`
-		Config    string  `gorm:"column:config_json"`
-		Status    string  `gorm:"column:status"`
-		LastError *string `gorm:"column:last_error"`
-		CreatedAt string  `gorm:"column:created_at"`
-		UpdatedAt string  `gorm:"column:updated_at"`
-	}
-	e := h.deps.Gorm.WithContext(ctx).Table("component_instances").Select("id,agent_id,component_type,component_ref,name,config_json,status,last_error,created_at,updated_at").Where("tenant_id = ? AND id = ?", tenant, id).Take(&c).Error
+	var c scopedMCPInstanceRow
+	e := h.deps.Gorm.WithContext(ctx).Table("component_instances").Select(scopedMCPInstanceSelect).Where("tenant_id = ? AND id = ?", tenant, id).Take(&c).Error
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		return Instance{}, ErrNotFound
 	}
 	if e != nil {
 		return Instance{}, e
 	}
-	return Instance{ID: c.ID, AgentID: c.AgentID, Type: c.Type, Ref: c.Ref, Name: c.Name, Config: json.RawMessage(c.Config), Status: c.Status, LastError: c.LastError, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}, nil
+	return c.instance(), nil
 }
 func (h *handler) authorizeInstanceOwner(ctx context.Context, p httpx.Principal, instance Instance) error {
 	if instance.Type == "mcp" {
@@ -97,7 +79,14 @@ func (h *handler) authorizeInstanceOwner(ctx context.Context, p httpx.Principal,
 		if e != nil {
 			return e
 		}
-		return httpx.AuthorizeResource(ctx, h.deps, p, owner, "")
+		if !p.OAuth && (!p.APIKey || (p.SpaceID == "" && p.AgentID == "")) {
+			return nil
+		}
+		if canonicalMCPInstallScope(inst.InstallScope, inst.Config, inst.AgentID, inst.OwnerAgentID) == "tenant" && owner == "" {
+			return nil
+		}
+		targetAgent := canonicalMCPOwnerAgentID(inst.OwnerAgentID, inst.Config, inst.AgentID)
+		return httpx.AuthorizeResource(ctx, h.deps, p, owner, targetAgent)
 	}
 	if instance.AgentID != nil && *instance.AgentID != "" {
 		return httpx.AuthorizeResource(ctx, h.deps, p, "", *instance.AgentID)
@@ -108,12 +97,92 @@ func (h *handler) authorizeInstanceOwner(ctx context.Context, p httpx.Principal,
 	return nil
 }
 
+func (h *handler) mcpCredentialStatus(inst mcpInstance) map[string]any {
+	hasToken := false
+	hasClientSecret := false
+	headerNames := []string{}
+	envKeys := []string{}
+
+	var cfg struct {
+		EnvVars []string          `json:"environmentVariables"`
+		Headers map[string]string `json:"headers"`
+	}
+	if len(inst.Config) > 0 && json.Unmarshal(inst.Config, &cfg) == nil {
+		envKeys = append(envKeys, cfg.EnvVars...)
+		for k, v := range cfg.Headers {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				headerNames = append(headerNames, k)
+			}
+		}
+	}
+
+	var envelope struct {
+		Enc      string   `json:"enc"`
+		HasToken bool     `json:"hasToken"`
+		EnvVars  []string `json:"environmentVariables"`
+	}
+	if len(inst.Secret) > 0 && json.Unmarshal(inst.Secret, &envelope) == nil {
+		if envelope.HasToken {
+			hasToken = true
+		}
+		envKeys = append(envKeys, envelope.EnvVars...)
+		if envelope.Enc != "" {
+			if plain, err := openSecretBox(h.deps.Secret, "mcp:"+inst.ID, envelope.Enc); err == nil {
+				var sec struct {
+					Token            string            `json:"token"`
+					APIKey           string            `json:"apiKey"`
+					AccessToken      string            `json:"access_token"`
+					AccessTokenCamel string            `json:"accessToken"`
+					ClientSecret     string            `json:"clientSecret"`
+					Headers          map[string]string `json:"headers"`
+					Env              map[string]string `json:"env"`
+				}
+				if json.Unmarshal(plain, &sec) == nil {
+					if strings.TrimSpace(sec.Token) != "" ||
+						strings.TrimSpace(sec.APIKey) != "" ||
+						strings.TrimSpace(sec.AccessToken) != "" ||
+						strings.TrimSpace(sec.AccessTokenCamel) != "" {
+						hasToken = true
+					}
+					if strings.TrimSpace(sec.ClientSecret) != "" {
+						hasClientSecret = true
+					}
+					for k, v := range sec.Headers {
+						if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+							headerNames = append(headerNames, k)
+						}
+					}
+					for k, v := range sec.Env {
+						if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+							envKeys = append(envKeys, k)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	headerNames = uniqueStrings(headerNames)
+	envKeys = uniqueStrings(envKeys)
+	return map[string]any{
+		"hasToken":        hasToken,
+		"hasHeaders":      len(headerNames) > 0,
+		"headerNames":     headerNames,
+		"hasClientSecret": hasClientSecret,
+		"envKeys":         envKeys,
+	}
+}
+
 func (h *handler) instanceDTO(ctx context.Context, tenant string, instance Instance, details bool) map[string]any {
+	hasLastErr := instance.LastError != nil && strings.TrimSpace(*instance.LastError) != ""
 	out := map[string]any{
-		"id": instance.ID, "name": instance.Name, "slug": instance.Ref, "providerId": instance.Ref,
+		"id": instance.ID, "type": instance.Type, "name": instance.Name, "slug": instance.Ref, "providerId": instance.Ref,
 		"status": instance.Status, "healthStatus": func() string {
-			if instance.Status == "running" || instance.Status == "ready" {
+			if (instance.Status == "running" || instance.Status == "ready") && !hasLastErr {
 				return "healthy"
+			}
+			if instance.Status == "error" || hasLastErr {
+				return "unhealthy"
 			}
 			return "unknown"
 		}(),
@@ -126,6 +195,21 @@ func (h *handler) instanceDTO(ctx context.Context, tenant string, instance Insta
 		var public map[string]any
 		_ = json.Unmarshal(mcpPublicConfig(instance.Config), &public)
 		out["config"] = public
+		out["kind"] = mcpTransportKind(instance.Config)
+		boundSpaces := []string{}
+		_ = h.deps.Gorm.WithContext(ctx).Table("agent_bindings").Where("tenant_id = ? AND instance_id = ? AND space_id IS NOT NULL AND agent_id IS NULL", tenant, instance.ID).Distinct().Pluck("space_id", &boundSpaces).Error
+		out["boundSpaceIds"] = boundSpaces
+		out["installScope"] = canonicalMCPInstallScope(instance.InstallScope, instance.Config, instance.AgentID, instance.OwnerAgentID)
+		if owner := canonicalMCPOwnerSpaceID(instance.OwnerSpaceID, instance.Config); owner != "" {
+			out["ownerSpaceId"] = owner
+		} else {
+			out["ownerSpaceId"] = nil
+		}
+		if ownerAgent := canonicalMCPOwnerAgentID(instance.OwnerAgentID, instance.Config, instance.AgentID); ownerAgent != "" {
+			out["ownerAgentId"] = ownerAgent
+		} else {
+			out["ownerAgentId"] = nil
+		}
 	}
 	if endpoint, _ := config["url"].(string); endpoint != "" {
 		out["endpointUrl"] = endpoint
@@ -162,24 +246,38 @@ func (h *handler) instanceDTO(ctx context.Context, tenant string, instance Insta
 		return out
 	}
 	out["tools"], out["resources"], out["prompts"], out["resourceTemplates"] = []any{}, []any{}, []any{}, []any{}
-	if instance.Type != "mcp" || (instance.Status != "running" && instance.Status != "ready") {
+	if instance.Type != "mcp" {
 		return out
 	}
 	mcp, err := h.getMCPInstance(ctx, tenant, instance.ID)
 	if err != nil {
 		return out
 	}
-	call := func(method string, target any) {
+	out["credentialStatus"] = h.mcpCredentialStatus(mcp)
+	if instance.Status != "running" && instance.Status != "ready" {
+		return out
+	}
+	call := func(method string, target any) error {
 		callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if result, err := h.mcpRPC(callCtx, mcp, method, map[string]any{}); err == nil {
+		result, rpcErr := h.mcpRPC(callCtx, mcp, method, map[string]any{})
+		if rpcErr == nil {
 			_ = json.Unmarshal(result, target)
 		}
+		return rpcErr
 	}
 	var tools struct {
 		Tools []map[string]any `json:"tools"`
 	}
-	call("tools/list", &tools)
+	if toolsErr := call("tools/list", &tools); toolsErr != nil && ctx.Err() == nil &&
+		(strings.HasPrefix(toolsErr.Error(), "MCP status 401") || strings.HasPrefix(toolsErr.Error(), "MCP status 403")) {
+		errMsg := toolsErr.Error()
+		_ = h.setInstanceStatus(context.WithoutCancel(ctx), tenant, instance.ID, "error", &errMsg)
+		out["status"] = "error"
+		out["healthStatus"] = "unhealthy"
+		out["lastError"] = errMsg
+		return out
+	}
 	for _, tool := range tools.Tools {
 		name, _ := tool["name"].(string)
 		tool["localName"], tool["qualifiedName"], tool["instanceId"], tool["providerId"] = name, slugify(instance.Ref)+"__"+name, instance.ID, instance.Ref
@@ -188,42 +286,32 @@ func (h *handler) instanceDTO(ctx context.Context, tenant string, instance Insta
 	var resources struct {
 		Resources []map[string]any `json:"resources"`
 	}
-	call("resources/list", &resources)
+	_ = call("resources/list", &resources)
 	out["resources"] = resources.Resources
 	var prompts struct {
 		Prompts []map[string]any `json:"prompts"`
 	}
-	call("prompts/list", &prompts)
+	_ = call("prompts/list", &prompts)
 	out["prompts"] = prompts.Prompts
 	var templates struct {
 		ResourceTemplates []map[string]any `json:"resourceTemplates"`
 	}
-	call("resources/templates/list", &templates)
+	_ = call("resources/templates/list", &templates)
 	out["resourceTemplates"] = templates.ResourceTemplates
 	return out
 }
 
 func (h *handler) listInstances(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	var rows []struct {
-		ID        string  `gorm:"column:id"`
-		AgentID   *string `gorm:"column:agent_id"`
-		Type      string  `gorm:"column:component_type"`
-		Ref       string  `gorm:"column:component_ref"`
-		Name      string  `gorm:"column:name"`
-		Config    string  `gorm:"column:config_json"`
-		Status    string  `gorm:"column:status"`
-		LastError *string `gorm:"column:last_error"`
-		CreatedAt string  `gorm:"column:created_at"`
-		UpdatedAt string  `gorm:"column:updated_at"`
-	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Table("component_instances").Select("id,agent_id,component_type,component_ref,name,config_json,status,last_error,created_at,updated_at").Where("tenant_id = ?", p.TenantID).Order("created_at DESC").Find(&rows).Error; e != nil {
+	h.reconcileMCPScopeColumns(r.Context(), p.TenantID)
+	var rows []scopedMCPInstanceRow
+	if e := h.deps.Gorm.WithContext(r.Context()).Table("component_instances").Select(scopedMCPInstanceSelect).Where("tenant_id = ?", p.TenantID).Order("created_at DESC").Find(&rows).Error; e != nil {
 		statusErr(w, e)
 		return
 	}
-	instances := []Instance{}
+	instances := make([]Instance, 0, len(rows))
 	for _, c := range rows {
-		instances = append(instances, Instance{ID: c.ID, AgentID: c.AgentID, Type: c.Type, Ref: c.Ref, Name: c.Name, Config: json.RawMessage(c.Config), Status: c.Status, LastError: c.LastError, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt})
+		instances = append(instances, c.instance())
 	}
 	out := make([]map[string]any, 0, len(instances))
 	for _, instance := range instances {
@@ -238,7 +326,9 @@ func (h *handler) listInstances(w http.ResponseWriter, r *http.Request) {
 func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SpaceID        string  `json:"spaceId"`
+		InstallScope   string  `json:"installScope"`
 		AgentID        *string `json:"agentId"`
+		OwnerAgentID   *string `json:"ownerAgentId"`
 		ProviderID     string  `json:"providerId"`
 		Type           string  `json:"type"`
 		Ref            string  `json:"ref"`
@@ -252,8 +342,11 @@ func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
-	if body.AgentID != nil {
-		if _, err := h.store.GetAgent(r.Context(), p.TenantID, *body.AgentID); err != nil {
+	if body.AgentID == nil && body.OwnerAgentID != nil {
+		body.AgentID = body.OwnerAgentID
+	}
+	if body.AgentID != nil && strings.TrimSpace(*body.AgentID) != "" {
+		if _, err := h.store.GetAgent(r.Context(), p.TenantID, strings.TrimSpace(*body.AgentID)); err != nil {
 			statusErr(w, err)
 			return
 		}
@@ -272,6 +365,7 @@ func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 	secretValues := map[string]any{}
 	_ = json.Unmarshal([]byte(validJSON(body.Secret, "{}")), &secretValues)
 	owner := body.SpaceID
+	bindSpaces := []string{}
 	if body.Type == "mcp" {
 		configValues := map[string]any{}
 		_ = json.Unmarshal([]byte(configPlain), &configValues)
@@ -281,27 +375,50 @@ func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(configValues, stdioOCIApprovalKey)
-		if hasCommand && command != "" {
-			approved, approvalErr := authorizeStdioOCI(p, command, packageManager)
-			if approvalErr != nil {
-				statusErr(w, approvalErr)
-				return
-			}
-			if approved {
-				configValues[stdioOCIApprovalKey] = true
+		installScope := strings.TrimSpace(body.InstallScope)
+		if installScope == "" {
+			if configuredScope, _ := configValues["installScope"].(string); configuredScope != "" {
+				installScope = strings.TrimSpace(configuredScope)
 			}
 		}
-		if configured, _ := configValues["ownerSpaceId"].(string); configured != "" {
-			if owner != "" && owner != configured {
-				httpx.Error(w, 400, "conflicting Space ownership")
+		isTenantScope := installScope == "tenant"
+		isAgentScope := installScope == "agent"
+		if isAgentScope {
+			if hasCommand && command != "" {
+				approved, approvalErr := authorizeStdioOCI(p, command, packageManager)
+				if approvalErr != nil {
+					statusErr(w, approvalErr)
+					return
+				}
+				if approved {
+					configValues[stdioOCIApprovalKey] = true
+				}
+			}
+			if configured, _ := configValues["ownerSpaceId"].(string); configured != "" {
+				if owner != "" && owner != configured {
+					httpx.Error(w, 400, "conflicting Space ownership")
+					return
+				}
+				owner = configured
+			}
+			targetAgentID := ""
+			if body.AgentID != nil && strings.TrimSpace(*body.AgentID) != "" {
+				targetAgentID = strings.TrimSpace(*body.AgentID)
+			}
+			if configuredAgent, _ := configValues["ownerAgentId"].(string); strings.TrimSpace(configuredAgent) != "" {
+				if targetAgentID != "" && targetAgentID != strings.TrimSpace(configuredAgent) {
+					httpx.Error(w, 400, "conflicting Agent ownership")
+					return
+				}
+				targetAgentID = strings.TrimSpace(configuredAgent)
+			}
+			if targetAgentID == "" {
+				httpx.Error(w, 400, "agent MCP requires exactly one agentId")
 				return
 			}
-			owner = configured
-		}
-		if body.AgentID != nil && *body.AgentID != "" {
-			agent, e := h.store.GetAgent(r.Context(), p.TenantID, *body.AgentID)
+			agent, e := h.store.GetAgent(r.Context(), p.TenantID, targetAgentID)
 			if e != nil {
-				statusErr(w, e)
+				statusErr(w, ErrNotFound)
 				return
 			}
 			if owner != "" && owner != agent.SpaceID {
@@ -309,13 +426,106 @@ func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			owner = agent.SpaceID
+			if _, _, e := h.authorizeMCPScope(r.Context(), p, agent.SpaceID, agent.ID); e != nil {
+				statusErr(w, e)
+				return
+			}
+			agentIDCopy := agent.ID
+			body.AgentID = &agentIDCopy
+			configValues["ownerSpaceId"] = owner
+			configValues["ownerAgentId"] = agent.ID
+			configValues["installScope"] = "agent"
+			bindSpaces = nil
+		} else if isTenantScope {
+			if (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "") {
+				statusErr(w, ErrNotFound)
+				return
+			}
+			if hasCommand && command != "" {
+				httpx.Error(w, http.StatusBadRequest, "stdio MCP requires a specific Space")
+				return
+			}
+			allSpaces, err := h.store.ListSpaces(r.Context(), p.TenantID)
+			if err != nil {
+				statusErr(w, err)
+				return
+			}
+			if len(allSpaces) == 0 {
+				httpx.Error(w, http.StatusBadRequest, "at least one Space is required")
+				return
+			}
+			spaceSet := make(map[string]bool, len(allSpaces))
+			defaultSpaceID := ""
+			for _, sp := range allSpaces {
+				spaceSet[sp.ID] = true
+				bindSpaces = append(bindSpaces, sp.ID)
+				if sp.Slug == "default" && defaultSpaceID == "" {
+					defaultSpaceID = sp.ID
+				}
+			}
+			if configured, _ := configValues["ownerSpaceId"].(string); configured != "" {
+				if owner != "" && owner != configured {
+					httpx.Error(w, 400, "conflicting Space ownership")
+					return
+				}
+				owner = configured
+			}
+			if owner != "" {
+				if !spaceSet[owner] {
+					statusErr(w, ErrNotFound)
+					return
+				}
+			} else if defaultSpaceID != "" {
+				owner = defaultSpaceID
+			} else {
+				owner = allSpaces[0].ID
+			}
+			if e := httpx.AuthorizeResource(r.Context(), h.deps, p, owner, ""); e != nil {
+				statusErr(w, e)
+				return
+			}
+			body.AgentID = nil
+			configValues["ownerSpaceId"] = owner
+			configValues["installScope"] = "tenant"
+		} else {
+			if hasCommand && command != "" {
+				approved, approvalErr := authorizeStdioOCI(p, command, packageManager)
+				if approvalErr != nil {
+					statusErr(w, approvalErr)
+					return
+				}
+				if approved {
+					configValues[stdioOCIApprovalKey] = true
+				}
+			}
+			if configured, _ := configValues["ownerSpaceId"].(string); configured != "" {
+				if owner != "" && owner != configured {
+					httpx.Error(w, 400, "conflicting Space ownership")
+					return
+				}
+				owner = configured
+			}
+			if body.AgentID != nil && *body.AgentID != "" {
+				agent, e := h.store.GetAgent(r.Context(), p.TenantID, *body.AgentID)
+				if e != nil {
+					statusErr(w, e)
+					return
+				}
+				if owner != "" && owner != agent.SpaceID {
+					httpx.Error(w, 400, "Agent belongs to another Space")
+					return
+				}
+				owner = agent.SpaceID
+			}
+			if e := httpx.AuthorizeResource(r.Context(), h.deps, p, owner, ""); e != nil {
+				statusErr(w, e)
+				return
+			}
+			body.AgentID = nil
+			configValues["ownerSpaceId"] = owner
+			configValues["installScope"] = "space"
+			bindSpaces = []string{owner}
 		}
-		if e := httpx.AuthorizeResource(r.Context(), h.deps, p, owner, ""); e != nil {
-			statusErr(w, e)
-			return
-		}
-		body.AgentID = nil
-		configValues["ownerSpaceId"] = owner
 		for _, key := range []string{"token", "apiKey", "accessToken", "access_token", "headers", "credentials", "secret", "env", "clientSecret"} {
 			if value, ok := configValues[key]; ok {
 				secretValues[key] = value
@@ -332,16 +542,39 @@ func (h *handler) createInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secretStored, _ := json.Marshal(map[string]any{"enc": enc, "configured": len(secretValues) > 0})
-	err := h.deps.Gorm.WithContext(r.Context()).Table("component_instances").Create(map[string]any{"id": id, "tenant_id": p.TenantID, "agent_id": body.AgentID, "component_type": body.Type, "component_ref": body.Ref, "name": body.Name, "config_json": configPlain, "secret_json": string(secretStored), "status": "stopped", "last_error": nil, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error
+	resolvedInstallScope := "space"
+	if body.Type == "mcp" {
+		resolvedInstallScope = canonicalMCPInstallScope("", json.RawMessage(configPlain), body.AgentID, body.AgentID)
+	}
+	err := h.deps.Gorm.WithContext(r.Context()).Table("component_instances").Create(map[string]any{
+		"id":             id,
+		"tenant_id":      p.TenantID,
+		"agent_id":       body.AgentID,
+		"install_scope":  resolvedInstallScope,
+		"owner_space_id": nullString(owner),
+		"owner_agent_id": body.AgentID,
+		"component_type": body.Type,
+		"component_ref":  body.Ref,
+		"name":           body.Name,
+		"config_json":    configPlain,
+		"secret_json":    string(secretStored),
+		"status":         "stopped",
+		"last_error":     nil,
+		"created_at":     runtimeTimeString(now),
+		"updated_at":     runtimeTimeString(now),
+	}).Error
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
 	if body.Type == "mcp" {
-		if _, err = h.upsertSpaceBinding(r.Context(), p.TenantID, owner, id); err != nil {
-			statusErr(w, err)
-			return
+		for _, spID := range bindSpaces {
+			if _, err = h.upsertSpaceBinding(r.Context(), p.TenantID, spID, id); err != nil {
+				statusErr(w, err)
+				return
+			}
 		}
+		h.invalidateTenantToolCatalogs(r.Context(), p.TenantID)
 	}
 	instance, _ := h.getInstance(r.Context(), p.TenantID, id)
 	if body.Start {
@@ -626,34 +859,6 @@ func (h *handler) reconcileInstances(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"reconciled": res.RowsAffected})
 }
 
-func (h *handler) listBindings(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	agent := chi.URLParam(r, "id")
-	var spaceRow struct {
-		SpaceID string `gorm:"column:space_id"`
-	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Table("agents").Select("space_id").Where("tenant_id = ? AND id = ?", p.TenantID, agent).Take(&spaceRow).Error; e != nil {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	var rows []struct {
-		ID        string `gorm:"column:id"`
-		Instance  string `gorm:"column:instance_id"`
-		CreatedAt string `gorm:"column:created_at"`
-		Name      string `gorm:"column:name"`
-		Type      string `gorm:"column:component_type"`
-		Status    string `gorm:"column:status"`
-	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT b.id,b.instance_id,b.created_at,i.name,i.component_type,i.status FROM agent_bindings b JOIN component_instances i ON i.id=b.instance_id WHERE b.tenant_id=? AND b.space_id=? ORDER BY b.created_at`, p.TenantID, spaceRow.SpaceID).Scan(&rows).Error; e != nil {
-		statusErr(w, e)
-		return
-	}
-	out := make([]map[string]any, 0, len(rows))
-	for _, item := range rows {
-		out = append(out, map[string]any{"id": item.ID, "instanceId": item.Instance, "createdAt": item.CreatedAt, "name": item.Name, "type": item.Type, "status": item.Status})
-	}
-	httpx.JSON(w, http.StatusOK, out)
-}
 func (h *handler) upsertSpaceBinding(ctx context.Context, tenant, spaceID, instanceID string) (string, error) {
 	var count int64
 	if e := h.deps.Gorm.WithContext(ctx).Table("component_instances").Where("tenant_id = ? AND id = ?", tenant, instanceID).Count(&count).Error; e != nil || count == 0 {
@@ -674,53 +879,6 @@ func (h *handler) upsertSpaceBinding(ctx context.Context, tenant, spaceID, insta
 	}
 	return id, nil
 }
-func (h *handler) createBinding(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		InstanceID string `json:"instanceId"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil || b.InstanceID == "" {
-		httpx.Error(w, 400, "instanceId required")
-		return
-	}
-	p := principal(r)
-	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	if err = httpx.AuthorizeResource(r.Context(), h.deps, p, agent.SpaceID, ""); err != nil {
-		statusErr(w, err)
-		return
-	}
-	id, err := h.upsertSpaceBinding(r.Context(), p.TenantID, agent.SpaceID, b.InstanceID)
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "instanceId": b.InstanceID, "agentId": agent.ID, "spaceId": agent.SpaceID, "createdAt": h.store.now()})
-}
-func (h *handler) deleteBinding(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	if err = httpx.AuthorizeResource(r.Context(), h.deps, p, agent.SpaceID, ""); err != nil {
-		statusErr(w, err)
-		return
-	}
-	res := h.deps.Gorm.WithContext(r.Context()).Table("agent_bindings").Where("tenant_id = ? AND space_id = ? AND instance_id = ?", p.TenantID, agent.SpaceID, chi.URLParam(r, "instanceId")).Delete(nil)
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	httpx.JSON(w, 200, map[string]any{"ok": true})
-}
 func (h *handler) listSpaceBindings(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	if _, err := h.store.GetSpace(r.Context(), p.TenantID, chi.URLParam(r, "id")); err != nil {
@@ -728,20 +886,29 @@ func (h *handler) listSpaceBindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows []struct {
-		ID        string `gorm:"column:id"`
-		Instance  string `gorm:"column:instance_id"`
-		CreatedAt string `gorm:"column:created_at"`
-		Name      string `gorm:"column:name"`
-		Type      string `gorm:"column:component_type"`
-		Status    string `gorm:"column:status"`
+		ID           string  `gorm:"column:id"`
+		Instance     string  `gorm:"column:instance_id"`
+		CreatedAt    string  `gorm:"column:created_at"`
+		Name         string  `gorm:"column:name"`
+		Type         string  `gorm:"column:component_type"`
+		Status       string  `gorm:"column:status"`
+		Config       string  `gorm:"column:config_json"`
+		InstallScope string  `gorm:"column:install_scope"`
+		AgentID      *string `gorm:"column:agent_id"`
+		OwnerAgentID *string `gorm:"column:owner_agent_id"`
 	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT b.id,b.instance_id,b.created_at,i.name,i.component_type,i.status FROM agent_bindings b JOIN component_instances i ON i.id=b.instance_id WHERE b.tenant_id=? AND b.space_id=? ORDER BY b.created_at`, p.TenantID, chi.URLParam(r, "id")).Scan(&rows).Error; e != nil {
+	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT b.id,b.instance_id,b.created_at,i.name,i.component_type,i.status,i.config_json,i.install_scope,i.agent_id,i.owner_agent_id FROM agent_bindings b JOIN component_instances i ON i.id=b.instance_id WHERE b.tenant_id=? AND b.space_id=? ORDER BY b.created_at`, p.TenantID, chi.URLParam(r, "id")).Scan(&rows).Error; e != nil {
 		statusErr(w, e)
 		return
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, item := range rows {
-		out = append(out, map[string]any{"id": item.ID, "instanceId": item.Instance, "createdAt": item.CreatedAt, "name": item.Name, "type": item.Type, "status": item.Status})
+		entry := map[string]any{"id": item.ID, "instanceId": item.Instance, "createdAt": item.CreatedAt, "name": item.Name, "type": item.Type, "status": item.Status}
+		if item.Type == "mcp" {
+			entry["installScope"] = canonicalMCPInstallScope(item.InstallScope, json.RawMessage(item.Config), item.AgentID, item.OwnerAgentID)
+			entry["kind"] = mcpTransportKind(json.RawMessage(item.Config))
+		}
+		out = append(out, entry)
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -768,15 +935,20 @@ func (h *handler) createSpaceBinding(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	_ = h.upsertScopedPluginOverride(r.Context(), p.TenantID, "mcp", b.InstanceID, "space", space.ID, true)
+	h.invalidateTenantToolCatalogs(r.Context(), p.TenantID)
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "instanceId": b.InstanceID, "agentId": nil, "spaceId": space.ID, "createdAt": h.store.now()})
 }
 func (h *handler) deleteSpaceBinding(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if e := httpx.AuthorizeResource(r.Context(), h.deps, p, chi.URLParam(r, "id"), ""); e != nil {
+	spaceID := chi.URLParam(r, "id")
+	instanceID := chi.URLParam(r, "instanceId")
+	if e := httpx.AuthorizeResource(r.Context(), h.deps, p, spaceID, ""); e != nil {
 		statusErr(w, e)
 		return
 	}
-	res := h.deps.Gorm.WithContext(r.Context()).Table("agent_bindings").Where("tenant_id = ? AND space_id = ? AND instance_id = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "instanceId")).Delete(nil)
+	h.reconcileMCPScopeColumns(r.Context(), p.TenantID)
+	res := h.deps.Gorm.WithContext(r.Context()).Table("agent_bindings").Where("tenant_id = ? AND space_id = ? AND instance_id = ?", p.TenantID, spaceID, instanceID).Delete(nil)
 	if res.Error != nil {
 		statusErr(w, res.Error)
 		return
@@ -785,130 +957,9 @@ func (h *handler) deleteSpaceBinding(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, ErrNotFound)
 		return
 	}
+	_ = h.upsertScopedPluginOverride(r.Context(), p.TenantID, "mcp", instanceID, "space", spaceID, false)
+	h.invalidateTenantToolCatalogs(r.Context(), p.TenantID)
 	httpx.JSON(w, 200, map[string]any{"ok": true})
-}
-func (h *handler) agentProviders(w http.ResponseWriter, r *http.Request) {
-	options, err := h.buildAgentProviders(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, options)
-}
-
-func (h *handler) buildAgentProviders(ctx context.Context, tenant, agentID string) (map[string]any, error) {
-	agent, err := h.store.GetAgent(ctx, tenant, agentID)
-	if err != nil {
-		return nil, err
-	}
-	cfg := map[string]any{}
-	_ = json.Unmarshal(agent.Config, &cfg)
-	providers, _ := cfg["providers"].(map[string]any)
-	if providers == nil {
-		providers = map[string]any{"mcp": map[string]any{"mode": "all", "instanceIds": []any{}}}
-	}
-	spaceCfg := map[string]any{}
-	if space, e := h.store.GetSpace(ctx, tenant, agent.SpaceID); e == nil {
-		_ = json.Unmarshal(space.Config, &spaceCfg)
-	}
-	spaceProviders, _ := spaceCfg["providers"].(map[string]any)
-	mcpCfg, _ := spaceProviders["mcp"].(map[string]any)
-	mode, _ := mcpCfg["mode"].(string)
-	if mode != "selected" {
-		mode = "all"
-	}
-	exposeWorkspaceFS, ok := mcpCfg["exposeWorkspaceFs"].(bool)
-	if !ok {
-		exposeWorkspaceFS = true
-	}
-	var rows []struct {
-		ID     string `gorm:"column:id"`
-		Name   string `gorm:"column:name"`
-		Slug   string `gorm:"column:component_ref"`
-		Status string `gorm:"column:status"`
-		Bound  bool   `gorm:"column:bound"`
-	}
-	if err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT i.id,i.name,i.component_ref,i.status,CASE WHEN b.id IS NULL THEN false ELSE true END AS bound FROM component_instances i LEFT JOIN agent_bindings b ON b.instance_id=i.id AND b.space_id=? AND b.agent_id IS NULL WHERE i.tenant_id=? AND i.component_type='mcp' ORDER BY i.name`, agent.SpaceID, tenant).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	instances := []map[string]any{}
-	for _, item := range rows {
-		if h.ValidateMCPBinding(ctx, tenant, agent.SpaceID, item.ID) != nil {
-			continue
-		}
-		instances = append(instances, map[string]any{"id": item.ID, "name": item.Name, "slug": item.Slug, "providerId": item.Slug, "status": item.Status, "bound": item.Bound})
-	}
-	webOptions, err := h.webProviderOptions(ctx, tenant, agent.SpaceID, agentID)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]any{
-		"providers": providers,
-		"mcp":       map[string]any{"mode": mode, "exposeWorkspaceFs": exposeWorkspaceFS, "instances": instances},
-		"memory":    map[string]any{"enabled": agent.EnableMemory, "providerId": agent.MemoryProviderID, "note": "Long-term memory is isolated to this agent"},
-	}
-	for key, value := range webOptions {
-		out[key] = value
-	}
-	return out, nil
-}
-
-func valueOrNil(values map[string]any, key string) any {
-	if value, ok := values[key]; ok && value != "" {
-		return value
-	}
-	return nil
-}
-
-func (h *handler) putAgentProviders(w http.ResponseWriter, r *http.Request) {
-	var patch map[string]any
-	if httpx.DecodeJSON(r, &patch) != nil || patch == nil {
-		httpx.Error(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	p := principal(r)
-	columns := map[string]any{}
-	if value, ok := patch["enableMemory"]; ok {
-		columns["enable_memory"] = value
-	}
-	if value, ok := patch["memoryProviderId"]; ok {
-		columns["memory_provider_id"] = value
-	}
-	agent, err := h.store.updateAgentConfig(r.Context(), p.TenantID, chi.URLParam(r, "id"), columns, func(cfg map[string]any) error {
-		providers, _ := cfg["providers"].(map[string]any)
-		if providers == nil {
-			providers = map[string]any{}
-		}
-		delete(providers, "web")
-		delete(providers, "webSearch")
-		delete(providers, "webFetch")
-		cfg["providers"] = providers
-		return nil
-	})
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	if _, hasWeb := patch["web"]; hasWeb || patch["webSearch"] != nil || patch["webFetch"] != nil {
-		if err := h.mergeSpaceWebProviders(r.Context(), p.TenantID, agent.SpaceID, patch); err != nil {
-			statusErr(w, err)
-			return
-		}
-	}
-	if value, ok := patch["mcp"]; ok {
-		if err := h.mergeSpaceMCPProviders(r.Context(), p.TenantID, agent.SpaceID, value); err != nil {
-			statusErr(w, err)
-			return
-		}
-	}
-	options, err := h.buildAgentProviders(r.Context(), p.TenantID, agent.ID)
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	result := h.agentDTO(r.Context(), p.TenantID, agent)
-	result["options"] = options
-	httpx.JSON(w, http.StatusOK, result)
 }
 
 func (h *handler) mergeSpaceMCPProviders(ctx context.Context, tenant, spaceID string, mcp any) error {
@@ -935,6 +986,87 @@ func (h *handler) mergeSpaceMCPProviders(ctx context.Context, tenant, spaceID st
 	return err
 }
 
+func spaceMemoryEnabled(providers map[string]any) bool {
+	if mem, ok := providers["memory"].(map[string]any); ok {
+		if enabled, ok := mem["enabled"].(bool); ok {
+			return enabled
+		}
+	}
+	return true
+}
+
+func spaceConfigMemoryEnabled(raw json.RawMessage) bool {
+	return spaceMemoryEnabled(nestedMap(configMap(raw), "providers"))
+}
+
+func effectiveAgentMemoryEnabled(ctx context.Context, store *Store, tenant string, agent Agent) bool {
+	if !agent.EnableMemory {
+		return false
+	}
+	if agent.SpaceID == "" || store == nil {
+		return true
+	}
+	space, err := store.GetSpace(ctx, tenant, agent.SpaceID)
+	if err != nil {
+		return true
+	}
+	return spaceConfigMemoryEnabled(space.Config)
+}
+
+func mergeMemoryProviderPatch(providers, patch map[string]any) error {
+	rawMemory, hasMemory := patch["memory"]
+	if !hasMemory {
+		return nil
+	}
+	if rawMemory == nil {
+		delete(providers, "memory")
+		return nil
+	}
+	fields, ok := rawMemory.(map[string]any)
+	if !ok {
+		return errors.New("memory must be an object")
+	}
+	var nextEnabled *bool
+	clearMemory := false
+	for field, v := range fields {
+		switch field {
+		case "enabled":
+			if v == nil {
+				clearMemory = true
+				continue
+			}
+			b, ok := v.(bool)
+			if !ok {
+				return errors.New("enabled must be boolean")
+			}
+			nextEnabled = &b
+		default:
+			return errors.New("unsupported memory field " + field)
+		}
+	}
+	if nextEnabled != nil {
+		providers["memory"] = map[string]any{"enabled": *nextEnabled}
+	} else if clearMemory {
+		delete(providers, "memory")
+	}
+	return nil
+}
+
+func (h *handler) mergeSpaceMemoryProviders(ctx context.Context, tenant, spaceID string, patch map[string]any) error {
+	if _, ok := patch["memory"]; !ok {
+		return nil
+	}
+	_, err := h.store.mutateSpaceConfig(ctx, tenant, spaceID, func(cfg map[string]any) error {
+		providers := nestedMap(cfg, "providers")
+		if err := mergeMemoryProviderPatch(providers, patch); err != nil {
+			return err
+		}
+		cfg["providers"] = providers
+		return nil
+	})
+	return err
+}
+
 func (h *handler) buildSpaceProviders(ctx context.Context, tenant, spaceID string) (map[string]any, error) {
 	space, err := h.store.GetSpace(ctx, tenant, spaceID)
 	if err != nil {
@@ -953,23 +1085,62 @@ func (h *handler) buildSpaceProviders(ctx context.Context, tenant, spaceID strin
 		exposeWorkspaceFS = true
 	}
 	var rows []struct {
-		ID     string `gorm:"column:id"`
-		Name   string `gorm:"column:name"`
-		Slug   string `gorm:"column:component_ref"`
-		Status string `gorm:"column:status"`
-		Bound  bool   `gorm:"column:bound"`
+		ID           string  `gorm:"column:id"`
+		Name         string  `gorm:"column:name"`
+		Slug         string  `gorm:"column:component_ref"`
+		Status       string  `gorm:"column:status"`
+		Config       string  `gorm:"column:config_json"`
+		InstallScope string  `gorm:"column:install_scope"`
+		AgentID      *string `gorm:"column:agent_id"`
+		OwnerAgentID *string `gorm:"column:owner_agent_id"`
+		Bound        bool    `gorm:"column:bound"`
 	}
-	if err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT i.id,i.name,i.component_ref,i.status,CASE WHEN b.id IS NULL THEN false ELSE true END AS bound FROM component_instances i LEFT JOIN agent_bindings b ON b.instance_id=i.id AND b.space_id=? AND b.agent_id IS NULL WHERE i.tenant_id=? AND i.component_type='mcp' ORDER BY i.name`, spaceID, tenant).Scan(&rows).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT i.id,i.name,i.component_ref,i.status,i.config_json,i.install_scope,i.agent_id,i.owner_agent_id,CASE WHEN b.id IS NULL THEN false ELSE true END AS bound FROM component_instances i LEFT JOIN agent_bindings b ON b.instance_id=i.id AND b.space_id=? AND b.agent_id IS NULL WHERE i.tenant_id=? AND i.component_type='mcp' AND (i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') ORDER BY i.name`, spaceID, tenant).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+	spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, tenant, "mcp", "space", spaceID)
 	instances := []map[string]any{}
 	for _, item := range rows {
 		if h.ValidateMCPBinding(ctx, tenant, spaceID, item.ID) != nil {
 			continue
 		}
-		instances = append(instances, map[string]any{"id": item.ID, "name": item.Name, "slug": item.Slug, "providerId": item.Slug, "status": item.Status, "bound": item.Bound})
+		rawCfg := json.RawMessage(item.Config)
+		overrideAllowed := true
+		if ov, has := spaceOverrides[item.ID]; has {
+			overrideAllowed = ov
+		}
+		instances = append(instances, map[string]any{
+			"id":           item.ID,
+			"type":         "mcp",
+			"kind":         mcpTransportKind(rawCfg),
+			"name":         item.Name,
+			"slug":         item.Slug,
+			"providerId":   item.Slug,
+			"status":       item.Status,
+			"bound":        item.Bound && overrideAllowed,
+			"installScope": canonicalMCPInstallScope(item.InstallScope, rawCfg, item.AgentID, item.OwnerAgentID),
+		})
 	}
-	options := map[string]any{"mcp": map[string]any{"mode": mode, "exposeWorkspaceFs": exposeWorkspaceFS, "instances": instances}}
+	var defaultMemory struct {
+		Name string `gorm:"column:name"`
+	}
+	memoryConfigured := false
+	if err := h.deps.Gorm.WithContext(ctx).Table("memory_providers").Select("name").Where("tenant_id = ? AND enabled = TRUE", tenant).Order("is_default DESC, created_at ASC").Limit(1).Take(&defaultMemory).Error; err == nil {
+		memoryConfigured = true
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	memoryOption := map[string]any{
+		"enabled":    spaceMemoryEnabled(providers),
+		"configured": memoryConfigured,
+	}
+	if memoryConfigured && defaultMemory.Name != "" {
+		memoryOption["defaultProviderName"] = defaultMemory.Name
+	}
+	options := map[string]any{
+		"mcp":    map[string]any{"mode": mode, "exposeWorkspaceFs": exposeWorkspaceFS, "instances": instances},
+		"memory": memoryOption,
+	}
 	webOptions, err := h.webProviderOptions(ctx, tenant, spaceID, "")
 	if err != nil {
 		return nil, err
@@ -981,7 +1152,13 @@ func (h *handler) buildSpaceProviders(ctx context.Context, tenant, spaceID strin
 }
 
 func (h *handler) spaceProviders(w http.ResponseWriter, r *http.Request) {
-	options, err := h.buildSpaceProviders(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
+	p := principal(r)
+	spaceID := chi.URLParam(r, "id")
+	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, spaceID, ""); err != nil {
+		statusErr(w, err)
+		return
+	}
+	options, err := h.buildSpaceProviders(r.Context(), p.TenantID, spaceID)
 	if err != nil {
 		statusErr(w, err)
 		return
@@ -996,7 +1173,12 @@ func (h *handler) putSpaceProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
-	space, err := h.store.GetSpace(r.Context(), p.TenantID, chi.URLParam(r, "id"))
+	spaceID := chi.URLParam(r, "id")
+	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, spaceID, ""); err != nil {
+		statusErr(w, err)
+		return
+	}
+	space, err := h.store.GetSpace(r.Context(), p.TenantID, spaceID)
 	if err != nil {
 		statusErr(w, err)
 		return
@@ -1011,6 +1193,11 @@ func (h *handler) putSpaceProviders(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	if err = h.mergeSpaceMemoryProviders(r.Context(), p.TenantID, space.ID, patch); err != nil {
+		statusErr(w, err)
+		return
+	}
+	h.invalidateTenantToolCatalogs(r.Context(), p.TenantID)
 	options, err := h.buildSpaceProviders(r.Context(), p.TenantID, space.ID)
 	if err != nil {
 		statusErr(w, err)
@@ -1139,47 +1326,6 @@ func nullableString(value sql.NullString) any {
 	return nil
 }
 
-func dockerHTTP() (*http.Client, error) {
-	sock := os.Getenv("DOCKER_HOST")
-	if sock == "" {
-		sock = "/var/run/docker.sock"
-	} else {
-		sock = strings.TrimPrefix(sock, "unix://")
-	}
-	if _, e := os.Stat(sock); e != nil {
-		return nil, e
-	}
-	tr := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", sock)
-	}}
-	return &http.Client{Transport: tr, Timeout: 2 * time.Minute}, nil
-}
-func dockerCall(ctx context.Context, method, path string, body any) ([]byte, int, error) {
-	client, e := dockerHTTP()
-	if e != nil {
-		return nil, 0, e
-	}
-	var reader io.Reader
-	if body != nil {
-		raw, _ := json.Marshal(body)
-		reader = bytes.NewReader(raw)
-	}
-	req, _ := http.NewRequestWithContext(ctx, method, "http://docker"+path, reader)
-	req.Header.Set("Content-Type", "application/json")
-	resp, e := client.Do(req)
-	if e != nil {
-		return nil, 0, e
-	}
-	defer resp.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if e != nil {
-		return nil, resp.StatusCode, e
-	}
-	if resp.StatusCode >= 400 {
-		return raw, resp.StatusCode, fmt.Errorf("docker status %d: %s", resp.StatusCode, string(raw))
-	}
-	return raw, resp.StatusCode, nil
-}
 func (h *handler) listContainers(w http.ResponseWriter, r *http.Request) {
 	var rows []struct {
 		ID        string  `gorm:"column:id"`

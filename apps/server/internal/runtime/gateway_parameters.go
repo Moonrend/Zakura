@@ -67,12 +67,25 @@ func validateBridgeParameters(protocol, operation string, body map[string]any) e
 	anthropic := isAnthropicProtocol(protocol)
 	if operation == "responses" {
 		for _, item := range gwSlice(body["include"]) {
-			if gwStr(item) != "message.output_text.logprobs" || anthropic {
-				return gatewayParameterError("include." + gwStr(item))
+			include := gwStr(item)
+			// Stateless Responses clients (such as Codex CLI) routinely request
+			// reasoning.encrypted_content when store=false. Bridged Chat/Anthropic
+			// routes have no opaque encrypted reasoning token to return, so treat it
+			// as a benign capability hint instead of failing the request.
+			if include == "reasoning.encrypted_content" {
+				continue
+			}
+			if include != "message.output_text.logprobs" || anthropic {
+				return gatewayParameterError("include." + include)
 			}
 		}
-		if summary := gwMap(body["reasoning"])["summary"]; summary != nil && !(anthropic && summary == "auto" && gwStr(gwMap(body["reasoning"])["effort"]) != "" && gwStr(gwMap(body["reasoning"])["effort"]) != "none") {
-			return gatewayParameterError("reasoning.summary")
+		if summary := gwMap(body["reasoning"])["summary"]; summary != nil {
+			s := gwStr(summary)
+			// "none" disables summaries; "auto"/"concise"/"detailed" are satisfied
+			// best-effort by bridged reasoning_content / Anthropic summarized thinking.
+			if s != "none" && s != "auto" && s != "concise" && s != "detailed" {
+				return gatewayParameterError("reasoning.summary")
+			}
 		}
 	}
 	if anthropic {

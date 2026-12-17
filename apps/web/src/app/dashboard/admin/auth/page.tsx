@@ -1,15 +1,29 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
+import { ChevronRight, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 
 type ProviderConfig = {
@@ -73,10 +87,14 @@ function draftFrom(config: ProviderConfig): Draft {
   };
 }
 
+function protocolLabel(provider: ProviderConfig): string {
+  return provider.scope.toLowerCase().includes("openid") ? "OIDC" : "OAuth 2.0";
+}
+
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminAuthPage() {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedOpen, setSelectedOpen] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [disablePasswordLogin, setDisablePasswordLogin] = useState(false);
   const [highlightedMethod, setHighlightedMethod] = useState("auto");
@@ -86,21 +104,26 @@ export default function AdminAuthPage() {
   const [saving, setSaving] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
-  const selected = providers.find((p) => p.id === selectedId) ?? null;
+  const selected = useMemo(
+    () => providers.find((p) => p.id === selectedOpen) ?? null,
+    [providers, selectedOpen],
+  );
 
-  function applyList(res: ProvidersResponse, preferId?: string | null) {
+  function applyList(res: ProvidersResponse, keepOpenId?: string | null) {
     setProviders(res.providers);
     setDisablePasswordLogin(res.disablePasswordLogin);
     setHighlightedMethod(res.highlightedMethod || "auto");
     setPasswordLoginEnabled(res.passwordLoginEnabled !== false);
     setAnyOauthReady(res.anyOauthReady);
-    const nextId =
-      (preferId && res.providers.some((p) => p.id === preferId) && preferId) ||
-      selectedId ||
-      res.providers[0]?.id ||
-      null;
-    setSelectedId(nextId);
-    const cfg = res.providers.find((p) => p.id === nextId);
+
+    const nextOpen =
+      keepOpenId && res.providers.some((p) => p.id === keepOpenId)
+        ? keepOpenId
+        : null;
+    setSelectedOpen(nextOpen);
+    const cfg = nextOpen
+      ? res.providers.find((p) => p.id === nextOpen)
+      : undefined;
     setDraft(cfg ? draftFrom(cfg) : emptyDraft());
   }
 
@@ -109,9 +132,11 @@ export default function AdminAuthPage() {
     void (async () => {
       try {
         const res = await api<ProvidersResponse>("/api/admin/oauth/providers");
-        if (!cancelled) applyList(res);
+        if (!cancelled) applyList(res, null);
       } catch (err) {
-        if (!cancelled) toast.error(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -122,14 +147,15 @@ export default function AdminAuthPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount only
   }, []);
 
-  function selectProvider(id: string) {
+  function openProvider(id: string) {
     const cfg = providers.find((p) => p.id === id);
-    setSelectedId(id);
+    setSelectedOpen(id);
     setDraft(cfg ? draftFrom(cfg) : emptyDraft());
   }
 
   async function saveProvider() {
-    if (!selectedId) return;
+    if (!selectedOpen) return;
+    const currentId = selectedOpen;
     setSaving(true);
     try {
       const body: Record<string, unknown> = {
@@ -143,12 +169,17 @@ export default function AdminAuthPage() {
       };
       if (draft.clientSecret.trim()) body.clientSecret = draft.clientSecret.trim();
 
-      await api(`/api/admin/oauth/${selectedId}`, { method: "PUT", json: body });
+      await api(`/api/admin/oauth/${currentId}`, { method: "PUT", json: body });
       const res = await api<ProvidersResponse>("/api/admin/oauth/providers");
-      applyList(res, selectedId);
-      const saved = res.providers.find((p) => p.id === selectedId);
+      const saved = res.providers.find((p) => p.id === currentId);
+      const keepOpen = Boolean(draft.enabled && !saved?.ready);
+      applyList(res, keepOpen ? currentId : null);
       toast.success(
-        saved?.ready ? `${saved.name} 已保存并可用` : "已保存（请确认 Client ID / Secret）",
+        saved?.ready
+          ? `${saved.name} 已保存并启用`
+          : draft.enabled
+            ? "已保存（请补全 Client ID 与 Secret）"
+            : "已保存",
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -184,10 +215,33 @@ export default function AdminAuthPage() {
     }
   }
 
+  const highlightOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: "auto", label: "自动（默认）" },
+    ];
+    if (passwordLoginEnabled) {
+      opts.push({ value: "password", label: "邮箱密码" });
+    }
+    for (const p of providers) {
+      if (p.ready) {
+        opts.push({ value: p.id, label: p.name });
+      }
+    }
+    if (!opts.some((o) => o.value === highlightedMethod)) {
+      const fallbackProvider = providers.find((p) => p.id === highlightedMethod);
+      opts.push({
+        value: highlightedMethod,
+        label:
+          highlightedMethod === "password"
+            ? "邮箱密码"
+            : (fallbackProvider?.name ?? highlightedMethod),
+      });
+    }
+    return opts;
+  }, [passwordLoginEnabled, providers, highlightedMethod]);
+
   if (loading) {
-    return (
-      <PageLoading />
-    );
+    return <PageLoading />;
   }
 
   return (
@@ -198,7 +252,7 @@ export default function AdminAuthPage() {
       />
 
       <SettingsSection title="登录策略">
-        <div className="divide-y">
+        <div className="divide-y divide-border/60">
           <SettingsRow label="禁止邮箱密码登录（仅 OAuth）">
             <Switch
               checked={disablePasswordLogin}
@@ -207,167 +261,241 @@ export default function AdminAuthPage() {
             />
           </SettingsRow>
           <SettingsRow label="高亮登录方式">
-            <select
-              className="h-9 w-full max-w-xs rounded-md border border-input bg-background px-3 text-sm"
+            <Select
               value={highlightedMethod}
+              items={highlightOptions}
               disabled={savingPolicy}
-              onChange={(e) => void savePolicy({ highlightedMethod: e.target.value })}
+              onValueChange={(value) => {
+                if (value && value !== highlightedMethod) {
+                  void savePolicy({ highlightedMethod: value });
+                }
+              }}
             >
-              <option value="auto">自动（默认）</option>
-              {passwordLoginEnabled ? <option value="password">邮箱密码</option> : null}
-              {providers
-                .filter((p) => p.ready)
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
+              <SelectTrigger aria-label="高亮登录方式" className="min-w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {highlightOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
                 ))}
-            </select>
+              </SelectContent>
+            </Select>
           </SettingsRow>
         </div>
         <p className="text-xs text-muted-foreground">
-          高亮项在登录页使用主按钮样式并排在前面。
+          高亮项在登录页使用主按钮样式并排在首位。
         </p>
       </SettingsSection>
 
-      <SettingsSection title="OAuth 提供商">
-        <div className="flex flex-wrap gap-2">
-          {providers.map((p) => (
-            <Button
-              key={p.id}
-              type="button"
-              size="sm"
-              variant={selectedId === p.id ? "default" : "outline"}
-              onClick={() => selectProvider(p.id)}
-            >
-              {p.name}
-              <Badge
-                variant={p.ready ? "default" : "secondary"}
-                className="ml-1.5"
+      <SettingsSection
+        title="身份提供商"
+        description="点击提供商配置协议端点、应用凭据与同步策略"
+      >
+        <div className="-mx-2 divide-y divide-border/60">
+          {providers.map((p) => {
+            const statusText = p.ready
+              ? "已启用"
+              : p.enabled
+                ? "待补全凭据"
+                : "未启用";
+            const credText =
+              p.clientId && p.hasClientSecret ? "凭据已配置" : "凭据未配置";
+
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => openProvider(p.id)}
+                className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                {p.ready ? "可用" : p.enabled ? "未就绪" : "关"}
-              </Badge>
-            </Button>
-          ))}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-medium">{p.name}</div>
+                  <div className="text-xs text-muted-foreground">
+                    内置 / 自定义协议（{protocolLabel(p)}） · {credText}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    className={
+                      p.ready
+                        ? "text-xs font-medium text-foreground"
+                        : "text-xs text-muted-foreground"
+                    }
+                  >
+                    {statusText}
+                  </span>
+                  <ChevronRight className="size-4 text-muted-foreground" />
+                </div>
+              </button>
+            );
+          })}
         </div>
       </SettingsSection>
 
-      {selected ? (
-        <>
-          <SettingsSection title={`${selected.name} 开关`}>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={selected.ready ? "default" : "secondary"}>
-                {selected.ready ? "已启用" : draft.enabled ? "未就绪" : "关闭"}
-              </Badge>
-              <span className="text-xs text-muted-foreground">
-                {selected.hasClientSecret ? "已配置 Client Secret" : "尚未配置 Client Secret"}
-              </span>
-            </div>
-            <div className="divide-y pt-2">
-              <SettingsRow label={`启用 ${selected.name} 登录`}>
-                <Switch
-                  checked={draft.enabled}
-                  onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
-                />
-              </SettingsRow>
-              <SettingsRow label="首次登录自动创建团队">
-                <Switch
-                  checked={draft.allowRegistration}
-                  onCheckedChange={(v) => setDraft((d) => ({ ...d, allowRegistration: v }))}
-                />
-              </SettingsRow>
-            </div>
-          </SettingsSection>
+      <Sheet
+        open={Boolean(selectedOpen)}
+        onOpenChange={(open) => {
+          if (!open && !saving) setSelectedOpen(null);
+        }}
+      >
+        <SheetContent className="w-full overflow-y-auto p-5 sm:max-w-xl">
+          <SheetHeader className="p-0 pr-8">
+            <SheetTitle>
+              {selected ? `${selected.name} 登录配置` : "提供商配置"}
+            </SheetTitle>
+            <SheetDescription className="sr-only">
+              配置身份提供商的协议端点、应用凭据与同步策略
+            </SheetDescription>
+          </SheetHeader>
 
-          <SettingsSection title="应用凭据">
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-client-id">Client ID</Label>
-                <Input
-                  id="oauth-client-id"
-                  value={draft.clientId}
-                  onChange={(e) => setDraft((d) => ({ ...d, clientId: e.target.value }))}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+          {selected ? (
+            <div className="space-y-5">
+              <div className="space-y-2">
+                <h3 className="text-sm font-medium">同步策略</h3>
+                <div className="divide-y divide-border/60 rounded-xl bg-surface-2 px-3.5 py-1">
+                  <SettingsRow label={`启用 ${selected.name} 登录`}>
+                    <Switch
+                      checked={draft.enabled}
+                      onCheckedChange={(v) =>
+                        setDraft((d) => ({ ...d, enabled: v }))
+                      }
+                    />
+                  </SettingsRow>
+                  <SettingsRow label="首次登录自动创建团队">
+                    <Switch
+                      checked={draft.allowRegistration}
+                      onCheckedChange={(v) =>
+                        setDraft((d) => ({ ...d, allowRegistration: v }))
+                      }
+                    />
+                  </SettingsRow>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-client-secret">
-                  Client Secret
-                  {selected.hasClientSecret ? (
-                    <span className="font-normal text-muted-foreground">（留空则保持原值）</span>
-                  ) : null}
-                </Label>
-                <Input
-                  id="oauth-client-secret"
-                  type="password"
-                  value={draft.clientSecret}
-                  onChange={(e) => setDraft((d) => ({ ...d, clientSecret: e.target.value }))}
-                  autoComplete="new-password"
-                  placeholder={selected.hasClientSecret ? "••••••••" : "粘贴 client_secret"}
-                />
+
+              <div className="space-y-3 border-t border-border/60 pt-4">
+                <h3 className="text-sm font-medium">凭据</h3>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-client-id">Client ID</Label>
+                  <Input
+                    id="oauth-client-id"
+                    value={draft.clientId}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, clientId: e.target.value }))
+                    }
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-client-secret">
+                    Client Secret
+                    {selected.hasClientSecret ? (
+                      <span className="font-normal text-muted-foreground">
+                        （留空保持不变）
+                      </span>
+                    ) : null}
+                  </Label>
+                  <Input
+                    id="oauth-client-secret"
+                    type="password"
+                    value={draft.clientSecret}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, clientSecret: e.target.value }))
+                    }
+                    autoComplete="new-password"
+                    placeholder={
+                      selected.hasClientSecret ? "已配置" : "粘贴 client_secret"
+                    }
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-redirect">Redirect URI（只读）</Label>
+                  <Input
+                    id="oauth-redirect"
+                    readOnly
+                    value={selected.redirectUri}
+                    className="font-mono text-xs"
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-redirect">Redirect URI（只读）</Label>
-                <Input
-                  id="oauth-redirect"
-                  readOnly
-                  value={selected.redirectUri}
-                  className="font-mono text-xs"
-                  onFocus={(e) => e.currentTarget.select()}
-                />
+
+              <div className="space-y-3 border-t border-border/60 pt-4">
+                <div className="space-y-0.5">
+                  <h3 className="text-sm font-medium">内置 / 自定义协议</h3>
+                  <p className="text-xs text-muted-foreground">
+                    默认使用内置 {protocolLabel(selected)} 端点，也可按自建网关修改。
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-scope">Scope</Label>
+                  <Input
+                    id="oauth-scope"
+                    value={draft.scope}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, scope: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-authorize">Authorize URL</Label>
+                  <Input
+                    id="oauth-authorize"
+                    value={draft.authorizeUrl}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, authorizeUrl: e.target.value }))
+                    }
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-token">Token URL</Label>
+                  <Input
+                    id="oauth-token"
+                    value={draft.tokenUrl}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, tokenUrl: e.target.value }))
+                    }
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oauth-userinfo">Userinfo URL</Label>
+                  <Input
+                    id="oauth-userinfo"
+                    value={draft.userinfoUrl}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, userinfoUrl: e.target.value }))
+                    }
+                    className="font-mono text-xs"
+                  />
+                </div>
               </div>
             </div>
-          </SettingsSection>
+          ) : null}
 
-          <SettingsSection title="端点">
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-scope">Scope</Label>
-                <Input
-                  id="oauth-scope"
-                  value={draft.scope}
-                  onChange={(e) => setDraft((d) => ({ ...d, scope: e.target.value }))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-authorize">Authorize URL</Label>
-                <Input
-                  id="oauth-authorize"
-                  value={draft.authorizeUrl}
-                  onChange={(e) => setDraft((d) => ({ ...d, authorizeUrl: e.target.value }))}
-                  className="font-mono text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-token">Token URL</Label>
-                <Input
-                  id="oauth-token"
-                  value={draft.tokenUrl}
-                  onChange={(e) => setDraft((d) => ({ ...d, tokenUrl: e.target.value }))}
-                  className="font-mono text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="oauth-userinfo">Userinfo URL</Label>
-                <Input
-                  id="oauth-userinfo"
-                  value={draft.userinfoUrl}
-                  onChange={(e) => setDraft((d) => ({ ...d, userinfoUrl: e.target.value }))}
-                  className="font-mono text-xs"
-                />
-              </div>
-            </div>
-          </SettingsSection>
-
-          <div>
-            <Button type="button" onClick={() => void saveProvider()} disabled={saving}>
-              {saving ? <Loader2 className="animate-spin" /> : null}
-              {saving ? "保存中…" : `保存 ${selected.name} 配置`}
+          <SheetFooter className="p-0 pt-3 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving}
+              onClick={() => setSelectedOpen(null)}
+            >
+              取消
             </Button>
-          </div>
-        </>
-      ) : null}
+            <Button
+              type="button"
+              disabled={saving}
+              onClick={() => void saveProvider()}
+            >
+              {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              保存
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

@@ -37,6 +37,7 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -51,6 +52,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchField } from "@/components/ui/search-field";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -62,6 +70,7 @@ import {
 } from "@/components/ui/table";
 
 const COL_COUNT = 6;
+const EMPTY_OPTION_SENTINEL = "__all__";
 
 function FilterSelect({
   label,
@@ -74,21 +83,37 @@ function FilterSelect({
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string }>;
 }) {
+  const normalized = options.map((o) => ({
+    value: o.value === "" ? EMPTY_OPTION_SENTINEL : o.value,
+    label: o.label,
+  }));
   return (
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <span className="shrink-0">{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+      <Select
+        value={value === "" ? EMPTY_OPTION_SENTINEL : value}
+        items={normalized}
+        onValueChange={(next) => {
+          if (next) {
+            onChange(next === EMPTY_OPTION_SENTINEL ? "" : next);
+          }
+        }}
       >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </label>
+        <SelectTrigger
+          aria-label={label}
+          className="min-w-24 text-xs text-foreground"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {normalized.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 
@@ -500,6 +525,9 @@ function CreateUserDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建用户</DialogTitle>
+          <DialogDescription className="sr-only">
+            创建新的平台账号并初始化默认团队
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -620,6 +648,9 @@ function EditUserDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>编辑用户</DialogTitle>
+          <DialogDescription className="sr-only">
+            修改用户邮箱、姓名或重置登录密码
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">

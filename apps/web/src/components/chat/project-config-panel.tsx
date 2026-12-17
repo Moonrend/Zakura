@@ -14,8 +14,23 @@ import {
   type AgentHooksByEvent,
 } from "@zakura/shared";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -50,6 +65,7 @@ export function ProjectConfigPanel({
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [hooks, setHooks] = useState<AgentHooksByEvent>({});
   const [savingHooks, setSavingHooks] = useState(false);
+  const [newSkillOpen, setNewSkillOpen] = useState(false);
   const [newSkillName, setNewSkillName] = useState("");
   const [newSkillDesc, setNewSkillDesc] = useState("");
   const [creatingSkill, setCreatingSkill] = useState(false);
@@ -124,6 +140,7 @@ export function ProjectConfigPanel({
       setConfig(res.config);
       setNewSkillName("");
       setNewSkillDesc("");
+      setNewSkillOpen(false);
       toast.success(`已创建 ${res.skill.name}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -223,33 +240,21 @@ export function ProjectConfigPanel({
         </TabsContent>
 
         <TabsContent value="skills" className="mt-3 space-y-3">
-          <p className="text-xs text-muted-foreground">
-            项目技能在 <code>.agents/skills/</code> 或 <code>.claude/skills/</code>，只对绑定本项目的会话可见。
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={newSkillName}
-              onChange={(e) => setNewSkillName(e.target.value)}
-              placeholder="技能名，如 deploy"
-              className="sm:max-w-40"
-            />
-            <Input
-              value={newSkillDesc}
-              onChange={(e) => setNewSkillDesc(e.target.value)}
-              placeholder="一句话描述（写入 SKILL.md）"
-              className="flex-1"
-            />
-            <Button size="sm" onClick={() => void addSkill()} disabled={creatingSkill}>
-              {creatingSkill ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-              新建
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              项目技能在 <code>.agents/skills/</code> 或 <code>.claude/skills/</code>，只对绑定本项目的会话可见。
+            </p>
+            <Button size="sm" variant="outline" onClick={() => setNewSkillOpen(true)}>
+              <Plus className="size-3.5" />
+              新建技能
             </Button>
           </div>
           {config.skills.length === 0 ? (
             <p className="text-sm text-muted-foreground">这个项目还没有技能</p>
           ) : (
-            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border/75 bg-card">
               {config.skills.map((s) => (
-                <li key={s.path} className="flex items-start gap-2 bg-card px-3 py-2">
+                <li key={s.path} className="flex items-start gap-2 px-3.5 py-2.5 transition-colors hover:bg-hover">
                   <button
                     type="button"
                     className="min-w-0 flex-1 text-left"
@@ -265,30 +270,94 @@ export function ProjectConfigPanel({
               ))}
             </ul>
           )}
-          {editingSkill ? (
-            <div className="space-y-2 rounded-lg border border-border p-3">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="text-sm">{editingSkill} / SKILL.md</Label>
-                <Button size="sm" onClick={() => void saveSkill()} disabled={savingSkill}>
+
+          <Dialog open={newSkillOpen} onOpenChange={setNewSkillOpen}>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>新建项目技能</DialogTitle>
+                <DialogDescription className="sr-only">在当前项目目录创建新的 SKILL.md</DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="proj-skill-name">技能名</Label>
+                  <Input
+                    id="proj-skill-name"
+                    value={newSkillName}
+                    onChange={(e) => setNewSkillName(e.target.value)}
+                    placeholder="如 deploy"
+                    autoFocus
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="proj-skill-desc">描述</Label>
+                  <Input
+                    id="proj-skill-desc"
+                    value={newSkillDesc}
+                    onChange={(e) => setNewSkillDesc(e.target.value)}
+                    placeholder="一句话描述（写入 SKILL.md）"
+                  />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setNewSkillOpen(false)}>
+                  取消
+                </Button>
+                <Button onClick={() => void addSkill()} disabled={creatingSkill}>
+                  {creatingSkill ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  创建
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          <Dialog
+            open={Boolean(editingSkill)}
+            onOpenChange={(open) => {
+              if (!open) {
+                setEditingSkill(null);
+                setPreviewSkill(null);
+              }
+            }}
+          >
+            <DialogContent className="sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>{editingSkill} / SKILL.md</DialogTitle>
+                <DialogDescription className="sr-only">编辑项目技能文件内容</DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <Textarea
+                  value={skillContent}
+                  onChange={(e) => {
+                    setSkillContent(e.target.value);
+                    if (editingSkill) {
+                      setPreviewSkill({ name: editingSkill, body: parseSkillBody(e.target.value) });
+                    }
+                  }}
+                  className="min-h-48 font-mono text-xs"
+                />
+                {previewSkill ? (
+                  <div className="max-h-48 overflow-y-auto rounded-xl border border-border/60 bg-surface-2/60 p-3">
+                    <SkillMarkdown content={previewSkill.body} />
+                  </div>
+                ) : null}
+              </div>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setEditingSkill(null);
+                    setPreviewSkill(null);
+                  }}
+                >
+                  关闭
+                </Button>
+                <Button onClick={() => void saveSkill()} disabled={savingSkill}>
                   {savingSkill ? <Loader2 className="size-3.5 animate-spin" /> : null}
                   保存
                 </Button>
-              </div>
-              <Textarea
-                value={skillContent}
-                onChange={(e) => {
-                  setSkillContent(e.target.value);
-                  setPreviewSkill({ name: editingSkill, body: parseSkillBody(e.target.value) });
-                }}
-                className="min-h-40 font-mono text-xs"
-              />
-              {previewSkill ? (
-                <div className="max-h-48 overflow-y-auto rounded-md border border-border/60 bg-muted/30 p-2">
-                  <SkillMarkdown content={previewSkill.body} />
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </TabsContent>
 
         <TabsContent value="hooks" className="mt-3 space-y-3">
@@ -397,19 +466,27 @@ function HookGroupEditor({
       {group.hooks.map((action, i) => (
         <div key={i} className="space-y-1.5">
           <div className="flex items-center gap-2">
-            <select
-              className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
+            <Select
               value={action.type}
-              onChange={(e) =>
+              items={[
+                { value: "prompt", label: "prompt" },
+                { value: "command", label: "command" },
+              ]}
+              onValueChange={(v) =>
                 setAction(i, {
                   ...action,
-                  type: e.target.value === "command" ? "command" : "prompt",
+                  type: v === "command" ? "command" : "prompt",
                 })
               }
             >
-              <option value="prompt">prompt</option>
-              <option value="command">command</option>
-            </select>
+              <SelectTrigger size="sm" className="w-32 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="prompt">prompt</SelectItem>
+                <SelectItem value="command">command</SelectItem>
+              </SelectContent>
+            </Select>
             <Button
               size="icon-sm"
               variant="ghost"

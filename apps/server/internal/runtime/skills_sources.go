@@ -536,19 +536,59 @@ func (h *handler) searchSkillStore(w http.ResponseWriter, r *http.Request) {
 	tenant := principal(r).TenantID
 	items := []map[string]any{}
 	installed := map[string]bool{}
-	var registered []models.Skill
-	_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=?", tenant).Find(&registered).Error
-	for _, m := range registered {
-		installed[m.Name] = true
-	}
-	if space := chi.URLParam(r, "spaceId"); space != "" {
-		installed = map[string]bool{}
+	includeInherited := r.URL.Query().Get("includeInherited") == "1"
+	agentID := strings.TrimSpace(r.URL.Query().Get("agentId"))
+	space := strings.TrimSpace(chi.URLParam(r, "spaceId"))
+	if agentID != "" {
+		ag, err := h.store.GetAgent(r.Context(), tenant, agentID)
+		if err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		if err := httpx.AuthorizeResource(r.Context(), h.deps, principal(r), ag.SpaceID, ag.ID); err != nil {
+			skillHTTPError(w, ErrNotFound)
+			return
+		}
+		var agRows []agentSkill
+		if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND agent_id=? AND status='installed'", tenant, ag.ID).Find(&agRows).Error; err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		for _, row := range agRows {
+			installed[row.Name] = true
+		}
+		if includeInherited {
+			var spRows []spaceSkill
+			_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND space_id=? AND status='installed'", tenant, ag.SpaceID).Find(&spRows).Error
+			for _, row := range spRows {
+				installed[row.Name] = true
+			}
+			var tenantInstalled []tenantSkill
+			_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND status='installed'", tenant).Find(&tenantInstalled).Error
+			for _, row := range tenantInstalled {
+				installed[row.Name] = true
+			}
+		}
+	} else if space != "" {
 		var rows []spaceSkill
 		if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND space_id=? AND status='installed'", tenant, space).Find(&rows).Error; err != nil {
 			skillHTTPError(w, err)
 			return
 		}
 		for _, row := range rows {
+			installed[row.Name] = true
+		}
+		if includeInherited {
+			var tenantInstalled []tenantSkill
+			_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND status='installed'", tenant).Find(&tenantInstalled).Error
+			for _, row := range tenantInstalled {
+				installed[row.Name] = true
+			}
+		}
+	} else {
+		var tenantInstalled []tenantSkill
+		_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND status='installed'", tenant).Find(&tenantInstalled).Error
+		for _, row := range tenantInstalled {
 			installed[row.Name] = true
 		}
 	}

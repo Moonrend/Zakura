@@ -51,7 +51,7 @@ func TestACPMCPExplicitReconnectRetainsFenceOnUnconfirmedCleanup(t *testing.T) {
 	if !errors.Is(rt.close(nil), errACPCleanupUnconfirmed) {
 		t.Fatal("cleanup uncertainty was lost on retry")
 	}
-	for _, table := range []string{"computer_workspace_leases", "acp_profile_auth_locks"} {
+	for _, table := range []string{"computer_workspace_shared_leases", "acp_profile_auth_locks"} {
 		var count int
 		if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE tenant_id='tenant' AND space_id=?`, agent.SpaceID).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s fence missing: %d %v", table, count, err)

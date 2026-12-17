@@ -60,6 +60,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	h.service = NewService(h.store)
 	h.acp = newACPRuntimeManager(h)
 	h.migrateLegacyComponentConfigs(deps.RunContext())
+	h.migrateLegacyScopedPlugins(deps.RunContext())
 	h.service.acpQueueAdmission = h.admitACPQueue
 	h.service.acpQueueRequired = h.requiresACPQueueReceipt
 	h.service.acpRunner = func(ctx context.Context, tenant, agent, session, runID, content string) error {
@@ -297,6 +298,7 @@ func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[stri
 			status = container.Status.String
 		}
 		out["spaceName"] = space.Name
+		out["enableMemory"] = a.EnableMemory && spaceConfigMemoryEnabled(space.Config)
 		out["enableComputer"] = space.EnableComputer
 		out["workspaceImage"] = space.WorkspaceImage
 		out["runtimeNodeId"] = space.RuntimeNodeID
@@ -396,6 +398,8 @@ func (h *handler) createSpace(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	h.syncTenantGlobalSkillsToSpace(r.Context(), principal(r).TenantID, x.ID)
+	h.bindTenantGlobalMCPsToSpace(r.Context(), principal(r).TenantID, x.ID)
 	httpx.JSON(w, 201, h.spaceDTO(r.Context(), principal(r).TenantID, x))
 }
 func (h *handler) getSpace(w http.ResponseWriter, r *http.Request) {
@@ -447,6 +451,7 @@ func (h *handler) deleteSpace(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	h.cleanupDeletedSpacePlugins(r.Context(), p.TenantID, space)
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +486,8 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 		CreateAPIKey     *bool           `json:"createApiKey"`
 		EnableComputer   *bool           `json:"enableComputer"`
 		WorkspaceImage   *string         `json:"workspaceImage"`
+		AvatarColor      *string         `json:"avatarColor"`
+		AvatarShape      *string         `json:"avatarShape"`
 	}
 	if httpx.DecodeJSON(r, &b) != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -499,6 +506,8 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 				statusErr(w, e)
 				return
 			}
+			h.syncTenantGlobalSkillsToSpace(r.Context(), p.TenantID, space.ID)
+			h.bindTenantGlobalMCPsToSpace(r.Context(), p.TenantID, space.ID)
 			b.SpaceID = space.ID
 		} else {
 			b.SpaceID = spaces[0].ID
@@ -508,7 +517,16 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 	if b.EnableMemory != nil {
 		enableMemory = *b.EnableMemory
 	}
-	x, e := h.store.CreateAgent(r.Context(), p.TenantID, Agent{Name: b.Name, SpaceID: b.SpaceID, Description: b.Description, Config: b.Config, EnableMemory: enableMemory, MemoryProviderID: b.MemoryProviderID})
+	var avatarColor, avatarShape *string
+	if b.AvatarColor != nil && strings.TrimSpace(*b.AvatarColor) != "" {
+		trimmed := strings.TrimSpace(*b.AvatarColor)
+		avatarColor = &trimmed
+	}
+	if b.AvatarShape != nil && strings.TrimSpace(*b.AvatarShape) != "" {
+		trimmed := strings.TrimSpace(*b.AvatarShape)
+		avatarShape = &trimmed
+	}
+	x, e := h.store.CreateAgent(r.Context(), p.TenantID, Agent{Name: b.Name, SpaceID: b.SpaceID, Description: b.Description, Config: b.Config, EnableMemory: enableMemory, MemoryProviderID: b.MemoryProviderID, AvatarColor: avatarColor, AvatarShape: avatarShape})
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -595,11 +613,15 @@ func (h *handler) patchAgent(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, h.agentDTO(r.Context(), actor.TenantID, x))
 }
 func (h *handler) deleteAgent(w http.ResponseWriter, r *http.Request) {
-	e := h.store.DeleteAgent(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
+	tenant := principal(r).TenantID
+	agentID := chi.URLParam(r, "id")
+	agent, _ := h.store.GetAgent(r.Context(), tenant, agentID)
+	e := h.store.DeleteAgent(r.Context(), tenant, agentID)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
+	h.cleanupDeletedAgentPlugins(r.Context(), tenant, agent)
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) duplicateAgent(w http.ResponseWriter, r *http.Request) {
@@ -691,13 +713,19 @@ func (h *handler) getSession(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"session": x, "events": kept, "hasMore": start > 0, "hasMoreAfter": after > 0 && after+int64(len(kept)) < end, "queue": []any{}})
 		return
 	}
-	events, e := h.store.ListEvents(r.Context(), p.TenantID, a, sid, after, 500)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("beforeSeq"), 10, 64)
+	around, _ := strconv.ParseInt(r.URL.Query().Get("aroundSeq"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 || limit > 1000 {
+		limit = 200
+	}
+	page, e := h.store.ListEventsPage(r.Context(), p.TenantID, a, sid, after, before, around, limit)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	queue, _ := h.store.PendingQueue(r.Context(), p.TenantID, a, sid)
-	httpx.JSON(w, http.StatusOK, map[string]any{"session": x, "events": events, "hasMore": false, "hasMoreAfter": false, "queue": queue})
+	httpx.JSON(w, http.StatusOK, map[string]any{"session": x, "events": page.Events, "hasMore": page.HasMore, "hasMoreAfter": page.HasMoreAfter, "queue": queue})
 }
 func (h *handler) patchSession(w http.ResponseWriter, r *http.Request) {
 	m, e := decodeMap(r)
@@ -715,10 +743,14 @@ func (h *handler) patchSession(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	e := h.store.DeleteSession(r.Context(), p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "sid"))
+	sid := chi.URLParam(r, "sid")
+	e := h.store.DeleteSession(r.Context(), p.TenantID, chi.URLParam(r, "id"), sid)
 	if e != nil {
 		statusErr(w, e)
 		return
+	}
+	if h.acp != nil {
+		h.acp.cancelDeletedSession(p.TenantID, sid)
 	}
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
@@ -944,25 +976,13 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	_ = h.canonicalizeSpaceSkills(r.Context(), p.TenantID, agent.SpaceID)
-	type skillRow struct {
-		Name        string `gorm:"column:name"`
-		Title       string `gorm:"column:title"`
-		Description string `gorm:"column:description"`
-	}
-	var skillRows []skillRow
-	if e := h.deps.Gorm.WithContext(r.Context()).
-		Table("space_skills AS i").
-		Select("i.name AS name,s.title AS title,s.description AS description").
-		Joins("JOIN skills s ON s.id=i.skill_id AND s.tenant_id=i.tenant_id").
-		Where("i.tenant_id=? AND i.space_id=? AND i.enabled=? AND i.status='installed'", p.TenantID, agent.SpaceID, true).
-		Order("i.name").
-		Scan(&skillRows).Error; e != nil {
+	effectiveSkills, e := h.effectiveSkillsForTarget(r.Context(), p.TenantID, agent.SpaceID, agent.ID)
+	if e != nil {
 		statusErr(w, e)
 		return
 	}
-	skills := []map[string]any{}
-	for _, row := range skillRows {
+	skills := make([]map[string]any, 0, len(effectiveSkills))
+	for _, row := range effectiveSkills {
 		title := row.Title
 		if strings.TrimSpace(title) == "" {
 			title = row.Name
@@ -983,7 +1003,7 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"id": "builtin:browser", "kind": "builtin", "label": "Browser", "tools": []string{"browser_open", "browser_click", "browser_type"}},
 		)
 	}
-	if agent.EnableMemory {
+	if agent.EnableMemory && spaceConfigMemoryEnabled(space.Config) {
 		groups = append(groups, map[string]any{"id": "builtin:memory", "kind": "builtin", "label": "Memory", "tools": []string{"memory_search", "memory_remember"}})
 	}
 	connectorRefs := []string{}
@@ -1014,14 +1034,38 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	type mcpSummary struct {
-		ID   string `gorm:"column:id"`
-		Name string `gorm:"column:name"`
-		Ref  string `gorm:"column:component_ref"`
+		ID         string `gorm:"column:id"`
+		Name       string `gorm:"column:name"`
+		Ref        string `gorm:"column:component_ref"`
+		AgentOwned bool
 	}
-	var mcpInstances []mcpSummary
-	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT i.id AS id,i.name AS name,i.component_ref AS component_ref FROM component_instances i JOIN agent_bindings b ON b.instance_id=i.id WHERE b.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND i.component_type='mcp' AND i.status IN ('ready','running') ORDER BY i.name`, p.TenantID, agent.SpaceID).Scan(&mcpInstances).Error; e != nil {
+	var spaceMCPInstances []mcpSummary
+	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT i.id AS id,i.name AS name,i.component_ref AS component_ref FROM component_instances i JOIN agent_bindings b ON b.instance_id=i.id WHERE b.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND (i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND i.component_type='mcp' AND i.status IN ('ready','running') ORDER BY i.name`, p.TenantID, agent.SpaceID).Scan(&spaceMCPInstances).Error; e != nil {
 		statusErr(w, e)
 		return
+	}
+	var agentOwnedMCPInstances []mcpSummary
+	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id AS id,name AS name,component_ref AS component_ref FROM component_instances WHERE tenant_id=? AND (owner_agent_id=? OR agent_id=?) AND component_type='mcp' AND status IN ('ready','running') ORDER BY name`, p.TenantID, agent.ID, agent.ID).Scan(&agentOwnedMCPInstances).Error; e != nil {
+		statusErr(w, e)
+		return
+	}
+	for i := range agentOwnedMCPInstances {
+		agentOwnedMCPInstances[i].AgentOwned = true
+	}
+	spaceMCPOverrides, _ := h.loadScopedPluginOverrides(r.Context(), p.TenantID, "mcp", "space", agent.SpaceID)
+	agentMCPOverrides, _ := h.loadScopedPluginOverrides(r.Context(), p.TenantID, "mcp", "agent", agent.ID)
+	policies, policyErr := h.effectiveMCPPolicies(r.Context(), p.TenantID, agent.ID, agent.SpaceID)
+	seenMCP := map[string]bool{}
+	mcpInstances := make([]mcpSummary, 0, len(spaceMCPInstances)+len(agentOwnedMCPInstances))
+	for _, item := range append(spaceMCPInstances, agentOwnedMCPInstances...) {
+		if item.ID == "" || seenMCP[item.ID] || isMCPDisabledByOverrides(spaceMCPOverrides, agentMCPOverrides, item.ID, item.AgentOwned) {
+			continue
+		}
+		if policyErr == nil && !policies.instanceAllowed(item.ID) {
+			continue
+		}
+		seenMCP[item.ID] = true
+		mcpInstances = append(mcpInstances, item)
 	}
 	for _, summary := range mcpInstances {
 		id, name, ref := summary.ID, summary.Name, summary.Ref
@@ -1109,7 +1153,7 @@ func (h *handler) memoryOverview(w http.ResponseWriter, r *http.Request) {
 			embModel = embCfg.RouteID
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"enabled": agent.EnableMemory, "memoryProviderId": agent.MemoryProviderID, "provider": resolved, "providers": providers, "layers": []string{"identity", "preference", "project", "fact", "episode", "note"}, "stats": map[string]any{"total": total, "pinned": pinned, "byLayer": byLayer}, "embedding": map[string]any{"enabled": embCfg != nil, "model": embModel, "stats": embeddingStats}})
+	httpx.JSON(w, http.StatusOK, map[string]any{"enabled": effectiveAgentMemoryEnabled(r.Context(), h.store, p.TenantID, agent), "memoryProviderId": agent.MemoryProviderID, "provider": resolved, "providers": providers, "layers": []string{"identity", "preference", "project", "fact", "episode", "note"}, "stats": map[string]any{"total": total, "pinned": pinned, "byLayer": byLayer}, "embedding": map[string]any{"enabled": embCfg != nil, "model": embModel, "stats": embeddingStats}})
 }
 func (h *handler) listMemory(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)

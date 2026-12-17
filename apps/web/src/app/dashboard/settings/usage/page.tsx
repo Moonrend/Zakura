@@ -75,12 +75,14 @@ export default function TenantUsagePage() {
                 <TableRow key={u.userId}>
                   <TableCell>
                     <Link
-                      href={`/dashboard/settings/usage/${u.userId}`}
+                      href={`/dashboard/settings/usage/${encodeURIComponent(u.userId)}`}
                       className="font-medium hover:underline"
                     >
                       {u.name || u.email}
                     </Link>
-                    <div className="font-mono text-[11px] text-muted-foreground">{u.userId}</div>
+                    {u.name?.trim() ? (
+                      <div className="text-xs text-muted-foreground">{u.email}</div>
+                    ) : null}
                   </TableCell>
                   <TableCell
                     className="text-xs text-muted-foreground"

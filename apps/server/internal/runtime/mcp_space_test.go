@@ -214,7 +214,7 @@ func TestMCPStdioCreationLeaseAndUncertainCleanup(t *testing.T) {
 					return map[string]any{"abs": "/srv/zakura/data"}, nil
 				case "docker.create":
 					var operation string
-					if e := d.DB.QueryRow("SELECT operation FROM computer_workspace_leases WHERE space_id=?", space.ID).Scan(&operation); e != nil || operation != "configuring" {
+					if e := d.DB.QueryRow("SELECT operation FROM computer_workspace_shared_leases WHERE space_id=?", space.ID).Scan(&operation); e != nil || operation != "configuring" {
 						return nil, fmt.Errorf("missing creation lease: %s %v", operation, e)
 					}
 					if other, e := (&handler{deps: d, store: store}).acquireSpaceWorkspace(context.Background(), "tenant", space.ID, "migrating", false, nil); e == nil {
@@ -248,7 +248,7 @@ func TestMCPStdioCreationLeaseAndUncertainCleanup(t *testing.T) {
 				t.Fatalf("create was not fenced by lease: %v", err)
 			}
 			var count int
-			if err = d.DB.QueryRow("SELECT COUNT(*) FROM computer_workspace_leases WHERE space_id=?", space.ID).Scan(&count); err != nil {
+			if err = d.DB.QueryRow("SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?", space.ID).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
 			if outcome == "cleaned" {

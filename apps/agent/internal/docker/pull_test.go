@@ -88,3 +88,38 @@ printf '0123456789ab: Download complete\n0123456789ab: Pull complete\n'
 		t.Fatalf("legacy error: %v", err)
 	}
 }
+
+func TestPullFallsBackToLinuxAmd64OnArm64ManifestMismatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "docker")
+	logFile := filepath.Join(dir, "calls.log")
+	script := `#!/bin/sh
+if [ "$1" = version ]; then echo 28.0.0; exit 0; fi
+echo "$@" >> "$ZAKURA_TEST_LOG"
+if [ "$2" = "--platform" ] && [ "$3" = "linux/amd64" ]; then
+  echo "Status: Downloaded newer image for $4"
+  exit 0
+fi
+echo "Error response from daemon: no matching manifest for linux/arm64/v8 in the manifest list entries: no match for platform in manifest: not found" >&2
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_DOCKER", bin)
+	t.Setenv("ZAKURA_TEST_LOG", logFile)
+	if err := Pull(context.Background(), "ghcr.io/moonrend/acp-registry/hermes-acp:0.19.0"); err != nil {
+		t.Fatalf("expected linux/amd64 fallback to succeed, got: %v", err)
+	}
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 || lines[0] != "pull ghcr.io/moonrend/acp-registry/hermes-acp:0.19.0" || lines[1] != "pull --platform linux/amd64 ghcr.io/moonrend/acp-registry/hermes-acp:0.19.0" {
+		t.Fatalf("unexpected docker pull invocations: %q", string(raw))
+	}
+}

@@ -199,7 +199,7 @@ func (h *handler) runMemorySearch(ctx context.Context, tenant, agent string, arg
 	if err != nil {
 		return nil, err
 	}
-	if !record.EnableMemory {
+	if !effectiveAgentMemoryEnabled(ctx, h.store, tenant, record) {
 		return nil, errors.New("memory is not enabled for this agent")
 	}
 	limit := builtinIntArg(args, "limit", 8)
@@ -235,6 +235,13 @@ func (h *handler) runMemorySearch(ctx context.Context, tenant, agent string, arg
 }
 
 func (h *handler) runMemoryRemember(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
+	agentRecord, err := h.store.GetAgent(ctx, tenant, agent)
+	if err != nil {
+		return nil, err
+	}
+	if !effectiveAgentMemoryEnabled(ctx, h.store, tenant, agentRecord) {
+		return nil, errors.New("memory is not enabled for this agent")
+	}
 	content := builtinStringArg(args, "content")
 	if strings.TrimSpace(content) == "" {
 		return nil, errors.New("content is required")

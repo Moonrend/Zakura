@@ -124,32 +124,71 @@ func (s Store) retireTx(ctx context.Context, tx *sql.Tx, target Target, requestI
 		return Cleanup{}, ErrConflict
 	}
 	snapshot := CleanupSnapshot{Version: 1, Instance: &i, Disk: d, Locator: d.Locator}
-	var lease struct {
+	type leaseEvidence struct {
 		Token      string          `json:"token"`
 		Operation  string          `json:"operation"`
 		Intent     json.RawMessage `json:"intent"`
 		InstanceID *string         `json:"instanceId"`
 	}
+	validateLease := func(l *leaseEvidence, rawIntent string) error {
+		var metadata map[string]json.RawMessage
+		if json.Unmarshal([]byte(rawIntent), &metadata) != nil || l.InstanceID == nil || *l.InstanceID != target.InstanceID || l.Operation == "migrating" || l.Operation == "deleting" {
+			return ErrConflict
+		}
+		if profile := string(metadata["sharedProfile"]); profile != "" && profile != `""` && profile != "null" && i.IdentityVersion != 2 {
+			return ErrConflict
+		}
+		for _, key := range []string{"ownerCleanupPrepared", "tenantCleanupPrepared"} {
+			if value := string(metadata[key]); value != "" && value != `""` && value != "false" && value != "null" {
+				return ErrConflict
+			}
+		}
+		l.Intent = json.RawMessage(rawIntent)
+		return nil
+	}
+	var lease leaseEvidence
 	var intent string
 	err = tx.QueryRowContext(ctx, s.query(`SELECT token,operation,intent_json,workspace_instance_id FROM computer_workspace_leases WHERE tenant_id=? AND space_id=?`), target.TenantID, target.SpaceID).Scan(&lease.Token, &lease.Operation, &intent, &lease.InstanceID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Cleanup{}, err
 	}
 	if err == nil {
-		var metadata map[string]json.RawMessage
-		if json.Unmarshal([]byte(intent), &metadata) != nil || lease.InstanceID == nil || *lease.InstanceID != target.InstanceID || lease.Operation == "migrating" || lease.Operation == "deleting" {
-			return Cleanup{}, ErrConflict
+		if err = validateLease(&lease, intent); err != nil {
+			return Cleanup{}, err
 		}
-		if profile := string(metadata["sharedProfile"]); profile != "" && profile != `""` && profile != "null" && i.IdentityVersion != 2 {
-			return Cleanup{}, ErrConflict
-		}
-		for _, key := range []string{"ownerCleanupPrepared", "tenantCleanupPrepared"} {
-			if value := string(metadata[key]); value != "" && value != `""` && value != "false" && value != "null" {
-				return Cleanup{}, ErrConflict
-			}
-		}
-		lease.Intent = json.RawMessage(intent)
 		snapshot.Lease, _ = json.Marshal(lease)
+	}
+	var sharedTokens []string
+	sharedRows, err := tx.QueryContext(ctx, s.query(`SELECT token,operation,intent_json,workspace_instance_id FROM computer_workspace_shared_leases WHERE tenant_id=? AND space_id=? ORDER BY token`), target.TenantID, target.SpaceID)
+	if err != nil {
+		return Cleanup{}, err
+	}
+	for sharedRows.Next() {
+		var sl leaseEvidence
+		var slIntent string
+		if err = sharedRows.Scan(&sl.Token, &sl.Operation, &slIntent, &sl.InstanceID); err != nil {
+			sharedRows.Close()
+			return Cleanup{}, err
+		}
+		if err = validateLease(&sl, slIntent); err != nil {
+			sharedRows.Close()
+			return Cleanup{}, err
+		}
+		encoded, _ := json.Marshal(sl)
+		snapshot.SharedLeases = append(snapshot.SharedLeases, encoded)
+		sharedTokens = append(sharedTokens, sl.Token)
+	}
+	if err = sharedRows.Err(); err != nil {
+		sharedRows.Close()
+		return Cleanup{}, err
+	}
+	sharedRows.Close()
+	if len(snapshot.Lease) == 0 && len(snapshot.SharedLeases) > 0 {
+		if len(snapshot.SharedLeases) == 1 {
+			snapshot.Lease = snapshot.SharedLeases[0]
+		} else {
+			snapshot.Lease, _ = json.Marshal(snapshot.SharedLeases)
+		}
 	}
 	var evidence CreateEvidence
 	err = tx.QueryRowContext(ctx, s.query(`SELECT operation_id,computer_id,name,config_digest,identity_version FROM workspace_create_operations WHERE tenant_id=? AND space_id=? AND workspace_instance_id=?`), target.TenantID, target.SpaceID, target.InstanceID).Scan(&evidence.OperationID, &evidence.ComputerID, &evidence.Name, &evidence.ConfigDigest, &evidence.IdentityVersion)
@@ -200,6 +239,11 @@ func (s Store) retireTx(ctx context.Context, tx *sql.Tx, target Target, requestI
 	}
 	if lease.Token != "" {
 		if err = changed(tx.ExecContext(ctx, s.query(`DELETE FROM computer_workspace_leases WHERE tenant_id=? AND space_id=? AND token=? AND workspace_instance_id=?`), target.TenantID, target.SpaceID, lease.Token, target.InstanceID)); err != nil {
+			return Cleanup{}, err
+		}
+	}
+	for _, st := range sharedTokens {
+		if err = changed(tx.ExecContext(ctx, s.query(`DELETE FROM computer_workspace_shared_leases WHERE tenant_id=? AND space_id=? AND token=? AND workspace_instance_id=?`), target.TenantID, target.SpaceID, st, target.InstanceID)); err != nil {
 			return Cleanup{}, err
 		}
 	}

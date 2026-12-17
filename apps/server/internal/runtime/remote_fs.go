@@ -178,13 +178,21 @@ func (r *remoteWorkspace) pathParams(raw string) (map[string]any, error) {
 	return params, nil
 }
 
+func remoteMethodAcceptsWorkspaceBinding(method string) bool {
+	switch method {
+	case "sys.info", "sys.update", "sandbox.policy", "host.fs.migration", "docker.ping", "docker.images", "docker.pull":
+		return false
+	}
+	return strings.HasPrefix(method, "host.fs.") || strings.HasPrefix(method, "docker.")
+}
+
 func (r *remoteWorkspace) call(ctx context.Context, method string, params map[string]any, out any) error {
 	if r.validate != nil {
 		if err := r.validate(ctx); err != nil {
 			return err
 		}
 	}
-	if r.workspace != nil {
+	if r.workspace != nil && remoteMethodAcceptsWorkspaceBinding(method) {
 		copyParams := make(map[string]any, len(params)+1)
 		for key, value := range params {
 			copyParams[key] = value

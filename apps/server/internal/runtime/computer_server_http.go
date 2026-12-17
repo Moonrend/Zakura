@@ -30,6 +30,14 @@ func (h *handler) serverComputerState(ctx context.Context, tenant, spaceID strin
 	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_leases").Select("token,operation,expires_at").Where("space_id=? AND tenant_id=?", space.ID, tenant).Find(&lease).Error; err != nil {
 		return nil, err
 	}
+	var sharedLeases []struct {
+		Token     string `json:"token" gorm:"column:token"`
+		Operation string `json:"operation" gorm:"column:operation"`
+		ExpiresAt int64  `json:"expiresAt" gorm:"column:expires_at"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("token,operation,expires_at").Where("space_id=? AND tenant_id=?", space.ID, tenant).Order("updated_at ASC").Find(&sharedLeases).Error; err != nil {
+		return nil, err
+	}
 	state := map[string]any{"computer": computer, "space": map[string]any{"id": space.ID, "runtimeNodeId": space.RuntimeNodeID, "workspaceKind": space.WorkspaceKind, "workspaceImage": space.WorkspaceImage, "enableComputer": space.EnableComputer, "workspaceStatus": space.WorkspaceStatus, "lastError": space.LastError, "currentWorkspaceInstanceId": space.CurrentWorkspaceInstanceID, "workspaceGeneration": space.WorkspaceGeneration}, "workspaceInstance": nil, "workspaceDisk": nil}
 	if space.CurrentWorkspaceInstanceID == nil && space.WorkspaceGeneration == 0 && space.RuntimeNodeID != nil {
 		key, e := h.workspaceStore().LegacyDeletionTarget(ctx, tenant, spaceID)
@@ -56,6 +64,11 @@ func (h *handler) serverComputerState(ctx context.Context, tenant, spaceID strin
 	state["workspaceCleanups"] = cleanups
 	if lease.Token != "" {
 		state["workspaceOperation"] = lease
+	} else if len(sharedLeases) > 0 {
+		state["workspaceOperation"] = sharedLeases[0]
+	}
+	if len(sharedLeases) > 0 {
+		state["workspaceSharedOperations"] = sharedLeases
 	}
 	return state, nil
 }

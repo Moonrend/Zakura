@@ -24,6 +24,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { PanelLeftIcon } from "lucide-react"
+import { LayoutGroup, motion } from "framer-motion"
 import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight"
 import {
   FluidHoverContextOnly,
@@ -33,6 +34,13 @@ import {
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state"
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
+
+const SIDEBAR_ACTIVE_SPRING = {
+  type: "spring" as const,
+  stiffness: 500,
+  damping: 38,
+  mass: 0.7,
+}
 const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
@@ -169,19 +177,22 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const sidebarGroupId = React.useId()
 
   if (collapsible === "none") {
     return (
-      <div
-        data-slot="sidebar"
-        className={cn(
-          "flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground",
-          className
-        )}
-        {...props}
-      >
-        {children}
-      </div>
+      <LayoutGroup id={sidebarGroupId}>
+        <div
+          data-slot="sidebar"
+          className={cn(
+            "flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground",
+            className
+          )}
+          {...props}
+        >
+          {children}
+        </div>
+      </LayoutGroup>
     )
   }
 
@@ -205,7 +216,9 @@ function Sidebar({
             <SheetTitle>Sidebar</SheetTitle>
             <SheetDescription>Displays the mobile sidebar.</SheetDescription>
           </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
+          <LayoutGroup id={`${sidebarGroupId}-mobile`}>
+            <div className="flex h-full w-full flex-col overflow-hidden">{children}</div>
+          </LayoutGroup>
         </SheetContent>
       </Sheet>
     )
@@ -248,9 +261,9 @@ function Sidebar({
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
+          className="flex size-full flex-col overflow-hidden bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
         >
-          {children}
+          <LayoutGroup id={sidebarGroupId}>{children}</LayoutGroup>
         </div>
       </div>
     </div>
@@ -503,7 +516,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden transition-[width,height,padding,color,background-color,font-variation-settings] duration-150 ease-fluid group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:text-sidebar-accent-foreground focus-visible:ring-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-selected/50 data-active:font-medium data-active:text-sidebar-accent-foreground [font-variation-settings:'wght'_400,'opsz'_14] hover:[font-variation-settings:'wght'_450,'opsz'_15] data-active:[font-variation-settings:'wght'_550,'opsz'_18] [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+  "peer/menu-button group/menu-button relative z-[1] flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden transition-[width,height,padding,color,background-color,font-variation-settings] duration-150 ease-fluid group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:text-sidebar-accent-foreground focus-visible:ring-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:font-medium data-active:text-sidebar-accent-foreground [font-variation-settings:'wght'_400,'opsz'_14] hover:[font-variation-settings:'wght'_450,'opsz'_15] data-active:[font-variation-settings:'wght'_550,'opsz'_18] [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
   {
     variants: {
       variant: {
@@ -579,7 +592,23 @@ function SidebarMenuButton({
 
   // 测量这一行按钮本身，不要量整个含折叠子项的 <li>。
   return (
-    <div ref={hoverRef} className="w-full min-w-0">
+    <div ref={hoverRef} className="relative w-full min-w-0">
+      {isActive ? (
+        <>
+          <motion.span
+            layoutId="sidebar-active-bg"
+            transition={SIDEBAR_ACTIVE_SPRING}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 rounded-md bg-selected/45"
+          />
+          <motion.span
+            layoutId="sidebar-active-bar"
+            transition={SIDEBAR_ACTIVE_SPRING}
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-0 z-[1] h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-foreground/65 group-data-[collapsible=icon]:hidden"
+          />
+        </>
+      ) : null}
       {inner}
     </div>
   )
@@ -712,12 +741,12 @@ function SidebarMenuSubButton({
     size?: "sm" | "md"
     isActive?: boolean
   }) {
-  return useRender({
+  const el = useRender({
     defaultTagName: "a",
     props: mergeProps<"a">(
       {
         className: cn(
-          "flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground ring-sidebar-ring outline-hidden group-data-[collapsible=icon]:hidden hover:text-sidebar-accent-foreground focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:bg-selected/50 data-active:font-medium data-active:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
+          "relative z-[1] flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-colors duration-150 ease-fluid group-data-[collapsible=icon]:hidden hover:text-sidebar-accent-foreground focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:font-medium data-active:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
           className
         ),
       },
@@ -731,6 +760,19 @@ function SidebarMenuSubButton({
       active: isActive,
     },
   })
+  return (
+    <div className="relative w-full min-w-0">
+      {isActive ? (
+        <motion.span
+          layoutId="sidebar-sub-active-bg"
+          transition={SIDEBAR_ACTIVE_SPRING}
+          aria-hidden
+          className="pointer-events-none absolute inset-0 -translate-x-px rounded-md bg-selected/45"
+        />
+      ) : null}
+      {el}
+    </div>
+  )
 }
 
 export {

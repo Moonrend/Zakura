@@ -30,9 +30,11 @@ type acpRuntimeManager struct {
 }
 
 type acpRuntimeStart struct {
-	done chan struct{}
-	rt   *acpLiveRuntime
-	err  error
+	done      chan struct{}
+	rt        *acpLiveRuntime
+	err       error
+	cancel    context.CancelFunc
+	preEffect atomic.Bool
 }
 
 type acpRPCReply struct {
@@ -176,7 +178,12 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 			return nil, ctx.Err()
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	inFlight := &acpRuntimeStart{done: make(chan struct{})}
+	inFlight.preEffect.Store(true)
 	m.starting[key] = inFlight
 	m.mu.Unlock()
 
@@ -188,25 +195,55 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 	if origin.ProfileID == "" {
 		return m.finishStart(key, inFlight, nil, errors.New("ACP session has no profile"))
 	}
-	profile, err := m.h.acpProfile(ctx, tenantID, agentID, origin.ProfileID)
-	if err != nil {
-		return m.finishStart(key, inFlight, nil, err)
+
+	// Detach adapter startup (especially first-time image pulls) from short HTTP
+	// request timeouts so a slow pull continues in the background while callers
+	// observe {"state": "starting"} via snapshot().
+	startCtx, cancelStart := context.WithTimeout(context.WithoutCancel(ctx), computerImagePullTimeout)
+	m.mu.Lock()
+	inFlight.cancel = cancelStart
+	m.mu.Unlock()
+	stopOnShutdown := func() bool { return false }
+	if runCtx := m.h.deps.RunContext(); runCtx != nil {
+		stopOnShutdown = context.AfterFunc(runCtx, cancelStart)
 	}
-	rt, err := m.start(ctx, tenantID, agentID, sid, origin.ProfileID, origin.ACPSessionID, sess, profile)
-	if err != nil && rt != nil {
-		// Final lease release can fail after initialization. Never cache that
-		// adapter as ready while its startup is quarantined.
-		_ = rt.close(err)
+	go func() {
+		defer func() { _ = stopOnShutdown() }()
+		defer cancelStart()
+		profile, err := m.h.acpProfile(startCtx, tenantID, agentID, origin.ProfileID)
+		if err != nil {
+			err = acpStartStoppedError{err}
+			failed := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: origin.ProfileID,
+				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "state": "error", "error": err.Error(), "processClosed": true}}
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(startCtx), 5*time.Second)
+			_ = failed.persistSnapshot(persistCtx)
+			cancel()
+			_, _ = m.finishStart(key, inFlight, nil, err)
+			return
+		}
+		rt, err := m.startTracked(startCtx, tenantID, agentID, sid, origin.ProfileID, origin.ACPSessionID, sess, profile, inFlight)
+		if err != nil && rt != nil {
+			// Final lease release can fail after initialization. Never cache that
+			// adapter as ready while its startup is quarantined.
+			_ = rt.close(err)
+		}
+		if err != nil && rt == nil {
+			var stopped acpStartStoppedError
+			failed := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: origin.ProfileID,
+				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "state": "error", "error": err.Error(), "processClosed": errors.As(err, &stopped)}}
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(startCtx), 5*time.Second)
+			_ = failed.persistSnapshot(persistCtx)
+			cancel()
+		}
+		_, _ = m.finishStart(key, inFlight, rt, err)
+	}()
+
+	select {
+	case <-inFlight.done:
+		return inFlight.rt, inFlight.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	if err != nil && rt == nil {
-		var stopped acpStartStoppedError
-		failed := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: origin.ProfileID,
-			state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "state": "error", "error": err.Error(), "processClosed": errors.As(err, &stopped)}}
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = failed.persistSnapshot(persistCtx)
-		cancel()
-	}
-	return m.finishStart(key, inFlight, rt, err)
 }
 
 // snapshot is a read-only GET hook: it never relaunches an exited adapter.
@@ -314,7 +351,66 @@ type acpStartStoppedError struct{ error }
 
 func (e acpStartStoppedError) Unwrap() error { return e.error }
 
-func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, profileID, previousACPSessionID string, sess Session, profile map[string]any) (_ *acpLiveRuntime, startErr error) {
+func (m *acpRuntimeManager) cancelDeletedSession(tenantID, sid string) {
+	key := tenantID + "\x00" + sid
+	var cancel context.CancelFunc
+	var rt *acpLiveRuntime
+	m.mu.Lock()
+	if inFlight := m.starting[key]; inFlight != nil && inFlight.preEffect.Load() {
+		cancel = inFlight.cancel
+	}
+	if current := m.runtimes[key]; current != nil {
+		delete(m.runtimes, key)
+		rt = current
+	}
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if rt != nil {
+		go func() {
+			_ = rt.close(errors.New("ACP adapter closed"))
+		}()
+	}
+}
+
+func (m *acpRuntimeManager) acquireACPStartLease(ctx context.Context, tenantID, spaceID string) (*workspaceLease, error) {
+	const retryInterval = 150 * time.Millisecond
+	const maxWait = 15 * time.Second
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	for {
+		lease, err := m.h.acquireSpaceInfrastructure(ctx, tenantID, spaceID)
+		if err == nil || !errors.Is(err, errWorkspaceStarting) {
+			return lease, err
+		}
+		if !m.h.workspaceLeaseTransient(ctx, tenantID, spaceID) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, err
+		case <-time.After(retryInterval):
+		}
+	}
+}
+
+func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, profileID, previousACPSessionID string, sess Session, profile map[string]any) (*acpLiveRuntime, error) {
+	return m.startTracked(ctx, tenantID, agentID, sid, profileID, previousACPSessionID, sess, profile, nil)
+}
+
+func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID, sid, profileID, previousACPSessionID string, sess Session, profile map[string]any, inFlight *acpRuntimeStart) (_ *acpLiveRuntime, startErr error) {
+	startedRemote := false
+	defer func() {
+		if startErr != nil && !startedRemote {
+			var stopped acpStartStoppedError
+			if !errors.As(startErr, &stopped) {
+				startErr = acpStartStoppedError{startErr}
+			}
+		}
+	}()
 	command, _ := profile["command"].(string)
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("ACP profile command required")
@@ -329,7 +425,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 	if err != nil {
 		return nil, err
 	}
-	lease, err := m.h.acquireSpaceInfrastructure(ctx, tenantID, agent.SpaceID)
+	lease, err := m.acquireACPStartLease(ctx, tenantID, agent.SpaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -381,16 +477,25 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 		return nil, err
 	}
 	remoteEffect := false
+	setRemoteEffect := func(active bool) {
+		remoteEffect = active
+		startedRemote = active
+		if inFlight != nil {
+			inFlight.preEffect.Store(!active)
+		}
+	}
 	defer func() {
 		if startErr != nil && remoteEffect {
 			// A timeout, missing process ID, or failed initialization does not prove
 			// remote writes/processes stopped. Keep both durable claims for recovery.
+			startedRemote = true
 			startErr = lease.uncertain(startErr)
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := m.h.releaseACPAuthLock(cleanupCtx, tenantID, exec.spaceID, profileID, authToken); err != nil {
+			startedRemote = true
 			startErr = lease.uncertain(errors.Join(startErr, err))
 		} else if startErr != nil {
 			startErr = acpStartStoppedError{startErr}
@@ -410,17 +515,17 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 		}
 		// Pulling an image cannot leave an adapter or credential writer running.
 		// Fail here before touching HOME so missing Docker/pull failures stay retryable.
-		if err := runner.call(ctx, "docker.pull", map[string]any{"image": image}, nil); err != nil {
+		if err := ensureACPAdapterImage(ctx, runner, image); err != nil {
 			return nil, fmt.Errorf("pull ACP adapter: %w", err)
 		}
-		remoteEffect = true
-		fileEnv, prepareErr := m.h.prepareACPFiles(ctx, runner, exec, profileID, setup, preferred)
+		fileEnv, prepareErr := m.h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferred, setRemoteEffect)
 		if prepareErr != nil {
 			return nil, prepareErr
 		}
 		for key, value := range fileEnv {
 			env[key] = value
 		}
+		setRemoteEffect(true)
 		containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, profileID, image, workingDir, env)
 		if err != nil {
 			return nil, err
@@ -456,7 +561,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 				defer cancel()
 				if err := cleanupWorkspaceContainer(cleanupCtx, runner, remote, containerID); err == nil {
-					remoteEffect = false
+					setRemoteEffect(false)
 				}
 			}
 		}()
@@ -464,7 +569,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 	if err = lease.check(ctx); err != nil {
 		return nil, err
 	}
-	remoteEffect = true
+	setRemoteEffect(true)
 	if err := remote.call(ctx, startMethod, params, &started); err != nil {
 		started.ID = ""
 		return nil, err
@@ -503,7 +608,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 	defer cancel()
 	var initialized map[string]any
 	if err := rt.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"auth": map[string]any{"terminal": true}, "fs": map[string]any{"readTextFile": true, "writeTextFile": true}, "terminal": true, "elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}}, "session": map[string]any{"configOptions": map[string]any{"boolean": map[string]any{}}}}, "clientInfo": map[string]any{"name": "zakura", "title": "Zakura", "version": "go-rewrite"}}, &initialized); err != nil {
-		remoteEffect = rt.close(err) != nil
+		setRemoteEffect(rt.close(err) != nil)
 		return rt, fmt.Errorf("ACP initialize: %w", err)
 	}
 	_ = rt.notify(initCtx, "notifications/initialized", map[string]any{})
@@ -525,7 +630,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 	rt.mu.Unlock()
 	if err := rt.openSession(initCtx); err != nil {
 		if !acpAuthRequired(err) {
-			remoteEffect = rt.close(err) != nil
+			setRemoteEffect(rt.close(err) != nil)
 			return rt, fmt.Errorf("ACP open session: %w", err)
 		}
 		// Authentication is a live protocol exchange. Keep this initialized
@@ -535,7 +640,7 @@ func (m *acpRuntimeManager) start(ctx context.Context, tenantID, agentID, sid, p
 		rt.mu.Unlock()
 	}
 	if err := rt.persistSnapshot(context.WithoutCancel(ctx)); err != nil {
-		remoteEffect = rt.close(err) != nil
+		setRemoteEffect(rt.close(err) != nil)
 		return rt, err
 	}
 	return rt, nil
@@ -806,7 +911,7 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 			rt.applyConfigOptionsLocked(options)
 		}
 	case "available_commands_update":
-		rt.state["availableCommands"] = update["availableCommands"]
+		rt.state["availableCommands"] = normalizeACPCommands(update["availableCommands"])
 	case "tool_call":
 		if id := fmt.Sprint(update["toolCallId"]); id != "" {
 			rt.toolStarted[id] = rt.manager.h.store.now()
@@ -918,10 +1023,19 @@ func (rt *acpLiveRuntime) writeContext(ctx context.Context, message any) error {
 }
 
 func (rt *acpLiveRuntime) applySessionState(response map[string]any) {
-	if modes, _ := response["modes"].(map[string]any); modes != nil {
-		rt.state["modes"] = map[string]any{"currentId": modes["currentModeId"], "available": modes["availableModes"]}
+	if modes := parseACPModes(response["modes"]); modes != nil {
+		rt.state["modes"] = modes
+	}
+	parsed := parseACPSessionModelState(response)
+	if parsed.models != nil {
+		rt.state["models"] = parsed.models
+	}
+	if parsed.reasoning != nil {
+		rt.state["reasoning"] = parsed.reasoning
 	}
 	if options, ok := response["configOptions"].([]any); ok {
+		rt.applyConfigOptionsLocked(options)
+	} else if options, ok := response["config_options"].([]any); ok {
 		rt.applyConfigOptionsLocked(options)
 	}
 	if rt.state["modes"] == nil {
@@ -937,21 +1051,52 @@ func (rt *acpLiveRuntime) applySessionState(response map[string]any) {
 
 func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 	config := map[string]any{}
-	models := map[string]any{"currentId": nil, "available": []any{}}
+	var modeOption map[string]any
 	for _, raw := range options {
 		option, _ := raw.(map[string]any)
-		id := fmt.Sprint(option["id"])
-		if id != "" {
-			config[id] = option["currentValue"]
+		if option == nil {
+			continue
 		}
-		if strings.Contains(strings.ToLower(id), "model") {
-			models["currentId"] = option["currentValue"]
-			models["available"] = option["options"]
+		id := strings.TrimSpace(acpText(option["id"]))
+		if id != "" {
+			current := option["currentValue"]
+			if current == nil {
+				current = option["current_value"]
+			}
+			config[id] = current
+		}
+		if acpText(option["category"]) == "mode" {
+			if available := flattenACPOptions(option["options"]); len(available) > 0 {
+				current := acpText(option["currentValue"])
+				if current == "" {
+					current = acpText(option["current_value"])
+				}
+				if current == "" {
+					current = available[0].ID
+				}
+				modeOption = map[string]any{"currentId": current, "available": available, "configId": id}
+			}
 		}
 	}
 	rt.state["config"] = config
 	rt.state["configOptions"] = options
-	rt.state["models"] = models
+	parsed := parseACPConfigOptions(options)
+	if parsed.models != nil {
+		rt.state["models"] = parsed.models
+	}
+	if parsed.reasoning != nil {
+		rt.state["reasoning"] = parsed.reasoning
+	} else {
+		delete(rt.state, "reasoning")
+	}
+	if modeOption != nil {
+		existing, _ := rt.state["modes"].(map[string]any)
+		if existing == nil || len(flattenACPOptions(existing["available"])) == 0 {
+			rt.state["modes"] = modeOption
+		} else if cur := acpText(modeOption["currentId"]); cur != "" {
+			existing["currentId"] = cur
+		}
+	}
 }
 
 func (rt *acpLiveRuntime) snapshot() map[string]any {
@@ -1007,11 +1152,52 @@ func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error
 	}
 	params := map[string]any{"sessionId": sessionID}
 	method := ""
+	modelConfigID := ""
+	preferModelConfigOption := false
+	modeConfigID := ""
+	rt.mu.Lock()
+	if models, _ := rt.state["models"].(map[string]any); models != nil {
+		if cid := acpText(models["configId"]); cid != "" && cid != acpUnstableModelConfigID {
+			modelConfigID = cid
+		}
+	}
+	if options, ok := rt.state["configOptions"].([]any); ok {
+		for _, raw := range options {
+			option, _ := raw.(map[string]any)
+			if option == nil {
+				continue
+			}
+			id := strings.TrimSpace(acpText(option["id"]))
+			if id == "" {
+				continue
+			}
+			category := acpText(option["category"])
+			if acpIsModelOption(id, category, acpText(option["name"])) {
+				if modelConfigID == "" {
+					modelConfigID = id
+				}
+				if category == "model" {
+					preferModelConfigOption = true
+				}
+			}
+			if modeConfigID == "" && category == "mode" {
+				modeConfigID = id
+			}
+		}
+	}
+	rt.mu.Unlock()
 	if mode, ok := patch["modeId"].(string); ok && mode != "" {
 		method, params["modeId"] = "session/set_mode", mode
 	}
 	if model, ok := patch["modelId"].(string); ok && model != "" {
-		method, params["modelId"] = "session/set_model", model
+		if preferModelConfigOption && modelConfigID != "" {
+			// Standard ACP adapters declaring category="model" (such as Codex)
+			// handle session/set_config_option in-place and return fresh
+			// configOptions (including model-specific reasoning_effort levels).
+			method, params["configId"], params["value"] = "session/set_config_option", modelConfigID, model
+		} else {
+			method, params["modelId"] = "session/set_model", model
+		}
 	}
 	if config, ok := patch["configId"].(string); ok && config != "" {
 		method, params["configId"], params["value"] = "session/set_config_option", config, patch["value"]
@@ -1024,33 +1210,35 @@ func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error
 	}
 	var result map[string]any
 	if err := rt.call(ctx, method, params, &result); err != nil {
-		// session/set_model is an extension. Standards-only adapters expose
-		// model selection as a session config option instead.
-		if method != "session/set_model" {
-			return err
-		}
-		rt.mu.Lock()
-		configID := ""
-		if options, ok := rt.state["configOptions"].([]any); ok {
-			for _, raw := range options {
-				option, _ := raw.(map[string]any)
-				if id := fmt.Sprint(option["id"]); strings.Contains(strings.ToLower(id), "model") {
-					configID = id
-					break
+		if model, ok := patch["modelId"].(string); ok && model != "" {
+			result = map[string]any{}
+			if method == "session/set_config_option" {
+				if fallbackErr := rt.call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": model}, &result); fallbackErr != nil {
+					return err
 				}
+			} else if modelConfigID != "" {
+				if fallbackErr := rt.call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": modelConfigID, "value": model}, &result); fallbackErr != nil {
+					return fallbackErr
+				}
+			} else {
+				return err
 			}
-		}
-		rt.mu.Unlock()
-		if configID == "" {
+		} else if mode, ok := patch["modeId"].(string); ok && mode != "" && modeConfigID != "" {
+			result = map[string]any{}
+			if fallbackErr := rt.call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": modeConfigID, "value": mode}, &result); fallbackErr != nil {
+				return err
+			}
+		} else {
 			return err
-		}
-		result = map[string]any{}
-		if fallbackErr := rt.call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": configID, "value": patch["modelId"]}, &result); fallbackErr != nil {
-			return fallbackErr
 		}
 	}
 	rt.mu.Lock()
-	if mode, ok := patch["modeId"].(string); ok {
+	if returned, ok := result["configOptions"].([]any); ok {
+		rt.applyConfigOptionsLocked(returned)
+	} else if returned, ok := result["config_options"].([]any); ok {
+		rt.applyConfigOptionsLocked(returned)
+	}
+	if mode, ok := patch["modeId"].(string); ok && mode != "" {
 		modes, _ := rt.state["modes"].(map[string]any)
 		if modes == nil {
 			modes = map[string]any{"available": []any{}}
@@ -1058,7 +1246,7 @@ func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error
 		}
 		modes["currentId"] = mode
 	}
-	if model, ok := patch["modelId"].(string); ok {
+	if model, ok := patch["modelId"].(string); ok && model != "" {
 		models, _ := rt.state["models"].(map[string]any)
 		if models == nil {
 			models = map[string]any{"available": []any{}}
@@ -1066,15 +1254,23 @@ func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error
 		}
 		models["currentId"] = model
 	}
-	if config, ok := patch["configId"].(string); ok {
+	if config, ok := patch["configId"].(string); ok && config != "" {
 		options, _ := rt.state["config"].(map[string]any)
 		if options == nil {
 			options = map[string]any{}
 			rt.state["config"] = options
 		}
 		options[config] = patch["value"]
-		if returned, ok := result["configOptions"].([]any); ok {
-			rt.state["configOptions"] = returned
+		if val, ok := patch["value"].(string); ok && val != "" {
+			if reasoning, _ := rt.state["reasoning"].(map[string]any); reasoning != nil && acpText(reasoning["configId"]) == config {
+				reasoning["current"] = val
+			}
+			if models, _ := rt.state["models"].(map[string]any); models != nil && acpText(models["configId"]) == config {
+				models["currentId"] = val
+			}
+			if modes, _ := rt.state["modes"].(map[string]any); modes != nil && acpText(modes["configId"]) == config {
+				modes["currentId"] = val
+			}
 		}
 	}
 	rt.mu.Unlock()

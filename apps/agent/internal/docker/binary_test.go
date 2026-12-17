@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -134,5 +135,72 @@ esac
 	}
 	if info.DockerID != "5bd67e3665fa0000000000000000000000000000000000000000000000000000" || info.Name != "zakura-ws-test" {
 		t.Fatalf("unexpected container info: %+v", info)
+	}
+}
+
+func makeTestUnixSocket(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+}
+
+func makeShortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "zkd-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestDiscoverDarwinUnixSocketFindsColimaCustomProfileAndContext(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix domain sockets")
+	}
+	root := makeShortTempDir(t)
+	usersDir := filepath.Join(root, "Users")
+	home := filepath.Join(usersDir, "alice")
+	profileSock := filepath.Join(home, ".colima", "work", "docker.sock")
+	makeTestUnixSocket(t, profileSock)
+
+	got := discoverDarwinUnixSocketWithUsersDir(func(k string) string {
+		if k == "HOME" {
+			return home
+		}
+		return ""
+	}, usersDir)
+	if got != "unix://"+profileSock {
+		t.Fatalf("Colima custom profile socket = %q, want %q", got, "unix://"+profileSock)
+	}
+
+	ctxSock := filepath.Join(home, "ctx.sock")
+	makeTestUnixSocket(t, ctxSock)
+	cfgDir := filepath.Join(home, ".docker")
+	metaDir := filepath.Join(cfgDir, "contexts", "meta", "abc123")
+	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"currentContext":"custom-mac"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(metaDir, "meta.json"), []byte(`{"Name":"custom-mac","Endpoints":{"docker":{"Host":"unix://`+ctxSock+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCtx := discoverDarwinUnixSocketWithUsersDir(func(k string) string {
+		if k == "HOME" {
+			return home
+		}
+		return ""
+	}, usersDir)
+	if gotCtx != "unix://"+ctxSock {
+		t.Fatalf("context socket = %q, want %q", gotCtx, "unix://"+ctxSock)
 	}
 }

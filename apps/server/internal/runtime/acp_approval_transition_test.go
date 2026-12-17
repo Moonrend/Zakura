@@ -140,7 +140,7 @@ func TestACPApprovalPolicyTransitionStopsActivePrompt(t *testing.T) {
 					t.Fatalf("close outcome=%v", err)
 				}
 				if scenario == "cleanup-failure" {
-					for _, table := range []string{"computer_workspace_leases", "acp_profile_auth_locks"} {
+					for _, table := range []string{"computer_workspace_shared_leases", "acp_profile_auth_locks"} {
 						var claims int64
 						if err := h.deps.Gorm.Table(table).Where("tenant_id=? AND space_id=?", "tenant", agent.SpaceID).Count(&claims).Error; err != nil || claims != 1 {
 							t.Fatalf("%s cleanup fence=%d err=%v", table, claims, err)

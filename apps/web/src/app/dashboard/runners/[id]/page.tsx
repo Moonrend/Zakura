@@ -64,9 +64,20 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
+const ALL_GROUPS_VALUE = "__all__";
 
 function hostInfoOf(node: RuntimeNode): RunnerHostInfo {
   return isRunnerHostInfo(node.hostInfo) ? (node.hostInfo as RunnerHostInfo) : {};
@@ -108,6 +119,18 @@ export default function RunnerDetailPage() {
     return counts;
   }, [containers]);
   const activeGroup = groups.has(groupFilter) ? groupFilter : "";
+  const groupSelectItems = useMemo(
+    () => [
+      { value: ALL_GROUPS_VALUE, label: `全部编排（${containers.length}）` },
+      ...[...groups]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, count]) => ({
+          value: label,
+          label: `${label}（${count}）`,
+        })),
+    ],
+    [containers.length, groups],
+  );
   const visibleContainers = useMemo(() => {
     const query = containerQuery.trim().toLowerCase();
     return containers.filter((row) => (!activeGroup || containerGroupLabel(row) === activeGroup) &&
@@ -608,10 +631,24 @@ export default function RunnerDetailPage() {
       >
 
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <select aria-label="选择容器编排" value={activeGroup} onChange={(event) => setGroupFilter(event.target.value)} className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm">
-            <option value="">全部编排（{containers.length}）</option>
-            {[...groups].sort(([a], [b]) => a.localeCompare(b)).map(([label, count]) => <option key={label} value={label}>{label}（{count}）</option>)}
-          </select>
+          <Select
+            value={activeGroup || ALL_GROUPS_VALUE}
+            items={groupSelectItems}
+            onValueChange={(value) =>
+              setGroupFilter(!value || value === ALL_GROUPS_VALUE ? "" : value)
+            }
+          >
+            <SelectTrigger aria-label="选择容器编排" className="min-w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {groupSelectItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Input aria-label="筛选容器" placeholder="搜索容器、镜像、服务或状态" value={containerQuery} onChange={(event) => setContainerQuery(event.target.value)} className="max-w-xs" />
         </div>
         <Table>
@@ -800,6 +837,9 @@ export default function RunnerDetailPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>分配容器</DialogTitle>
+            <DialogDescription className="sr-only">
+              在当前 Runner 节点上分配新容器
+            </DialogDescription>
           </DialogHeader>
           <form
             className="space-y-3"
@@ -864,9 +904,16 @@ export default function RunnerDetailPage() {
                 }
               />
             </div>
-            <Button type="submit" className="w-full">
-              创建
-            </Button>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAllocOpen(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit">创建</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
@@ -884,7 +931,7 @@ function InfoTile({
   mono?: boolean;
 }) {
   return (
-    <div className="rounded-lg border border-border/60 bg-background/50 px-3 py-2">
+    <div className="rounded-xl bg-surface-2 px-3 py-2">
       <div className="text-[11px] text-muted-foreground">{label}</div>
       <div
         className={`mt-0.5 text-sm truncate ${mono ? "font-mono text-xs" : "font-medium"}`}

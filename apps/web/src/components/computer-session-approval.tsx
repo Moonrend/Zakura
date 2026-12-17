@@ -41,9 +41,22 @@ export function ComputerSessionApproval({ agentId, sessionId, spaceId }: { agent
     setRuntime(null);
     void (async () => {
       try {
-        const selection = await api<{ computerId?: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(sessionId)}/computer`, { cacheTtlMs: false });
+        const selection = await api<{
+          computerId?: string | null;
+          provider?: string | null;
+          lifecycleAvailable?: boolean;
+        }>(`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(sessionId)}/computer`, { cacheTtlMs: false });
         const computerId = selection.computerId ?? "";
-        if (current !== generation.current || !computerId || computerId.startsWith("legacy:")) return;
+        if (
+          current !== generation.current ||
+          !computerId ||
+          computerId.startsWith("legacy:") ||
+          selection.lifecycleAvailable === false ||
+          selection.provider === "remote_agent" ||
+          selection.provider === "server"
+        ) {
+          return;
+        }
         // Reservation records intent only and is idempotent: retrying recovers the
         // same persisted operation, so it is safe to call on every chat mount.
         const reserved = await api<Runtime>(`/api/spaces/${encodeURIComponent(spaceId)}/computers/${encodeURIComponent(computerId)}/runtimes?session=${encodeURIComponent(sessionId)}`, { method: "POST" });

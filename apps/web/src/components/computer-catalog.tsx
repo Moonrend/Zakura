@@ -19,6 +19,7 @@ import {
   statusLabel,
   type RuntimeNode,
 } from "@/lib/runners";
+import { SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -91,47 +92,47 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   const attached = items.filter((c) => c.role !== "server" && c.provider !== "server");
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          在对话中选用的附加电脑，不改变主工作区节点。
-        </p>
-        <Button size="sm" onClick={() => setOpen(true)}>
-          <Plus className="size-4" />
-          添加电脑
-        </Button>
-      </div>
-
-      {error ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
-        >
-          <span className="min-w-0 break-words">{error}</span>
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            重试
+    <>
+      <SettingsSection
+        title="其他电脑"
+        description="在对话中选用的附加电脑，不改变主工作区节点。"
+        action={
+          <Button size="sm" onClick={() => setOpen(true)}>
+            <Plus className="size-4" />
+            添加电脑
           </Button>
-        </div>
-      ) : loading ? (
-        <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-          正在加载电脑…
-        </p>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {attached.map((c) => (
-            <ComputerCard key={c.id} computer={c} spaceId={spaceId} base={base} onChanged={load} />
-          ))}
-          {attached.length === 0 && (
-            <div className="flex flex-col items-start justify-center gap-2 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-              <p>还没有附加电脑。需要隔离环境、外部主机或云端沙箱时再添加。</p>
-              <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-                <Plus className="size-4" />
-                添加电脑
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+        }
+      >
+        {error ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
+          >
+            <span className="min-w-0 break-words">{error}</span>
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              重试
+            </Button>
+          </div>
+        ) : loading ? (
+          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+            正在加载电脑…
+          </p>
+        ) : attached.length === 0 ? (
+          <div className="flex flex-col items-start justify-center gap-2 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
+            <p>还没有附加电脑。需要隔离环境、外部主机或云端沙箱时再添加。</p>
+            <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+              <Plus className="size-4" />
+              添加电脑
+            </Button>
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {attached.map((c) => (
+              <ComputerCard key={c.id} computer={c} spaceId={spaceId} base={base} onChanged={load} />
+            ))}
+          </div>
+        )}
+      </SettingsSection>
 
       <AddComputerDialog
         open={open}
@@ -139,7 +140,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
         spaceId={spaceId}
         onCreated={load}
       />
-    </section>
+    </>
   );
 }
 
@@ -156,20 +157,7 @@ function ComputerCard({
 }) {
   const { confirm } = useConfirmDialog();
   const [removing, setRemoving] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [draftName, setDraftName] = useState(c.name);
   const [editing, setEditing] = useState(false);
-  const [savingName, setSavingName] = useState(false);
-  async function rename() {
-    if (!draftName.trim() || savingName) return;
-    setSavingName(true);
-    try {
-      await api(`${base}/${encodeURIComponent(c.id)}`, { method: "PATCH", json: { name: draftName.trim() } });
-      setRenaming(false);
-      await onChanged();
-    } catch (err) { toast.error(err instanceof Error ? err.message : "改名失败"); }
-    finally { setSavingName(false); }
-  }
   const isServer = c.role === "server";
   const Icon = providerIcon(c.provider);
   const note = isServer
@@ -205,16 +193,22 @@ function ComputerCard({
   }
 
   return (
-    <article className="flex flex-col rounded-xl bg-card p-4 shadow-surface-2">
+    <article className="flex flex-col rounded-xl bg-surface-2/60 p-4 ring-1 ring-border/65">
       <div className="flex items-start gap-2.5">
         <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          {renaming ? <form className="flex flex-wrap gap-1" onSubmit={event => { event.preventDefault(); void rename(); }}><Input aria-label="电脑名称" autoFocus value={draftName} onChange={event => setDraftName(event.target.value)} /><Button size="sm" type="submit" disabled={savingName}>{savingName ? "保存中…" : "保存"}</Button><Button size="sm" variant="ghost" type="button" onClick={() => setRenaming(false)}>取消</Button></form> : <button type="button" className="max-w-full truncate text-left text-sm font-medium weight-hover" title="重命名" onClick={() => { setDraftName(c.name); setRenaming(true); }}>{c.name}</button>}
+          <h4 className="truncate text-sm font-medium text-foreground" title={c.name}>
+            {c.name}
+          </h4>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isServer ? "服务器电脑 · 工作区" : providerLabel(c.provider)}
           </p>
         </div>
-        {!isServer && <Button variant="ghost" size="sm" disabled={removing} onClick={() => setEditing(true)}>编辑</Button>}
+        {!isServer && (
+          <Button variant="ghost" size="sm" disabled={removing} onClick={() => setEditing(true)}>
+            编辑
+          </Button>
+        )}
         {!isServer && (
           <Button
             variant="ghost"

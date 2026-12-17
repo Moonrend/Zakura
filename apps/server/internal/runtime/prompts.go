@@ -119,12 +119,13 @@ func buildSystemPrompt(in promptInput) string {
 	}
 
 	webSearch, webFetch := has("web_search"), has("web_fetch")
+	memoryEnabled := in.Agent.EnableMemory && (len(in.Space.Config) == 0 || spaceConfigMemoryEnabled(in.Space.Config))
 	lines = append(lines,
 		"",
 		"# 能力",
 		"- Computer / FS / Shell: "+enabledLabel(has("shell_exec") || has("fs_read")),
 		"- Desktop / Browser: "+enabledLabel(has("computer_screenshot") || has("browser_open")),
-		"- Memory: "+enabledLabel(in.Agent.EnableMemory),
+		"- Memory: "+enabledLabel(memoryEnabled),
 		"- Web Search: "+enabledLabel(webSearch),
 		"- Web Fetch: "+enabledLabel(webFetch),
 	)

@@ -12,10 +12,16 @@ import (
 )
 
 func (h *handler) reconnectACPRuntime(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	live, err := h.reconnectACP(ctx, principal(r), chi.URLParam(r, "id"), chi.URLParam(r, "sid"))
+	live, err := h.reconnectACP(ctx, p, agent, sid)
 	if err != nil {
+		if state, snapErr := h.acp.snapshot(r.Context(), p.TenantID, agent, sid); snapErr == nil && state != nil && state["state"] == "starting" {
+			httpx.JSON(w, http.StatusOK, state)
+			return
+		}
 		if errors.Is(err, httpx.ErrResourceScope) {
 			httpx.Error(w, http.StatusNotFound, "resource not found")
 		} else {

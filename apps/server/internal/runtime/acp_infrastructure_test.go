@@ -28,7 +28,7 @@ func acpInfrastructureRequest(p httpx.Principal, agent, sid, body string) *http.
 func assertACPInfrastructureClaims(t *testing.T, h *handler, space string, retained bool) {
 	t.Helper()
 	var infrastructure, profile int
-	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_leases WHERE tenant_id='tenant' AND space_id=?`, space).Scan(&infrastructure); err != nil {
+	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE tenant_id='tenant' AND space_id=?`, space).Scan(&infrastructure); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM acp_profile_auth_locks WHERE tenant_id='tenant' AND space_id=? AND profile_id='codex' AND kind='protocol' AND node_id='node' AND computer_id<>''`, space).Scan(&profile); err != nil {
@@ -73,7 +73,7 @@ func TestACPInfrastructureStartRejectsExistingProfileWriter(t *testing.T) {
 				t.Fatalf("writer replaced: %q %v", token, err)
 			}
 			var claims int
-			_ = manager.h.deps.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_leases`).Scan(&claims)
+			_ = manager.h.deps.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases`).Scan(&claims)
 			if claims != 0 {
 				t.Fatal("side-effect-free rejection leaked infrastructure claim")
 			}
@@ -94,15 +94,17 @@ func TestACPInfrastructureStartRetainsUnknownEffects(t *testing.T) {
 					return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
 				case "host.fs.list":
 					return map[string]any{"entries": []any{}}, nil
+				case "docker.images":
+					return []any{}, nil
 				case "host.fs.mkdir", "host.fs.write", "docker.pull", "docker.create", "docker.attach", "host.pty.start":
 					space, _ := params["spaceId"].(string)
 					if space == "" {
-						_ = d.DB.QueryRow(`SELECT space_id FROM computer_workspace_leases`).Scan(&space)
+						_ = d.DB.QueryRow(`SELECT space_id FROM computer_workspace_shared_leases`).Scan(&space)
 					}
 					assertACPInfrastructureClaims(t, h, space, true)
-					if lease, err := h.acquireSpaceInfrastructure(context.Background(), "tenant", space); err == nil {
+					if lease, err := h.acquireSpaceWorkspace(context.Background(), "tenant", space, "migrating", false, nil); err == nil {
 						lease.release()
-						t.Error("startup allowed concurrent migration/configuration claim")
+						t.Error("startup allowed concurrent exclusive migration claim")
 					}
 					if err := h.acquireACPAuthLock(context.Background(), "tenant", space, "codex", "device", "racing", time.Minute); !errors.Is(err, errACPAuthBusy) {
 						t.Errorf("startup did not fence profile writer: %v", err)

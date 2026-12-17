@@ -53,7 +53,10 @@ func (f *acpHomeFixture) run(method string, params map[string]any) (any, error) 
 	target = path.Clean("/" + strings.TrimPrefix(target, "/workspace"))
 	switch method {
 	case "sys.info":
-		return map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": f.capability}}, nil
+		if _, hasWorkspace := params["workspace"]; hasWorkspace {
+			return nil, errors.New("sys.info does not yet support pinned workspace execution")
+		}
+		return map[string]any{"capabilities": map[string]any{"privateAtomicFS": true, "filesystemNoFollowStat": f.capability, "version": "v2"}}, nil
 	case "host.fs.list":
 		if !f.dirs[target] {
 			return nil, errors.New("directory absent")
@@ -373,5 +376,14 @@ func TestACPProfileStorageIdentityAndOAuthEnvironment(t *testing.T) {
 		if _, err := acpNativeOAuthEnv(setup); err == nil || strings.Contains(err.Error(), "explicit-secret") {
 			t.Fatalf("missing safe auth-env conflict: %v", err)
 		}
+	}
+}
+
+func TestRemoteWorkspaceOmitsBindingOnNodeLevelSysInfo(t *testing.T) {
+	if remoteMethodAcceptsWorkspaceBinding("sys.info") || remoteMethodAcceptsWorkspaceBinding("docker.images") || remoteMethodAcceptsWorkspaceBinding("docker.pull") {
+		t.Fatal("node-level RPCs must not receive pinned workspace binding")
+	}
+	if !remoteMethodAcceptsWorkspaceBinding("host.fs.write") || !remoteMethodAcceptsWorkspaceBinding("docker.create") || !remoteMethodAcceptsWorkspaceBinding("docker.attach") {
+		t.Fatal("workspace FS and container RPCs must retain pinned workspace binding")
 	}
 }

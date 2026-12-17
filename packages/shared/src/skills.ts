@@ -4,7 +4,7 @@
  * 一个 Skill = 一个含 `SKILL.md` 的目录：YAML frontmatter（name/description 必填）
  * + Markdown 正文 + 可选捆绑资源（scripts/ references/ assets/）。
  * 安装后写入 Space 服务器工作区 `/skills/<name>/`。同一 Space 每个名字只有一个
- * 已安装版本，Agent 仅保存启用引用，不独立复制技能文件。
+ * 已安装版本，空间内所有 Agent 共享该技能。
  * 也能经 MCP（list_skills / read_skill）被外部客户端调用。
  */
 
@@ -251,8 +251,6 @@ export interface SkillRecord {
   license: string | null;
   fileCount: number;
   sizeBytes: number;
-  /** 已安装该技能的 Agent id */
-  agentIds: string[];
   /** 命中平台缓存时的仓库标识 */
   repoKey?: string | null;
   /** 平台缓存里已有更新版本 */
@@ -266,30 +264,10 @@ export interface SkillRecord {
   /** Canonical Space installation state, when returned by a Space endpoint. */
   spaceId?: string;
   installationId?: string;
+  enabled?: boolean;
   revision?: string;
   status?: "installed" | "conflict";
   error?: string | null;
-}
-
-export type AgentSkillStatus = "installed" | "error" | "conflict";
-
-/** 单个 Agent 上的技能安装记录 */
-export interface AgentSkillRecord {
-  id: string;
-  agentId: string;
-  skillId: string;
-  name: string;
-  title: string;
-  description: string;
-  enabled: boolean;
-  /** 工作区内路径，如 `/skills/find-skills` */
-  path: string;
-  version: string | null;
-  status: AgentSkillStatus;
-  error: string | null;
-  builtin: boolean;
-  createdAt: string;
-  updatedAt: string;
 }
 
 /** 商店搜索结果条目 */
@@ -421,20 +399,30 @@ export interface SkillResolveResult {
   warnings: string[];
 }
 
-/** 安装请求：target 二选一 —— 指定 agentIds，或 all=true 装给全部 Agent */
+/** 安装请求：安装技能到指定 Space */
 export interface SkillInstallRequest {
+  /** 目标 Space ID */
+  spaceId?: string;
   /** 来源串（npx 命令 / URL / owner/repo@skill）；与 skillId 二选一 */
   source?: string;
   /** 已在注册表中的技能 id */
   skillId?: string;
   /** 来源含多个技能时，指定安装哪些 */
   names?: string[];
-  agentIds?: string[];
-  all?: boolean;
 }
 
 export interface SkillInstallResult {
   skills: SkillRecord[];
-  installs: AgentSkillRecord[];
+  installs?: Array<{
+    id?: string;
+    spaceId?: string;
+    skillId?: string;
+    name: string;
+    enabled?: boolean;
+    path?: string;
+    version?: string | null;
+    status: string;
+    error?: string | null;
+  }>;
   warnings: string[];
 }

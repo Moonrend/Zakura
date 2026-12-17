@@ -16,16 +16,35 @@ import {
   type MeshPayload,
 } from "@/lib/network";
 import { TailscaleOauthConnectForm } from "@/components/tailscale-mesh-panel";
-import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
+import {
+  SettingsHeader,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
 
 export default function NetworkMeshPage() {
   const [data, setData] = useState<MeshPayload | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [tags, setTags] = useState("");
@@ -219,41 +238,42 @@ export default function NetworkMeshPage() {
 
   const platformMode = data.meshProvider === "headscale-platform";
   const oauthConnected = data.oauth?.status === "connected";
+  const tailnet = data.tailnetDevices ?? [];
 
-  // ── Platform-managed (SaaS Headscale): devices only ────────────────────
   if (platformMode) {
-    const tailnet = data.tailnetDevices ?? [];
     return (
       <div className="settings-page">
         <SettingsHeader
           title="Runner 组网"
+          description={
+            data.headscaleUser
+              ? `平台组网已启用，Runner 自动加入 · ${data.headscaleUser}`
+              : "平台组网已启用，Runner 自动加入"
+          }
           actions={
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void onSync()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void onSync()}
+            >
               <RefreshCw className="size-3.5" />
               同步
             </Button>
           }
         />
 
-        <p className="text-sm text-muted-foreground">
-          平台组网已启用，Runner 自动加入
-          {data.headscaleUser ? (
-            <>
-              {" "}
-              · <code className="font-mono text-xs">{data.headscaleUser}</code>
-            </>
-          ) : null}
-        </p>
-
         {data.platform?.lastError ? (
-          <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+          <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {data.platform.lastError}
           </pre>
         ) : null}
 
         <SettingsSection title="当前团队设备">
           {tailnet.length === 0 && data.devices.length === 0 ? (
-            <p className="text-sm text-muted-foreground">暂无设备。创建 Runner 并启用安装脚本后将出现在此。</p>
+            <p className="text-sm text-muted-foreground">
+              暂无设备。创建 Runner 并执行安装脚本后将显示在此处。
+            </p>
           ) : (
             <Table>
               <TableHeader>
@@ -267,14 +287,14 @@ export default function NetworkMeshPage() {
               <TableBody>
                 {tailnet.map((d) => (
                   <TableRow key={d.id}>
-                    <TableCell className="font-medium">{d.hostname || d.name}</TableCell>
+                    <TableCell className="font-medium">
+                      {d.hostname || d.name}
+                    </TableCell>
                     <TableCell className="font-mono text-xs">
                       {d.addresses?.join(", ") || "—"}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant={d.online ? "default" : "secondary"}>
-                        {d.online ? "在线" : "离线"}
-                      </Badge>
+                    <TableCell className="text-xs">
+                      {d.online ? "在线" : "离线"}
                     </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {d.tags?.length ? d.tags.join(", ") : d.user || "—"}
@@ -287,12 +307,12 @@ export default function NetworkMeshPage() {
                     <TableCell className="font-mono text-xs">
                       {d.tailscale?.ip || d.endpoint || "—"}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant={d.status === "online" ? "default" : "secondary"}>
-                        {d.status}
-                      </Badge>
+                    <TableCell className="text-xs">
+                      {d.status === "online" ? "在线" : d.status}
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">Runner · {d.slug}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      Runner · {d.slug}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -303,115 +323,120 @@ export default function NetworkMeshPage() {
     );
   }
 
-  // ── Tailscale cloud (self-hosted / no platform Headscale) ──────────────
   return (
     <div className="settings-page">
       <SettingsHeader
         title="Runner 组网"
+        description="通过 Tailscale 组建 Runner 私网连接"
         actions={
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void onSync()}>
-            <RefreshCw className="size-3.5" />
-            同步设备列表
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setSheetOpen(true)}
+            >
+              配置连接凭据
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void onSync()}
+            >
+              <RefreshCw className="size-3.5" />
+              同步设备列表
+            </Button>
+          </>
         }
       />
 
       {data.hostJoinsTailscale === false ? (
-        <p className="text-xs text-muted-foreground rounded-lg border border-border/60 px-3 py-2">
-          控制面不入网；安装包用外部 URL
+        <p className="rounded-xl bg-surface-2 px-3.5 py-2.5 text-xs text-muted-foreground">
+          控制面不入网，安装包使用外部 URL。
         </p>
       ) : null}
 
-      <SettingsSection title="Tailscale 云（自有账号）">
-        <p className="text-sm text-muted-foreground">OAuth Client + 一致的 Tags</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Badge variant={oauthConnected ? "default" : "secondary"}>
-            {oauthConnected ? "OAuth 已连接" : "OAuth 未连接"}
-          </Badge>
-          {data.oauth?.displayName ? (
-            <span className="text-sm text-muted-foreground">{data.oauth.displayName}</span>
-          ) : null}
+      <SettingsSection
+        title="组网状态"
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setSheetOpen(true)}
+          >
+            配置连接凭据
+          </Button>
+        }
+      >
+        <div className="divide-y divide-border/60">
+          <SettingsRow label="Tailscale OAuth">
+            <span className="text-xs text-muted-foreground">
+              {oauthConnected ? "已连接" : "未连接"}
+              {data.oauth?.displayName ? ` · ${data.oauth.displayName}` : ""}
+            </span>
+          </SettingsRow>
+          <SettingsRow label="设备标签（Tags）">
+            <span className="font-mono text-xs text-muted-foreground">
+              {data.oauth?.tags?.length ? data.oauth.tags.join(", ") : "—"}
+            </span>
+          </SettingsRow>
+          <SettingsRow label="Runner 预授权密钥">
+            <span className="text-xs text-muted-foreground">
+              {data.hasAuthKey ? "已配置" : "未配置"}
+            </span>
+          </SettingsRow>
         </div>
 
         {data.oauth?.lastError ? (
-          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {data.oauth.lastError}
           </pre>
         ) : null}
 
-        {!oauthConnected ? (
-          <div className="mt-3">
-            <TailscaleOauthConnectForm
-              clientId={clientId}
-              clientSecret={clientSecret}
-              tags={tags}
-              busy={busy}
-              onClientIdChange={setClientId}
-              onClientSecretChange={setClientSecret}
-              onTagsChange={setTags}
-              onOpenCreateClient={() => void onOpenCreateClient()}
-              onConnect={() => void onConnectOauth()}
-            />
+        {oauthConnected ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button size="sm" disabled={busy} onClick={() => void onGenerateKey()}>
+              <KeyRound className="size-3.5" />
+              生成 Runner Auth Key
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void onDisconnect()}
+            >
+              断开连接
+            </Button>
           </div>
-        ) : (
-          <div className="mt-3 space-y-3">
-            <div className="flex flex-wrap gap-2">
-              <Input
-                className="max-w-md font-mono text-xs"
-                placeholder="tag:zakura-runner"
-                value={tags}
-                onChange={(e) => setTags(e.target.value)}
-              />
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void onUpdateTags()}>
-                更新 Tags
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void onEnsureAclTags()}>
-                在 ACL 中创建 Tags
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" disabled={busy} onClick={() => void onGenerateKey()}>
-                <KeyRound className="size-3.5" />
-                生成 Runner Auth Key
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void onDisconnect()}>
-                断开连接
-              </Button>
-            </div>
-          </div>
-        )}
+        ) : null}
 
         {generatedKey ? (
-          <div className="relative mt-3">
-            <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-              刚生成的 Auth Key
-              <Button size="sm" variant="ghost" className="h-6 px-1.5" onClick={() => void copyText(generatedKey)}>
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>新生成的 Auth Key</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2"
+                onClick={() => void copyText(generatedKey)}
+              >
                 {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                {copied ? "已复制" : "复制"}
               </Button>
             </div>
-            <pre className="overflow-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-[11px] break-all">
+            <pre className="overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-xs break-all">
               {generatedKey}
             </pre>
           </div>
         ) : null}
       </SettingsSection>
 
-      <SettingsSection title="预授权密钥（高级 / 手动）">
-        <div className="flex flex-wrap gap-2">
-          <Input
-            className="max-w-md font-mono text-xs"
-            placeholder="tskey-auth-..."
-            value={authKey}
-            onChange={(e) => setAuthKey(e.target.value)}
-          />
-          <Button size="sm" disabled={busy || !authKey.trim()} onClick={() => void onSaveKey()}>
-            保存并应用
-          </Button>
-        </div>
-      </SettingsSection>
-
-      {(data.tailnetDevices?.length ?? 0) > 0 ? (
-        <SettingsSection title="Tailnet 设备">
+      <SettingsSection title="组网设备">
+        {tailnet.length === 0 && data.devices.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            暂无组网设备。配置连接凭据并接入 Runner 后将显示在此处。
+          </p>
+        ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -421,17 +446,153 @@ export default function NetworkMeshPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.tailnetDevices!.map((d) => (
+              {tailnet.map((d) => (
                 <TableRow key={d.id}>
-                  <TableCell>{d.hostname || d.name}</TableCell>
-                  <TableCell className="font-mono text-xs">{d.addresses?.join(", ")}</TableCell>
-                  <TableCell>{d.online ? "在线" : "离线"}</TableCell>
+                  <TableCell className="font-medium">{d.hostname || d.name}</TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {d.addresses?.join(", ") || "—"}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {d.online ? "在线" : "离线"}
+                  </TableCell>
                 </TableRow>
               ))}
+              {tailnet.length === 0 &&
+                data.devices.map((d) => (
+                  <TableRow key={`rn-${d.id}`}>
+                    <TableCell className="font-medium">{d.name}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {d.tailscale?.ip || d.endpoint || "—"}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {d.status === "online" ? "在线" : d.status}
+                    </TableCell>
+                  </TableRow>
+                ))}
             </TableBody>
           </Table>
-        </SettingsSection>
-      ) : null}
+        )}
+      </SettingsSection>
+
+      <Sheet
+        open={sheetOpen}
+        onOpenChange={(open) => {
+          if (!busy) setSheetOpen(open);
+        }}
+      >
+        <SheetContent className="w-full overflow-y-auto p-5 sm:max-w-lg">
+          <SheetHeader className="p-0 pr-8">
+            <SheetTitle>配置连接凭据</SheetTitle>
+            <SheetDescription className="sr-only">
+              配置 Tailscale OAuth 客户端与 Runner 预授权密钥
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="space-y-5">
+            <div className="space-y-3">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-medium">Tailscale OAuth（自有账号）</h3>
+                <p className="text-xs text-muted-foreground">
+                  {oauthConnected
+                    ? `当前已连接${data.oauth?.displayName ? `（${data.oauth.displayName}）` : ""}，可重新提交以更新凭据。`
+                    : "填写 OAuth Client ID、Secret 与一致的 Tags。"}
+                </p>
+              </div>
+              <TailscaleOauthConnectForm
+                compact
+                clientId={clientId}
+                clientSecret={clientSecret}
+                tags={tags}
+                busy={busy}
+                onClientIdChange={setClientId}
+                onClientSecretChange={setClientSecret}
+                onTagsChange={setTags}
+                onOpenCreateClient={() => void onOpenCreateClient()}
+                onConnect={() => void onConnectOauth()}
+              />
+
+              {oauthConnected ? (
+                <div className="space-y-2.5 border-t border-border/60 pt-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mesh-oauth-tags">管理已连接 Tags</Label>
+                    <Input
+                      id="mesh-oauth-tags"
+                      className="font-mono text-xs"
+                      placeholder="tag:zakura-runner"
+                      value={tags}
+                      onChange={(e) => setTags(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onUpdateTags()}
+                    >
+                      更新 Tags
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onEnsureAclTags()}
+                    >
+                      写入 ACL Tags
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onGenerateKey()}
+                    >
+                      <KeyRound className="size-3.5" />
+                      生成 Auth Key
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-2.5 border-t border-border/60 pt-4">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-medium">预授权密钥（高级 / 手动）</h3>
+                <p className="text-xs text-muted-foreground">
+                  不使用 OAuth 时，可直接粘贴在 Tailscale 后台生成的 Auth Key。
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="mesh-manual-authkey">Auth Key</Label>
+                <Input
+                  id="mesh-manual-authkey"
+                  type="password"
+                  className="font-mono text-xs"
+                  placeholder={data.hasAuthKey ? "已配置（输入新值覆盖）" : "tskey-auth-..."}
+                  value={authKey}
+                  onChange={(e) => setAuthKey(e.target.value)}
+                />
+              </div>
+              <Button
+                size="sm"
+                disabled={busy || !authKey.trim()}
+                onClick={() => void onSaveKey()}
+              >
+                保存并应用
+              </Button>
+            </div>
+          </div>
+
+          <SheetFooter className="p-0 pt-2 sm:flex-row sm:justify-end">
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setSheetOpen(false)}
+            >
+              取消
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

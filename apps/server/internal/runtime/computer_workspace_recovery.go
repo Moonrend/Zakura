@@ -75,6 +75,43 @@ func (h *handler) recoverSpaceWorkspaces(ctx context.Context, limit int) error {
 			failures = append(failures, fmt.Errorf("recover workspace %s: %w", space.ID, err))
 		}
 	}
+	var sharedRows []struct {
+		SpaceID    string `gorm:"column:space_id"`
+		TenantID   string `gorm:"column:tenant_id"`
+		Token      string `gorm:"column:token"`
+		Operation  string `gorm:"column:operation"`
+		IntentJSON string `gorm:"column:intent_json"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("space_id,tenant_id,token,operation,intent_json").Where("expires_at<=?", h.store.now().UnixMilli()).Order("expires_at,space_id,token").Limit(limit).Find(&sharedRows).Error; err != nil {
+		return err
+	}
+	for _, row := range sharedRows {
+		space, err := h.store.GetSpace(ctx, row.TenantID, row.SpaceID)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		l := &workspaceLease{h: h, Space: space, Token: h.store.id(), Operation: row.Operation, Shared: true}
+		if err = json.Unmarshal([]byte(row.IntentJSON), &l.Intent); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if l.Intent.SharedProfile != "" {
+			continue
+		}
+		now := h.store.now()
+		result := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Where("space_id=? AND tenant_id=? AND token=? AND expires_at<=?", row.SpaceID, row.TenantID, row.Token, now.UnixMilli()).Updates(map[string]any{"token": l.Token, "expires_at": now.Add(workspaceLeaseDuration).UnixMilli(), "updated_at": now.UnixMilli()})
+		if result.Error != nil {
+			failures = append(failures, result.Error)
+			continue
+		}
+		if result.RowsAffected != 1 {
+			continue
+		}
+		if err = l.uncertain(errors.New("shared workspace write outcome is unknown; explicit recovery acknowledgement is required")); err != nil {
+			failures = append(failures, fmt.Errorf("recover shared workspace %s: %w", space.ID, err))
+		}
+	}
 	return errors.Join(failures...)
 }
 func (h *handler) recoverSpaceWorkspace(ctx context.Context, l *workspaceLease) error {
@@ -222,7 +259,11 @@ func (h *handler) acknowledgeAbsentSpaceWorkspace(ctx context.Context, tenant, s
 	}
 	err = h.deps.Gorm.WithContext(ctx).Table("computer_workspace_leases").Select("intent_json,operation").Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, token).Take(&lease).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errWorkspaceLeaseLost
+		err = h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("intent_json,operation").Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, token).Take(&lease).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errWorkspaceLeaseLost
+		}
+		l.Shared = true
 	}
 	if err != nil {
 		return err
@@ -233,14 +274,14 @@ func (h *handler) acknowledgeAbsentSpaceWorkspace(ctx context.Context, tenant, s
 	if l.Intent.SharedProfile != "" {
 		return errors.New("reconcile authentication through the profile recovery endpoint")
 	}
-	if !l.Intent.Uncertain || space.WorkspaceStatus != "error" {
+	if !l.Intent.Uncertain || (!l.Shared && space.WorkspaceStatus != "error") {
 		return errors.New("an active workspace operation cannot be acknowledged as absent")
 	}
 	obs, err := h.observeSpaceWorkspace(ctx, space)
 	if err != nil {
 		return err
 	}
-	sharedWrite := lease.Operation == "configuring" && l.Intent.DesiredConfig == nil
+	sharedWrite := l.Shared || (lease.Operation == "configuring" && l.Intent.DesiredConfig == nil)
 	if obs.Container.DockerID != "" && !sharedWrite {
 		return errors.New("a workspace container exists; reconcile it instead of acknowledging absence")
 	}
@@ -259,7 +300,7 @@ func (h *handler) acknowledgeAbsentSpaceWorkspace(ctx context.Context, tenant, s
 	old := token
 	l.Token = h.store.id()
 	now := h.store.now()
-	r := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_leases").Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, old).Updates(map[string]any{"token": l.Token, "expires_at": now.Add(workspaceLeaseDuration).UnixMilli(), "updated_at": now.UnixMilli()})
+	r := h.deps.Gorm.WithContext(ctx).Table(l.tableName()).Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, old).Updates(map[string]any{"token": l.Token, "expires_at": now.Add(workspaceLeaseDuration).UnixMilli(), "updated_at": now.UnixMilli()})
 	if r.Error != nil {
 		return r.Error
 	}
@@ -267,9 +308,11 @@ func (h *handler) acknowledgeAbsentSpaceWorkspace(ctx context.Context, tenant, s
 		return errWorkspaceLeaseLost
 	}
 	return l.fenced(ctx, func(tx *gorm.DB) error {
-		if err := tx.Table("spaces").Where("tenant_id=? AND id=?", tenant, spaceID).Updates(map[string]any{"workspace_status": status, "last_error": nil, "updated_at": runtimeTimeString(now)}).Error; err != nil {
-			return err
+		if !l.Shared {
+			if err := tx.Table("spaces").Where("tenant_id=? AND id=?", tenant, spaceID).Updates(map[string]any{"workspace_status": status, "last_error": nil, "updated_at": runtimeTimeString(now)}).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Table("computer_workspace_leases").Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, l.Token).Delete(map[string]any{}).Error
+		return tx.Table(l.tableName()).Where("space_id=? AND tenant_id=? AND token=?", spaceID, tenant, l.Token).Delete(map[string]any{}).Error
 	})
 }

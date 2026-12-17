@@ -94,7 +94,7 @@ func TestACPCloseRetainsUnconfirmedCleanupFences(t *testing.T) {
 	if err != nil || state["state"] != "error" || state["error"] != errACPCleanupUnconfirmed.Error() {
 		t.Fatalf("cleanup uncertainty was reported as closed: %+v %v", state, err)
 	}
-	for _, table := range []string{"computer_workspace_leases", "acp_profile_auth_locks"} {
+	for _, table := range []string{"computer_workspace_shared_leases", "acp_profile_auth_locks"} {
 		var count int
 		if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE tenant_id='tenant' AND space_id=?`, agent.SpaceID).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s fence missing: %d %v", table, count, err)
@@ -141,10 +141,7 @@ func TestACPCloseDuringQuarantineRetainsRecoveryOwnership(t *testing.T) {
 				}
 			}
 			if scenario == "auth-only-expired" {
-				if _, err = h.deps.DB.Exec(`DELETE FROM computer_workspace_leases WHERE space_id=?`, agent.SpaceID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err = h.deps.DB.Exec(`UPDATE spaces SET workspace_status=? WHERE id=?`, lease.Intent.PreviousStatus, agent.SpaceID); err != nil {
+				if _, err = h.deps.DB.Exec(`DELETE FROM computer_workspace_shared_leases WHERE space_id=?`, agent.SpaceID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -156,18 +153,18 @@ func TestACPCloseDuringQuarantineRetainsRecoveryOwnership(t *testing.T) {
 				}
 			}
 			_, err = h.closeACP(context.Background(), actor, agent.ID, session.ID)
-			if scenario == "matching-expired" || scenario == "auth-only-expired" {
+			if scenario == "matching-expired" || scenario == "auth-only-expired" || scenario == "unrelated-profile" {
 				if err != nil {
 					t.Fatal(err)
 				}
 				select {
 				case <-rt.done:
 				default:
-					t.Fatal("matching quarantined runtime remains live")
+					t.Fatal("runtime remains live after allowed close")
 				}
 			} else {
 				if err == nil {
-					t.Fatal("closed runtime across unrelated or active authentication")
+					t.Fatal("closed runtime across active same-profile authentication")
 				}
 				select {
 				case <-rt.done:

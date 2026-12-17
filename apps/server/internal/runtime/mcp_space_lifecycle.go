@@ -35,6 +35,7 @@ func (s mcpInstanceLifecycle) Bind(ctx context.Context, tenant, space, id string
 	if err := s.h.ValidateMCPBinding(ctx, tenant, space, id); err != nil {
 		return err
 	}
+	_ = s.h.upsertScopedPluginOverride(ctx, tenant, "mcp", id, "space", space, true)
 	return s.h.deps.Gorm.WithContext(ctx).Table("agent_bindings").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "space_id"}, {Name: "instance_id"}}, DoNothing: true}).Create(map[string]any{"id": s.h.store.id(), "tenant_id": tenant, "space_id": space, "agent_id": nil, "instance_id": id, "created_at": runtimeTimeString(s.h.store.now())}).Error
 }
 func (s mcpInstanceLifecycle) Delete(ctx context.Context, tenant, id string) error {
@@ -42,6 +43,9 @@ func (s mcpInstanceLifecycle) Delete(ctx context.Context, tenant, id string) err
 		return err
 	}
 	return s.h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM scoped_plugin_overrides WHERE tenant_id=? AND plugin_kind='mcp' AND plugin_id=?", tenant, id).Error; err != nil {
+			return err
+		}
 		if err := tx.Exec("DELETE FROM agent_bindings WHERE tenant_id=? AND instance_id=?", tenant, id).Error; err != nil {
 			return err
 		}

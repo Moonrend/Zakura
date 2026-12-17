@@ -234,10 +234,27 @@ func (h *handler) mintSpaceACPGatewayKey(ctx context.Context, tenant, spaceID, u
 	return rawKey, nil
 }
 
+func acpSetupCanAutoZakuraRoute(setup acpSetup) bool {
+	if strings.TrimSpace(setup.Command) != "" {
+		return true
+	}
+	return acpProfileForSetup(setup).SupportsZakuraRoute
+}
+
+func acpSetupNeedsZakuraRouteFallback(setup acpSetup) bool {
+	if !setup.Enabled || strings.TrimSpace(setup.Command) != "" || setup.ModelProvider != "native" || setup.SetupMode != "api_key" {
+		return false
+	}
+	if acpHasNativeCredentials(setup) {
+		return false
+	}
+	return acpProfileForSetup(setup).SupportsZakuraRoute
+}
+
 func (h *handler) ensureSpaceACPZakuraRoutes(ctx context.Context, actor httpx.Principal, s Space, parsed *acpConfig) (bool, error) {
 	hasZakuraRoute := false
 	for _, setup := range parsed.Agents {
-		if setup.ModelProvider == "zakura" {
+		if setup.ModelProvider == "zakura" && acpSetupCanAutoZakuraRoute(setup) {
 			hasZakuraRoute = true
 			break
 		}
@@ -256,7 +273,7 @@ func (h *handler) ensureSpaceACPZakuraRoutes(ctx context.Context, actor httpx.Pr
 	canMint := !actor.APIKey || (actor.SpaceID == "" && actor.AgentID == "")
 	changed := false
 	for id, setup := range parsed.Agents {
-		if setup.ModelProvider != "zakura" {
+		if setup.ModelProvider != "zakura" || !acpSetupCanAutoZakuraRoute(setup) {
 			continue
 		}
 		if setup.Managed == nil {
@@ -296,7 +313,14 @@ func (h *handler) healSpaceACPZakuraRoute(ctx context.Context, s Space, cfg map[
 	raw := acpMap(cfg)
 	parsed := parseACPConfig(raw)
 	setup, ok := parsed.Agents[id]
-	if !ok || !setup.Enabled || setup.ModelProvider != "zakura" {
+	if !ok || !setup.Enabled {
+		return raw, nil
+	}
+	fallback := acpSetupNeedsZakuraRouteFallback(setup)
+	if setup.ModelProvider != "zakura" && !fallback {
+		return raw, nil
+	}
+	if setup.ModelProvider == "zakura" && !acpSetupCanAutoZakuraRoute(setup) {
 		return raw, nil
 	}
 	expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
@@ -304,14 +328,33 @@ func (h *handler) healSpaceACPZakuraRoute(ctx context.Context, s Space, cfg map[
 	baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
 	keyActive := h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, key)
 	needsBaseURL := expectedBaseURL != "" && (baseURL == "" || (strings.HasPrefix(key, acpManagedKeyPrefix) && baseURL != expectedBaseURL))
-	if keyActive && !needsBaseURL {
+	if !fallback && keyActive && !needsBaseURL {
+		return raw, nil
+	}
+	if fallback && expectedBaseURL == "" && baseURL == "" {
 		return raw, nil
 	}
 	actor, _ := httpx.PrincipalFrom(ctx)
 	next, err := h.mutateSpaceACP(ctx, s.TenantID, s.ID, raw, func(previous map[string]any) (map[string]any, error) {
 		current := parseACPConfig(previous)
+		curSetup, exists := current.Agents[id]
+		if !exists || !curSetup.Enabled {
+			return previous, nil
+		}
+		upgraded := false
+		if acpSetupNeedsZakuraRouteFallback(curSetup) {
+			curSetup.ModelProvider = "zakura"
+			current.Agents[id] = curSetup
+			upgraded = true
+		}
 		if _, err := h.ensureSpaceACPZakuraRoutes(ctx, actor, s, &current); err != nil {
 			return nil, err
+		}
+		if upgraded {
+			after := current.Agents[id]
+			if strings.TrimSpace(after.Managed["zakura_api_key"]) == "" || strings.TrimSpace(after.Managed["zakura_base_url"]) == "" {
+				return previous, nil
+			}
 		}
 		return acpConfigJSON(current, previous), nil
 	})

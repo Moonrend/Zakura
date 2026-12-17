@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -98,11 +99,21 @@ func (out *pullOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func PullWithProgress(ctx context.Context, image string, onProgress func(PullEvent)) error {
-	if err := Require(); err != nil {
-		return err
+func isManifestPlatformMismatch(errText string) bool {
+	lower := strings.ToLower(errText)
+	if !strings.Contains(lower, "no matching manifest for") && !strings.Contains(lower, "no match for platform in manifest") {
+		return false
 	}
-	cmd := CommandContext(ctx, "pull", image)
+	return runtime.GOARCH == "arm64" || strings.Contains(lower, "arm64")
+}
+
+func runDockerPull(ctx context.Context, image, platform string, onProgress func(PullEvent)) error {
+	args := []string{"pull"}
+	if strings.TrimSpace(platform) != "" {
+		args = append(args, "--platform", strings.TrimSpace(platform))
+	}
+	args = append(args, image)
+	cmd := CommandContext(ctx, args...)
 	out := &pullOutput{onProgress: onProgress}
 	var err error
 	if onProgress == nil {
@@ -116,4 +127,26 @@ func PullWithProgress(ctx context.Context, image string, onProgress func(PullEve
 		return fmt.Errorf("docker pull: %s: %w", strings.TrimSpace(pullANSI.ReplaceAllString(string(out.tail), "")), err)
 	}
 	return nil
+}
+
+func PullWithProgress(ctx context.Context, image string, onProgress func(PullEvent)) error {
+	return PullWithProgressPlatform(ctx, image, "", onProgress)
+}
+
+func PullWithProgressPlatform(ctx context.Context, image, platform string, onProgress func(PullEvent)) error {
+	if err := Require(); err != nil {
+		return err
+	}
+	err := runDockerPull(ctx, image, platform, onProgress)
+	if err != nil && strings.TrimSpace(platform) == "" && isManifestPlatformMismatch(err.Error()) {
+		if onProgress != nil {
+			onProgress(PullEvent{Status: "No linux/arm64 manifest; falling back to linux/amd64"})
+		}
+		if retryErr := runDockerPull(ctx, image, "linux/amd64", onProgress); retryErr == nil {
+			return nil
+		} else {
+			return retryErr
+		}
+	}
+	return err
 }

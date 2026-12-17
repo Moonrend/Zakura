@@ -21,6 +21,7 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -28,6 +29,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -38,6 +46,10 @@ import {
 } from "@/components/ui/table";
 
 const ROLES = ["owner", "admin", "member"] as const;
+const ROLE_OPTIONS = ROLES.map((r) => ({
+  value: r,
+  label: ROLE_LABEL[r],
+}));
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminTenantDetailPage() {
@@ -243,18 +255,31 @@ export default function AdminTenantDetailPage() {
                   <div className="text-[11px] text-muted-foreground">{m.user.email}</div>
                 </TableCell>
                 <TableCell>
-                  <select
+                  <Select
                     value={m.role}
+                    items={ROLE_OPTIONS}
                     disabled={busy}
-                    onChange={(e) => void changeRole(m.membershipId, e.target.value)}
-                    className="h-7 rounded-md border border-input bg-background px-1.5 text-xs"
+                    onValueChange={(value) => {
+                      if (value && value !== m.role) {
+                        void changeRole(m.membershipId, value);
+                      }
+                    }}
                   >
-                    {ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {ROLE_LABEL[r]}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="成员角色"
+                      className="min-w-24 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ROLE_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </TableCell>
                 <TableCell>
                   {m.user.suspended ? (
@@ -350,6 +375,9 @@ export default function AdminTenantDetailPage() {
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>重命名团队</DialogTitle>
+            <DialogDescription className="sr-only">
+              修改当前团队显示名称
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
             <Label htmlFor="detail-rename-tenant">团队名称</Label>
@@ -444,6 +472,9 @@ function AddMemberDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>添加成员</DialogTitle>
+          <DialogDescription className="sr-only">
+            按注册邮箱将用户添加到当前团队
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -457,18 +488,24 @@ function AddMemberDialog({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="add-member-role">角色</Label>
-            <select
-              id="add-member-role"
+            <Select
               value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+              items={ROLE_OPTIONS}
+              onValueChange={(value) => {
+                if (value) setRole(value);
+              }}
             >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABEL[r]}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger id="add-member-role" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ROLE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
         <DialogFooter>

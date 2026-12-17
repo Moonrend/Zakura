@@ -165,11 +165,12 @@ func TestInstallBuiltinSkillViaAPI(t *testing.T) {
 	if code != 201 {
 		t.Fatalf("space: %d %#v", code, out)
 	}
-	code, out = doJSON(t, client, "POST", server.URL+"/api/agents", token, map[string]any{"name": "A", "spaceId": out["id"]})
+	spaceID, _ := out["id"].(string)
+	code, out = doJSON(t, client, "POST", server.URL+"/api/agents", token, map[string]any{"name": "A", "spaceId": spaceID})
 	if code != 201 {
 		t.Fatalf("agent: %d %#v", code, out)
 	}
-	code, out = doJSON(t, client, "POST", server.URL+"/api/skills/install", token, map[string]any{"source": "builtin:find-skills", "all": true})
+	code, out = doJSON(t, client, "POST", server.URL+"/api/skills/install", token, map[string]any{"source": "builtin:find-skills", "spaceId": spaceID})
 	if code != 201 {
 		t.Fatalf("install builtin: %d %#v", code, out)
 	}

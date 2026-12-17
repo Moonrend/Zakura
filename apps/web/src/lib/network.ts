@@ -163,18 +163,6 @@ export type MeshPayload = {
   hostJoinsTailscale?: boolean;
 };
 
-export const NETWORK_SUBNAV = [
-  { href: "", label: "概览" },
-  { href: "mesh", label: "Runner 组网" },
-  { href: "exposure", label: "端口暴露" },
-  { href: "active", label: "活跃暴露" },
-  { href: "security", label: "安全策略" },
-] as const;
-
-export function networkPath(seg?: string) {
-  return seg ? `/dashboard/network/${seg}` : "/dashboard/network";
-}
-
 export async function fetchNetworkOverview() {
   return api<NetworkOverviewDto>("/api/settings/network/overview");
 }

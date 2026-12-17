@@ -114,6 +114,12 @@ var historySearchPostgresSQL string
 //go:embed sql/0034_retire_embedded_runner.sql
 var retireEmbeddedRunnerSQL string
 
+//go:embed sql/0037_workspace_shared_leases.sql
+var workspaceSharedLeasesSQL string
+
+//go:embed sql/0038_unified_scoped_plugins.sql
+var unifiedScopedPluginsSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -156,6 +162,8 @@ var ordered = []migration{
 	{34, "retire_embedded_runner", retireEmbeddedRunnerSQL, ""},
 	{35, "bot_file_contents", `CREATE TABLE zakurabot_file_contents (file_id TEXT PRIMARY KEY REFERENCES zakurabot_files(id) ON DELETE CASCADE, data BLOB NOT NULL); UPDATE cloud_agent_sessions SET kind='system' WHERE kind='chat' AND id IN (SELECT session_id FROM agent_channel_threads WHERE external_thread_key LIKE 'zakurabot:%');`, ""},
 	{36, "space_skills_enabled", "ALTER TABLE space_skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;", "ALTER TABLE space_skills ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;"},
+	{37, "workspace_shared_leases", workspaceSharedLeasesSQL, ""},
+	{38, "unified_scoped_plugins", unifiedScopedPluginsSQL, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

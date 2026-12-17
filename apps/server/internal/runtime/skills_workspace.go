@@ -221,8 +221,16 @@ func normalizeSkillFiles(files []skillFile) ([]skillFile, int64, error) {
 // Stage a complete replacement. A failed DB write invokes rollback; only a
 // committed snapshot discards the old directory. Removed upstream files vanish.
 func (h *handler) stageSkill(ctx context.Context, tenant, space, name string, files []skillFile, replace, remove bool) (func(bool) error, error) {
+	return h.stageSkillAtDir(ctx, tenant, space, "/skills", name, files, replace, remove)
+}
+
+func (h *handler) stageSkillAtDir(ctx context.Context, tenant, space, baseDir, name string, files []skillFile, replace, remove bool) (func(bool) error, error) {
 	if name == "" || name != slugify(name) {
 		return nil, errors.New("invalid skill name")
+	}
+	baseDir = "/" + strings.Trim(path.Clean("/"+baseDir), "/")
+	if baseDir == "/" || strings.Contains(baseDir, "..") || strings.ContainsAny(baseDir, "\\\x00:") {
+		return nil, errors.New("invalid skill base directory")
 	}
 	ctx, finishWrite, err := h.claimSharedWorkspaceWrite(ctx, tenant, space)
 	if err != nil {
@@ -249,10 +257,10 @@ func (h *handler) stageSkill(ctx context.Context, tenant, space, name string, fi
 		finishWrite(uncertain)
 		return nil, cause
 	}
-	if err = mutate(func() error { return f.mkdir(ctx, "/skills") }); err != nil {
+	if err = mutate(func() error { return f.mkdir(ctx, baseDir) }); err != nil {
 		return fail(err)
 	}
-	target := "/skills/" + name
+	target := baseDir + "/" + name
 	exists, err := f.exists(ctx, target)
 	if err != nil {
 		return fail(err)
@@ -260,8 +268,8 @@ func (h *handler) stageSkill(ctx context.Context, tenant, space, name string, fi
 	if exists && !replace {
 		return fail(errSkillConflict)
 	}
-	stage := "/skills/.stage-" + h.store.id()
-	backup := "/skills/.backup-" + h.store.id()
+	stage := baseDir + "/.stage-" + h.store.id()
+	backup := baseDir + "/.backup-" + h.store.id()
 	cleanup := context.WithoutCancel(ctx)
 	removeStage := func() error {
 		if remove {

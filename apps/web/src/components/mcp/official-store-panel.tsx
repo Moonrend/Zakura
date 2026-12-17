@@ -88,7 +88,7 @@ function OfficialInstallCard({
   );
 }
 
-/** 官方精选：仅远程 HTTP MCP（平台直连 API 见 /dashboard/connectors） */
+/** 官方精选：仅远程 HTTP MCP（消息平台连接器按 Space 配置） */
 export function McpOfficialStorePanel() {
   const router = useRouter();
   const [installed, setInstalled] = useState<InstalledRow[]>([]);
@@ -116,11 +116,11 @@ export function McpOfficialStorePanel() {
   return (
     <div className="space-y-8">
       <p className="text-xs text-muted-foreground">
-        远程 MCP 服务器。平台直连第三方 REST API 请去{" "}
-        <Link href="/dashboard/connectors" className="text-foreground hover:underline">
-          平台连接器
-        </Link>
-        。
+        官方精选远程 MCP 服务器。消息平台连接器请前往对应{" "}
+        <Link href="/dashboard/spaces" className="text-foreground underline-offset-2 hover:underline">
+          Space
+        </Link>{" "}
+        的「接入」页面配置。
       </p>
 
       {CURATED_MCP_GROUPS.map((group) => {

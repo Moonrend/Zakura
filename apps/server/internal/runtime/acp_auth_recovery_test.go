@@ -112,7 +112,7 @@ func TestACPAuthRecoveryRequiresExpiryOriginalObservationAndFreshToken(t *testin
 		t.Fatalf("lock remains: %v", err)
 	}
 	var claims int
-	if err = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_leases WHERE space_id=?`, space.ID).Scan(&claims); err != nil || claims != 0 {
+	if err = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?`, space.ID).Scan(&claims); err != nil || claims != 0 {
 		t.Fatalf("infrastructure quarantine remains: %d %v", claims, err)
 	}
 	if current, err := h.store.GetSpace(context.Background(), "tenant", space.ID); err != nil || current.WorkspaceStatus != lease.Intent.PreviousStatus {

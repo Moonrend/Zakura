@@ -145,11 +145,22 @@ func (h *handler) sessionComputerResponse(r *http.Request, space, session string
 		return nil, err
 	}
 	effective := server.ID
+	effectiveComputer := server
 	var choice any
 	if selected != nil {
 		choice, effective = *selected, *selected
+		if c, getErr := s.Get(r.Context(), tenant, space, *selected); getErr == nil {
+			effectiveComputer = c
+		}
 	}
-	return map[string]any{"computerId": choice, "effectiveComputerId": effective, "serverComputerId": server.ID}, nil
+	lifecycleAvailable := !effectiveComputer.IsServer() && computerLifecycleAdapterAvailable(effectiveComputer.Provider)
+	return map[string]any{
+		"computerId":          choice,
+		"effectiveComputerId": effective,
+		"serverComputerId":    server.ID,
+		"provider":            effectiveComputer.Provider,
+		"lifecycleAvailable":  lifecycleAvailable,
+	}, nil
 }
 func (h *handler) getSessionComputer(w http.ResponseWriter, r *http.Request) {
 	space, ok := h.sessionComputerScope(w, r)

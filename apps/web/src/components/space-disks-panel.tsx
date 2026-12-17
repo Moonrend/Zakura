@@ -1,11 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { listRuntimeNodes, type RuntimeNode } from "@/lib/runners";
 import {
   createWorkspaceDisk,
@@ -126,265 +142,327 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
     await perform(() => deleteWorkspaceDisk(spaceId, disk.id, requestId));
   }
 
-  const eligible = nodes.filter((node) => !diskNodeUnavailableReason(node));
+  const eligible = useMemo(
+    () => nodes.filter((node) => !diskNodeUnavailableReason(node)),
+    [nodes],
+  );
+  const eligibleItems = useMemo(
+    () => eligible.map((node) => ({ value: node.id, label: node.name })),
+    [eligible],
+  );
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          文件保存在盘中。删除工作区后，释放完成的数据盘可以用于重建。
-        </p>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void perform(load)}
-          >
-            刷新
-          </Button>
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() => setCreating((value) => !value)}
-          >
-            新建数据盘
-          </Button>
-        </div>
-      </div>
-
-      {creating ? (
-        <form
-          className="flex flex-wrap items-end gap-3 rounded-lg bg-card p-4 shadow-surface-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void perform(async () => {
-              await createWorkspaceDisk(spaceId, name.trim(), nodeId);
-              setCreating(false);
-              setName("");
-            });
-          }}
-        >
-          <div className="min-w-48 flex-1 space-y-2">
-            <Label htmlFor="disk-name">名称</Label>
-            <Input
-              id="disk-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              maxLength={100}
-              required
-            />
-          </div>
-          <div className="min-w-48 flex-1 space-y-2">
-            <Label htmlFor="disk-node">存放节点</Label>
-            <select
-              id="disk-node"
-              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-              value={nodeId}
-              onChange={(event) => setNodeId(event.target.value)}
-              required
+    <>
+      <SettingsSection
+        title="数据盘"
+        description="文件保存在盘中。删除工作区后，释放完成的数据盘可以用于重建。"
+        action={
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void perform(load)}
             >
-              <option value="">选择节点</option>
-              {eligible.map((node) => (
-                <option key={node.id} value={node.id}>
-                  {node.name}
-                </option>
-              ))}
-            </select>
+              刷新
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setCreating(true);
+              }}
+            >
+              新建数据盘
+            </Button>
           </div>
-          <Button
-            size="sm"
-            type="submit"
-            disabled={busy || !name.trim() || !nodeId}
-          >
-            创建
-          </Button>
-          {!eligible.length ? (
-            <p className="w-full text-sm text-muted-foreground">
-              需要在线且支持数据盘的节点。请在
-              <Link className="mx-1 underline" href="/dashboard/runners">
-                计算节点
-              </Link>
-              更新或连接节点。
-            </p>
-          ) : null}
-        </form>
-      ) : null}
+        }
+      >
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
 
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      ) : null}
-
-      {!data ? (
-        <p className="text-sm text-muted-foreground">
-          {error ? "点击刷新重试。" : "正在加载…"}
-        </p>
-      ) : data.disks.length === 0 ? (
-        <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-          还没有数据盘。新建一个数据盘，然后在「主工作区」中选择它。
-        </p>
-      ) : (
-        <ul className="divide-y rounded-lg bg-card p-4 shadow-surface-2">
-          {data.disks.map((disk) => {
-            const node = nodes.find((item) => item.id === disk.nodeId);
-            const online = node?.status === "online";
-            const reusable = !diskUnavailableReason(disk, node);
-            return (
-              <li key={disk.id} className="space-y-2 py-4 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {editing === disk.id ? (
-                      <form
-                        className="flex flex-wrap gap-2"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void perform(async () => {
-                            await renameWorkspaceDisk(
-                              spaceId,
-                              disk.id,
-                              draft.trim(),
-                            );
-                            setEditing(null);
-                          });
-                        }}
-                      >
-                        <Input
-                          aria-label="数据盘名称"
-                          className="max-w-sm"
-                          value={draft}
-                          onChange={(event) => setDraft(event.target.value)}
-                          maxLength={100}
-                          required
-                        />
-                        <Button size="sm" disabled={busy || !draft.trim()}>
-                          保存
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setEditing(null)}
-                        >
-                          取消
-                        </Button>
-                      </form>
-                    ) : (
+        {!data ? (
+          <p className="text-sm text-muted-foreground">
+            {error ? "点击刷新重试。" : "正在加载…"}
+          </p>
+        ) : data.disks.length === 0 ? (
+          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+            还没有数据盘。新建一个数据盘，然后在「主工作区」中选择它。
+          </p>
+        ) : (
+          <ul className="space-y-2.5">
+            {data.disks.map((disk) => {
+              const node = nodes.find((item) => item.id === disk.nodeId);
+              const online = node?.status === "online";
+              const reusable = !diskUnavailableReason(disk, node);
+              return (
+                <li
+                  key={disk.id}
+                  className="space-y-2 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <p className="break-words text-sm font-medium">
                         {disk.name}
                       </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {disk.nodeRemovedAt ? (
-                        "原节点已删除，已停止同步"
-                      ) : (
-                        <>
-                          {node?.name ?? "原节点不可用"}，
-                          {diskStateText[disk.state] ?? "状态待确认"}
-                          {!online ? "，节点离线" : ""}
-                        </>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {usage(disk.usedBytes)}
-                      {disk.sampledAt
-                        ? `，采样于 ${new Date(disk.sampledAt).toLocaleString()}`
-                        : ""}
-                      {diskUsageIsStale(disk, online) && disk.sampledAt
-                        ? "（旧数据）"
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {reusable ? (
+                      <p className="text-xs text-muted-foreground">
+                        {disk.nodeRemovedAt ? (
+                          "原节点已删除，已停止同步"
+                        ) : (
+                          <>
+                            {node?.name ?? "原节点不可用"}，
+                            {diskStateText[disk.state] ?? "状态待确认"}
+                            {!online ? "，节点离线" : ""}
+                          </>
+                        )}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {usage(disk.usedBytes)}
+                        {disk.sampledAt
+                          ? `，采样于 ${new Date(disk.sampledAt).toLocaleString()}`
+                          : ""}
+                        {diskUsageIsStale(disk, online) && disk.sampledAt
+                          ? "（旧数据）"
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {reusable ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          nativeButton={false}
+                          render={
+                            <Link
+                              href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=workspace&disk=${encodeURIComponent(disk.id)}`}
+                            />
+                          }
+                        >
+                          用于重建
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
-                        variant="outline"
-                        nativeButton={false}
-                        render={
-                          <Link
-                            href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=workspace&disk=${encodeURIComponent(disk.id)}`}
-                          />
+                        variant="ghost"
+                        disabled={
+                          busy ||
+                          Boolean(disk.nodeRemovedAt) ||
+                          !online ||
+                          !["pending", "available", "attached"].includes(
+                            disk.state,
+                          )
+                        }
+                        onClick={() =>
+                          void perform(() => refreshWorkspaceDisk(spaceId, disk.id))
                         }
                       >
-                        用于重建
+                        {disk.state === "pending" ? "重试创建" : "刷新用量"}
                       </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={
-                        busy ||
-                        Boolean(disk.nodeRemovedAt) ||
-                        !online ||
-                        !["pending", "available", "attached"].includes(
-                          disk.state,
-                        )
-                      }
-                      onClick={() =>
-                        void perform(() => refreshWorkspaceDisk(spaceId, disk.id))
-                      }
-                    >
-                      {disk.state === "pending" ? "重试创建" : "刷新用量"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || disk.state === "delete_pending"}
-                      onClick={() => {
-                        setEditing(disk.id);
-                        setDraft(disk.name);
-                      }}
-                    >
-                      改名
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={
-                        busy ||
-                        (!disk.nodeRemovedAt &&
-                          (disk.state !== "available" ||
-                            Boolean(disk.attachedInstanceId)))
-                      }
-                      onClick={() => void remove(disk)}
-                    >
-                      {disk.nodeRemovedAt ? "移除记录" : "删除"}
-                    </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || disk.state === "delete_pending"}
+                        onClick={() => {
+                          setError("");
+                          setEditing(disk.id);
+                          setDraft(disk.name);
+                        }}
+                      >
+                        改名
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={
+                          busy ||
+                          (!disk.nodeRemovedAt &&
+                            (disk.state !== "available" ||
+                              Boolean(disk.attachedInstanceId)))
+                        }
+                        onClick={() => void remove(disk)}
+                      >
+                        {disk.nodeRemovedAt ? "移除记录" : "删除"}
+                      </Button>
+                    </div>
                   </div>
-                </div>
-                {!disk.nodeRemovedAt &&
-                (disk.state === "release_pending" ||
-                  disk.state === "delete_pending") ? (
-                  <p role="status" className="text-xs text-muted-foreground">
-                    等待原节点确认旧工作区已停止并释放文件。完成前不能重新使用此盘。
-                  </p>
-                ) : null}
-                {disk.lastError ? (
-                  <p className="break-words text-xs text-destructive">
-                    {disk.lastError}
-                  </p>
-                ) : null}
-                {data.cleanups
-                  .filter((job) => job.diskId === disk.id)
-                  .map((job) => (
-                    <p
-                      key={job.id}
-                      role="status"
-                      className="break-words text-xs text-muted-foreground"
-                    >
-                      {job.deleteDisk ? "盘删除待完成" : "旧工作区清理待完成"}
-                      {job.lastError
-                        ? `：${job.lastError}`
-                        : "，后台自动重试。"}
+                  {!disk.nodeRemovedAt &&
+                  (disk.state === "release_pending" ||
+                    disk.state === "delete_pending") ? (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      等待原节点确认旧工作区已停止并释放文件。完成前不能重新使用此盘。
                     </p>
+                  ) : null}
+                  {disk.lastError ? (
+                    <p className="break-words text-xs text-destructive">
+                      {disk.lastError}
+                    </p>
+                  ) : null}
+                  {data.cleanups
+                    .filter((job) => job.diskId === disk.id)
+                    .map((job) => (
+                      <p
+                        key={job.id}
+                        role="status"
+                        className="break-words text-xs text-muted-foreground"
+                      >
+                        {job.deleteDisk ? "盘删除待完成" : "旧工作区清理待完成"}
+                        {job.lastError
+                          ? `：${job.lastError}`
+                          : "，后台自动重试。"}
+                      </p>
+                    ))}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </SettingsSection>
+
+      <Dialog
+        open={creating}
+        onOpenChange={(open) => {
+          if (!busy) setCreating(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>新建数据盘</DialogTitle>
+            <DialogDescription>
+              数据盘绑定在选定节点上，用于持久化保存工作区文件。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!name.trim() || !nodeId) return;
+              void perform(async () => {
+                await createWorkspaceDisk(spaceId, name.trim(), nodeId);
+                setCreating(false);
+                setName("");
+              });
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="disk-name">名称</Label>
+              <Input
+                id="disk-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={100}
+                placeholder="例如：主数据盘"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="disk-node">存放节点</Label>
+              <Select
+                value={nodeId || null}
+                items={eligibleItems}
+                disabled={busy || !eligibleItems.length}
+                onValueChange={(value) => setNodeId(value ?? "")}
+              >
+                <SelectTrigger id="disk-node" className="w-full">
+                  <SelectValue
+                    placeholder={eligibleItems.length ? "选择节点" : "暂无可用节点"}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {eligible.map((node) => (
+                    <SelectItem key={node.id} value={node.id}>
+                      {node.name}
+                    </SelectItem>
                   ))}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+                </SelectContent>
+              </Select>
+            </div>
+            {!eligible.length ? (
+              <p className="text-xs text-muted-foreground">
+                需要在线且支持数据盘的节点。请在
+                <Link className="mx-1 underline" href="/dashboard/runners">
+                  计算节点
+                </Link>
+                更新或连接节点。
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setCreating(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                disabled={busy || !name.trim() || !nodeId}
+              >
+                {busy ? "创建中…" : "创建"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(editing)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setEditing(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>重命名数据盘</DialogTitle>
+            <DialogDescription className="sr-only">
+              修改数据盘的显示名称
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!editing || !draft.trim()) return;
+              const targetId = editing;
+              void perform(async () => {
+                await renameWorkspaceDisk(spaceId, targetId, draft.trim());
+                setEditing(null);
+              });
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="rename-disk-name">名称</Label>
+              <Input
+                id="rename-disk-name"
+                aria-label="数据盘名称"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                maxLength={100}
+                autoFocus
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setEditing(null)}
+              >
+                取消
+              </Button>
+              <Button type="submit" disabled={busy || !draft.trim()}>
+                {busy ? "保存中…" : "保存"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

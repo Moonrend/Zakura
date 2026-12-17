@@ -243,3 +243,106 @@ func TestACPZakuraRouteAutoProvisionsAndHealsSpaceGatewayKey(t *testing.T) {
 		t.Fatalf("unexpected healed launch env: %#v", env)
 	}
 }
+
+func TestACPEnablingWithoutModelProviderDefaultsToZakuraAndHealsEmptyNative(t *testing.T) {
+	d := testDeps(t)
+	d.PublicURL = "http://localhost:8787"
+	token := seedTenant(t, d, "tenant")
+	store := NewStore(d)
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "AutoKey", WorkspaceKind: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	RegisterRoutes(router, d)
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	// 1. Enabling a Zakura-route-capable profile without modelProvider defaults to zakura and mints a Space key.
+	endpoint := server.URL + "/api/spaces/" + space.ID + "/acp/config"
+	code, out := doJSON(t, server.Client(), http.MethodPut, endpoint, token, map[string]any{
+		"agents": map[string]any{
+			"opencode": map[string]any{
+				"enabled": true,
+			},
+			"claude-code": map[string]any{
+				"enabled":       true,
+				"modelProvider": "zakura",
+			},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("put config: %d %#v", code, out)
+	}
+	oc := out["config"].(map[string]any)["agents"].(map[string]any)["opencode"].(map[string]any)
+	if oc["modelProvider"] != "zakura" {
+		t.Fatalf("expected opencode to default to zakura route, got %#v", oc)
+	}
+	ocManaged := oc["managed"].(map[string]any)
+	if !isMaskedACPSecret(ocManaged["zakura_api_key"].(string)) || ocManaged["zakura_base_url"] != "http://host.docker.internal:8787/v1" {
+		t.Fatalf("expected auto-provisioned zakura key & base URL, got %#v", ocManaged)
+	}
+	ccManaged := out["config"].(map[string]any)["agents"].(map[string]any)["claude-code"].(map[string]any)["managed"].(map[string]any)
+	if ccManaged["zakura_api_key"] != nil && ccManaged["zakura_api_key"] != "" {
+		t.Fatalf("non-zakura-route builtin profile must not receive zakura_api_key: %#v", ccManaged)
+	}
+
+	h := &handler{deps: d, store: store}
+	userCtx := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", UserID: "user-1", Role: "owner"})
+	profile, err := h.acpProfile(userCtx, "tenant", agent.ID, "opencode")
+	if err != nil {
+		t.Fatalf("acpProfile(opencode): %v", err)
+	}
+	env := stringMap(profile["env"])
+	if !strings.HasPrefix(env["OPENAI_API_KEY"], acpManagedKeyPrefix) || env["OPENCODE_API_KEY"] != env["OPENAI_API_KEY"] {
+		t.Fatalf("expected auto-provisioned key in launch env, got %#v", env)
+	}
+
+	// 2. Existing Space saved earlier with native + empty api_key self-heals on acpProfile instead of failing
+	// with "ACP profile requires API key", while scoped API keys still cannot mint new keys.
+	legacySpace, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "EmptyNative", WorkspaceKind: "local"})
+	legacyAgent, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "B", SpaceID: legacySpace.ID})
+	if err := h.saveSpaceACP(context.Background(), "tenant", legacySpace.ID, map[string]any{
+		"agents": map[string]any{
+			"opencode": map[string]any{
+				"enabled":       true,
+				"setupMode":     "api_key",
+				"modelProvider": "native",
+				"managed":       map[string]any{},
+			},
+			"claude-code": map[string]any{
+				"enabled":       true,
+				"setupMode":     "api_key",
+				"modelProvider": "native",
+				"managed":       map[string]any{},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scopedCtx := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: legacySpace.ID, APIKeyScopes: `["*"]`})
+	if _, err := h.acpProfile(scopedCtx, "tenant", legacyAgent.ID, "opencode"); err == nil {
+		t.Fatal("scoped API key must not mint a new Space gateway key during fallback")
+	}
+	freshBefore, _ := store.GetSpace(context.Background(), "tenant", legacySpace.ID)
+	var beforeCfg map[string]any
+	_ = json.Unmarshal(freshBefore.Config, &beforeCfg)
+	if parseACPConfig(acpMap(beforeCfg)).Agents["opencode"].ModelProvider != "native" {
+		t.Fatalf("failed scoped fallback must leave Space config untouched")
+	}
+	healed, err := h.acpProfile(userCtx, "tenant", legacyAgent.ID, "opencode")
+	if err != nil {
+		t.Fatalf("expected empty native opencode to self-heal with Zakura key, got: %v", err)
+	}
+	healedEnv := stringMap(healed["env"])
+	if !strings.HasPrefix(healedEnv["OPENAI_API_KEY"], acpManagedKeyPrefix) || healedEnv["OPENAI_BASE_URL"] != "http://host.docker.internal:8787/v1" {
+		t.Fatalf("unexpected healed launch env: %#v", healedEnv)
+	}
+	if _, err := h.acpProfile(userCtx, "tenant", legacyAgent.ID, "claude-code"); err == nil || !strings.Contains(err.Error(), "ACP profile requires") {
+		t.Fatalf("expected non-zakura-route profile without API key to still fail, got: %v", err)
+	}
+}

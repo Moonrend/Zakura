@@ -190,6 +190,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 	case "docker.pull":
 		var p struct {
 			Image          string `json:"image"`
+			Platform       string `json:"platform"`
 			ProgressStream string `json:"progressStream"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
@@ -200,7 +201,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 				send(Msg{Type: "stream", Stream: p.ProgressStream, Chan: "progress", Data: base64.StdEncoding.EncodeToString(data)})
 			}
 		}
-		err = docker.PullWithProgress(ctx, p.Image, progress)
+		err = docker.PullWithProgressPlatform(ctx, p.Image, p.Platform, progress)
 		result = map[string]string{"image": p.Image}
 	case "docker.create":
 		result, err = h.dockerCreate(ctx, msg.Params)

@@ -14,7 +14,7 @@ import (
 func requireSkillWriteLeases(t *testing.T, h *handler, space string, want int64) {
 	t.Helper()
 	var count int64
-	if err := h.deps.Gorm.Table("computer_workspace_leases").Where("tenant_id=? AND space_id=?", "tenant", space).Count(&count).Error; err != nil {
+	if err := h.deps.Gorm.Table("computer_workspace_shared_leases").Where("tenant_id=? AND space_id=?", "tenant", space).Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != want {
@@ -33,8 +33,12 @@ func TestSkillsStageHoldsLocalWriterUntilCommitOrRollback(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = finish(false) })
 			requireSkillWriteLeases(t, h, s.ID, 1)
-			if _, _, err = h.claimSharedWorkspaceWrite(ctx, "tenant", s.ID); err == nil {
-				t.Fatal("second local writer bypassed held claim")
+			if _, releaseOther, err := h.claimSharedWorkspaceWrite(ctx, "tenant", s.ID); err != nil {
+				t.Fatalf("second parallel shared writer blocked: %v", err)
+			} else {
+				requireSkillWriteLeases(t, h, s.ID, 2)
+				releaseOther(nil)
+				requireSkillWriteLeases(t, h, s.ID, 1)
 			}
 			if _, err = h.acquireSpaceWorkspace(ctx, "tenant", s.ID, "migrating", false, nil); err == nil {
 				t.Fatal("migration bypassed staged writer")
@@ -122,14 +126,14 @@ func TestSkillsStageRemoteMutationErrorRetainsOuterLease(t *testing.T) {
 	finishWrite(nil)
 	requireSkillWriteLeases(t, h, s.ID, 1)
 	var raw string
-	if err = h.deps.Gorm.Table("computer_workspace_leases").Select("intent_json").Where("space_id=?", s.ID).Scan(&raw).Error; err != nil {
+	if err = h.deps.Gorm.Table("computer_workspace_shared_leases").Select("intent_json").Where("space_id=?", s.ID).Scan(&raw).Error; err != nil {
 		t.Fatal(err)
 	}
 	var intent workspaceIntent
 	if err = json.Unmarshal([]byte(raw), &intent); err != nil || !intent.Uncertain {
 		t.Fatalf("uncertain effect not retained: %q %v", raw, err)
 	}
-	if _, _, err = h.claimSharedWorkspaceWrite(context.Background(), "tenant", s.ID); err == nil {
-		t.Fatal("writer bypassed retained remote effect")
+	if _, err = h.acquireSpaceWorkspace(context.Background(), "tenant", s.ID, "migrating", false, nil); err == nil {
+		t.Fatal("exclusive migration bypassed retained remote effect")
 	}
 }

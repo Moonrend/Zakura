@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, setSession } from "@/lib/api";
+import { type Person } from "@/lib/people";
 import { useMe } from "@/components/me-context";
 import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
 import { UserAvatar } from "@/components/user-avatar";
@@ -24,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -56,6 +58,7 @@ type TeamInfo = {
 
 type Member = {
   id: string;
+  userId?: string;
   role: "owner" | "admin" | "member";
   status: string;
   user: { id: string; email: string; name: string | null };
@@ -76,6 +79,7 @@ export default function TeamSettingsPage() {
   const [team, setTeam] = useState<TeamInfo | null>(null);
   const [name, setName] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [teamCount, setTeamCount] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -103,9 +107,10 @@ export default function TeamSettingsPage() {
         (me.role === "owner" || me.role === "admin") &&
         (me.multiTenant || me.edition === "saas");
 
-      const [current, memberResult, inviteResult, teamsResult] =
+      const [current, peopleResult, memberResult, inviteResult, teamsResult] =
         await Promise.all([
           api<TeamInfo>("/api/tenant/current"),
+          api<{ people: Person[] }>("/api/tenant/people").catch(() => null),
           needAdmin
             ? api<{ members: Member[] }>("/api/tenant/members")
             : null,
@@ -120,6 +125,7 @@ export default function TeamSettingsPage() {
       setTeam(current);
       setName(current.name);
 
+      if (peopleResult) setPeople(peopleResult.people);
       if (memberResult) setMembers(memberResult.members);
       if (inviteResult) setInvites(inviteResult.invites);
       if (teamsResult) setTeamCount(teamsResult.tenants.length);
@@ -220,7 +226,9 @@ export default function TeamSettingsPage() {
     }
   }
 
-  const memberSummary = `${members.length} 位成员${invites.length ? ` · ${invites.length} 个待接受邀请` : ""}`;
+  const peopleById = new Map(people.map((person) => [person.id, person]));
+  const totalCount = canLoadMembers ? members.length : people.length;
+  const memberSummary = `${totalCount} 位成员${invites.length ? ` · ${invites.length} 个待接受邀请` : ""}`;
 
   if (loading || !team) {
     return <PageLoading />;
@@ -229,7 +237,7 @@ export default function TeamSettingsPage() {
   return (
     <div className="settings-page">
       <SettingsHeader
-        title="团队设置"
+        title="团队与成员"
         actions={me.multiTenant ? (
           <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/settings/teams" />}>
             <Users className="size-3.5" />所有团队
@@ -268,41 +276,54 @@ export default function TeamSettingsPage() {
           action={<Button size="sm" onClick={() => { setInviteUrl(null); setInviteEmailed(false); setInviteOpen(true); }}><MailPlus className="size-3.5" />邀请成员</Button>}
         >
           <div className="divide-y">
-            {members.map((member) => (
-              <div key={member.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-                <Link href={`/dashboard/people/${member.user.id}`} className="shrink-0">
-                  <UserAvatar
-                    userId={member.user.id}
-                    name={member.user.name}
-                    email={member.user.email}
-                  />
-                </Link>
-                <div className="min-w-0 flex-1">
-                  <Link
-                    href={`/dashboard/people/${member.user.id}`}
-                    className="block truncate text-sm font-medium hover:underline"
-                  >
-                    {member.user.name || member.user.email}
+            {members.map((member) => {
+              const userId = member.userId ?? member.user.id;
+              const person = peopleById.get(userId);
+              const href = `/dashboard/people/${encodeURIComponent(userId)}`;
+              return (
+                <div key={member.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                  <Link href={href} className="shrink-0">
+                    <UserAvatar
+                      userId={userId}
+                      name={member.user.name}
+                      email={member.user.email}
+                      avatarRev={person?.avatarRev}
+                    />
                   </Link>
-                  <div className="truncate text-xs text-muted-foreground">{member.user.email}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Link
+                        href={href}
+                        className="truncate text-sm font-medium hover:underline"
+                      >
+                        {member.user.name || member.user.email}
+                      </Link>
+                      {userId === me.user?.id ? (
+                        <Badge variant="secondary">我</Badge>
+                      ) : null}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {[person?.title, member.user.email].filter(Boolean).join(" · ")}
+                    </div>
+                  </div>
+                  <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
+                    {member.role === "owner" ? <Crown className="size-3.5" /> : member.role === "admin" ? <ShieldCheck className="size-3.5" /> : <UserRound className="size-3.5" />}
+                    {roleLabels[member.role]}
+                  </div>
+                  {member.role !== "owner" ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="成员操作" />}><MoreHorizontal /></DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => void updateMemberRole(member.id, member.role === "admin" ? "member" : "admin")}>
+                          {member.role === "admin" ? "设为普通成员" : "设为管理员"}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem variant="destructive" onClick={() => void removeMember(member.id)}>移出团队</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : <div className="w-8" />}
                 </div>
-                <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-                  {member.role === "owner" ? <Crown className="size-3.5" /> : member.role === "admin" ? <ShieldCheck className="size-3.5" /> : <UserRound className="size-3.5" />}
-                  {roleLabels[member.role]}
-                </div>
-                {member.role !== "owner" ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="成员操作" />}><MoreHorizontal /></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => void updateMemberRole(member.id, member.role === "admin" ? "member" : "admin")}>
-                        {member.role === "admin" ? "设为普通成员" : "设为管理员"}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem variant="destructive" onClick={() => void removeMember(member.id)}>移出团队</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : <div className="w-8" />}
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {invites.length ? (
@@ -324,12 +345,54 @@ export default function TeamSettingsPage() {
       ) : (
         <SettingsSection
           title="成员"
+          description={people.length > 0 ? memberSummary : undefined}
         >
-          <p className="text-sm text-muted-foreground">
-            {canManage
-              ? "当前部署无需单独邀请成员。"
-              : `你是${roleLabels[team.role]}，请联系管理员调整成员。`}
-          </p>
+          {people.length > 0 ? (
+            <div className="divide-y">
+              {people.map((person) => {
+                const href = `/dashboard/people/${encodeURIComponent(person.id)}`;
+                const roleKey = person.role as keyof typeof roleLabels;
+                return (
+                  <div key={person.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                    <Link href={href} className="shrink-0">
+                      <UserAvatar
+                        userId={person.id}
+                        name={person.name}
+                        email={person.email}
+                        avatarRev={person.avatarRev}
+                      />
+                    </Link>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <Link
+                          href={href}
+                          className="truncate text-sm font-medium hover:underline"
+                        >
+                          {person.name || person.email}
+                        </Link>
+                        {person.id === me.user?.id ? (
+                          <Badge variant="secondary">我</Badge>
+                        ) : null}
+                      </div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {[person.title, person.email].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                    <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
+                      {person.role === "owner" ? <Crown className="size-3.5" /> : person.role === "admin" ? <ShieldCheck className="size-3.5" /> : <UserRound className="size-3.5" />}
+                      {roleLabels[roleKey] ?? person.role}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {canManage
+                ? "当前部署无需单独邀请成员。"
+                : `你是${roleLabels[team.role]}，请联系管理员调整成员。`}
+            </p>
+          )}
         </SettingsSection>
       )}
 
@@ -355,7 +418,12 @@ export default function TeamSettingsPage() {
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>邀请成员加入 {team.name}</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>邀请成员加入 {team.name}</DialogTitle>
+            <DialogDescription className="sr-only">
+              通过邮箱链接邀请新成员加入当前团队
+            </DialogDescription>
+          </DialogHeader>
           {inviteUrl ? (
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
@@ -378,9 +446,14 @@ export default function TeamSettingsPage() {
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>永久删除“{team.name}”？</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>永久删除“{team.name}”？</DialogTitle>
+            <DialogDescription className="sr-only">
+              确认永久删除当前团队及其全部配置
+            </DialogDescription>
+          </DialogHeader>
           <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">团队内的 Agent、模型、MCP、成员关系和所有配置都会永久删除。请输入团队名称确认。</p>
+            <p className="text-sm text-muted-foreground">团队内的 Space、模型、MCP、成员关系和所有配置都会永久删除。请输入团队名称确认。</p>
             <div className="space-y-1.5"><Label htmlFor="delete-team-confirm">团队名称</Label><Input id="delete-team-confirm" value={deleteConfirm} onChange={(event) => setDeleteConfirm(event.target.value)} autoComplete="off" /></div>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setDeleteOpen(false)}>取消</Button><Button variant="destructive" disabled={deleteBusy || deleteConfirm !== team.name} onClick={() => void deleteTeam()}>{deleteBusy ? <Loader2 className="animate-spin" /> : <Trash2 />}永久删除团队</Button></DialogFooter>

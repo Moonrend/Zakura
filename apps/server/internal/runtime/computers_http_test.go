@@ -36,6 +36,9 @@ func TestComputerSelectionHTTP(t *testing.T) {
 	if err := d.Gorm.Exec(`INSERT INTO computers(id,tenant_id,space_id,name,provider,settings_json,secret_ref,created_at,updated_at) VALUES('one','tenant',?,'One','e2b','{"apiKey":"secret-value"}','secret-ref','now','now')`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := d.Gorm.Exec(`INSERT INTO computers(id,tenant_id,space_id,name,provider,runtime_node_id,created_at,updated_at) VALUES('remote','tenant',?,'Remote','remote_agent','node','now','now')`, space.ID).Error; err != nil {
+		t.Fatal(err)
+	}
 	router := chi.NewRouter()
 	h.registerComputers(router)
 	call := func(method, path, body string, p httpx.Principal) *httptest.ResponseRecorder {
@@ -57,10 +60,14 @@ func TestComputerSelectionHTTP(t *testing.T) {
 		t.Fatalf("missing: %d %s", w.Code, w.Body)
 	}
 	server := "server:" + space.ID
-	for _, tc := range []struct{ body, choice, effective string }{
-		{`{"computerId":"one"}`, "one", "one"},
-		{`{"computerId":null}`, "", server},
-		{`{"computerId":"` + server + `"}`, "", server},
+	for _, tc := range []struct {
+		body, choice, effective, provider string
+		lifecycle                         bool
+	}{
+		{`{"computerId":"one"}`, "one", "one", "e2b", true},
+		{`{"computerId":"remote"}`, "remote", "remote", "remote_agent", false},
+		{`{"computerId":null}`, "", server, "server", false},
+		{`{"computerId":"` + server + `"}`, "", server, "server", false},
 	} {
 		if w := call(http.MethodPut, path, tc.body, p); w.Code != 200 {
 			t.Fatalf("selection: %d %s", w.Code, w.Body)
@@ -70,6 +77,8 @@ func TestComputerSelectionHTTP(t *testing.T) {
 			ComputerID          *string `json:"computerId"`
 			EffectiveComputerID string  `json:"effectiveComputerId"`
 			ServerComputerID    string  `json:"serverComputerId"`
+			Provider            string  `json:"provider"`
+			LifecycleAvailable  bool    `json:"lifecycleAvailable"`
 		}
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 			t.Fatalf("read selection: %d %s", w.Code, w.Body)
@@ -78,7 +87,7 @@ func TestComputerSelectionHTTP(t *testing.T) {
 		if got.ComputerID != nil {
 			choice = *got.ComputerID
 		}
-		if choice != tc.choice || got.EffectiveComputerID != tc.effective || got.ServerComputerID != server {
+		if choice != tc.choice || got.EffectiveComputerID != tc.effective || got.ServerComputerID != server || got.Provider != tc.provider || got.LifecycleAvailable != tc.lifecycle {
 			t.Fatalf("selection after %s: %s", tc.body, w.Body)
 		}
 	}
@@ -87,7 +96,7 @@ func TestComputerSelectionHTTP(t *testing.T) {
 		t.Fatalf("catalog: %d %s", w.Code, w.Body)
 	}
 	var catalog []map[string]any
-	if json.Unmarshal(w.Body.Bytes(), &catalog) != nil || len(catalog) != 2 || catalog[0]["id"] != server || catalog[0]["role"] != "server" {
+	if json.Unmarshal(w.Body.Bytes(), &catalog) != nil || len(catalog) != 3 || catalog[0]["id"] != server || catalog[0]["role"] != "server" {
 		t.Fatalf("server computer must be listed first: %s", w.Body)
 	}
 	if w := call(http.MethodGet, "/spaces/"+space.ID+"/computer-default", "", p); w.Code != 200 || !strings.Contains(w.Body.String(), server) {

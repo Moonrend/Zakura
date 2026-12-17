@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import { toast } from "sonner";
-import { Check, ChevronLeft, ChevronRight, Download, Loader2, Package, Plus, RefreshCw, Terminal, Trash2, X } from "lucide-react";
+import { ChevronRight, Download, Loader2, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   SettingsRow,
@@ -12,8 +11,25 @@ import {
 } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { PageLoading, ProgressLinear } from "@/components/ui/progress-linear";
 import { cn } from "@/lib/utils";
@@ -42,10 +58,7 @@ import {
   type AcpAdapterStatus,
   type AcpDeviceAttempt,
 } from "@/lib/acp";
-const WorkspaceTerminalDialog = dynamic(
-  () => import("@/components/workspace-terminal-dialog").then((m) => m.WorkspaceTerminalDialog),
-  { ssr: false },
-);
+import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
   acpManualSetupCommand,
@@ -74,6 +87,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const [configError, setConfigError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [customId, setCustomId] = useState("");
+  const [customDialogOpen, setCustomDialogOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalProfile, setTerminalProfile] = useState<string>();
   const [terminalProfileId, setTerminalProfileId] = useState<string>();
@@ -344,271 +358,13 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     : Object.values(config.agents).map((s) => publicProfileForSetup(s));
   const selectedProfile = selectedId ? (catalog.find((p) => p.id === selectedId) ?? null) : null;
   const selectedSetup: AcpAgentSetup = selectedProfile
-    ? (config.agents[selectedProfile.id] ??
-      parseAcpAgentSetup(selectedProfile.id, { enabled: false, setupMode: "api_key" }))
+    ? (config.agents[selectedProfile.id] ?? defaultSetupForProfile(selectedProfile))
     : parseAcpAgentSetup("_unused", { enabled: false, setupMode: "api_key" });
 
-  if (selectedProfile && selectedSetup) {
-    const supportsZakura = supportsAcpZakuraRoute(selectedProfile);
-    const modelProvider =
-      supportsZakura && selectedSetup.modelProvider === "zakura" ? "zakura" : "native";
-    const manualCommand = acpManualSetupCommand(selectedProfile.id);
-    return (
-      <div className="space-y-6">
-        <ConfigErrorBanner error={configError} />
-        <div className="flex items-center justify-between gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}>
-            <ChevronLeft className="size-4" />
-            ACP Agent
-          </Button>
-          <SettingsSaveIndicator status={status} error={error} />
-        </div>
-        <SettingsSection title={selectedProfile.displayName}>
-          <p className="px-1 text-xs text-muted-foreground">{selectedProfile.description}</p>
-          <p className="px-1 text-xs text-muted-foreground">
-            适配器镜像按需拉取（首次启动会自动安装），可随时点「安装 / 更新」升到最新版本。
-          </p>
-          <SettingsRow
-            label="模型来源"
-            description="Zakura 路由会覆盖 Agent 模型设置"
-          >
-            <Select
-              value={modelProvider}
-              onValueChange={(value) => {
-                if (value === "native" || (value === "zakura" && supportsZakura)) {
-                  upsert({ ...selectedSetup, modelProvider: value }, true);
-                }
-              }}
-              items={[
-                { value: "native", label: "Agent 自身" },
-                ...(supportsZakura ? [{ value: "zakura", label: "Zakura 路由" }] : []),
-              ]}
-            >
-              <SelectTrigger className="w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="native">Agent 自身</SelectItem>
-                {supportsZakura ? <SelectItem value="zakura">Zakura 路由</SelectItem> : null}
-              </SelectContent>
-            </Select>
-          </SettingsRow>
-          {!supportsZakura ? (
-            <p className="px-1 text-xs text-muted-foreground">
-              此 Agent 使用厂商专用协议，当前 Zakura Gateway 只提供 OpenAI 兼容接口，因此请使用 Agent 自身配置。
-            </p>
-          ) : null}
-          {modelProvider === "zakura" ? (
-            <SettingsRow
-              label="模型"
-              description="留空使用默认路由"
-            >
-              <Input
-                className="max-w-72 font-mono"
-                placeholder="留空使用默认路由"
-                value={selectedSetup.managed.model ?? ""}
-                onChange={(e) =>
-                  upsert({
-                    ...selectedSetup,
-                    managed: { ...selectedSetup.managed, model: e.target.value },
-                  })
-                }
-              />
-            </SettingsRow>
-          ) : null}
-          {modelProvider !== "zakura" ? <SettingsRow label="登录方式">
-            <Select
-              value={selectedSetup.setupMode}
-              onValueChange={(v) => {
-                if (v === "api_key" || v === "oauth" || v === "self") {
-                  upsert({ ...selectedSetup, setupMode: v }, true);
-                  if (v === "self") openTerminal(selectedProfile);
-                }
-              }}
-              items={setupModeItems(selectedProfile.setupModes)}
-            >
-              <SelectTrigger className="w-44">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {setupModeItems(selectedProfile.setupModes).map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </SettingsRow> : null}
-          {modelProvider !== "zakura" && selectedSetup.setupMode === "api_key"
-            ? selectedProfile.managedFields
-                .filter((field) => field.id !== "oauth_token")
-                .map((field) => (
-                  <ManagedFieldRow
-                    key={field.id}
-                    field={field}
-                    setup={selectedSetup}
-                    onSensitiveChange={(value) =>
-                      upsertLocal({
-                        ...selectedSetup,
-                        managed: { ...selectedSetup.managed, [field.id]: value },
-                      })
-                    }
-                    onSensitiveCommit={() => {
-                      const current = configRef.current;
-                      if (current) saveNow(current);
-                    }}
-                    onChange={(value) =>
-                      upsert({
-                        ...selectedSetup,
-                        managed: { ...selectedSetup.managed, [field.id]: value },
-                      })
-                    }
-                  />
-                ))
-            : null}
-          {modelProvider !== "zakura" && selectedSetup.setupMode === "oauth" ? (
-            <>
-              {selectedProfile.id === "claude-code" ? (
-                <>
-                  <p className="px-1 text-xs text-muted-foreground">
-                    在本机运行 <span className="font-mono">claude setup-token</span>{" "}
-                    后把 token 贴到下面。订阅 token 给 Agent SDK 可能被 Anthropic 拒绝，失败请改用 API
-                    key。
-                  </p>
-                  {selectedProfile.managedFields
-                    .filter((field) => field.id === "oauth_token")
-                    .map((field) => (
-                      <ManagedFieldRow
-                        key={field.id}
-                        field={field}
-                        setup={selectedSetup}
-                        onSensitiveChange={(value) =>
-                          upsertLocal({
-                            ...selectedSetup,
-                            managed: { ...selectedSetup.managed, [field.id]: value },
-                          })
-                        }
-                        onSensitiveCommit={() => {
-                      const current = configRef.current;
-                      if (current) saveNow(current);
-                    }}
-                        onChange={() => undefined}
-                      />
-                    ))}
-                </>
-              ) : null}
-              {selectedProfile.id === "codex" ? <CodexDevicePanel key={`${id}:${authRecoveryVersion}`} agentId={{ spaceId: id }} /> : null}
-              {selectedProfile.id !== "claude-code" && selectedProfile.id !== "codex" ? (
-                <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-3">
-                  <p className="min-w-0 text-xs text-muted-foreground">
-                    该 Agent 没有网页版登录：在容器里运行{" "}
-                    <span className="font-mono">{manualCommand.display}</span>{" "}
-                    完成登录；聊天里遇到 auth_required 时也会弹出协议登录。
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() => openTerminal(selectedProfile)}
-                  >
-                    <Terminal className="size-3.5" />
-                    进入容器登录
-                  </Button>
-                </div>
-              ) : null}
-              {selectedProfile.id === "claude-code" || selectedProfile.id === "codex" ? (
-                <p className="px-1 text-xs text-muted-foreground">也可以在聊天里走 ACP 协议登录。</p>
-              ) : null}
-            </>
-          ) : null}
-          {modelProvider !== "zakura" && selectedSetup.setupMode === "self" ? (
-            <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-3">
-              <p className="text-xs text-muted-foreground">
-                登录文件保存在工作区卷中。终端会自动运行{" "}
-                <span className="font-mono">{manualCommand.display}</span>，登录一次即可。
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                onClick={() => openTerminal(selectedProfile)}
-              >
-                <Terminal className="size-3.5" />
-                进入容器内配置
-              </Button>
-            </div>
-          ) : null}
-          <AcpAuthRecoveryPanel
-            key={`${id}:${selectedProfile.id}`}
-            spaceId={id}
-            profileId={selectedProfile.id}
-            onReconciled={() => setAuthRecoveryVersion((version) => version + 1)}
-          />
-          {!selectedProfile.managed ? (
-            <>
-              <SettingsRow label="命令">
-                <Input
-                  className="max-w-72 font-mono"
-                  value={selectedSetup.command ?? ""}
-                  onChange={(e) => upsert({ ...selectedSetup, command: e.target.value })}
-                />
-              </SettingsRow>
-              <SettingsRow label="参数" description="空格分隔；含空格的参数用引号包裹">
-                <Input
-                  className="max-w-72 font-mono"
-                  value={(selectedSetup.args ?? [])
-                    .map((a) => (/\s/.test(a) ? `"${a}"` : a))
-                    .join(" ")}
-                  onChange={(e) =>
-                    upsert({
-                      ...selectedSetup,
-                      args: splitShellArgs(e.target.value),
-                    })
-                  }
-                />
-              </SettingsRow>
-              <div className="px-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive"
-                  onClick={() => {
-                    void (async () => {
-                      const ok = await confirm({
-                        title: `删除自定义 Agent「${selectedProfile.displayName}」？`,
-                        description: "已保存的命令与凭证会一并移除。",
-                        confirmLabel: "删除",
-                        destructive: true,
-                      });
-                      if (!ok) return;
-                      patch((prev) => {
-                        const agents = { ...prev.agents };
-                        delete agents[selectedProfile.id];
-                        return { ...prev, agents };
-                      }, true);
-                      setSelectedId(null);
-                    })();
-                  }}
-                >
-                  <Trash2 className="mr-1 size-3.5" />
-                  删除
-                </Button>
-              </div>
-            </>
-          ) : null}
-        </SettingsSection>
-        <WorkspaceTerminalDialog
-          ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
-          request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
-          open={terminalOpen}
-          onOpenChange={setTerminalOpen}
-        />
-      </div>
-    );
-  }
+  const supportsZakura = selectedProfile ? supportsAcpZakuraRoute(selectedProfile) : false;
+  const modelProvider =
+    supportsZakura && selectedSetup.modelProvider === "zakura" ? "zakura" : "native";
+  const manualCommand = selectedProfile ? acpManualSetupCommand(selectedProfile.id) : null;
 
   const enabledOptions = Object.values(config.agents)
     .filter((a) => a.enabled)
@@ -655,252 +411,602 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         </SettingsRow>
       </SettingsSection>
 
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <p className="text-xs text-muted-foreground">
-            更新检查每 6 小时自动刷新一次，点右侧可立即重查。
-          </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleCheckUpdates}
-            disabled={checkingUpdates}
-          >
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${checkingUpdates ? "animate-spin" : ""}`} />
-            {checkingUpdates ? "检查中…" : "检查更新"}
-          </Button>
-        </div>
-        {catalog.map((profile) => {
-          const setup =
-            config.agents[profile.id] ??
-            parseAcpAgentSetup(profile.id, { enabled: false, setupMode: "api_key" });
-          const row = rowState(profile, setup);
-          const { status: adapterStatus, probe } = getAdapterInstallInfo(profile.id);
-          const installJob = installJobs[profile.id];
-          const isInstalling =
-            installJob?.state === "queued" || installJob?.state === "pulling";
-          const isInstalled = probe?.installed || (adapterStatus?.installed?.length ?? 0) > 0;
-          const hasUpdate = adapterStatus?.updateAvailable;
-          const isContainer = adapterStatus?.source === "container";
-          // A container adapter is only usable once its image is actually on
-          // the host. `imageReady === undefined` means we could not check
-          // (remote runner) — show it as ready-ish rather than blocking, since
-          // the runner pulls on create.
-          const imageMissing = isContainer && adapterStatus?.imageReady === false;
-          // Prepare = pull the image. This is the container equivalent of
-          // "install", and the only reason a container row needs a button.
-          const needsPrepare = imageMissing && !isInstalling;
-          const canRebuild = isContainer && !imageMissing && !isInstalling;
-          return (
-            <div
-              key={profile.id}
-              className="relative flex flex-wrap items-center gap-3 rounded-lg bg-card p-3.5 shadow-surface-2 transition-colors"
+      <SettingsSection
+        title="ACP 代理"
+        description="更新检查每 6 小时自动刷新，点击卡片可配置模型来源与登录凭据。"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleCheckUpdates}
+              disabled={checkingUpdates}
             >
-              <button
-                type="button"
-                className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label={profile.displayName}
-                onClick={() => setSelectedId(profile.id)}
-              />
-              <span className="pointer-events-none relative flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium">
-                {(profile.displayName || profile.id).slice(0, 1).toUpperCase()}
-                {row === "on_ready" ? (
-                  <span className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-success ring-2 ring-card" />
-                ) : null}
-              </span>
-              <span className="pointer-events-none min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">
-                  {profile.displayName || profile.id}
+              <RefreshCw className={cn("size-3.5", checkingUpdates && "animate-spin")} />
+              {checkingUpdates ? "检查中…" : "检查更新"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCustomDialogOpen(true)}
+            >
+              <Plus className="size-3.5" />
+              添加自定义命令
+            </Button>
+          </div>
+        }
+      >
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {catalog.map((profile) => {
+            const setup = config.agents[profile.id] ?? defaultSetupForProfile(profile);
+            const row = rowState(profile, setup);
+            const { status: adapterStatus, probe } = getAdapterInstallInfo(profile.id);
+            const installJob = installJobs[profile.id];
+            const isInstalling =
+              installJob?.state === "queued" || installJob?.state === "pulling";
+            const isInstalled = probe?.installed || (adapterStatus?.installed?.length ?? 0) > 0;
+            const hasUpdate = adapterStatus?.updateAvailable;
+            const isContainer = adapterStatus?.source === "container";
+            const imageMissing = isContainer && adapterStatus?.imageReady === false;
+            const needsPrepare = imageMissing && !isInstalling;
+            const canRebuild = isContainer && !imageMissing && !isInstalling;
+
+            const statusParts: string[] = [];
+            if (isInstalling) {
+              statusParts.push(installJob.state === "queued" ? "排队中" : "拉取中");
+            } else if (isContainer) {
+              statusParts.push(
+                imageMissing
+                  ? "镜像待拉取"
+                  : `容器${adapterStatus?.latest ? ` v${adapterStatus.latest}` : ""}`,
+              );
+            } else if (isInstalled) {
+              statusParts.push(
+                `已安装${adapterStatus?.installed?.[0] ? ` v${adapterStatus.installed[0]}` : ""}`,
+              );
+            }
+            if (hasUpdate && !isContainer && adapterStatus?.latest) {
+              statusParts.push(`可更新至 ${adapterStatus.latest}`);
+            }
+            if (row === "on_needs_config") {
+              statusParts.push("待配置");
+            } else if (row === "off_configured") {
+              statusParts.push("已关闭");
+            }
+
+            return (
+              <div
+                key={profile.id}
+                className="relative flex flex-wrap items-center gap-3 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65 transition-colors hover:bg-surface-2"
+              >
+                <button
+                  type="button"
+                  className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={profile.displayName}
+                  onClick={() => setSelectedId(profile.id)}
+                />
+                <span className="pointer-events-none flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-medium text-foreground">
+                  {(profile.displayName || profile.id).slice(0, 1).toUpperCase()}
                 </span>
-                <span className="mt-0.5 flex items-center gap-1.5">
+                <span className="pointer-events-none min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">
+                    {profile.displayName || profile.id}
+                  </span>
                   {profile.description ? (
-                    <span className="truncate text-xs text-muted-foreground">
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                       {profile.description}
                     </span>
                   ) : null}
-                  {isContainer ? (
-                    <Badge
-                      variant="outline"
-                      className={`pointer-events-auto gap-0.5 text-[10px] ${
-                        imageMissing ? "text-muted-foreground" : "text-success"
-                      }`}
-                      title={adapterStatus?.image}
+                  {statusParts.length > 0 ? (
+                    <span
+                      className={cn(
+                        "mt-0.5 block truncate text-[11px] text-muted-foreground",
+                        row === "on_needs_config" && "text-warning",
+                      )}
                     >
-                      <Package className="size-2.5" /> {imageMissing ? "待拉取" : "容器"}
-                      {adapterStatus?.latest ? ` v${adapterStatus.latest}` : ""}
-                    </Badge>
-                  ) : isInstalled ? (
-                    <Badge variant="outline" className="pointer-events-auto gap-0.5 text-[10px] text-success">
-                      <Check className="size-2.5" /> 已安装
-                      {adapterStatus?.installed?.[0] ? ` v${adapterStatus.installed[0]}` : ""}
-                    </Badge>
-                  ) : null}
-                  {hasUpdate && !isContainer ? (
-                    <Badge variant="warn" className="pointer-events-auto gap-0.5 text-[10px]">
-                      有更新 → {adapterStatus?.latest}
-                    </Badge>
+                      {statusParts.join(" · ")}
+                    </span>
                   ) : null}
                 </span>
-              </span>
-              <div className="relative z-10 flex shrink-0 items-center gap-3">
-                {setup.enabled && !isContainer && (hasUpdate || !isInstalled) && !isInstalling ? (
-                  <Button
-                    type="button"
-                    variant={hasUpdate ? "default" : "outline"}
-                    size="sm"
-                    className="h-7 text-xs"
-                    onClick={(e) => { e.stopPropagation(); void handleInstall(profile.id, Boolean(hasUpdate)); }}
-                  >
-                    {hasUpdate ? <RefreshCw className="mr-1 size-3" /> : <Download className="mr-1 size-3" />}
-                    {hasUpdate ? "更新" : "安装"}
-                  </Button>
-                ) : null}
-                {setup.enabled && needsPrepare ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 text-xs"
-                    onClick={(e) => { e.stopPropagation(); void handleInstall(profile.id, false); }}
-                  >
-                    <Download className="mr-1 size-3" />
-                    拉取镜像
-                  </Button>
-                ) : null}
-                {setup.enabled && canRebuild ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 text-xs"
-                    onClick={(e) => { e.stopPropagation(); void handleInstall(profile.id, false, true); }}
-                  >
-                    <RefreshCw className="mr-1 size-3" />
-                    重建
-                  </Button>
-                ) : null}
-                {isInstalling ? (
-                  <Badge variant="secondary" className="gap-1 text-[10px]">
-                    <Loader2 className="size-3 animate-spin" />{" "}
-                    {installJob.state === "queued" ? "排队中…" : "拉取中…"}
-                  </Badge>
-                ) : null}
-                {row === "on_needs_config" ? (
-                  <Badge variant="warn">待配置</Badge>
-                ) : null}
-                {row === "off_configured" ? (
-                  <Badge variant="outline">已关闭</Badge>
-                ) : null}
-                <ChevronRight className="pointer-events-none size-4 text-muted-foreground/60" />
-                <Switch
-                  checked={setup.enabled}
-                  aria-label={`启用 ${profile.displayName}`}
-                  onCheckedChange={(enabled) => {
-                    upsert({ ...setup, enabled }, true);
-                    if (enabled && missingRequiredAcpField(profile, { ...setup, enabled })) {
-                      setSelectedId(profile.id);
-                    }
-                  }}
-                />
-              </div>
-              {installJob &&
-              (installJob.state === "queued" ||
-                installJob.state === "pulling" ||
-                installJob.state === "failed") ? (
-                <div className="relative z-10 w-full pl-[52px]">
-                  <ProgressLinear
-                    value={installJob.percent ?? undefined}
-                    indeterminate={
-                      installJob.state !== "failed" && installJob.percent == null
-                    }
-                    barClassName={installJob.state === "failed" ? "bg-destructive" : undefined}
+                <div className="relative z-10 flex shrink-0 items-center gap-2">
+                  {setup.enabled && !isContainer && (hasUpdate || !isInstalled) && !isInstalling ? (
+                    <Button
+                      type="button"
+                      variant={hasUpdate ? "default" : "outline"}
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleInstall(profile.id, Boolean(hasUpdate));
+                      }}
+                    >
+                      {hasUpdate ? <RefreshCw className="size-3" /> : <Download className="size-3" />}
+                      {hasUpdate ? "更新" : "安装"}
+                    </Button>
+                  ) : null}
+                  {setup.enabled && needsPrepare ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleInstall(profile.id, false);
+                      }}
+                    >
+                      <Download className="size-3" />
+                      拉取镜像
+                    </Button>
+                  ) : null}
+                  {setup.enabled && canRebuild ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleInstall(profile.id, false, true);
+                      }}
+                    >
+                      <RefreshCw className="size-3" />
+                      重建
+                    </Button>
+                  ) : null}
+                  {isInstalling ? (
+                    <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                  ) : null}
+                  <ChevronRight className="pointer-events-none size-4 text-muted-foreground/60" />
+                  <Switch
+                    checked={setup.enabled}
+                    aria-label={`启用 ${profile.displayName}`}
+                    onCheckedChange={(enabled) => {
+                      const nextSetup: AcpAgentSetup =
+                        enabled && shouldDefaultToZakuraRoute(profile, setup)
+                          ? { ...setup, enabled, modelProvider: "zakura" }
+                          : { ...setup, enabled };
+                      upsert(nextSetup, true);
+                      if (enabled && missingRequiredAcpField(profile, nextSetup)) {
+                        setSelectedId(profile.id);
+                      }
+                    }}
                   />
-                  <p
-                    className={cn(
-                      "mt-1 truncate text-[11px] text-muted-foreground",
-                      installJob.state === "failed" && "text-destructive",
-                    )}
-                    title={installJob.error || installJob.message}
-                  >
-                    {installJob.state === "failed"
-                      ? installJob.error || installJob.message
-                      : `${installJob.message}${
-                          installJob.totalBytes > 0
-                            ? ` · ${formatBytes(installJob.downloadedBytes)} / ${formatBytes(
-                                installJob.totalBytes,
-                              )}`
-                            : ""
-                        }`}
-                  </p>
                 </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-
-      {installOutput ? (
-        <SettingsSection title="安装日志">
-          <div className="max-h-48 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
-            {installOutput}
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="mt-1 text-xs text-muted-foreground"
-            onClick={() => setInstallOutput(null)}
-          >
-            关闭
-          </Button>
-        </SettingsSection>
-      ) : null}
-
-      <SettingsSection title="自定义命令">
-        <SettingsRow label="profile id" description="仅自定义入口需要；内置适配器不用安装">
-          <div className="flex gap-2">
-            <Input
-              className="max-w-48 font-mono"
-              value={customId}
-              onChange={(e) => setCustomId(e.target.value)}
-              placeholder="my-cli"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const nextId = customId.trim().toLowerCase();
-                if (!/^[a-z0-9][a-z0-9._-]{0,47}$/.test(nextId)) {
-                  toast.error("id 不合法");
-                  return;
-                }
-                if (config.agents[nextId] || catalog.some((p) => p.id === nextId)) {
-                  toast.error("已存在");
-                  return;
-                }
-                upsert(
-                  {
-                    id: nextId,
-                    enabled: true,
-                    setupMode: "self",
-                    displayName: nextId,
-                    command: nextId,
-                    args: [],
-                    managed: {},
-                  },
-                  true,
-                );
-                setCustomId("");
-                setSelectedId(nextId);
-              }}
-            >
-              <Plus className="mr-1 size-3.5" />
-              添加
-            </Button>
-          </div>
-        </SettingsRow>
+                {installJob &&
+                (installJob.state === "queued" ||
+                  installJob.state === "pulling" ||
+                  installJob.state === "failed") ? (
+                  <div className="relative z-10 w-full pl-12">
+                    <ProgressLinear
+                      value={installJob.percent ?? undefined}
+                      indeterminate={
+                        installJob.state !== "failed" && installJob.percent == null
+                      }
+                      barClassName={installJob.state === "failed" ? "bg-destructive" : undefined}
+                    />
+                    <p
+                      className={cn(
+                        "mt-1 truncate text-[11px] text-muted-foreground",
+                        installJob.state === "failed" && "text-destructive",
+                      )}
+                      title={installJob.error || installJob.message}
+                    >
+                      {installJob.state === "failed"
+                        ? installJob.error || installJob.message
+                        : `${installJob.message}${
+                            installJob.totalBytes > 0
+                              ? ` · ${formatBytes(installJob.downloadedBytes)} / ${formatBytes(
+                                  installJob.totalBytes,
+                                )}`
+                              : ""
+                          }`}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
       </SettingsSection>
+
+      <Sheet
+        open={Boolean(selectedProfile)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedId(null);
+        }}
+      >
+        <SheetContent className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-xl">
+          <SheetHeader className="sticky top-0 z-10 shrink-0 border-b border-border/60 bg-popover px-5 py-4 pr-12">
+            <div className="flex items-center justify-between gap-2">
+              <SheetTitle className="truncate">
+                {selectedProfile?.displayName || selectedProfile?.id || "ACP 代理"}
+              </SheetTitle>
+              <SettingsSaveIndicator status={status} error={error} />
+            </div>
+            <SheetDescription className={selectedProfile?.description ? "text-xs" : "sr-only"}>
+              {selectedProfile?.description || "配置 ACP Agent 的模型路由、登录凭据与启动参数"}
+            </SheetDescription>
+          </SheetHeader>
+
+          {selectedProfile ? (
+            <>
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  适配器镜像按需拉取（首次启动自动安装），可在卡片上执行安装或更新。
+                </p>
+
+                <div className="divide-y divide-border/60">
+                  <SettingsRow
+                    label="启用代理"
+                    description="在新建对话的执行方列表中展示"
+                  >
+                    <Switch
+                      checked={selectedSetup.enabled}
+                      aria-label={`启用 ${selectedProfile.displayName}`}
+                      onCheckedChange={(enabled) => {
+                        const nextSetup: AcpAgentSetup =
+                          enabled && shouldDefaultToZakuraRoute(selectedProfile, selectedSetup)
+                            ? { ...selectedSetup, enabled, modelProvider: "zakura" }
+                            : { ...selectedSetup, enabled };
+                        upsert(nextSetup, true);
+                      }}
+                    />
+                  </SettingsRow>
+
+                  <SettingsRow
+                    label="模型来源"
+                    description="Zakura 路由会覆盖 Agent 自身模型设置"
+                  >
+                    <Select
+                      value={modelProvider}
+                      onValueChange={(value) => {
+                        if (value === "native" || (value === "zakura" && supportsZakura)) {
+                          upsert({ ...selectedSetup, modelProvider: value }, true);
+                        }
+                      }}
+                      items={[
+                        { value: "native", label: "Agent 自身" },
+                        ...(supportsZakura ? [{ value: "zakura", label: "Zakura 路由" }] : []),
+                      ]}
+                    >
+                      <SelectTrigger className="w-44">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="native">Agent 自身</SelectItem>
+                        {supportsZakura ? <SelectItem value="zakura">Zakura 路由</SelectItem> : null}
+                      </SelectContent>
+                    </Select>
+                  </SettingsRow>
+
+                  {modelProvider === "zakura" ? (
+                    <SettingsRow
+                      label="模型"
+                      description="留空使用默认路由"
+                    >
+                      <Input
+                        className="max-w-72 font-mono"
+                        placeholder="留空使用默认路由"
+                        value={selectedSetup.managed.model ?? ""}
+                        onChange={(e) =>
+                          upsert({
+                            ...selectedSetup,
+                            managed: { ...selectedSetup.managed, model: e.target.value },
+                          })
+                        }
+                      />
+                    </SettingsRow>
+                  ) : null}
+
+                  {modelProvider !== "zakura" ? (
+                    <SettingsRow label="登录方式">
+                      <Select
+                        value={selectedSetup.setupMode}
+                        onValueChange={(v) => {
+                          if (v === "api_key" || v === "oauth" || v === "self") {
+                            upsert({ ...selectedSetup, setupMode: v }, true);
+                            if (v === "self") openTerminal(selectedProfile);
+                          }
+                        }}
+                        items={setupModeItems(selectedProfile.setupModes)}
+                      >
+                        <SelectTrigger className="w-44">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {setupModeItems(selectedProfile.setupModes).map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </SettingsRow>
+                  ) : null}
+
+                  {modelProvider !== "zakura" && selectedSetup.setupMode === "api_key"
+                    ? selectedProfile.managedFields
+                        .filter((field) => field.id !== "oauth_token")
+                        .map((field) => (
+                          <ManagedFieldRow
+                            key={field.id}
+                            field={field}
+                            setup={selectedSetup}
+                            onSensitiveChange={(value) =>
+                              upsertLocal({
+                                ...selectedSetup,
+                                managed: { ...selectedSetup.managed, [field.id]: value },
+                              })
+                            }
+                            onSensitiveCommit={() => {
+                              const current = configRef.current;
+                              if (current) saveNow(current);
+                            }}
+                            onChange={(value) =>
+                              upsert({
+                                ...selectedSetup,
+                                managed: { ...selectedSetup.managed, [field.id]: value },
+                              })
+                            }
+                          />
+                        ))
+                    : null}
+
+                  {!selectedProfile.managed ? (
+                    <>
+                      <SettingsRow label="命令">
+                        <Input
+                          className="max-w-72 font-mono"
+                          value={selectedSetup.command ?? ""}
+                          onChange={(e) => upsert({ ...selectedSetup, command: e.target.value })}
+                        />
+                      </SettingsRow>
+                      <SettingsRow label="参数" description="空格分隔；含空格的参数用引号包裹">
+                        <Input
+                          className="max-w-72 font-mono"
+                          value={(selectedSetup.args ?? [])
+                            .map((a) => (/\s/.test(a) ? `"${a}"` : a))
+                            .join(" ")}
+                          onChange={(e) =>
+                            upsert({
+                              ...selectedSetup,
+                              args: splitShellArgs(e.target.value),
+                            })
+                          }
+                        />
+                      </SettingsRow>
+                    </>
+                  ) : null}
+                </div>
+
+                {!supportsZakura ? (
+                  <p className="text-xs text-muted-foreground">
+                    此 Agent 使用厂商专用协议，当前 Zakura Gateway 仅提供 OpenAI 兼容接口，请使用 Agent 自身配置。
+                  </p>
+                ) : null}
+
+                {modelProvider !== "zakura" && selectedSetup.setupMode === "oauth" ? (
+                  <div className="space-y-3">
+                    {selectedProfile.id === "claude-code" ? (
+                      <>
+                        <p className="text-xs text-muted-foreground">
+                          在本机运行 <span className="font-mono">claude setup-token</span>{" "}
+                          后将 token 粘贴到下方。若订阅 token 被拒绝，请改用 API Key。
+                        </p>
+                        {selectedProfile.managedFields
+                          .filter((field) => field.id === "oauth_token")
+                          .map((field) => (
+                            <ManagedFieldRow
+                              key={field.id}
+                              field={field}
+                              setup={selectedSetup}
+                              onSensitiveChange={(value) =>
+                                upsertLocal({
+                                  ...selectedSetup,
+                                  managed: { ...selectedSetup.managed, [field.id]: value },
+                                })
+                              }
+                              onSensitiveCommit={() => {
+                                const current = configRef.current;
+                                if (current) saveNow(current);
+                              }}
+                              onChange={() => undefined}
+                            />
+                          ))}
+                      </>
+                    ) : null}
+                    {selectedProfile.id === "codex" ? (
+                      <CodexDevicePanel
+                        key={`${id}:${authRecoveryVersion}`}
+                        agentId={{ spaceId: id }}
+                      />
+                    ) : null}
+                    {selectedProfile.id !== "claude-code" &&
+                    selectedProfile.id !== "codex" &&
+                    manualCommand ? (
+                      <div className="flex items-center justify-between gap-4 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
+                        <p className="min-w-0 text-xs text-muted-foreground">
+                          在容器内运行{" "}
+                          <span className="font-mono text-foreground">{manualCommand.display}</span>{" "}
+                          完成登录；对话遇到认证请求时也会弹出协议登录。
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="shrink-0"
+                          onClick={() => openTerminal(selectedProfile)}
+                        >
+                          <Terminal className="size-3.5" />
+                          进入容器登录
+                        </Button>
+                      </div>
+                    ) : null}
+                    {selectedProfile.id === "claude-code" || selectedProfile.id === "codex" ? (
+                      <p className="text-xs text-muted-foreground">
+                        也可在对话中通过 ACP 协议完成登录。
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {modelProvider !== "zakura" &&
+                selectedSetup.setupMode === "self" &&
+                manualCommand ? (
+                  <div className="flex items-center justify-between gap-4 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
+                    <p className="text-xs text-muted-foreground">
+                      登录凭据保存在工作区卷中。终端会自动运行{" "}
+                      <span className="font-mono text-foreground">{manualCommand.display}</span>，登录一次即可。
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => openTerminal(selectedProfile)}
+                    >
+                      <Terminal className="size-3.5" />
+                      进入容器内配置
+                    </Button>
+                  </div>
+                ) : null}
+
+                <div className="border-t border-border/60 pt-4">
+                  <AcpAuthRecoveryPanel
+                    key={`${id}:${selectedProfile.id}`}
+                    spaceId={id}
+                    profileId={selectedProfile.id}
+                    onReconciled={() => setAuthRecoveryVersion((version) => version + 1)}
+                  />
+                </div>
+              </div>
+
+              {!selectedProfile.managed ? (
+                <SheetFooter className="mt-auto shrink-0 flex-row items-center justify-between border-t border-border/60 px-5 py-3.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => {
+                      void (async () => {
+                        const ok = await confirm({
+                          title: `删除自定义 Agent「${selectedProfile.displayName}」？`,
+                          description: "已保存的命令与凭证会一并移除。",
+                          confirmLabel: "删除",
+                          destructive: true,
+                        });
+                        if (!ok) return;
+                        patch((prev) => {
+                          const agents = { ...prev.agents };
+                          delete agents[selectedProfile.id];
+                          return { ...prev, agents };
+                        }, true);
+                        setSelectedId(null);
+                      })();
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                    删除
+                  </Button>
+                </SheetFooter>
+              ) : null}
+            </>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      <Dialog
+        open={Boolean(installOutput)}
+        onOpenChange={(open) => {
+          if (!open) setInstallOutput(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>安装日志</DialogTitle>
+            <DialogDescription className="sr-only">
+              ACP 适配器镜像拉取与安装输出
+            </DialogDescription>
+          </DialogHeader>
+          <pre className="max-h-[60vh] overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+            {installOutput}
+          </pre>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setInstallOutput(null)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={customDialogOpen} onOpenChange={setCustomDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>添加自定义 ACP 命令</DialogTitle>
+            <DialogDescription>
+              输入工作区内可执行命令的标识，仅支持小写字母、数字、点、下划线与连字符。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const nextId = customId.trim().toLowerCase();
+              if (!/^[a-z0-9][a-z0-9._-]{0,47}$/.test(nextId)) {
+                toast.error("标识不合法");
+                return;
+              }
+              if (config.agents[nextId] || catalog.some((p) => p.id === nextId)) {
+                toast.error("该标识已存在");
+                return;
+              }
+              upsert(
+                {
+                  id: nextId,
+                  enabled: true,
+                  setupMode: "self",
+                  displayName: nextId,
+                  command: nextId,
+                  args: [],
+                  managed: {},
+                },
+                true,
+              );
+              setCustomId("");
+              setCustomDialogOpen(false);
+              setSelectedId(nextId);
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="acp-custom-id">命令标识</Label>
+              <Input
+                id="acp-custom-id"
+                className="font-mono"
+                value={customId}
+                onChange={(e) => setCustomId(e.target.value)}
+                placeholder="my-cli"
+                autoFocus
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCustomDialogOpen(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit" disabled={!customId.trim()}>
+                添加
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <WorkspaceTerminalDialog
         ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
         request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
@@ -998,6 +1104,33 @@ function ManagedFieldRow({
         }}
       />
     </SettingsRow>
+  );
+}
+
+function defaultSetupForProfile(profile: AcpPublicProfile): AcpAgentSetup {
+  const supportsZakura = supportsAcpZakuraRoute(profile);
+  const defaultMode: AcpSetupMode = supportsZakura
+    ? "api_key"
+    : (profile.setupModes[0] ?? "api_key");
+  return parseAcpAgentSetup(profile.id, {
+    enabled: false,
+    setupMode: defaultMode,
+    ...(supportsZakura ? { modelProvider: "zakura" } : {}),
+  });
+}
+
+function shouldDefaultToZakuraRoute(
+  profile: AcpPublicProfile,
+  setup: AcpAgentSetup,
+): boolean {
+  if (!supportsAcpZakuraRoute(profile)) return false;
+  if (setup.command?.trim()) return false;
+  if (setup.modelProvider === "zakura") return false;
+  if (setup.setupMode !== "api_key") return false;
+  return (
+    !setup.managed.api_key?.trim() &&
+    !setup.managed.base_url?.trim() &&
+    !setup.managed.oauth_token?.trim()
   );
 }
 
@@ -1112,11 +1245,21 @@ function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
           必须先确认原节点的旧登录、ACP 会话和凭据写入操作真实已结束。原节点离线或仍有 ACP / 登录容器时，服务端会拒绝恢复。
         </p>
         <p className="text-xs text-muted-foreground">恢复只解除认证隔离，保留现有凭据文件，不代表已成功登录；需要时请重新开始登录。</p>
-        <label className="flex items-start gap-2 text-xs text-muted-foreground">
-          <input type="checkbox" className="mt-0.5" checked={confirmed} disabled={!!busy || !expired || !snapshot?.recoveryToken}
-            onChange={(event) => setConfirmed(event.target.checked)} />
-          我已确认旧远端操作真实结束，并理解此操作不会删除凭据或完成登录。
-        </label>
+        <div className="flex items-start gap-2">
+          <Checkbox
+            id={`acp-recovery-confirm-${profileId}`}
+            className="mt-0.5"
+            checked={confirmed}
+            disabled={!!busy || !expired || !snapshot?.recoveryToken}
+            onCheckedChange={(checked) => setConfirmed(Boolean(checked))}
+          />
+          <Label
+            htmlFor={`acp-recovery-confirm-${profileId}`}
+            className="text-xs leading-relaxed font-normal text-muted-foreground"
+          >
+            我已确认旧远端操作真实结束，并理解此操作不会删除凭据或完成登录。
+          </Label>
+        </div>
         <Button type="button" variant="outline" size="sm"
           disabled={!!busy || !expired || !confirmed || !snapshot?.recoveryToken} onClick={() => void recover()}>
           {busy === "recover" ? "正在验证并解除隔离…" : "确认解除认证隔离"}

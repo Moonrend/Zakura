@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookmarkCheck,
-  Bot,
   Info,
   Check,
   ChevronLeft,
@@ -47,7 +46,9 @@ import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
 import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
 import { useMeOptional } from "@/components/me-context";
+import { AgentCharacter } from "./agent-character";
 import { BotFile } from "./bot-file";
+import type { BotProfileMeta } from "./bot-thread";
 import { UserAvatar } from "@/components/user-avatar";
 
 function isImageMime(mime: string, fileName: string): boolean {
@@ -232,7 +233,20 @@ function CopyButton({ text }: { text: string }) {
           />
         }
       >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        <span className="grid size-3.5 place-items-center">
+          <Copy
+            className={cn(
+              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity] duration-200 ease-overshoot",
+              copied ? "scale-50 opacity-0" : "scale-100 opacity-100",
+            )}
+          />
+          <Check
+            className={cn(
+              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity] duration-200 ease-overshoot",
+              copied ? "scale-100 opacity-100" : "scale-50 opacity-0",
+            )}
+          />
+        </span>
       </TooltipTrigger>
       <TooltipContent>{copied ? "已复制" : "复制"}</TooltipContent>
     </Tooltip>
@@ -523,6 +537,8 @@ function renderRunItems(
     onOpenFile?: (path: string) => void;
     agentId?: string | null;
     sessionId?: string | null;
+    isBotGroup?: boolean;
+    botProfiles?: ReadonlyMap<string, BotProfileMeta>;
     onPermission?: (requestId: string, optionId?: string, cancelled?: boolean) => void;
     onElicitation?: (requestId: string, cancelled?: boolean, content?: unknown) => void;
     onAskUser?: (input: {
@@ -647,11 +663,27 @@ function renderRunItems(
         </div>,
       );
     } else if (it.kind === "bot") {
+      const senderProfile =
+        (it.senderAgentId
+          ? opts.botProfiles?.get(it.senderAgentId)
+          : undefined) ??
+        (it.botName ? opts.botProfiles?.get(`name:${it.botName}`) : undefined);
+      const senderName = senderProfile?.name || it.botName || "Bot";
       blocks.push(
         <div key={`bot-${it.id}`} className="my-2 flex max-w-[92%] items-start gap-2.5">
-          <Bot aria-hidden="true" className="mt-1 size-4 shrink-0 text-muted-foreground" />
+          {opts.isBotGroup ? (
+            <AgentCharacter
+              mood="idle"
+              name={senderName}
+              color={senderProfile?.color}
+              shape={senderProfile?.shape}
+              label={senderName}
+              className="mt-0.5 size-7"
+              svgClassName="size-7"
+            />
+          ) : null}
           <div className="min-w-0 space-y-1">
-            <div className="text-xs text-muted-foreground">{it.botName || "Bot"}<span className="ml-2">{it.platform === "zakurabot" ? "Zakura Bot" : it.platform}</span></div>
+            <div className="text-xs text-muted-foreground">{senderName}<span className="ml-2">{it.platform === "zakurabot" ? "Zakura Bot" : it.platform}</span></div>
             <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5">
               <GeneratedUIContent content={it.content} final messageId={it.id} runId={it.runId} canSubmit={false} readOnly />
             </div>
@@ -829,6 +861,8 @@ export function ChatMessages({
   agentName,
   agentId,
   sessionId,
+  isBotGroup,
+  botProfiles,
   canAct,
   editingMessageId,
   onRegenerate,
@@ -848,6 +882,8 @@ export function ChatMessages({
   agentName?: string;
   agentId?: string | null;
   sessionId?: string | null;
+  isBotGroup?: boolean;
+  botProfiles?: ReadonlyMap<string, BotProfileMeta>;
   canAct: boolean;
   onUIContinue?: UIContinue;
   readOnly?: boolean;
@@ -1018,19 +1054,44 @@ export function ChatMessages({
                 </div>
               )}
 
-              {renderRunItems(runItems, {
-                showStatus: turnRunning,
-                canAct,
-                onRetry: () => onRegenerate(turn.message.id),
-                onOpenFile,
-                agentId,
-                sessionId,
-                onPermission,
-                onElicitation,
-                onAskUser,
-                onUIContinue,
-                readOnly,
-              })}
+              {turn.variants.length > 1 ? (
+                <div
+                  key={`variant:${turn.variantIndex}`}
+                  className="animate-session-switch col-span-full grid grid-cols-subgrid gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
+                >
+                  {renderRunItems(runItems, {
+                    showStatus: turnRunning,
+                    canAct,
+                    onRetry: () => onRegenerate(turn.message.id),
+                    onOpenFile,
+                    agentId,
+                    sessionId,
+                    isBotGroup,
+                    botProfiles,
+                    onPermission,
+                    onElicitation,
+                    onAskUser,
+                    onUIContinue,
+                    readOnly,
+                  })}
+                </div>
+              ) : (
+                renderRunItems(runItems, {
+                  showStatus: turnRunning,
+                  canAct,
+                  onRetry: () => onRegenerate(turn.message.id),
+                  onOpenFile,
+                  agentId,
+                  sessionId,
+                  isBotGroup,
+                  botProfiles,
+                  onPermission,
+                  onElicitation,
+                  onAskUser,
+                  onUIContinue,
+                  readOnly,
+                })
+              )}
 
               {sharedFiles.length > 0 && (
                 <SharedFileCards files={sharedFiles} onOpenFile={onOpenFile} />

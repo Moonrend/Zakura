@@ -257,6 +257,7 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	if err != nil {
 		return err
 	}
+	agent.EnableMemory = agent.EnableMemory && spaceConfigMemoryEnabled(space.Config)
 	target := req.MessageID
 	if req.SkipUserMessage {
 		target = req.ReplyToMessageID

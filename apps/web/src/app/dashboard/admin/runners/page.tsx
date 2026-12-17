@@ -16,6 +16,13 @@ import {
   TableEmpty,
 } from "@/components/ui/data-table";
 import { SearchField } from "@/components/ui/search-field";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -27,6 +34,18 @@ import {
 } from "@/components/ui/table";
 
 const COL_COUNT = 6;
+
+const SHARED_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "shared", label: "已共享" },
+  { value: "private", label: "未共享" },
+];
+
+const STATUS_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "online", label: "在线" },
+  { value: "offline", label: "离线" },
+];
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminRunnersPage() {
@@ -73,30 +92,54 @@ export default function AdminRunnersPage() {
           className="w-full sm:w-72"
           aria-label="搜索 Runner"
         />
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          共享
-          <select
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span>共享</span>
+          <Select
             value={shared}
-            onChange={(e) => setShared(e.target.value)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            items={SHARED_OPTIONS}
+            onValueChange={(value) => {
+              if (value) setShared(value);
+            }}
           >
-            <option value="all">全部</option>
-            <option value="shared">已共享</option>
-            <option value="private">未共享</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          状态
-          <select
+            <SelectTrigger
+              aria-label="筛选共享状态"
+              className="min-w-24 text-xs text-foreground"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SHARED_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span>状态</span>
+          <Select
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            items={STATUS_OPTIONS}
+            onValueChange={(value) => {
+              if (value) setStatus(value);
+            }}
           >
-            <option value="all">全部</option>
-            <option value="online">在线</option>
-            <option value="offline">离线</option>
-          </select>
-        </label>
+            <SelectTrigger
+              aria-label="筛选在线状态"
+              className="min-w-24 text-xs text-foreground"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </ListToolbar>
 
       {list.error ? (

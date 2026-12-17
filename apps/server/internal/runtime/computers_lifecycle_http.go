@@ -118,6 +118,10 @@ func (h *handler) computerDestroyers() map[computers.Provider]computers.Destruct
 		computers.E2B:       e2bComputerProvider{h: h},
 	}
 }
+func computerLifecycleAdapterAvailable(p computers.Provider) bool {
+	return p == computers.Server || p == computers.Temporary || p == computers.E2B || p == computers.Railway || p == computers.SSH
+}
+
 func (h *handler) computerLifecycleScope(w http.ResponseWriter, r *http.Request) (computers.Computer, bool) {
 	if !h.manageComputerScope(w, r) {
 		return computers.Computer{}, false
@@ -135,7 +139,7 @@ func (h *handler) computerLifecycleScope(w http.ResponseWriter, r *http.Request)
 	}
 	// Adapters without a registered provider stay unavailable rather than
 	// failing at dispatch.
-	if c.Provider != computers.Server && c.Provider != computers.Temporary && c.Provider != computers.E2B && c.Provider != computers.Railway && c.Provider != computers.SSH {
+	if !computerLifecycleAdapterAvailable(c.Provider) {
 		httpx.Error(w, http.StatusNotImplemented, "computer lifecycle adapter is unavailable")
 		return computers.Computer{}, false
 	}

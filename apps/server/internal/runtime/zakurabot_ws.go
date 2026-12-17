@@ -287,6 +287,9 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 	agents := []map[string]any{}
 	bindings := map[string]string{}
 	for _, item := range loaded {
+		if httpx.AuthorizeResource(ctx, h.deps, actor, item.SpaceID, item.ID) != nil {
+			continue
+		}
 		var bindingID string
 
 		var bindingRow struct {

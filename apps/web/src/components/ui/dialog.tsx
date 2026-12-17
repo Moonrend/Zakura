@@ -31,7 +31,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/40 backdrop-blur-sm supports-backdrop-filter:bg-black/30 duration-200 ease-out-soft data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-black/40 backdrop-blur-sm supports-backdrop-filter:bg-black/30 transition-opacity duration-[220ms] ease-fluid data-ending-style:opacity-0 data-ending-style:duration-[160ms] data-starting-style:opacity-0",
         className
       )}
       {...props}
@@ -56,7 +56,10 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-surface-5 duration-200 ease-out-soft outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border border-border/80 bg-popover p-5 text-sm text-popover-foreground shadow-surface-6 outline-none sm:max-w-sm",
+          "transition-[opacity,transform] duration-[240ms] ease-fluid data-ending-style:duration-[160ms]",
+          "data-starting-style:translate-y-[calc(-50%+0.5rem)] data-starting-style:scale-[0.96] data-starting-style:opacity-0",
+          "data-ending-style:translate-y-[calc(-50%+0.375rem)] data-ending-style:scale-[0.97] data-ending-style:opacity-0",
           className
         )}
         {...props}
@@ -68,7 +71,7 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-2 right-2"
+                className="absolute top-3 right-3"
                 size="icon-sm"
               />
             }
@@ -105,7 +108,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end",
         className
       )}
       {...props}

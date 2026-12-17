@@ -34,6 +34,9 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(source.SpaceID) == "" {
+		return nil, errors.New("bot must belong to a Space")
+	}
 	if err := httpx.AuthorizeResource(ctx, h.deps, actor, source.SpaceID, id); err != nil {
 		return nil, err
 	}
@@ -46,6 +49,10 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		return builtinJSON(roster)
 	case "send":
 		if bindings[input.Target] == "" || input.Target == id {
+			return nil, errors.New("select another bot in this Space")
+		}
+		targetAgent, err := h.store.GetAgent(ctx, tenant, input.Target)
+		if err != nil || targetAgent.SpaceID != source.SpaceID {
 			return nil, errors.New("select another bot in this Space")
 		}
 		text := strings.TrimSpace(input.Message)
@@ -73,6 +80,10 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		}
 		if input.Action == "rename" {
 			if bindings[input.Target] == "" {
+				return nil, ErrNotFound
+			}
+			targetAgent, err := h.store.GetAgent(ctx, tenant, input.Target)
+			if err != nil || targetAgent.SpaceID != source.SpaceID {
 				return nil, ErrNotFound
 			}
 			a, err := h.store.UpdateAgent(ctx, tenant, input.Target, map[string]any{"name": name})
@@ -105,6 +116,10 @@ func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instr
 			if bindings[member] == "" || seen[member] {
 				return nil, errors.New("group members must be distinct bots in this Space")
 			}
+			memberAgent, err := h.store.GetAgent(ctx, tenant, member)
+			if err != nil || memberAgent.SpaceID != space {
+				return nil, errors.New("group members must be distinct bots in this Space")
+			}
 			seen[member] = true
 		}
 		next.Description = "Bot group"
@@ -132,8 +147,9 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid group")
 		return
 	}
+	input.SpaceID = strings.TrimSpace(input.SpaceID)
 	input.Name = strings.TrimSpace(input.Name)
-	if input.Name == "" || len([]rune(input.Name)) > 100 || httpx.AuthorizeResource(r.Context(), h.deps, actor, input.SpaceID, "") != nil {
+	if input.SpaceID == "" || input.Name == "" || len([]rune(input.Name)) > 100 || httpx.AuthorizeResource(r.Context(), h.deps, actor, input.SpaceID, "") != nil {
 		httpx.Error(w, 400, "invalid group name or Space")
 		return
 	}

@@ -723,8 +723,6 @@ export type {
   SkillFile,
   SkillPackage,
   SkillRecord,
-  AgentSkillStatus,
-  AgentSkillRecord,
   SkillSearchItem,
   SkillSearchPage,
   SkillRepoSummary,
@@ -826,6 +824,8 @@ export type {
   AcpPromptAttachment,
   AcpPromptBlockPlanItem,
   AcpPromptPlan,
+  AcpCommandInput,
+  AcpAvailableCommand,
   AcpRuntimeStatus,
   AcpPermissionOption,
 } from "./acp.js";

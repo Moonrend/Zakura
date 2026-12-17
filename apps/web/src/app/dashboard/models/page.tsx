@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -21,14 +22,24 @@ import {
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { SettingsHeader, TableActions } from "@/components/settings-shell";
+import { Disclosure } from "@/components/ui/disclosure";
+import { SettingsHeader, SettingsSection, TableActions } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Sheet,
   SheetContent,
@@ -100,12 +111,20 @@ const CAPABILITY_LABEL: Record<string, string> = {
   evaluation: "评估",
 };
 
-const DEFAULT_CAPABILITIES: ModelCapabilityFilter[] = [
+const PRIMARY_DEFAULT_CAPABILITIES: ModelCapabilityFilter[] = [
   "chat",
+  "evaluation",
+];
+
+const EXTRA_DEFAULT_CAPABILITIES: ModelCapabilityFilter[] = [
   "embedding",
   "rerank",
-  "evaluation",
   "image",
+];
+
+const DEFAULT_CAPABILITIES: ModelCapabilityFilter[] = [
+  ...PRIMARY_DEFAULT_CAPABILITIES,
+  ...EXTRA_DEFAULT_CAPABILITIES,
 ];
 
 function toSelectorItems(models: ChatModelOption[]): ModelRouteSelectorItem[] {
@@ -207,7 +226,9 @@ function ModelRoutesPageInner() {
   const [refreshingMeta, setRefreshingMeta] = useState(false);
   const [metadataRefresh, setMetadataRefresh] = useState<ModelCatalogRefreshResult | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [unmatchedOpen, setUnmatchedOpen] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
+  const [metaSnapshot, setMetaSnapshot] = useState("{}");
   const [editDep, setEditDep] = useState<Deployment | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -225,6 +246,8 @@ function ModelRoutesPageInner() {
     Partial<Record<ModelCapabilityFilter, ChatModelOption[]>>
   >({});
   const [defaultsLoading, setDefaultsLoading] = useState(false);
+  const [moreDefaultsOpen, setMoreDefaultsOpen] = useState(false);
+  const defaultsInitRef = useRef(false);
 
   const capabilityItems = useMemo(
     () =>
@@ -291,9 +314,17 @@ function ModelRoutesPageInner() {
       setGroups(modelRes.models);
       setSelected(new Set());
       if (modelRes.capabilities?.length) setCapabilities(modelRes.capabilities);
-      setDefaultModels(
-        Object.fromEntries(capEntries as Array<readonly [ModelCapabilityFilter, ChatModelOption[]]>),
+      const nextDefaults = Object.fromEntries(
+        capEntries as Array<readonly [ModelCapabilityFilter, ChatModelOption[]]>,
       );
+      setDefaultModels(nextDefaults);
+      if (!defaultsInitRef.current) {
+        defaultsInitRef.current = true;
+        const hasExtraConfigured = EXTRA_DEFAULT_CAPABILITIES.some((cap) =>
+          (nextDefaults[cap] ?? []).some((m) => m.isDefault),
+        );
+        if (hasExtraConfigured) setMoreDefaultsOpen(true);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -505,17 +536,27 @@ function ModelRoutesPageInner() {
       <SettingsHeader
         title="模型"
         actions={
-          <div className="flex flex-wrap gap-2">
-            {selected.size > 0 ? (
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => void removeSelected()}
-              >
-                <Trash2 className="size-3.5" />
-                删除选中（{selected.size}）
-              </Button>
-            ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <AnimatePresence initial={false}>
+              {selected.size > 0 ? (
+                <motion.div
+                  key="batch-delete"
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
+                >
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => void removeSelected()}
+                  >
+                    <Trash2 className="size-3.5" />
+                    删除选中（{selected.size}）
+                  </Button>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
             <Button
               size="sm"
               variant="outline"
@@ -540,50 +581,92 @@ function ModelRoutesPageInner() {
       <p className="text-sm text-muted-foreground">
         从
         <Link href="/dashboard/models/upstreams" className="mx-1 underline underline-offset-2">
-          上游
+          上游供应商
         </Link>
         同步或手动添加模型部署。
       </p>
 
-      <div className="space-y-3 rounded-lg border border-border p-4">
-        <div>
-          <p className="text-sm font-medium">团队默认模型</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            未指定模型时按能力使用下方选择；多上游可选「自动」动态路由。
-          </p>
-        </div>
+      <SettingsSection
+        title="默认模型"
+        description="未单独指定模型时按能力使用以下默认路由"
+      >
         {defaultsLoading && Object.keys(defaultModels).length === 0 ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" />
             加载默认模型…
           </div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {DEFAULT_CAPABILITIES.map((capability) => {
-              const models = defaultModels[capability] ?? [];
-              const selected = models.find((m) => m.isDefault) ?? null;
-              return (
-                <div key={capability} className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">
-                    {CAPABILITY_LABEL[capability] ?? capability}
-                  </Label>
-                  <ModelRouteSelector
-                    items={toSelectorItems(models)}
-                    value={selected?.alias ?? null}
-                    routeId={selected?.defaultRouteId ?? null}
-                    onSelectionChange={(alias, routeId) =>
-                      void setCapabilityDefault(capability, alias, routeId)
-                    }
-                    disabled={models.length === 0}
-                    placeholder={models.length === 0 ? "暂无模型" : "选择默认模型"}
-                    className="h-9 max-w-none w-full justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground"
-                  />
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {PRIMARY_DEFAULT_CAPABILITIES.map((cap) => {
+                const models = defaultModels[cap] ?? [];
+                const activeModel = models.find((m) => m.isDefault) ?? null;
+                return (
+                  <div key={cap} className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">
+                      {CAPABILITY_LABEL[cap] ?? cap}
+                    </Label>
+                    <ModelRouteSelector
+                      items={toSelectorItems(models)}
+                      value={activeModel?.alias ?? null}
+                      routeId={activeModel?.defaultRouteId ?? null}
+                      onSelectionChange={(alias, routeId) =>
+                        void setCapabilityDefault(cap, alias, routeId)
+                      }
+                      disabled={models.length === 0}
+                      placeholder={models.length === 0 ? "暂无模型" : "选择默认模型"}
+                      className="h-9 max-w-none w-full justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div>
+              <button
+                type="button"
+                aria-expanded={moreDefaultsOpen}
+                onClick={() => setMoreDefaultsOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 transition-transform duration-200 ease-fluid",
+                    moreDefaultsOpen && "rotate-180",
+                  )}
+                />
+                更多能力默认模型
+              </button>
+              <Disclosure open={moreDefaultsOpen}>
+                <div className="grid gap-3 pt-3 sm:grid-cols-3">
+                  {EXTRA_DEFAULT_CAPABILITIES.map((cap) => {
+                    const models = defaultModels[cap] ?? [];
+                    const activeModel = models.find((m) => m.isDefault) ?? null;
+                    return (
+                      <div key={cap} className="space-y-1.5">
+                        <Label className="text-xs text-muted-foreground">
+                          {CAPABILITY_LABEL[cap] ?? cap}
+                        </Label>
+                        <ModelRouteSelector
+                          items={toSelectorItems(models)}
+                          value={activeModel?.alias ?? null}
+                          routeId={activeModel?.defaultRouteId ?? null}
+                          onSelectionChange={(alias, routeId) =>
+                            void setCapabilityDefault(cap, alias, routeId)
+                          }
+                          disabled={models.length === 0}
+                          placeholder={models.length === 0 ? "暂无模型" : "选择默认模型"}
+                          className="h-9 max-w-none w-full justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
+              </Disclosure>
+            </div>
           </div>
         )}
-      </div>
+      </SettingsSection>
 
       <div className="flex flex-wrap items-center gap-2">
         <Label className="text-xs text-muted-foreground">能力</Label>
@@ -611,23 +694,18 @@ function ModelRoutesPageInner() {
         </Select>
       </div>
 
-      {metadataRefresh?.unmatchedModels && metadataRefresh.unmatchedModels.length > 0 && (
-        <details className="rounded-md border border-border p-3 text-sm">
-          <summary className="cursor-pointer text-muted-foreground">
-            查看 {metadataRefresh.unmatchedModels.length} 个未匹配模型及原因
-          </summary>
-          <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto">
-            {metadataRefresh.unmatchedModels.map((model) => (
-              <li key={model.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1">
-                <code className="break-all text-xs">{model.nativeModel}</code>
-                <span className="text-xs text-muted-foreground">
-                  {modelCatalogUnmatchedReason(model.reason)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      {metadataRefresh?.unmatchedModels && metadataRefresh.unmatchedModels.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-2/60 px-3.5 py-2.5 text-xs text-muted-foreground ring-1 ring-border/65">
+          <span>上次刷新有 {metadataRefresh.unmatchedModels.length} 个模型未匹配目录</span>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setUnmatchedOpen(true)}
+          >
+            查看 {metadataRefresh.unmatchedModels.length} 个未匹配模型
+          </Button>
+        </div>
+      ) : null}
 
       {rows.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
@@ -739,7 +817,7 @@ function ModelRoutesPageInner() {
                 <div>
                   <Label>上游</Label>
                   <Select
-                    value={upstreamId}
+                    value={upstreamId || null}
                     onValueChange={(v) => {
                       if (v != null) setUpstreamId(v);
                     }}
@@ -820,7 +898,7 @@ function ModelRoutesPageInner() {
                   onChange={(e) => setWeight(e.target.value)}
                 />
               </div>
-              <div className="space-y-2 rounded-md border border-border p-3">
+              <div className="space-y-2 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
                 <div>
                   <Label>默认思考强度</Label>
                   <Select
@@ -859,26 +937,24 @@ function ModelRoutesPageInner() {
                 ) : null}
               </div>
 
-              <div className="rounded-md border border-border">
-                <button
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-medium">模型元数据</div>
+                  <p className="text-xs text-muted-foreground">
+                    自定义推理档位或目录扩展字段
+                  </p>
+                </div>
+                <Button
                   type="button"
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-muted/50"
-                  onClick={() => setMetaOpen((v) => !v)}
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setMetaSnapshot(metaJson);
+                    setMetaOpen(true);
+                  }}
                 >
-                  <span>模型元数据 JSON</span>
-                  <ChevronDown
-                    className={`size-4 shrink-0 text-muted-foreground transition-transform ${metaOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-                {metaOpen ? (
-                  <div className="border-t border-border p-3">
-                    <Textarea
-                      className="min-h-56 max-h-[45vh] font-mono text-xs"
-                      value={metaJson}
-                      onChange={(e) => setMetaJson(e.target.value)}
-                    />
-                  </div>
-                ) : null}
+                  编辑元数据 JSON
+                </Button>
               </div>
             </div>
           </div>
@@ -895,6 +971,68 @@ function ModelRoutesPageInner() {
           </div>
         </SheetContent>
       </Sheet>
+
+      <Dialog open={unmatchedOpen} onOpenChange={setUnmatchedOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              未匹配模型（{metadataRefresh?.unmatchedModels?.length ?? 0}）
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              刷新模型目录元数据时未能匹配的模型名称及原因
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[60vh] divide-y divide-border/70 overflow-y-auto rounded-xl bg-surface-2/60 px-3.5 ring-1 ring-border/65">
+            {(metadataRefresh?.unmatchedModels ?? []).map((model) => (
+              <li
+                key={model.id}
+                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5"
+              >
+                <code className="break-all font-mono text-xs text-foreground">
+                  {model.nativeModel}
+                </code>
+                <span className="text-xs text-muted-foreground">
+                  {modelCatalogUnmatchedReason(model.reason)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setUnmatchedOpen(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={metaOpen} onOpenChange={setMetaOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>编辑元数据 JSON</DialogTitle>
+            <DialogDescription className="sr-only">
+              编辑模型部署的自定义 JSON 元数据
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            className="max-h-[55vh] font-mono text-xs"
+            rows={10}
+            value={metaJson}
+            onChange={(e) => setMetaJson(e.target.value)}
+          />
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setMetaJson(metaSnapshot);
+                setMetaOpen(false);
+              }}
+            >
+              取消
+            </Button>
+            <Button onClick={() => setMetaOpen(false)}>完成</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

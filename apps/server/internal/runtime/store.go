@@ -237,6 +237,9 @@ func (s *Store) UpdateSpace(ctx context.Context, tenant, id string, patch map[st
 				b, _ = json.Marshal(incoming)
 				v = string(b)
 			}
+			if (k == "avatarColor" || k == "avatarShape" || k == "avatarUrl") && v == "" {
+				v = nil
+			}
 			sets = append(sets, col+"=?")
 			args = append(args, v)
 		}
@@ -376,6 +379,9 @@ func (s *Store) UpdateAgent(ctx context.Context, tenant, id string, patch map[st
 		for key, column := range allowed {
 			if key != "config" {
 				if v, ok := patch[key]; ok {
+					if (key == "avatarColor" || key == "avatarShape" || key == "avatarUrl") && v == "" {
+						v = nil
+					}
 					columns[column] = v
 				}
 			}
@@ -409,6 +415,9 @@ func (s *Store) UpdateAgent(ctx context.Context, tenant, id string, patch map[st
 				}
 				b, _ = json.Marshal(config)
 				v = string(b)
+			}
+			if (k == "avatarColor" || k == "avatarShape" || k == "avatarUrl") && v == "" {
+				v = nil
 			}
 			sets = append(sets, col+"=?")
 			args = append(args, v)
@@ -617,6 +626,106 @@ func (s *Store) AppendEvent(ctx context.Context, tenant, agent, session, typ str
 	})
 	return out, e
 }
+type EventsPage struct {
+	Events       []Event
+	HasMore      bool
+	HasMoreAfter bool
+}
+
+type rawEventRow struct {
+	ID        string  `gorm:"column:id"`
+	SessionID string  `gorm:"column:session_id"`
+	Seq       int64   `gorm:"column:seq"`
+	Type      string  `gorm:"column:type"`
+	RunID     *string `gorm:"column:run_id"`
+	Raw       string  `gorm:"column:payload_json"`
+	CreatedAt string  `gorm:"column:created_at"`
+}
+
+func decodeRawEvents(rows []rawEventRow, reverse bool) []Event {
+	out := make([]Event, 0, len(rows))
+	if reverse {
+		for i := len(rows) - 1; i >= 0; i-- {
+			c := rows[i]
+			out = append(out, Event{ID: c.ID, SessionID: c.SessionID, Seq: c.Seq, Type: c.Type, RunID: c.RunID, Payload: json.RawMessage(c.Raw), CreatedAt: parseTime(c.CreatedAt)})
+		}
+		return out
+	}
+	for _, c := range rows {
+		out = append(out, Event{ID: c.ID, SessionID: c.SessionID, Seq: c.Seq, Type: c.Type, RunID: c.RunID, Payload: json.RawMessage(c.Raw), CreatedAt: parseTime(c.CreatedAt)})
+	}
+	return out
+}
+
+func (s *Store) ListEventsPage(ctx context.Context, tenant, agent, session string, after, before, around int64, limit int) (EventsPage, error) {
+	if _, e := s.GetSession(ctx, tenant, agent, session); e != nil {
+		return EventsPage{}, e
+	}
+	if limit < 1 || limit > 1000 {
+		limit = 200
+	}
+	hidden := []string{"context.messages", "context.template", "context.checkpoint"}
+	base := func() *gorm.DB {
+		return s.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").
+			Select("id,session_id,seq,type,run_id,payload_json,created_at").
+			Where("session_id = ?", session).
+			Where("type NOT IN ?", hidden)
+	}
+	if around > 0 {
+		half := max(1, limit/2)
+		var olderRows []rawEventRow
+		if e := base().Where("seq < ?", around).Order("seq DESC").Limit(half + 1).Scan(&olderRows).Error; e != nil {
+			return EventsPage{}, e
+		}
+		hasMore := len(olderRows) > half
+		if hasMore {
+			olderRows = olderRows[:half]
+		}
+		rem := max(1, limit-len(olderRows))
+		var newerRows []rawEventRow
+		if e := base().Where("seq >= ?", around).Order("seq ASC").Limit(rem + 1).Scan(&newerRows).Error; e != nil {
+			return EventsPage{}, e
+		}
+		hasMoreAfter := len(newerRows) > rem
+		if hasMoreAfter {
+			newerRows = newerRows[:rem]
+		}
+		events := append(decodeRawEvents(olderRows, true), decodeRawEvents(newerRows, false)...)
+		return EventsPage{Events: events, HasMore: hasMore, HasMoreAfter: hasMoreAfter}, nil
+	}
+	if before > 0 {
+		var rows []rawEventRow
+		if e := base().Where("seq < ?", before).Order("seq DESC").Limit(limit + 1).Scan(&rows).Error; e != nil {
+			return EventsPage{}, e
+		}
+		hasMore := len(rows) > limit
+		if hasMore {
+			rows = rows[:limit]
+		}
+		return EventsPage{Events: decodeRawEvents(rows, true), HasMore: hasMore}, nil
+	}
+	if after > 0 {
+		var rows []rawEventRow
+		if e := base().Where("seq > ?", after).Order("seq ASC").Limit(limit + 1).Scan(&rows).Error; e != nil {
+			return EventsPage{}, e
+		}
+		hasMoreAfter := len(rows) > limit
+		if hasMoreAfter {
+			rows = rows[:limit]
+		}
+		return EventsPage{Events: decodeRawEvents(rows, false), HasMoreAfter: hasMoreAfter}, nil
+	}
+	var rows []rawEventRow
+	if e := base().Order("seq DESC").Limit(limit + 1).Scan(&rows).Error; e != nil {
+		return EventsPage{}, e
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return EventsPage{Events: decodeRawEvents(rows, true), HasMore: hasMore}, nil
+}
+
 func (s *Store) ListEvents(ctx context.Context, tenant, agent, session string, after int64, limit int) ([]Event, error) {
 	if space, ok := gatewaySpace(agent); ok {
 		return s.gatewayEvents(ctx, tenant, space, session, after, limit)
@@ -627,23 +736,11 @@ func (s *Store) ListEvents(ctx context.Context, tenant, agent, session string, a
 	if limit < 1 || limit > 1000 {
 		limit = 200
 	}
-	var rows []struct {
-		ID        string  `gorm:"column:id"`
-		SessionID string  `gorm:"column:session_id"`
-		Seq       int64   `gorm:"column:seq"`
-		Type      string  `gorm:"column:type"`
-		RunID     *string `gorm:"column:run_id"`
-		Raw       string  `gorm:"column:payload_json"`
-		CreatedAt string  `gorm:"column:created_at"`
-	}
+	var rows []rawEventRow
 	if e := s.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("id,session_id,seq,type,run_id,payload_json,created_at").Where("session_id = ? AND seq > ?", session, after).Where("type NOT IN ?", []string{"context.messages", "context.template", "context.checkpoint"}).Order("seq").Limit(limit).Scan(&rows).Error; e != nil {
 		return nil, e
 	}
-	out := make([]Event, 0, len(rows))
-	for _, c := range rows {
-		out = append(out, Event{ID: c.ID, SessionID: c.SessionID, Seq: c.Seq, Type: c.Type, RunID: c.RunID, Payload: json.RawMessage(c.Raw), CreatedAt: parseTime(c.CreatedAt)})
-	}
-	return out, nil
+	return decodeRawEvents(rows, false), nil
 }
 func (s *Store) StartRun(ctx context.Context, tenant, agent, session, content string, attachments, options json.RawMessage) (Run, error) {
 	return s.StartRunWith(ctx, tenant, agent, session, runStartSpec{Content: content, Attachments: attachments, Options: options})

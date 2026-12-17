@@ -73,8 +73,17 @@ func (h *handler) platformContainerAction(ctx context.Context, id, action string
 			method = http.MethodGet
 			suffix = "logs?stdout=true&stderr=true&tail=500"
 		}
-		raw, _, err := dockerCall(ctx, method, "/v1.43/containers/"+id+"/"+suffix, nil)
-		return string(raw), err
+		raw, status, err := dockerCall(ctx, method, "/containers/"+id+"/"+suffix, nil)
+		if err != nil {
+			if action == "stop" && status == http.StatusNotFound {
+				return "", nil
+			}
+			return string(raw), err
+		}
+		if action == "logs" {
+			return demuxDockerLogs(raw), nil
+		}
+		return string(raw), nil
 	}
 	if action == "logs" {
 		var out struct{ Logs string }

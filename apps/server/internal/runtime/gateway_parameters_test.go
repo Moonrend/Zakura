@@ -122,3 +122,25 @@ func TestGatewayStreamingUsageVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayResponsesBridgeAcceptsCodexReasoningHints(t *testing.T) {
+	body := map[string]any{
+		"model":   "opencode-go/deepseek-v4.1-flash",
+		"input":   "hello",
+		"store":   false,
+		"include": []any{"reasoning.encrypted_content"},
+		"reasoning": map[string]any{
+			"effort":  "medium",
+			"summary": "auto",
+		},
+	}
+	for _, protocol := range []string{"openai", "anthropic"} {
+		if err := validateBridgeParameters(protocol, "responses", body); err != nil {
+			t.Fatalf("protocol=%s rejected benign Codex Responses hints: %v", protocol, err)
+		}
+	}
+	badInclude := map[string]any{"include": []any{"file_search_call.results"}}
+	if err := validateBridgeParameters("openai", "responses", badInclude); err == nil {
+		t.Fatal("unsupported include value was not rejected")
+	}
+}

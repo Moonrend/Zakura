@@ -106,10 +106,24 @@ func (h *handler) patchMCPConfig(ctx context.Context, tenant, id string, patch j
 			}
 		}
 	}
-	for _, key := range []string{"ownerSpaceId", "serverComputerId", "runtimeNodeId", "dataSpaceId", "dataPath", "workspaceTarget"} {
+	for _, key := range []string{"ownerSpaceId", "ownerAgentId", "installScope", "serverComputerId", "runtimeNodeId", "dataSpaceId", "dataPath", "workspaceTarget"} {
 		if value, ok := next[key]; ok {
+			curVal := current[key]
+			if key == "installScope" && curVal == nil {
+				curVal = canonicalMCPInstallScope(inst.InstallScope, inst.Config, inst.AgentID, inst.OwnerAgentID)
+			}
+			if key == "ownerSpaceId" && curVal == nil {
+				if ownerSpace := canonicalMCPOwnerSpaceID(inst.OwnerSpaceID, inst.Config); ownerSpace != "" {
+					curVal = ownerSpace
+				}
+			}
+			if key == "ownerAgentId" && curVal == nil {
+				if ownerAgent := canonicalMCPOwnerAgentID(inst.OwnerAgentID, inst.Config, inst.AgentID); ownerAgent != "" {
+					curVal = ownerAgent
+				}
+			}
 			a, _ := json.Marshal(value)
-			b, _ := json.Marshal(current[key])
+			b, _ := json.Marshal(curVal)
 			if string(a) != string(b) {
 				return "", "", errors.New("MCP ownership and runtime provenance cannot be patched")
 			}

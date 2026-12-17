@@ -19,6 +19,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -379,7 +387,7 @@ export function UpstreamModelSetup({
             <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
             {syncing ? "正在解析" : "从供应商导入"}
           </Button> : null}
-          <Button size="sm" variant="outline" disabled={saving} onClick={() => setManualOpen((open) => !open)}>
+          <Button size="sm" variant="outline" disabled={saving} onClick={() => setManualOpen(true)}>
             <Plus className="size-3.5" />
             手动添加
           </Button>
@@ -397,47 +405,68 @@ export function UpstreamModelSetup({
         </p>
       ) : null}
 
-      {manualOpen ? (
-        <div className="grid gap-3 rounded-lg border border-border bg-muted/15 p-3 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor={`native-model-${upstreamId}`}>模型 ID</Label>
-            <Input
-              id={`native-model-${upstreamId}`}
-              value={nativeModel}
-              onChange={(event) => setNativeModel(event.target.value)}
-              placeholder="例如 claude-sonnet-4-20250514"
-            />
+      <Dialog open={manualOpen} onOpenChange={setManualOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>手动添加模型</DialogTitle>
+            <DialogDescription className="sr-only">
+              填写模型 ID、规范名与能力类型以手动添加上游模型
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3.5">
+            <div className="space-y-1.5">
+              <Label htmlFor={`native-model-${upstreamId}`}>模型 ID</Label>
+              <Input
+                id={`native-model-${upstreamId}`}
+                value={nativeModel}
+                onChange={(event) => setNativeModel(event.target.value)}
+                placeholder="例如 claude-sonnet-4-20250514"
+              />
+            </div>
+            {variant === "manage" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={`canonical-model-${upstreamId}`}>规范名（可选）</Label>
+                  <Input
+                    id={`canonical-model-${upstreamId}`}
+                    value={canonicalModel}
+                    onChange={(event) => setCanonicalModel(event.target.value)}
+                    placeholder="自动匹配"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`capability-model-${upstreamId}`}>能力</Label>
+                  <Select
+                    value={evaluationOnly ? "evaluation" : capability}
+                    onValueChange={(value) => value && setCapability(value)}
+                    items={capabilityItems}
+                  >
+                    <SelectTrigger id={`capability-model-${upstreamId}`} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {capabilityItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ) : null}
           </div>
-          {variant === "manage" ? (
-            <>
-              <div className="space-y-1.5">
-                <Label>规范名（可选）</Label>
-                <Input
-                  value={canonicalModel}
-                  onChange={(event) => setCanonicalModel(event.target.value)}
-                  placeholder="自动匹配"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label>能力</Label>
-                <Select value={evaluationOnly ? "evaluation" : capability} onValueChange={(value) => value && setCapability(value)} items={capabilityItems}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {capabilityItems.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            </>
-          ) : null}
-          <div className="flex justify-end gap-2 sm:col-span-2">
-            <Button size="sm" variant="ghost" onClick={() => setManualOpen(false)}>取消</Button>
-            <Button size="sm" disabled={saving || !nativeModel.trim()} onClick={() => void addManualModel()}>
-              {saving ? <Loader2 className="animate-spin" /> : <Plus />}
-              添加模型
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setManualOpen(false)}>
+              取消
             </Button>
-          </div>
-        </div>
-      ) : null}
+            <Button disabled={saving || !nativeModel.trim()} onClick={() => void addManualModel()}>
+              {saving ? <Loader2 className="animate-spin" /> : null}
+              添加
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {loading && !syncing ? (
         <div className="flex items-center gap-2 py-5 text-sm text-muted-foreground">

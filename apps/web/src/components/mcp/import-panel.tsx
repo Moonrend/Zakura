@@ -12,8 +12,16 @@ import {
   prepareOauthTab,
 } from "@/lib/mcp-oauth";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
@@ -96,6 +104,11 @@ export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelP
   const [stdioManager, setStdioManager] = useState<"npm" | "pypi">("npm");
   const [stdioExtraArgs, setStdioExtraArgs] = useState("/data");
   const [stdioName, setStdioName] = useState("");
+
+  const spaceItems = useMemo(
+    () => spaces.map((space) => ({ value: space.id, label: space.name })),
+    [spaces],
+  );
 
   const autoName = useMemo(() => {
     if (displayName.trim()) return displayName.trim();
@@ -280,10 +293,23 @@ export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelP
     <div className="space-y-5">
       <div className="space-y-1.5">
         <Label htmlFor="mcp-owner-space">所属空间</Label>
-        <select id="mcp-owner-space" className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={spaceId} onChange={(event) => setSpaceId(event.target.value)} disabled={busy}>
-          <option value="">选择空间</option>
-          {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
-        </select>
+        <Select
+          value={spaceId || null}
+          onValueChange={(value) => setSpaceId(value ?? "")}
+          items={spaceItems}
+          disabled={busy}
+        >
+          <SelectTrigger id="mcp-owner-space" className="w-full">
+            <SelectValue placeholder="选择空间" />
+          </SelectTrigger>
+          <SelectContent>
+            {spaceItems.map((space) => (
+              <SelectItem key={space.value} value={space.value}>
+                {space.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <p className="text-xs text-muted-foreground">Stdio MCP 安装在所属空间的服务器电脑，不随聊天电脑选择改变。</p>
       </div>
       <div className="flex flex-wrap gap-1">
@@ -422,14 +448,13 @@ export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelP
                   key={e.key}
                   className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 border border-border"
                 >
-                  <input
-                    type="checkbox"
-                    className="mt-1"
+                  <Checkbox
+                    className="mt-0.5"
                     checked={selectedKeys.has(e.key)}
-                    onChange={(ev) => {
+                    onCheckedChange={(checked) => {
                       setSelectedKeys((prev) => {
                         const next = new Set(prev);
-                        if (ev.target.checked) next.add(e.key);
+                        if (Boolean(checked)) next.add(e.key);
                         else next.delete(e.key);
                         return next;
                       });

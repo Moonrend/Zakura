@@ -11,6 +11,8 @@ export type WorkspaceInfo = {
 
 export type AgentListItem = {
   avatarUrl?: string | null;
+  avatarColor?: string | null;
+  avatarShape?: string | null;
   id: string;
   name: string;
   slug: string;
@@ -86,49 +88,6 @@ export type AgentDetail = AgentListItem & {
   };
 };
 
-export type AgentProviderOptions = {
-  providers: {
-    webSearch?: { enabled?: boolean; defaultEngine?: string };
-    webFetch?: { enabled?: boolean; defaultBackend?: string };
-    mcp?: { mode?: "all" | "selected"; instanceIds?: string[] };
-  };
-  webSearch: {
-    instanceId: string;
-    status: string;
-    tenantDefaultEngine: string | null;
-    /** Display name for tenant default (e.g.「Zakura 自动」), never raw backend id. */
-    tenantDefaultEngineName?: string | null;
-    engines: Array<{ id: string; name: string; description: string }>;
-    agent: { enabled: boolean; defaultEngine: string | null };
-  };
-  webFetch: {
-    instanceId: string;
-    status: string;
-    tenantDefaultBackend: string | null;
-    tenantDefaultBackendName?: string | null;
-    backends: Array<{ id: string; name: string; description: string }>;
-    agent: { enabled: boolean; defaultBackend: string | null };
-  };
-  mcp: {
-    mode: "all" | "selected";
-    /** 通过 MCP Resources 暴露云端工作区 */
-    exposeWorkspaceFs?: boolean;
-    instances: Array<{
-      id: string;
-      name: string;
-      slug: string;
-      providerId: string;
-      status: string;
-      bound: boolean;
-    }>;
-  };
-  memory: {
-    enabled: boolean;
-    providerId?: string | null;
-    note: string;
-  };
-};
-
 export function statusVariant(s: string) {
   if (s === "running" || s === "ready" || s === "healthy") return "success" as const;
   if (s === "error" || s === "unhealthy") return "danger" as const;
@@ -171,35 +130,4 @@ export async function fetchAgents() {
 
 export async function fetchAgent(id: string) {
   return api<AgentDetail>(`/api/agents/${id}`);
-}
-
-export async function fetchAgentProviders(id: string) {
-  return api<AgentProviderOptions>(`/api/agents/${id}/providers`);
-}
-
-export async function saveAgentProviders(
-  id: string,
-  body: {
-    webSearch?: { enabled?: boolean; defaultEngine?: string | null };
-    webFetch?: { enabled?: boolean; defaultBackend?: string | null };
-    mcp?: {
-      mode?: "all" | "selected";
-      instanceIds?: string[];
-      exposeWorkspaceFs?: boolean;
-    };
-    enableMemory?: boolean;
-  },
-) {
-  return api<{ options: AgentProviderOptions }>(`/api/agents/${id}/providers`, {
-    method: "PUT",
-    json: body,
-  });
-}
-
-export async function fetchAgentProgress(id: string) {
-  return api<{
-    agent: { lastError: string | null };
-    workspace: WorkspaceInfo;
-    progress: ProgressSnapshot;
-  }>(`/api/agents/${id}/progress`, { cacheTtlMs: false });
 }

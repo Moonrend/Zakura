@@ -1,18 +1,15 @@
 "use client";
 
 import { memo, useEffect, useMemo, useState } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Activity,
   ArrowLeft,
   Blocks,
-  Bot,
-  Brain,
   Building2,
   Cable,
   ChevronRight,
-  Contact,
   Container,
   Cpu,
   Globe,
@@ -22,14 +19,11 @@ import {
   LogOut,
   MessageSquare,
   Monitor,
-  Network,
   Plug,
+  Puzzle,
   Server,
   Settings2,
-  Shield,
   ShieldCheck,
-  SlidersHorizontal,
-  UserRound,
   Users,
 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
@@ -96,6 +90,7 @@ type NavEntry = {
 };
 
 const SPACE_ICONS: Record<string, IconComp> = {
+  plugins: Puzzle,
   mcp: Cable,
   skills: Blocks,
   approvals: ShieldCheck,
@@ -592,7 +587,7 @@ function AdminSidebar({ pathname }: { pathname: string }) {
     {
       label: "配置",
       items: [
-        { href: "/dashboard/admin/agent-defaults", label: "Agent 默认", icon: Bot },
+        { href: "/dashboard/admin/agent-defaults", label: "默认网页服务", icon: Globe },
         { href: "/dashboard/admin/auth", label: "登录与认证", icon: KeyRound },
       ],
     },
@@ -674,8 +669,6 @@ function PlatformSidebar({
   isPlatformAdmin: boolean;
   pathname: string;
 }) {
-  const showPlatformServices = !multiTenant || isPlatformAdmin;
-
   const platformNav = useMemo<NavEntry[]>(() => {
     const nav: NavEntry[] = [
       {
@@ -702,63 +695,26 @@ function PlatformSidebar({
           path === "/dashboard/models" || path.startsWith("/dashboard/models/"),
       },
       {
-        id: "web",
-        href: "/dashboard/web",
-        label: "网页",
-        icon: Globe,
+        id: "plugins",
+        href: "/dashboard/plugins",
+        label: "插件",
+        icon: Puzzle,
         isActive: (path) =>
-          path === "/dashboard/web" || path.startsWith("/dashboard/web/"),
+          defaultActive(path, "/dashboard/plugins") ||
+          defaultActive(path, "/dashboard/mcp") ||
+          defaultActive(path, "/dashboard/web") ||
+          defaultActive(path, "/dashboard/memory"),
       },
       {
-        id: "mcp",
-        href: "/dashboard/mcp",
-        label: "MCP",
-        icon: Cable,
-        isActive: (path) =>
-          path === "/dashboard/mcp" || path.startsWith("/dashboard/mcp/"),
-      },
-      {
-        id: "memory",
-        href: "/dashboard/memory",
-        label: "记忆",
-        icon: Brain,
-        isActive: (path) =>
-          path === "/dashboard/memory" || path.startsWith("/dashboard/memory/"),
-      },
-      {
-        id: "runners",
+        id: "infrastructure",
         href: "/dashboard/runners",
         label: "服务器",
         icon: Server,
         showImageUpdates: true,
         isActive: (path) =>
-          path === "/dashboard/runners" ||
-          path.startsWith("/dashboard/runners/"),
-      },
-      {
-        id: "network",
-        href: "/dashboard/network",
-        label: "网络",
-        icon: Network,
-        isActive: (path) =>
-          path === "/dashboard/network" ||
-          path.startsWith("/dashboard/network/"),
-      },
-      ...(showPlatformServices
-        ? [
-            {
-              id: "platform-services",
-              href: "/dashboard/platform-services",
-              label: "自托管服务",
-              icon: Container,
-            } satisfies NavEntry,
-          ]
-        : []),
-      {
-        id: "tool-calls",
-        href: "/dashboard/tool-calls",
-        label: "分析",
-        icon: Activity,
+          defaultActive(path, "/dashboard/runners") ||
+          defaultActive(path, "/dashboard/network") ||
+          defaultActive(path, "/dashboard/platform-services"),
       },
       {
         id: "settings",
@@ -767,65 +723,9 @@ function PlatformSidebar({
         icon: Settings2,
         isActive: (path) =>
           path.startsWith("/dashboard/settings/") ||
-          path.startsWith("/dashboard/people") ||
-          path.startsWith("/dashboard/policies") ||
-          path.startsWith("/dashboard/keys"),
-        children: [
-          {
-            href: "/dashboard/settings/account",
-            label: "账户",
-            icon: UserRound,
-          },
-          {
-            href: "/dashboard/people",
-            label: "成员",
-            icon: Contact,
-          },
-          {
-            href: "/dashboard/settings/team",
-            label: "团队",
-            icon: Building2,
-          },
-          {
-            href: "/dashboard/settings/identity",
-            label: "身份",
-            icon: ShieldCheck,
-          },
-          {
-            href: "/dashboard/policies",
-            label: "策略",
-            icon: SlidersHorizontal,
-          },
-          {
-            href: "/dashboard/keys",
-            label: "Keys",
-            icon: KeyRound,
-          },
-          {
-            href: "/dashboard/settings/oauth-clients",
-            label: "OAuth 客户端",
-            icon: KeyRound,
-          },
-          {
-            href: "/dashboard/settings/audit",
-            label: "审计",
-            icon: Shield,
-          },
-          ...(multiTenant
-            ? [
-                {
-                  href: "/dashboard/settings/usage",
-                  label: "成员用量",
-                  icon: Users,
-                } satisfies SubNavItem,
-                {
-                  href: "/dashboard/settings/teams",
-                  label: "所有团队",
-                  icon: Building2,
-                } satisfies SubNavItem,
-              ]
-            : []),
-        ],
+          path.startsWith("/dashboard/people/") ||
+          defaultActive(path, "/dashboard/keys") ||
+          defaultActive(path, "/dashboard/tool-calls"),
       },
     ];
 
@@ -833,13 +733,13 @@ function PlatformSidebar({
       nav.push({
         id: "admin",
         href: "/dashboard/admin",
-        label: "Admin",
+        label: "平台后台",
         icon: ShieldCheck,
       });
     }
 
     return nav;
-  }, [multiTenant, isPlatformAdmin, showPlatformServices]);
+  }, [multiTenant, isPlatformAdmin]);
 
   return (
     <>
@@ -882,21 +782,36 @@ export function AppSidebar({
   const spaceId = parseSpaceId(pathname);
   const inAdmin =
     multiTenant && isPlatformAdmin && pathname.startsWith("/dashboard/admin");
+  const modeKey = spaceId ? `space:${spaceId}` : inAdmin ? "admin" : "platform";
+  const isSubLevel = Boolean(spaceId || inAdmin);
 
   return (
     <Sidebar collapsible="icon" variant="inset">
-      {spaceId ? (
-        <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
-      ) : inAdmin ? (
-        <AdminSidebar pathname={pathname} />
-      ) : (
-        <PlatformSidebar
-          tenant={tenant}
-          multiTenant={multiTenant}
-          isPlatformAdmin={isPlatformAdmin}
-          pathname={pathname}
-        />
-      )}
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={modeKey}
+          initial={{ opacity: 0, x: isSubLevel ? 14 : -14 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: isSubLevel ? 14 : -14 }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+          className="flex h-full min-h-0 flex-1 flex-col"
+        >
+          <LayoutGroup id={`app-sidebar:${modeKey}`}>
+            {spaceId ? (
+              <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
+            ) : inAdmin ? (
+              <AdminSidebar pathname={pathname} />
+            ) : (
+              <PlatformSidebar
+                tenant={tenant}
+                multiTenant={multiTenant}
+                isPlatformAdmin={isPlatformAdmin}
+                pathname={pathname}
+              />
+            )}
+          </LayoutGroup>
+        </motion.div>
+      </AnimatePresence>
     </Sidebar>
   );
 }

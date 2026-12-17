@@ -106,7 +106,7 @@ func (h *handler) claimSharedWorkspaceWrite(ctx context.Context, tenant, space s
 			}
 		}, nil
 	}
-	lease, err := h.acquireSpaceWorkspace(ctx, tenant, space, "configuring", false, nil)
+	lease, err := h.acquireSpaceInfrastructure(ctx, tenant, space)
 	if err != nil {
 		return ctx, nil, err
 	}

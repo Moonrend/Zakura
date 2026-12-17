@@ -84,8 +84,11 @@ func TestSkillsSpaceFrontendContractsWithoutAgent(t *testing.T) {
 		t.Fatalf("binary %v %v", data, err)
 	}
 	code, out = skillRequest(t, h, p, "GET", prefix, nil)
-	if code != 200 || len(out["skills"].([]any)) != 1 || out["skills"].([]any)[0].(map[string]any)["enabled"] != true || len(out["skills"].([]any)[0].(map[string]any)["agentIds"].([]any)) != 0 {
+	if code != 200 || len(out["skills"].([]any)) != 1 || out["skills"].([]any)[0].(map[string]any)["enabled"] != true || out["skills"].([]any)[0].(map[string]any)["spaceId"] != s.ID {
 		t.Fatalf("space list %d %#v", code, out)
+	}
+	if _, hasAgentIDs := out["skills"].([]any)[0].(map[string]any)["agentIds"]; hasAgentIDs {
+		t.Fatalf("unexpected legacy agentIds in Space skill DTO: %#v", out["skills"].([]any)[0])
 	}
 	code, out = skillRequest(t, h, p, "PATCH", prefix+"/"+skillID+"/auto-update", map[string]any{"enabled": false})
 	if code != 200 || out["skill"].(map[string]any)["autoUpdate"] != false {
@@ -99,13 +102,22 @@ func TestSkillsSpaceFrontendContractsWithoutAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Space skills are immediately active for all Agents in the Space without agent_skills.
+	// Space skills are immediately active for all Agents in the Space without agent_skills,
+	// and legacy Agent-scoped skill endpoints and global auto-update PUT are gone.
 	if advertised := h.enabledSpacePromptSkills(context.Background(), "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "review" || advertised[0].Path != "/skills/review/SKILL.md" {
 		t.Fatalf("enabled Space skill not advertised automatically: %#v", advertised)
 	}
-	code, out = skillRequest(t, h, p, "GET", "/agents/"+a.ID+"/skills", nil)
-	if code != 200 || out["skills"].([]any)[0].(map[string]any)["enabled"] != true {
-		t.Fatalf("agent list %d %#v", code, out)
+	if code, agentList := skillRequest(t, h, p, "GET", "/agents/"+a.ID+"/skills", nil); code != 200 || len(agentList["skills"].([]any)) != 0 {
+		t.Fatalf("expected default GET /agents/{id}/skills to omit Space skills (strict scope ownership), got %d %#v", code, agentList)
+	}
+	if code, agentInherited := skillRequest(t, h, p, "GET", "/agents/"+a.ID+"/skills?includeInherited=1", nil); code != 200 || len(agentInherited["skills"].([]any)) != 1 || agentInherited["skills"].([]any)[0].(map[string]any)["installScope"] != "space" {
+		t.Fatalf("expected GET /agents/{id}/skills?includeInherited=1 to return inherited Space skill, got %d %#v", code, agentInherited)
+	}
+	if code, _ = skillRequest(t, h, p, "PUT", "/skills/auto-update", map[string]any{"enabled": true}); code != 405 {
+		t.Fatalf("expected deprecated PUT /skills/auto-update to return 405, got %d", code)
+	}
+	if code, _ = skillRequest(t, h, p, "POST", "/skills/install", map[string]any{"source": "anthropics/skills", "names": []string{"testing"}}); code != 400 {
+		t.Fatalf("expected unscoped POST /skills/install without spaceId to return 400, got %d", code)
 	}
 	code, out = skillRequest(t, h, p, "PATCH", prefix+"/"+skillID, map[string]any{"enabled": false})
 	if code != 200 || out["skill"].(map[string]any)["enabled"] != false {
@@ -218,7 +230,7 @@ func TestSkillsSpaceConflictsAuthorizationAndSelectedComputer(t *testing.T) {
 		t.Fatal("selected computer redirected skill files")
 	}
 }
-func TestSkillsWorkspaceRegistrationAndLegacyConflict(t *testing.T) {
+func TestSkillsWorkspaceRegistration(t *testing.T) {
 	h, s := skillTestHandler(t)
 	ctx := context.Background()
 	root := filepath.Join(os.Getenv("ZAKURA_WORKSPACE_ROOT"), "tenant", s.ID, "skills", "local-review")
@@ -240,33 +252,8 @@ func TestSkillsWorkspaceRegistrationAndLegacyConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := h.store.CreateAgent(ctx, "tenant", Agent{Name: "B", SpaceID: s.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	skill, err := h.registerSkillPackage(ctx, "tenant", skillCachedPackage{Name: "legacy", Version: "one", Files: []skillFile{{Path: "SKILL.md", Content: "legacy"}}}, json.RawMessage(`{"kind":"upload"}`), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := runtimeTimeString(h.store.now())
-	for i, agent := range []string{a.ID, b.ID} {
-		version := "one"
-		if i == 1 {
-			version = "two"
-		}
-		if err = h.deps.Gorm.Exec(`INSERT INTO agent_skills(id,tenant_id,agent_id,skill_id,name,enabled,path,version,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, h.store.id(), "tenant", agent, skill.ID, "legacy", true, "/skills/legacy", version, "installed", now, now).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = h.canonicalizeSpaceSkills(ctx, "tenant", s.ID); err != nil {
-		t.Fatal(err)
-	}
-	row, err := h.spaceSkillRecord(ctx, "tenant", s.ID, skill.ID)
-	if err != nil || row.Status != "conflict" || row.Error == nil {
-		t.Fatalf("legacy conflict not persisted %#v %v", row, err)
-	}
 	if advertised := h.enabledSpacePromptSkills(ctx, "tenant", a.ID); len(advertised) != 1 || advertised[0].Name != "local-review" {
-		t.Fatalf("expected only local-review advertised (never legacy conflict), got %#v", advertised)
+		t.Fatalf("expected local-review advertised, got %#v", advertised)
 	}
 }
 func TestSkillsAutoUpdateHonorsSpaceSwitchAndReplacesFiles(t *testing.T) {

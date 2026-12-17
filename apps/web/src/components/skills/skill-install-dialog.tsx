@@ -11,24 +11,17 @@ import {
   Loader2,
 } from "lucide-react";
 import {
-  AgentTargetPicker,
-  resolveAgentIds,
-  type AgentTargetValue,
-} from "@/components/agent-target-picker";
-import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SkillMarkdown } from "@/components/skills/skill-markdown";
 import { cn } from "@/lib/utils";
-import type { AgentListItem } from "@/lib/agents";
 import {
   formatBytes,
   installSkill,
@@ -38,33 +31,48 @@ import {
 
 type ResolvedSkill = SkillResolveResult["skills"][number];
 
+export type SkillTargetScope =
+  | { kind: "tenant"; label?: string }
+  | { kind: "space"; spaceId: string; label?: string }
+  | {
+      kind: "agent";
+      agentId: string;
+      spaceId?: string;
+      spaceName?: string;
+      label?: string;
+    };
+
 export function SkillInstallDialog({
   open,
   onOpenChange,
   source,
   spaceId,
-  agents,
-  defaultAgentIds,
+  targetScope,
   onInstalled,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   source: string;
   spaceId?: string;
-  agents: AgentListItem[];
-  defaultAgentIds?: string[];
+  targetScope?: SkillTargetScope;
   onInstalled?: (installedNames: string[]) => void;
 }) {
+  const effectiveScope: SkillTargetScope = useMemo(() => {
+    if (targetScope) return targetScope;
+    if (spaceId) return { kind: "space", spaceId };
+    return { kind: "tenant" };
+  }, [targetScope, spaceId]);
+  const resolveSpaceId =
+    effectiveScope.kind === "space" ? effectiveScope.spaceId : undefined;
+  const resolveAgentId =
+    effectiveScope.kind === "agent" ? effectiveScope.agentId : undefined;
+
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resolved, setResolved] = useState<SkillResolveResult | null>(null);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [activeSkill, setActiveSkill] = useState<string | null>(null);
-  const [agentTarget, setAgentTarget] = useState<AgentTargetValue>({
-    all: true,
-    agentIds: [],
-  });
 
   const load = useCallback(async () => {
     if (!source.trim()) return;
@@ -72,7 +80,11 @@ export function SkillInstallDialog({
     setError(null);
     setResolved(null);
     try {
-      const res = await resolveSkillSource(source, spaceId);
+      const res = await resolveSkillSource(
+        source,
+        resolveSpaceId,
+        resolveAgentId,
+      );
       setResolved(res);
       const names = res.skills.map((s) => s.name);
       setSelectedSkills(names);
@@ -82,51 +94,79 @@ export function SkillInstallDialog({
     } finally {
       setLoading(false);
     }
-  }, [source, spaceId]);
+  }, [source, resolveSpaceId, resolveAgentId]);
 
   useEffect(() => {
     if (!open) return;
-    setAgentTarget({
-      all: !defaultAgentIds?.length,
-      agentIds: defaultAgentIds ?? [],
-    });
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, load]);
 
   const active: ResolvedSkill | null = useMemo(() => {
     if (!resolved?.skills.length) return null;
-    return resolved.skills.find((s) => s.name === activeSkill) ?? resolved.skills[0]!;
+    return (
+      resolved.skills.find((s) => s.name === activeSkill) ?? resolved.skills[0]!
+    );
   }, [resolved, activeSkill]);
 
   const multi = (resolved?.skills.length ?? 0) > 1;
-  const targetIds = resolveAgentIds(agentTarget, agents);
-  const targetCount = targetIds.length;
   const canInstall =
     !loading &&
     !installing &&
     selectedSkills.length > 0 &&
-    (Boolean(spaceId) || (agents.length > 0 && targetCount > 0));
+    (effectiveScope.kind === "tenant"
+      ? true
+      : effectiveScope.kind === "space"
+        ? Boolean(effectiveScope.spaceId)
+        : Boolean(effectiveScope.agentId));
   const bundled = active?.files.filter((f) => f.path !== "SKILL.md") ?? [];
 
   async function install() {
     if (!canInstall) return;
     setInstalling(true);
     try {
-      const res = await installSkill({
-        source,
-        names: selectedSkills,
-        ...(spaceId ? { spaceId } : agentTarget.all ? { all: true } : { agentIds: targetIds }),
-      });
+      const res = await installSkill(
+        effectiveScope.kind === "tenant"
+          ? {
+              scope: "tenant",
+              source,
+              names: selectedSkills,
+            }
+          : effectiveScope.kind === "space"
+            ? {
+                scope: "space",
+                spaceId: effectiveScope.spaceId,
+                source,
+                names: selectedSkills,
+              }
+            : {
+                scope: "agent",
+                agentId: effectiveScope.agentId,
+                source,
+                names: selectedSkills,
+              },
+      );
       const names = res.skills.map((s) => s.name);
-      const failed = res.installs.filter((i) => i.status === "error");
+      const failed = (res.installs ?? []).filter((i) => i.status === "error");
       if (failed.length) {
-        toast.warning(`部分安装失败：${failed.map((f) => f.name).join("、")}`, {
-          description: res.warnings[0],
-        });
+        toast.warning(
+          `部分安装失败：${failed.map((f) => f.name).join("、")}`,
+          {
+            description: res.warnings[0],
+          },
+        );
       } else {
+        const destLabel =
+          effectiveScope.kind === "tenant"
+            ? "团队全局"
+            : effectiveScope.kind === "space"
+              ? effectiveScope.label
+                ? `「${effectiveScope.label}」`
+                : "当前空间"
+              : effectiveScope.label
+                ? `Agent「${effectiveScope.label}」`
+                : "当前 Agent";
         toast.success(
-          spaceId ? `已安装 ${names.join("、")} 到 Space` : `已安装 ${names.join("、")} 到 ${agentTarget.all ? "全部" : targetCount} 个 Agent`,
+          `已安装 ${names.join("、")} 到${destLabel}`,
           res.warnings.length ? { description: res.warnings[0] } : undefined,
         );
       }
@@ -150,7 +190,7 @@ export function SkillInstallDialog({
       <DialogContent
         className={cn(
           "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl",
-          "max-h-[100dvh] h-[100dvh] max-w-full rounded-none",
+          "h-[100dvh] max-h-[100dvh] max-w-full rounded-none",
           "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-xl",
         )}
       >
@@ -159,9 +199,9 @@ export function SkillInstallDialog({
             <Download className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{active?.name ?? "安装技能"}</span>
             {active?.installed ? (
-              <Badge variant="secondary" className="shrink-0 text-[10px]">
+              <span className="shrink-0 text-xs font-normal text-muted-foreground">
                 已注册
-              </Badge>
+              </span>
             ) : null}
           </DialogTitle>
           <DialogDescription className="truncate font-mono text-[11px]">
@@ -188,7 +228,8 @@ export function SkillInstallDialog({
               <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 sm:px-5">
                 <div className="mb-1.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                   <span>
-                    来源含 {resolved.skills.length} 个技能，已选 {selectedSkills.length} 个
+                    来源含 {resolved.skills.length} 个技能，已选{" "}
+                    {selectedSkills.length} 个
                   </span>
                   <button
                     type="button"
@@ -201,7 +242,9 @@ export function SkillInstallDialog({
                       )
                     }
                   >
-                    {selectedSkills.length === resolved.skills.length ? "全不选" : "全选"}
+                    {selectedSkills.length === resolved.skills.length
+                      ? "全不选"
+                      : "全选"}
                   </button>
                 </div>
                 <ScrollArea className="max-h-24">
@@ -216,7 +259,9 @@ export function SkillInstallDialog({
                             active.name === skill.name
                               ? "border-foreground/40"
                               : "border-border",
-                            picked ? "bg-muted text-foreground" : "text-muted-foreground",
+                            picked
+                              ? "bg-muted text-foreground"
+                              : "text-muted-foreground",
                           )}
                         >
                           <button
@@ -247,17 +292,20 @@ export function SkillInstallDialog({
               </div>
             ) : null}
 
-            <ScrollArea className="min-h-0 flex-1">
+            <ScrollArea className="min-h-0 flex-auto">
               <div className="px-4 py-4 sm:px-6">
                 <div className="mb-4 space-y-2 rounded-lg border border-border bg-muted/40 p-3">
                   <p className="text-xs leading-5">{active.description}</p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
                       <FileText className="size-3" />
-                      {active.files.length} 个文件 · {formatBytes(active.sizeBytes)}
+                      {active.files.length} 个文件 ·{" "}
+                      {formatBytes(active.sizeBytes)}
                     </span>
                     {active.version ? (
-                      <span className="font-mono">{active.version.slice(0, 12)}</span>
+                      <span className="font-mono">
+                        {active.version.slice(0, 12)}
+                      </span>
                     ) : null}
                     {active.license ? <span>{active.license}</span> : null}
                     {active.homepage ? (
@@ -285,7 +333,9 @@ export function SkillInstallDialog({
                       {bundled.map((f) => (
                         <li key={f.path} className="flex gap-2">
                           <span className="truncate">{f.path}</span>
-                          <span className="shrink-0 opacity-60">{formatBytes(f.size)}</span>
+                          <span className="shrink-0 opacity-60">
+                            {formatBytes(f.size)}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -304,19 +354,34 @@ export function SkillInstallDialog({
             </p>
           ) : null}
 
-          <div className="space-y-3 px-4 py-3 sm:px-5">
-            {spaceId ? <p className="text-xs text-muted-foreground">安装到当前 Space 并默认启用，空间内所有 Agent 自动共享。</p> : <AgentTargetPicker
-              agents={agents}
-              value={agentTarget}
-              onChange={setAgentTarget}
-              disabled={installing}
-            />}
-            <div className="flex items-center justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+            <p className="text-xs text-muted-foreground">
+              {effectiveScope.kind === "tenant"
+                ? "安装到团队全局并默认启用，团队内所有空间自动共享。"
+                : effectiveScope.kind === "space"
+                  ? effectiveScope.label
+                    ? `安装到「${effectiveScope.label}」并默认启用，空间内所有 Agent 自动共享。`
+                    : "安装到当前空间并默认启用，空间内所有 Agent 自动共享。"
+                  : effectiveScope.label
+                    ? `安装到 Agent「${effectiveScope.label}」并默认启用，仅该 Agent 专属生效。`
+                    : "安装到当前 Agent 并默认启用，仅该 Agent 专属生效。"}
+            </p>
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+              >
                 取消
               </Button>
-              <Button size="sm" disabled={!canInstall} onClick={() => void install()}>
-                {installing ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              <Button
+                size="sm"
+                disabled={!canInstall}
+                onClick={() => void install()}
+              >
+                {installing ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : null}
                 {multi && selectedSkills.length > 1
                   ? `安装 ${selectedSkills.length} 个`
                   : active?.installed

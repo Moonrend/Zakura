@@ -31,7 +31,11 @@ func Loop(ctx context.Context, cfg Config) {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		err := connectOnce(ctx, cfg)
+		if time.Since(started) > 5*time.Second {
+			backoff = time.Second
+		}
 		if err != nil {
 			log.Printf("zakura-agent: 连接断开: %v，%s 后重试", err, backoff)
 		}

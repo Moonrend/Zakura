@@ -5,6 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { api, setSession } from "@/lib/api";
 import { MeProvider, type MeInfo } from "@/components/me-context";
 import { AppSidebar } from "@/components/app-sidebar";
+import {
+  DashboardHubSubnav,
+  resolveDashboardHub,
+} from "@/components/dashboard-hub-subnav";
 import { NavigationProgress } from "@/components/navigation-progress";
 import {
   SidebarInset,
@@ -39,6 +43,7 @@ export default function DashboardLayout({
   const [ready, setReady] = useState(false);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [onboardingCompleted, setOnboardingCompleted] = useState(true);
+  const prevHubStateRef = useRef<{ id: string; activeIndex: number } | null>(null);
 
   // 仅挂载时鉴权一次，通过 MeProvider 下发给子页，避免重复打 /api/me
   useEffect(() => {
@@ -91,10 +96,35 @@ export default function DashboardLayout({
     }
   }, [pathname, ready, onboardingCompleted, router]);
 
+  const hub = me
+    ? resolveDashboardHub(pathname, {
+        multiTenant: !!me.multiTenant,
+        isPlatformAdmin: !!me.isPlatformAdmin,
+      })
+    : null;
+
+  let contentAnimClass = "animate-in-page";
+  const prevHub = prevHubStateRef.current;
+  if (
+    hub &&
+    prevHub &&
+    prevHub.id === hub.id &&
+    prevHub.activeIndex !== hub.activeIndex
+  ) {
+    contentAnimClass =
+      hub.activeIndex > prevHub.activeIndex
+        ? "animate-tab-from-right"
+        : "animate-tab-from-left";
+  }
+
+  useEffect(() => {
+    prevHubStateRef.current = hub
+      ? { id: hub.id, activeIndex: hub.activeIndex }
+      : null;
+  }, [hub?.id, hub?.activeIndex]);
+
   if (!ready || !me) {
-    return (
-      <PageLoading />
-    );
+    return <PageLoading />;
   }
 
   return (
@@ -121,7 +151,8 @@ export default function DashboardLayout({
             </header>
             <div className="scrollbar-subtle scrollbar-gutter-stable min-h-0 flex-1 overflow-auto">
               <div className="mx-auto w-full max-w-[var(--content-max)] px-4 py-5 md:px-6 md:py-6">
-                <div key={pathname} className="animate-in-page">
+                {hub ? <DashboardHubSubnav hub={hub} /> : null}
+                <div key={pathname} className={contentAnimClass}>
                   {children}
                 </div>
               </div>

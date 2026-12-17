@@ -29,22 +29,18 @@ func (h *handler) runSkillTool(ctx context.Context, tenant, space, agent, name s
 	if _, err := h.store.GetSpace(ctx, tenant, space); err != nil {
 		return nil, err
 	}
-	if err := h.canonicalizeSpaceSkills(ctx, tenant, space); err != nil {
-		return nil, err
+	if name == "read_skill" && strings.TrimSpace(params.Name) == "" {
+		return nil, errors.New("skill name required")
 	}
-	query := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("tenant_id=? AND space_id=? AND status='installed' AND enabled=?", tenant, space, true)
-	if name == "read_skill" {
-		if strings.TrimSpace(params.Name) == "" {
-			return nil, errors.New("skill name required")
-		}
-		query = query.Where("name=?", params.Name)
-	}
-	var rows []spaceSkill
-	if err := query.Order("name").Find(&rows).Error; err != nil {
+	effective, err := h.effectiveSkillsForTarget(ctx, tenant, space, agent)
+	if err != nil {
 		return nil, err
 	}
 	items := []map[string]any{}
-	for _, row := range rows {
+	for _, row := range effective {
+		if name == "read_skill" && row.Name != params.Name {
+			continue
+		}
 		var files []skillFile
 		if err := json.Unmarshal([]byte(row.FilesJSON), &files); err != nil {
 			return nil, err
@@ -67,6 +63,9 @@ func (h *handler) runSkillTool(ctx context.Context, tenant, space, agent, name s
 				_, description = skillManifestMeta(file.Content, row.Name)
 				break
 			}
+		}
+		if description == "" {
+			description = row.Description
 		}
 		items = append(items, map[string]any{"name": row.Name, "description": description, "path": row.Path + "/SKILL.md"})
 	}

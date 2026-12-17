@@ -2,9 +2,9 @@
 
 import { api } from "@/lib/api";
 import type {
-  AgentSkillRecord,
   SkillAutoUpdateStatus,
   SkillCacheStatus,
+  SkillInstallResult as SharedSkillInstallResult,
   SkillRecord as SharedSkillRecord,
   SkillRepoSummary,
   SkillResolveResult,
@@ -26,11 +26,14 @@ function skillsPath(spaceId?: string): string {
 
 export type SkillRecord = SharedSkillRecord & {
   enabled?: boolean;
+  spaceEnabled?: boolean;
   installationId?: string;
+  installScope?: "tenant" | "space" | "agent";
+  ownerAgentId?: string;
+  globalInstalled?: boolean;
 };
 
 export type {
-  AgentSkillRecord,
   SkillAutoUpdateStatus,
   SkillCacheStatus,
   SkillRepoSummary,
@@ -79,13 +82,23 @@ export async function fetchSkillStores(spaceId?: string): Promise<{
 export async function searchSkills(
   query: string,
   store: SkillStoreId,
-  opts: { repo?: string; offset?: number; limit?: number; spaceId?: string } = {},
+  opts: {
+    repo?: string;
+    offset?: number;
+    limit?: number;
+    spaceId?: string;
+    agentId?: string;
+  } = {},
 ): Promise<SkillSearchPage> {
   const params = new URLSearchParams({ q: query, store });
   if (opts.repo) params.set("repo", opts.repo);
   if (opts.offset) params.set("offset", String(opts.offset));
   if (opts.limit) params.set("limit", String(opts.limit));
-  return api(`${skillsPath(opts.spaceId)}/search?${params.toString()}`, { cacheTtlMs: 15_000 });
+  if (opts.agentId) params.set("agentId", opts.agentId);
+  return api(
+    `${skillsPath(opts.agentId ? undefined : opts.spaceId)}/search?${params.toString()}`,
+    { cacheTtlMs: 15_000 },
+  );
 }
 
 /** 服务端已同步的技能仓库（商店入口） */
@@ -110,11 +123,6 @@ export async function fetchSkillCacheStatus(): Promise<SkillCacheStatus> {
 
 export async function fetchSkillAutoUpdate(): Promise<SkillAutoUpdateStatus> {
   return api("/api/skills/auto-update");
-}
-
-/** @deprecated 全局开关已废弃；请用 setSkillItemAutoUpdate */
-export async function setSkillAutoUpdate(enabled: boolean): Promise<SkillAutoUpdateStatus> {
-  return api("/api/skills/auto-update", { method: "PUT", json: { enabled } });
 }
 
 /** 单个第三方技能的自动更新开关 */
@@ -165,8 +173,15 @@ export async function deleteSkillToken(
   await api(`/api/skills/tokens/${provider}?scope=${scope}`, { method: "DELETE" });
 }
 
-export async function resolveSkillSource(source: string, spaceId?: string): Promise<SkillResolveResult> {
-  return api(`${skillsPath(spaceId)}/resolve`, { method: "POST", json: { source } });
+export async function resolveSkillSource(
+  source: string,
+  spaceId?: string,
+  agentId?: string,
+): Promise<SkillResolveResult> {
+  return api(`${skillsPath(agentId ? undefined : spaceId)}/resolve`, {
+    method: "POST",
+    json: agentId ? { source, agentId } : { source },
+  });
 }
 
 export async function listSkills(spaceId?: string): Promise<SkillRecord[]> {
@@ -174,6 +189,56 @@ export async function listSkills(spaceId?: string): Promise<SkillRecord[]> {
     cacheTtlMs: false,
   });
   return res.skills ?? [];
+}
+
+/** 团队全局已安装技能（带后端未热重载时的安全回退过滤） */
+export async function listGlobalSkills(): Promise<SkillRecord[]> {
+  const res = await api<{ skills?: SkillRecord[] }>("/api/skills?installed=1", {
+    cacheTtlMs: false,
+  });
+  const list = res.skills ?? [];
+  return list.filter((s) => {
+    if (
+      s.globalInstalled === false ||
+      s.installScope === "space" ||
+      s.installScope === "agent" ||
+      Boolean(s.ownerAgentId)
+    ) {
+      return false;
+    }
+    if (s.globalInstalled === true || s.installScope === "tenant") return true;
+    if (s.builtin && s.enabled) return true;
+    return typeof s.enabled === "boolean";
+  });
+}
+
+export async function patchGlobalSkill(
+  skillId: string,
+  patch: { enabled?: boolean; autoUpdate?: boolean },
+): Promise<SkillRecord | undefined> {
+  const res = await api<{ skill?: SkillRecord }>(
+    `/api/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: "PATCH",
+      json: patch,
+    },
+  );
+  return res.skill;
+}
+
+export async function setGlobalSkillEnabled(
+  skillId: string,
+  enabled: boolean,
+): Promise<SkillRecord | undefined> {
+  return patchGlobalSkill(skillId, { enabled });
+}
+
+export async function readGlobalSkillMarkdown(skillId: string): Promise<string> {
+  const res = await getSkill(skillId);
+  const md =
+    res.files?.find((f) => f.path === "SKILL.md") ??
+    res.files?.find((f) => f.path.toLowerCase().endsWith("skill.md"));
+  return md?.content ?? "";
 }
 
 export async function listSpaceSkills(
@@ -184,9 +249,80 @@ export async function listSpaceSkills(
     { cacheTtlMs: false },
   );
   return {
-    skills: res.skills ?? [],
+    skills: (res.skills ?? []).filter(
+      (s) =>
+        s.installScope !== "tenant" &&
+        !s.globalInstalled &&
+        s.installScope !== "agent" &&
+        !s.ownerAgentId,
+    ),
     unregistered: res.unregistered ?? [],
   };
+}
+
+export async function listAgentSkills(agentId: string): Promise<SkillRecord[]> {
+  const res = await api<{ skills?: SkillRecord[] }>(
+    `/api/agents/${encodeURIComponent(agentId)}/skills`,
+    { cacheTtlMs: false },
+  );
+  return (res.skills ?? []).filter(
+    (s) => s.installScope === "agent" || Boolean(s.ownerAgentId),
+  );
+}
+
+export async function patchAgentSkill(
+  agentId: string,
+  skillId: string,
+  patch: { enabled?: boolean; autoUpdate?: boolean },
+): Promise<SkillRecord | undefined> {
+  const res = await api<{ skill?: SkillRecord }>(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    {
+      method: "PATCH",
+      json: patch,
+    },
+  );
+  return res.skill;
+}
+
+export async function setAgentSkillEnabled(
+  agentId: string,
+  skillId: string,
+  enabled: boolean,
+): Promise<SkillRecord | undefined> {
+  return patchAgentSkill(agentId, skillId, { enabled });
+}
+
+export async function deleteAgentSkill(
+  agentId: string,
+  skillId: string,
+): Promise<void> {
+  await api(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function readAgentSkillFile(
+  agentId: string,
+  skillId: string,
+  path = "SKILL.md",
+): Promise<{ path: string; content: string }> {
+  const qs = `?path=${encodeURIComponent(path)}`;
+  return api<{ path: string; content: string }>(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}/file${qs}`,
+  );
+}
+
+export async function updateAgentSkill(
+  agentId: string,
+  skillId: string,
+): Promise<SkillRecord> {
+  const res = await api<{ skill: SkillRecord }>(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}/update`,
+    { method: "POST" },
+  );
+  return res.skill;
 }
 
 export async function setSpaceSkillEnabled(
@@ -222,20 +358,45 @@ export async function getSkill(
   return api(`${skillsPath(spaceId)}/${encodeURIComponent(id)}`);
 }
 
+export type SkillInstallResult = {
+  skills: SkillRecord[];
+  installs?: SharedSkillInstallResult["installs"];
+  warnings: string[];
+};
+
 export async function installSkill(body: {
   spaceId?: string;
-  source?: string;
-  skillId?: string;
+  agentId?: string;
+  scope?: "tenant" | "space" | "agent";
+  source: string;
   names?: string[];
-  agentIds?: string[];
-  all?: boolean;
-}): Promise<{
-  skills: SkillRecord[];
-  installs: AgentSkillRecord[];
-  warnings: string[];
-}> {
-  const { spaceId, ...payload } = body;
-  return api(`${skillsPath(spaceId)}/install`, { method: "POST", json: payload });
+}): Promise<SkillInstallResult> {
+  const { spaceId, agentId, scope, source, names } = body;
+  if (scope === "agent" || (agentId && scope !== "tenant" && scope !== "space")) {
+    if (!agentId) {
+      throw new Error("缺少目标 Agent");
+    }
+    return api<SkillInstallResult>(
+      `/api/agents/${encodeURIComponent(agentId)}/skills/install`,
+      {
+        method: "POST",
+        json: { source, names },
+      },
+    );
+  }
+  if (scope === "tenant" || !spaceId) {
+    return api<SkillInstallResult>("/api/skills/install", {
+      method: "POST",
+      json: { scope: "tenant", source, names },
+    });
+  }
+  return api<SkillInstallResult>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/skills/install`,
+    {
+      method: "POST",
+      json: { source, names },
+    },
+  );
 }
 
 export async function updateSkill(id: string, spaceId?: string): Promise<SkillRecord> {
@@ -252,52 +413,6 @@ export async function deleteSkill(id: string, spaceId?: string): Promise<void> {
 
 export async function registerSpaceSkill(spaceId: string, workspacePath: string): Promise<void> {
   await api(`${skillsPath(spaceId)}/register`, { method: "POST", json: { workspacePath } });
-}
-
-export async function listAgentSkills(
-  agentId: string,
-): Promise<{ skills: AgentSkillRecord[]; unregistered: string[] }> {
-  return api(`/api/agents/${encodeURIComponent(agentId)}/skills`);
-}
-
-export async function installToAgent(
-  agentId: string,
-  body: { source?: string; skillId?: string; names?: string[]; workspacePath?: string },
-): Promise<{ skills: SkillRecord[]; installs: AgentSkillRecord[]; warnings: string[] }> {
-  return api(`/api/agents/${encodeURIComponent(agentId)}/skills`, {
-    method: "POST",
-    json: body,
-  });
-}
-
-export async function setAgentSkillEnabled(
-  agentId: string,
-  name: string,
-  enabled: boolean,
-): Promise<AgentSkillRecord> {
-  const res = await api<{ skill: AgentSkillRecord }>(
-    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
-    { method: "PATCH", json: { enabled } },
-  );
-  return res.skill;
-}
-
-export async function uninstallAgentSkill(agentId: string, name: string): Promise<void> {
-  await api(
-    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function readAgentSkillFile(
-  agentId: string,
-  name: string,
-  path?: string,
-): Promise<{ path: string; content: string }> {
-  const qs = path ? `?path=${encodeURIComponent(path)}` : "";
-  return api(
-    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}/file${qs}`,
-  );
 }
 
 /** 数字缩写：1234 → 1.2k */

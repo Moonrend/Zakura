@@ -231,10 +231,26 @@ func parseACPSetup(id string, raw map[string]any, legacyProfile bool) acpSetup {
 		if strings.TrimSpace(setup.Managed["zakura_api_key"]) != "" || strings.TrimSpace(setup.Managed["zakura_base_url"]) != "" {
 			setup.ModelProvider = "zakura"
 		} else {
-			setup.ModelProvider = "native"
+			setup.ModelProvider = acpDefaultModelProviderForSetup(setup)
 		}
 	}
 	return setup
+}
+
+func acpHasNativeCredentials(setup acpSetup) bool {
+	return strings.TrimSpace(setup.Managed["api_key"]) != "" ||
+		strings.TrimSpace(setup.Managed["base_url"]) != "" ||
+		strings.TrimSpace(setup.Managed["oauth_token"]) != ""
+}
+
+func acpDefaultModelProviderForSetup(setup acpSetup) string {
+	if setup.Command != "" || setup.SetupMode != "api_key" || acpHasNativeCredentials(setup) {
+		return "native"
+	}
+	if builtin, ok := acpBuiltinProfile(setup.ID); ok && builtin.SupportsZakuraRoute {
+		return "zakura"
+	}
+	return "native"
 }
 
 // parseACPConfig normalizes the persisted agent.config.acp object. The legacy
@@ -836,6 +852,12 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 			if preferred != "" {
 				lines = append(lines, "model = "+acpTOMLString(preferred))
 			}
+			if routed && baseURL != "" && len(models) > 0 {
+				catalogPath := home + "/.codex/models-catalog.json"
+				// model_catalog_json must appear before any [table] header in config.toml.
+				lines = append(lines, "model_catalog_json = "+acpTOMLString(catalogPath))
+				files = append(files, acpRuntimeFile{Path: catalogPath, Content: acpCodexModelsCatalog(models)})
+			}
 			if baseURL != "" {
 				providerID, name := "custom", "Custom Provider"
 				if routed {
@@ -883,6 +905,54 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 
 func acpTOMLString(value string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
+}
+
+func acpCodexModelsCatalog(models []acpGatewayModel) string {
+	entries := make([]map[string]any, 0, len(models))
+	for i, candidate := range models {
+		name := strings.TrimSpace(candidate.Name)
+		if name == "" {
+			name = candidate.ID
+		}
+		contextWindow := candidate.ContextLimit
+		if contextWindow <= 0 {
+			contextWindow = 128_000
+		}
+		modalities := []string{"text"}
+		if candidate.Attachment != nil && *candidate.Attachment {
+			modalities = append(modalities, "image")
+		}
+		entry := map[string]any{
+			"slug":                             candidate.ID,
+			"display_name":                     name,
+			"description":                      "Zakura Gateway model",
+			"shell_type":                       "shell_command",
+			"visibility":                       "list",
+			"supported_in_api":                 true,
+			"priority":                         i + 1,
+			"base_instructions":                "You are Codex, a coding agent.",
+			"default_reasoning_summary":        "none",
+			"support_verbosity":                false,
+			"truncation_policy":                map[string]any{"mode": "tokens", "limit": 10000},
+			"context_window":                   contextWindow,
+			"effective_context_window_percent": 95,
+			"experimental_supported_tools":     []string{},
+			"input_modalities":                 modalities,
+		}
+		if candidate.Reasoning != nil && !*candidate.Reasoning {
+			entry["supported_reasoning_levels"] = []any{}
+		} else {
+			entry["default_reasoning_level"] = "medium"
+			entry["supported_reasoning_levels"] = []map[string]any{
+				{"effort": "low", "description": "Fast responses with lighter reasoning"},
+				{"effort": "medium", "description": "Balances speed and reasoning depth"},
+				{"effort": "high", "description": "Greater reasoning depth for complex problems"},
+			}
+		}
+		entries = append(entries, entry)
+	}
+	raw, _ := json.MarshalIndent(map[string]any{"models": entries}, "", "  ")
+	return string(raw) + "\n"
 }
 
 func acpOpenCodeConfig(key, baseURL, model string, routed bool, models []acpGatewayModel, preferredModel string) string {

@@ -13,7 +13,7 @@ test("bot replies and message wrappers replay separately with the original assis
     event("run_start", 2, { replyToMessageId: "user" }),
     event("assistant_delta", 3, { messageId: "answer", delta: "Hi" }),
     event("assistant_message", 4, { messageId: "answer", content: "Hi" }),
-    event("bot_message", 5, { messageId: "sent", sourceMessageId: "answer", content: "Hi", platform: "zakurabot", botName: "Scout" }),
+    event("bot_message", 5, { messageId: "sent", sourceMessageId: "answer", content: "Hi", platform: "zakurabot", botName: "Scout", senderAgentId: "agent-scout" }),
   ];
   const turn = buildConversationTurns(events)[0]!;
   assert.equal(turn.message.content, "Hello");
@@ -21,7 +21,9 @@ test("bot replies and message wrappers replay separately with the original assis
   assert.deepEqual(user?.context, { prefix: "Sender: Ada", suffix: "Reply in bot" });
   assert.equal(turn.items.filter(item => item.kind === "assistant").length, 1);
   assert.equal(turn.items.filter(item => item.kind === "bot").length, 1);
-  assert.equal(turn.items.find(item => item.kind === "bot")?.content, "Hi");
+  const botItem = turn.items.find(item => item.kind === "bot");
+  assert.equal(botItem?.content, "Hi");
+  assert.equal(botItem?.senderAgentId, "agent-scout");
   const legacy = eventsToTimeline([event("user_message", 1, { content: "Plain text" })]);
   assert.equal(legacy[0]?.kind, "user");
   if (legacy[0]?.kind === "user") assert.equal(legacy[0].context, undefined);

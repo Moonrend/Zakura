@@ -28,11 +28,11 @@ func (h *handler) requireSpaceInfrastructureAvailable(ctx context.Context, tenan
 	return nil
 }
 
-// Shared process creation uses the same durable claim as workspace lifecycle.
-// The caller retains the claim on an uncertain remote effect, never on timeout
-// alone assumes it is safe for a migration to begin.
+// Shared process creation uses a concurrent shared lease that runs in parallel
+// with other operational work and chat runs while fencing against exclusive
+// workspace lifecycle transitions (migration, stop, reconfigure, deletion).
 func (h *handler) acquireSpaceInfrastructure(ctx context.Context, tenant, space string) (*workspaceLease, error) {
-	return h.acquireSpaceWorkspace(ctx, tenant, space, "configuring", false, nil)
+	return h.acquireSpaceSharedLease(ctx, tenant, space, "configuring")
 }
 
 func (h *handler) migrationPreflight(ctx context.Context, space Space, target string) error {

@@ -12,8 +12,16 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -126,6 +134,7 @@ export function AgentPlatformsPanel({
   spaceId?: string;
   memberAgents?: Array<{ id: string; name: string }>;
 }) {
+  const { confirm } = useConfirmDialog();
   const agents = useMemo(() => memberAgents ?? (agentId ? [{ id: agentId, name: "当前 Agent" }] : []), [memberAgents, agentId]);
   const [replyAgentId, setReplyAgentId] = useState(agentId ?? "");
   const [enabled, setEnabled] = useState(false);
@@ -151,7 +160,17 @@ export function AgentPlatformsPanel({
   const [saving, setSaving] = useState(false);
 
   const agentBindings = useMemo(
-    () => allBindings.filter((b) => (spaceId ? b.spaceId === spaceId : b.agentId === agentId) && b.platform !== "email" && b.platform !== "zakurabot"),
+    () =>
+      allBindings.filter(
+        (b) =>
+          (agentId
+            ? b.agentId === agentId
+            : spaceId
+              ? b.spaceId === spaceId
+              : true) &&
+          b.platform !== "email" &&
+          b.platform !== "zakurabot",
+      ),
     [allBindings, agentId, spaceId],
   );
   const remotePlatforms = useMemo(() => connectors.filter(isChatSdkConnector), [connectors]);
@@ -297,7 +316,16 @@ export function AgentPlatformsPanel({
 
   async function remove() {
     if (!editingId) return;
-    if (!window.confirm("确认删除？凭据与绑定将一并移除。")) return;
+    if (
+      !(await confirm({
+        title: "删除平台绑定？",
+        description: "凭据与绑定将一并移除。",
+        confirmLabel: "删除",
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
     setSaving(true);
     try {
       await api(`/api/remote-channels/${editingId}`, { method: "DELETE" });
@@ -428,12 +456,6 @@ export function AgentPlatformsPanel({
                 {b.agentId ? agents.find((agent) => agent.id === b.agentId)?.name ?? "回复 Agent 不可用" : "未指定回复 Agent"} · {b.enabled ? "启用" : "未启用"}
               </p>
             </div>
-            <div
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                b.enabled ? "bg-success" : "bg-muted-foreground/30",
-              )}
-            />
             <ChevronRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
           </button>
         ))}
@@ -464,9 +486,11 @@ export function AgentPlatformsPanel({
                   ? `添加 ${platformLabels[platform] ?? platform}`
                   : "添加平台"}
             </SheetTitle>
-            {!editingId ? (
-              <SheetDescription>凭据保存在 Space 中；指定回复 Agent 后可启用。</SheetDescription>
-            ) : null}
+            <SheetDescription className={editingId ? "sr-only" : undefined}>
+              {editingId
+                ? "编辑消息平台凭据、回复模型与访问权限"
+                : "凭据保存在 Space 中；指定回复 Agent 后可启用。"}
+            </SheetDescription>
           </SheetHeader>
 
           <div className="flex flex-col gap-5 px-4 pb-6">
@@ -521,11 +545,18 @@ export function AgentPlatformsPanel({
 
                 <div className="space-y-2">
                   <Label htmlFor="channel-reply-agent">回复 Agent</Label>
-                  <AgentSelect id="channel-reply-agent" label="回复 Agent" agents={agents} value={replyAgentId}
-                    extraOption={{ value: "", label: "暂不指定" }} onChange={id => {
-                      setReplyAgentId(id);
-                      if (!id) setEnabled(false);
-                    }} />
+                  <AgentSelect
+                    id="channel-reply-agent"
+                    label="回复 Agent"
+                    agents={agents}
+                    value={replyAgentId || "__none__"}
+                    extraOption={{ value: "__none__", label: "暂不指定" }}
+                    onChange={(selected) => {
+                      const nextId = selected === "__none__" ? "" : selected;
+                      setReplyAgentId(nextId);
+                      if (!nextId) setEnabled(false);
+                    }}
+                  />
                   {agents.length === 0 ? <p className="text-xs text-muted-foreground">这个 Space 还没有 Agent。可以先保存平台凭据，之后再指定回复 Agent。</p> : null}
                   <div className="flex items-center justify-between gap-3">
                     <Label htmlFor="channel-enabled">启用渠道</Label>
@@ -683,19 +714,28 @@ function CredentialField({
   }
 
   if (field.type === "select") {
+    const options = (field.options ?? []).filter((o) => o.value !== "");
+    const currentValue = value || field.defaultValue || "";
     return (
       <div className="space-y-1">
         <Label>{field.label}</Label>
-        <select
-          value={value || field.defaultValue || ""}
-          onChange={(e) => onChange(e.target.value)}
-          className="flex h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        <Select
+          value={currentValue || null}
+          items={options.map((o) => ({ value: o.value, label: o.label }))}
+          onValueChange={(next) => onChange(next ?? "")}
         >
-          <option value="">请选择</option>
-          {(field.options ?? []).map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
-          ))}
-        </select>
+          <SelectTrigger className="w-full" aria-label={field.label}>
+            <SelectValue placeholder="请选择…" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {field.help ? <p className="text-[11px] text-muted-foreground">{field.help}</p> : null}
       </div>
     );
   }

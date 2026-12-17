@@ -27,6 +27,7 @@ type acpAuthRecoveryState struct {
 	WorkspaceOperation string `gorm:"-" json:"-"`
 	WorkspaceIntent    string `gorm:"-" json:"-"`
 	WorkspaceExpiresAt int64  `gorm:"-" json:"-"`
+	WorkspaceShared    bool   `gorm:"-" json:"-"`
 }
 
 func (s acpAuthRecoveryState) recoveryToken() string {
@@ -42,12 +43,30 @@ func (h *handler) loadACPAuthRecovery(ctx context.Context, tenant, space, profil
 		return state, ErrNotFound
 	}
 	if err == nil {
-		err = h.loadACPRecoveryWorkspace(ctx, tenant, space, &state)
+		err = h.loadACPRecoveryWorkspace(ctx, tenant, space, profile, &state)
 	}
 	return state, err
 }
 
-func (h *handler) loadACPRecoveryWorkspace(ctx context.Context, tenant, space string, state *acpAuthRecoveryState) error {
+func (h *handler) loadACPRecoveryWorkspace(ctx context.Context, tenant, space, profile string, state *acpAuthRecoveryState) error {
+	var sharedRows []struct {
+		Token      string `gorm:"column:token"`
+		Operation  string `gorm:"column:operation"`
+		IntentJSON string `gorm:"column:intent_json"`
+		ExpiresAt  int64  `gorm:"column:expires_at"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("token,operation,intent_json,expires_at").Where("tenant_id=? AND space_id=?", tenant, space).Order("updated_at ASC").Find(&sharedRows).Error; err != nil {
+		return err
+	}
+	for _, row := range sharedRows {
+		var intent workspaceIntent
+		if json.Unmarshal([]byte(row.IntentJSON), &intent) == nil && intent.SharedProfile == profile {
+			state.WorkspaceToken, state.WorkspaceOperation = row.Token, row.Operation
+			state.WorkspaceIntent, state.WorkspaceExpiresAt = row.IntentJSON, row.ExpiresAt
+			state.WorkspaceShared = true
+			return nil
+		}
+	}
 	var row struct {
 		Token      string `gorm:"column:token"`
 		Operation  string `gorm:"column:operation"`
@@ -63,6 +82,7 @@ func (h *handler) loadACPRecoveryWorkspace(ctx context.Context, tenant, space st
 	}
 	state.WorkspaceToken, state.WorkspaceOperation = row.Token, row.Operation
 	state.WorkspaceIntent, state.WorkspaceExpiresAt = row.IntentJSON, row.ExpiresAt
+	state.WorkspaceShared = false
 	return nil
 }
 
@@ -106,7 +126,7 @@ func (h *handler) claimACPAuthRecovery(ctx context.Context, tenant, space, profi
 	if err != nil {
 		return nil, err
 	}
-	lease := &workspaceLease{h: h, Space: current, Token: h.store.id(), Operation: "configuring", Intent: intent, retained: true}
+	lease := &workspaceLease{h: h, Space: current, Token: h.store.id(), Operation: "configuring", Intent: intent, Shared: state.WorkspaceShared, retained: true}
 	err = h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Same lock order as ordinary claims, Run admission and deletion.
 		result := tx.Table("spaces").Where("tenant_id=? AND id=? AND deletion_pending=FALSE", tenant, space).UpdateColumn("workspace_status", gorm.Expr("workspace_status"))
@@ -129,7 +149,7 @@ func (h *handler) claimACPAuthRecovery(ctx context.Context, tenant, space, profi
 		if auth != 1 {
 			return errACPAuthLockLost
 		}
-		result = tx.Table("computer_workspace_leases").Where("tenant_id=? AND space_id=? AND token=? AND operation=? AND intent_json=? AND expires_at=?", tenant, space, state.WorkspaceToken, state.WorkspaceOperation, state.WorkspaceIntent, state.WorkspaceExpiresAt).Updates(map[string]any{"token": lease.Token, "intent_json": string(intentRaw), "expires_at": now.Add(workspaceLeaseDuration).UnixMilli(), "updated_at": now.UnixMilli()})
+		result = tx.Table(lease.tableName()).Where("tenant_id=? AND space_id=? AND token=? AND operation=? AND intent_json=? AND expires_at=?", tenant, space, state.WorkspaceToken, state.WorkspaceOperation, state.WorkspaceIntent, state.WorkspaceExpiresAt).Updates(map[string]any{"token": lease.Token, "intent_json": string(intentRaw), "expires_at": now.Add(workspaceLeaseDuration).UnixMilli(), "updated_at": now.UnixMilli()})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -257,10 +277,12 @@ func (h *handler) reconcileACPAuthentication(ctx context.Context, tenant, space,
 		if err := tx.Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"starting", "pending", "polling", "persisting", "unknown"}).Updates(map[string]any{"status": "cancelled", "encrypted_payload": "", "user_code": "", "verification_uri": "", "error": "Authentication explicitly reconciled by an administrator", "version": gorm.Expr("version+1"), "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
 			return err
 		}
-		if err := tx.Table("spaces").Where("tenant_id=? AND id=?", tenant, space).Updates(map[string]any{"workspace_status": lease.Intent.PreviousStatus, "last_error": nil, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
-			return err
+		if !lease.Shared {
+			if err := tx.Table("spaces").Where("tenant_id=? AND id=?", tenant, space).Updates(map[string]any{"workspace_status": lease.Intent.PreviousStatus, "last_error": nil, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Table("computer_workspace_leases").Where("tenant_id=? AND space_id=? AND token=?", tenant, space, lease.Token).Delete(map[string]any{}).Error
+		return tx.Table(lease.tableName()).Where("tenant_id=? AND space_id=? AND token=?", tenant, space, lease.Token).Delete(map[string]any{}).Error
 	})
 }
 

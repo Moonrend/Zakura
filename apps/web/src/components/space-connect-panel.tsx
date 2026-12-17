@@ -1,11 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, ChevronDown, Copy, KeyRound, Loader2 } from "lucide-react";
+import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { createSpaceKey } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   Select,
@@ -55,7 +64,7 @@ function CopyBlock({ title, value }: { title: string; value: string }) {
           {copied ? "已复制" : "复制"}
         </Button>
       </div>
-      <pre className="max-h-72 overflow-auto rounded-lg border border-border/80 bg-muted/30 p-3 font-mono text-[11px] leading-relaxed">
+      <pre className="max-h-72 overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-[11px] leading-relaxed">
         <code>{value}</code>
       </pre>
     </div>
@@ -166,14 +175,24 @@ export function SpaceConnectPanel({
 
   return (
     <div className={cn("space-y-6", compact && "mx-auto max-w-2xl")}>
-      <section aria-labelledby={`mcp-url-${spaceId}`}>
-        <div>
-          <p id={`mcp-url-${spaceId}`} className="text-sm font-medium">MCP URL</p>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            在支持远程 MCP 的代理或自动化系统中添加此地址。
-          </p>
+      <section aria-labelledby={`mcp-url-${spaceId}`} className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p id={`mcp-url-${spaceId}`} className="text-sm font-medium">MCP URL</p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              在支持远程 MCP 的代理或自动化系统中添加此地址。
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setShowAdvanced(true)}
+          >
+            高级配置与示例
+          </Button>
         </div>
-        <div className="mt-3 flex items-center gap-2 rounded-lg border border-border bg-muted/30 p-2 pl-3">
+        <div className="flex items-center gap-2 rounded-xl bg-surface-2/60 p-2 pl-3 ring-1 ring-border/65">
           <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs text-foreground sm:text-sm">
             {mcpUrl}
           </code>
@@ -201,7 +220,7 @@ export function SpaceConnectPanel({
         </div>
 
         {rawKey ? (
-          <div className="mt-3 rounded-lg border border-border bg-muted/30 p-3">
+          <div className="mt-3 rounded-xl bg-surface-2/60 p-3 ring-1 ring-border/65">
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs">
                 {rawKey}
@@ -218,49 +237,77 @@ export function SpaceConnectPanel({
         ) : null}
       </section>
 
-      <section className="border-t border-border/70 pt-3">
-        <Button
-          type="button"
-          variant="ghost"
-          className="-ml-3 w-full justify-between px-3 text-muted-foreground hover:text-foreground"
-          aria-expanded={showAdvanced}
-          onClick={() => setShowAdvanced((value) => !value)}
-        >
-          <span className="text-sm font-medium">高级配置</span>
-          <ChevronDown className={cn("size-4 transition-transform duration-200", showAdvanced && "rotate-180")} />
-        </Button>
-
-        {showAdvanced ? (
-          <div className="animate-in fade-in slide-in-from-top-1 mt-3 space-y-5 border-l border-border pl-4 duration-200">
-            <div className="space-y-2">
-              <p className="text-xs text-muted-foreground">配置格式</p>
-              <Select value={format} onValueChange={(value) => value && setFormat(value as FormatId)} items={FORMATS}>
-                <SelectTrigger className="w-full sm:w-56" aria-label="配置格式">
+      <Dialog open={showAdvanced} onOpenChange={setShowAdvanced}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>高级配置与示例</DialogTitle>
+            <DialogDescription>
+              选择客户端配置格式复制片段，或查看下方 OAuth 端点。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor={`connect-format-${spaceId}`}>配置格式</Label>
+              <Select
+                value={format}
+                onValueChange={(value) => value && setFormat(value as FormatId)}
+                items={FORMATS}
+              >
+                <SelectTrigger
+                  id={`connect-format-${spaceId}`}
+                  className="w-full sm:w-56"
+                  aria-label="配置格式"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {FORMATS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
 
-            <CopyBlock title={FORMATS.find((item) => item.value === format)?.label ?? "配置"} value={snippets[format]} />
+            <CopyBlock
+              title={FORMATS.find((item) => item.value === format)?.label ?? "配置"}
+              value={snippets[format]}
+            />
 
-            {meta ? (
-              <details className="text-xs text-muted-foreground">
-                <summary className="cursor-pointer select-none font-medium hover:text-foreground">OAuth 端点</summary>
-                <dl className="mt-3 grid gap-2 break-all rounded-lg bg-muted/30 p-3 font-mono text-[11px]">
-                  <div><dt className="text-foreground">Authorization</dt><dd>{meta.authorizationServer.authorization_endpoint}</dd></div>
-                  <div><dt className="text-foreground">Token</dt><dd>{meta.authorizationServer.token_endpoint}</dd></div>
-                  <div><dt className="text-foreground">Protected resource</dt><dd>{meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp</dd></div>
+            {meta?.authorizationServer ? (
+              <div className="space-y-2 border-t border-border/60 pt-3">
+                <p className="text-xs font-medium text-foreground">OAuth 端点</p>
+                <dl className="grid gap-2 break-all rounded-xl bg-surface-2 p-3 font-mono text-[11px]">
+                  <div>
+                    <dt className="font-sans text-xs text-muted-foreground">Authorization</dt>
+                    <dd className="mt-0.5 text-foreground">
+                      {meta.authorizationServer.authorization_endpoint}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-sans text-xs text-muted-foreground">Token</dt>
+                    <dd className="mt-0.5 text-foreground">
+                      {meta.authorizationServer.token_endpoint}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-sans text-xs text-muted-foreground">Protected Resource</dt>
+                    <dd className="mt-0.5 text-foreground">
+                      {meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp
+                    </dd>
+                  </div>
                 </dl>
-              </details>
+              </div>
             ) : null}
           </div>
-        ) : null}
-      </section>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowAdvanced(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

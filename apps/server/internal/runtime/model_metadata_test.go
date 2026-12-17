@@ -126,3 +126,48 @@ func TestGatewayModelMetadataIgnoresMalformedOptionalData(t *testing.T) {
 		t.Fatalf("malformed fields escaped into gateway inventory: %v", malformed)
 	}
 }
+
+func TestACPCodexZakuraRouteGeneratesModelsCatalogAndCleansUpOnOAuth(t *testing.T) {
+	noReason, yesReason, hasAttach := false, true, true
+	models := []acpGatewayModel{
+		{ID: "opencode-go/deepseek-v4.1-flash", Name: "DeepSeek V4.1 Flash", ContextLimit: 128000, Reasoning: &yesReason},
+		{ID: "opencode-go/fast-chat", Name: "Fast Chat", ContextLimit: 64000, Reasoning: &noReason, Attachment: &hasAttach},
+	}
+	setup := acpSetup{ID: "codex", SetupMode: "api_key", ModelProvider: "zakura", Managed: map[string]string{"zakura_api_key": "zk_test", "zakura_base_url": "http://127.0.0.1:8787/v1"}}
+	fixture := newACPHomeFixture()
+	fs := acpHomeTestFS(fixture, "codex")
+	files, _ := acpRuntimeFiles(fs.home, setup, models, "opencode-go/deepseek-v4.1-flash")
+	if err := fs.reconcile(context.Background(), setup, files); err != nil {
+		t.Fatal(err)
+	}
+	root := strings.TrimPrefix(fs.home, "/workspace")
+	toml := fixture.files[root+"/.codex/config.toml"]
+	catalogPath := fs.home + "/.codex/models-catalog.json"
+	if !strings.Contains(toml, `model_catalog_json = "`+catalogPath+`"`) {
+		t.Fatalf("config.toml missing model_catalog_json: %s", toml)
+	}
+	if strings.Index(toml, "model_catalog_json") > strings.Index(toml, "[model_providers.zakura]") {
+		t.Fatalf("model_catalog_json must precede [model_providers.zakura]: %s", toml)
+	}
+	var catalog struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(fixture.files[root+"/.codex/models-catalog.json"]), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 2 || catalog.Models[0]["slug"] != "opencode-go/deepseek-v4.1-flash" || catalog.Models[1]["slug"] != "opencode-go/fast-chat" {
+		t.Fatalf("unexpected codex catalog: %+v", catalog.Models)
+	}
+	if levels, _ := catalog.Models[1]["supported_reasoning_levels"].([]any); len(levels) != 0 {
+		t.Fatalf("non-reasoning model should have empty supported_reasoning_levels: %+v", catalog.Models[1])
+	}
+	// Switching back to native OAuth removes models-catalog.json too.
+	setup.SetupMode, setup.ModelProvider = "oauth", "native"
+	files, _ = acpRuntimeFiles(fs.home, setup, nil, "")
+	if err := fs.reconcile(context.Background(), setup, files); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := fixture.files[root+"/.codex/models-catalog.json"]; exists {
+		t.Fatal("models-catalog.json survived native OAuth switch")
+	}
+}

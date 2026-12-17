@@ -40,9 +40,9 @@ export function SearchField({
           }
         }}
         className={cn(
-          "h-9 w-full rounded-lg border border-input bg-transparent pr-8 pl-8 text-sm outline-none",
-          "transition-[border-color,box-shadow] duration-200 ease-fluid",
-          "placeholder:text-muted-foreground hover:border-foreground/20",
+          "h-8 w-full rounded-lg border border-input bg-background/70 pr-8 pl-8 text-sm outline-none dark:bg-input/30",
+          "transition-[border-color,background-color,box-shadow] duration-200 ease-fluid",
+          "placeholder:text-muted-foreground hover:border-foreground/20 focus-visible:bg-background",
           "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
         )}
       />
@@ -63,7 +63,7 @@ export function SearchField({
 /** 搜索无结果时的占位 */
 export function NoSearchResult({ query }: { query: string }) {
   return (
-    <div className="animate-rise rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground">
+    <div className="animate-rise rounded-2xl border border-dashed py-12 text-center text-sm text-muted-foreground">
       没有匹配「{query}」的结果
     </div>
   );

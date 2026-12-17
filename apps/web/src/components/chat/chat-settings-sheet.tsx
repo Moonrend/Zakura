@@ -94,7 +94,7 @@ export function ChatSettingsSheet({
                 nativeButton={false}
                 render={
                   <Link
-                    href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/approvals`}
+                    href={`/dashboard/spaces/${encodeURIComponent(spaceId)}`}
                   />
                 }
               >

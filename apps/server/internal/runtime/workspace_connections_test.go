@@ -171,7 +171,7 @@ func TestWorkspaceConnectionSpaceDeletionRequiresConfirmedCleanup(t *testing.T) 
 func TestWorkspaceConnectionActivationFenced(t *testing.T) {
 	rig := newWorkspaceProxyRig(t)
 	lease, row := prepareConnectionFixture(t, rig)
-	if err := rig.h.deps.Gorm.Table("computer_workspace_leases").Where("space_id=?", rig.space.ID).Update("token", "replacement").Error; err != nil {
+	if err := rig.h.deps.Gorm.Table(lease.tableName()).Where("space_id=? AND token=?", rig.space.ID, lease.Token).Update("token", "replacement").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.h.activateWorkspaceConnection(context.Background(), lease, row, "stream", "docker.exec.close"); err == nil {

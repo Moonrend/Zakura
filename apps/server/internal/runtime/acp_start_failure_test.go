@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
@@ -73,6 +74,8 @@ func TestACPImagePullFailurePreservesRetryableStatus(t *testing.T) {
 		switch method {
 		case "sys.info":
 			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true}}, nil
+		case "docker.images":
+			return []any{}, nil
 		case "docker.pull":
 			pulls++
 			return nil, errors.New("Docker daemon unavailable")
@@ -140,6 +143,8 @@ func TestACPAttachFailureReleasesClaimsAfterContainerRemoval(t *testing.T) {
 			return map[string]any{"entries": []any{}}, nil
 		case "host.fs.mkdir":
 			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+		case "docker.images":
+			return []any{}, nil
 		case "docker.pull":
 			return nil, nil
 		case "docker.create":
@@ -187,5 +192,278 @@ func TestACPStatusDuringStartupDoesNotWaitForProcess(t *testing.T) {
 	state, err := manager.snapshot(context.Background(), "tenant", agent.ID, session.ID)
 	if err != nil || state["state"] != "starting" || state["profileId"] != "codex" {
 		t.Fatalf("starting status missing: %+v %v", state, err)
+	}
+}
+
+func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	image := acpAdapterImage("codex", "")
+	cached := true
+	pullStarted := make(chan struct{}, 1)
+	finishPull := make(chan error, 1)
+	pulls := 0
+	h := builtinToolHarness(t, d, "rnr_acp-pull-cache", func(method string, params map[string]any) (any, error) {
+		switch method {
+		case "sys.info":
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+		case "docker.images":
+			if cached {
+				return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
+			}
+			return []any{}, nil
+		case "docker.pull":
+			pulls++
+			pullStarted <- struct{}{}
+			return nil, <-finishPull
+		case "host.fs.list":
+			return map[string]any{"entries": []any{}}, nil
+		case "host.fs.mkdir":
+			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+		case "docker.create":
+			return map[string]any{"dockerId": "cached-adapter"}, nil
+		case "docker.attach":
+			return nil, errors.New("stop at attach after image check")
+		case "docker.stop":
+			return map[string]any{"ok": true}, nil
+		default:
+			return nil, errors.New("unexpected RPC: " + method)
+		}
+	})
+	node := "node"
+	space, err := h.store.CreateSpace(context.Background(), "tenant", Space{Name: "S", RuntimeNodeID: &node, WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := h.store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.acp = newACPRuntimeManager(h)
+
+	// 1. Cached local image skips docker.pull completely.
+	s1, err := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.acp.ensure(context.Background(), "tenant", agent.ID, s1.ID)
+	if err == nil || !strings.Contains(err.Error(), "stop at attach after image check") || pulls != 0 {
+		t.Fatalf("expected cached image to skip docker.pull, pulls=%d err=%v", pulls, err)
+	}
+
+	// 2. Uncached image continues pulling in background even if caller ctx times out early.
+	cached = false
+	s2, err := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancelShort()
+	_, err = h.acp.ensure(shortCtx, "tenant", agent.ID, s2.ID)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected short caller context to time out cleanly, got %v", err)
+	}
+	<-pullStarted
+	state, snapErr := h.acp.snapshot(context.Background(), "tenant", agent.ID, s2.ID)
+	if snapErr != nil || state["state"] != "starting" {
+		t.Fatalf("expected background pull to remain in starting state, got %+v %v", state, snapErr)
+	}
+	finishPull <- errors.New("pull finished")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _ = h.acp.snapshot(context.Background(), "tenant", agent.ID, s2.ID)
+		if state != nil && state["state"] == "error" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state == nil || state["state"] != "error" || !strings.Contains(state["error"].(string), "pull finished") {
+		t.Fatalf("background pull did not complete after caller timeout: %+v", state)
+	}
+}
+
+func TestACPReadOnlyPreflightFailureReleasesWorkspaceLease(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	image := acpAdapterImage("codex", "")
+	h := builtinToolHarness(t, d, "rnr_acp-preflight-release", func(method string, params map[string]any) (any, error) {
+		switch method {
+		case "sys.info":
+			// Missing required capabilities triggers a read-only preflight failure before any write.
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true}}, nil
+		case "docker.images":
+			return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
+		default:
+			return nil, errors.New("unexpected RPC: " + method)
+		}
+	})
+	node := "node"
+	space, err := h.store.CreateSpace(context.Background(), "tenant", Space{Name: "S", RuntimeNodeID: &node, WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := h.store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.acp = newACPRuntimeManager(h)
+	s1, err := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.acp.ensure(context.Background(), "tenant", agent.ID, s1.ID)
+	if err == nil || !strings.Contains(err.Error(), "runtime node requires an update") {
+		t.Fatalf("expected capability preflight error, got: %v", err)
+	}
+	var leases, sharedLeases, locks int
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_leases WHERE space_id=?`, space.ID).Scan(&leases)
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?`, space.ID).Scan(&sharedLeases)
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM acp_profile_auth_locks WHERE space_id=?`, space.ID).Scan(&locks)
+	if leases != 0 || sharedLeases != 0 || locks != 0 {
+		t.Fatalf("read-only preflight failure leaked claims: leases=%d sharedLeases=%d locks=%d", leases, sharedLeases, locks)
+	}
+}
+
+func TestACPStartWaitsForTransientLeaseAndFailsFastOnUncertainLease(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	image := acpAdapterImage("codex", "")
+	h := builtinToolHarness(t, d, "rnr_acp-transient-lease", func(method string, params map[string]any) (any, error) {
+		switch method {
+		case "sys.info":
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+		case "docker.images":
+			return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
+		case "host.fs.list":
+			return map[string]any{"entries": []any{}}, nil
+		case "host.fs.mkdir":
+			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+		case "docker.create":
+			return map[string]any{"dockerId": "adapter-ok"}, nil
+		case "docker.attach":
+			return nil, errors.New("reached attach after lease wait")
+		case "docker.stop":
+			return map[string]any{"ok": true}, nil
+		default:
+			return nil, errors.New("unexpected RPC: " + method)
+		}
+	})
+	node := "node"
+	space, err := h.store.CreateSpace(context.Background(), "tenant", Space{Name: "S", RuntimeNodeID: &node, WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := h.store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.acp = newACPRuntimeManager(h)
+
+	// 1. Transient active exclusive lease held briefly should allow the waiting ACP start to proceed.
+	lease, err := h.acquireSpaceWorkspace(context.Background(), "tenant", space.ID, "starting", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(180 * time.Millisecond)
+		lease.release()
+	}()
+	s1, _ := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	_, err = h.acp.ensure(context.Background(), "tenant", agent.ID, s1.ID)
+	if err == nil || !strings.Contains(err.Error(), "reached attach after lease wait") {
+		t.Fatalf("expected ACP start to wait for transient lease release, got: %v", err)
+	}
+
+	// 2. An uncertain shared lease on an unrelated profile must NOT block codex (parallel profiles).
+	unrelatedLease, err := h.acquireSpaceInfrastructure(context.Background(), "tenant", space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unrelatedLease.bindSharedProfile(context.Background(), "opencode"); err != nil {
+		t.Fatal(err)
+	}
+	_ = unrelatedLease.uncertain(errors.New("unrelated profile crash"))
+	sParallel, _ := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	_, err = h.acp.ensure(context.Background(), "tenant", agent.ID, sParallel.ID)
+	if err == nil || !strings.Contains(err.Error(), "reached attach after lease wait") {
+		t.Fatalf("expected codex to start in parallel despite unrelated opencode uncertain lease, got: %v", err)
+	}
+	if _, err := d.DB.Exec(`DELETE FROM computer_workspace_shared_leases WHERE token=?`, unrelatedLease.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Retained uncertain exclusive workspace lease must fail fast with recovery diagnostics.
+	uncertainLease, err := h.acquireSpaceWorkspace(context.Background(), "tenant", space.ID, "starting", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = uncertainLease.uncertain(errors.New("previous crash"))
+	start := time.Now()
+	s2, _ := h.store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	_, err = h.acp.ensure(context.Background(), "tenant", agent.ID, s2.ID)
+	if !errors.Is(err, errWorkspaceStarting) || !strings.Contains(err.Error(), "previous crash") {
+		t.Fatalf("expected uncertain lease diagnostic wrapping errWorkspaceStarting, got: %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("uncertain lease should fail fast, took %v", time.Since(start))
+	}
+}
+
+func TestACPPreStartFailureMarksProcessClosedSoCloseSucceeds(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	store := NewStore(d)
+	h := &handler{deps: d, store: store, hub: newRunnerHub(d)}
+	h.service = NewService(store)
+	h.acp = newACPRuntimeManager(h)
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Space has no runtime node bound, so startup fails in resolveACPHost before any remote process exists.
+	s1, err := store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"codex"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.acp.ensure(context.Background(), "tenant", agent.ID, s1.ID); err == nil {
+		t.Fatal("expected pre-start failure without bound runtime node")
+	}
+	snap, err := h.acp.snapshot(context.Background(), "tenant", agent.ID, s1.ID)
+	if err != nil || snap == nil || snap["processClosed"] != true {
+		t.Fatalf("expected processClosed=true after pre-start failure, got %+v %v", snap, err)
+	}
+	actor := httpx.Principal{TenantID: "tenant", UserID: "user-1", Role: "owner"}
+	closed, err := h.closeACP(context.Background(), actor, agent.ID, s1.ID)
+	if err != nil || closed["state"] != "closed" {
+		t.Fatalf("expected closeACP to succeed on pre-start failure, got %+v %v", closed, err)
+	}
+
+	// Profile lookup failure (e.g. disabled profile) also records processClosed=true.
+	s2, err := store.CreateSession(context.Background(), "tenant", "", agent.ID, Session{Kind: "acp", Origin: json.RawMessage(`{"acpProfileId":"missing"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.acp.ensure(context.Background(), "tenant", agent.ID, s2.ID); err == nil {
+		t.Fatal("expected acpProfile failure")
+	}
+	closed2, err := h.closeACP(context.Background(), actor, agent.ID, s2.ID)
+	if err != nil || closed2["state"] != "closed" {
+		t.Fatalf("expected closeACP to succeed after acpProfile failure, got %+v %v", closed2, err)
 	}
 }

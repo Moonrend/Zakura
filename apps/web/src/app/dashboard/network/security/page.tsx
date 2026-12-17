@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import {
   fetchAuditLogs,
@@ -202,7 +204,20 @@ export default function NetworkSecurityPage() {
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title="最近审计">
+      <SettingsSection
+        title="最近审计"
+        action={
+          <Button
+            size="sm"
+            variant="ghost"
+            nativeButton={false}
+            render={<Link href="/dashboard/settings/audit" />}
+          >
+            查看完整审计日志
+            <ArrowRight className="size-3.5" />
+          </Button>
+        }
+      >
         {audit.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂无事件</p>
         ) : (

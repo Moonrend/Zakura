@@ -89,6 +89,8 @@ func TestACPRegistryLaunchUsesContainerAndPersistentSpaceHome(t *testing.T) {
 				configWrites <- fmt.Sprint(params["content"])
 			}
 			return map[string]any{"ok": true, "mode": 384, "atomic": true}, nil
+		case "docker.images":
+			return []any{}, nil
 		case "docker.pull", "docker.exec.close":
 			return map[string]any{"ok": true}, nil
 		case "docker.stop":

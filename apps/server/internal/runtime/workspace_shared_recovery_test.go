@@ -35,18 +35,18 @@ func TestWorkspaceSharedWriteRecoveryRequiresExplicitAcknowledgement(t *testing.
 	}
 	_ = old.uncertain(errors.New("write reply lost"))
 	old.release()
-	if err = d.Gorm.Exec(`UPDATE computer_workspace_leases SET expires_at=0 WHERE space_id=?`, space.ID).Error; err != nil {
+	if err = d.Gorm.Exec(`UPDATE computer_workspace_shared_leases SET expires_at=0 WHERE space_id=?`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err = h.recoverSpaceWorkspaces(ctx, 10); err == nil {
 		t.Fatal("sweep cleared an uncertain shared write merely because its workspace was running")
 	}
-	if claim, err := h.acquireSpaceInfrastructure(ctx, "tenant", space.ID); err == nil {
+	if claim, err := h.acquireSpaceWorkspace(ctx, "tenant", space.ID, "migrating", false, nil); err == nil {
 		claim.release()
-		t.Fatal("unreconciled write allowed another writer")
+		t.Fatal("unreconciled shared write allowed exclusive migration")
 	}
 	var token string
-	if err = d.DB.QueryRow(`SELECT token FROM computer_workspace_leases WHERE space_id=?`, space.ID).Scan(&token); err != nil {
+	if err = d.DB.QueryRow(`SELECT token FROM computer_workspace_shared_leases WHERE space_id=?`, space.ID).Scan(&token); err != nil {
 		t.Fatal(err)
 	}
 	if err = h.acknowledgeAbsentSpaceWorkspace(ctx, "tenant", space.ID, token); err != nil {
@@ -60,7 +60,7 @@ func TestWorkspaceSharedWriteRecoveryRequiresExplicitAcknowledgement(t *testing.
 		t.Fatalf("recovery changed the observed workspace: %+v %v", current, err)
 	}
 	var leases int
-	if err = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_leases WHERE space_id=?`, space.ID).Scan(&leases); err != nil || leases != 0 {
+	if err = d.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?`, space.ID).Scan(&leases); err != nil || leases != 0 {
 		t.Fatalf("recovery left lease: %d %v", leases, err)
 	}
 }

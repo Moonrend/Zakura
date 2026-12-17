@@ -111,3 +111,34 @@ test("dist.kind is never 'image', so install must key on agent.image", () => {
     "no agent uses dist.kind='image'; that guard matches nothing",
   );
 });
+
+test("parseAcpAgentSetup defaults Zakura-route profiles to zakura unless native is configured", () => {
+  assert.equal(
+    parseAcpAgentSetup("opencode", { enabled: true, setupMode: "api_key" }).modelProvider,
+    "zakura",
+  );
+  assert.equal(
+    parseAcpAgentSetup("opencode", {
+      enabled: true,
+      setupMode: "api_key",
+      modelProvider: "native",
+    }).modelProvider,
+    "native",
+  );
+  assert.equal(
+    parseAcpAgentSetup("opencode", {
+      enabled: true,
+      setupMode: "api_key",
+      managed: { api_key: "sk-own-key" },
+    }).modelProvider,
+    "native",
+  );
+  assert.equal(
+    parseAcpAgentSetup("codex", { enabled: true, setupMode: "oauth" }).modelProvider,
+    "native",
+  );
+  assert.equal(
+    parseAcpAgentSetup("claude-code", { enabled: true, setupMode: "api_key" }).modelProvider,
+    "native",
+  );
+});

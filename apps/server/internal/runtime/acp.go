@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -583,12 +584,74 @@ func (h *handler) installACPProfileID(w http.ResponseWriter, r *http.Request, pr
 		progress[key] = value
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(h.deps.RunContext(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(h.deps.RunContext(), computerImagePullTimeout)
 		defer cancel()
 		progress["state"], progress["message"], progress["updatedAt"] = "pulling", "Pulling adapter image", h.store.now()
 		_ = h.saveACPInstall(ctx, s.TenantID, s.ID, profile, progress)
-		var result map[string]any
-		runErr := runner.call(ctx, "docker.pull", map[string]any{"image": image}, &result)
+		streamID := "acp-pull-" + h.store.id()
+		var progressMu sync.Mutex
+		layers := map[string][2]int64{}
+		lastPersist := time.Time{}
+		detach := runner.onStream(streamID, func(channel string, data []byte) {
+			if channel != "progress" {
+				return
+			}
+			var ev struct {
+				ID             string `json:"id"`
+				Status         string `json:"status"`
+				ProgressDetail *struct {
+					Current int64 `json:"current"`
+					Total   int64 `json:"total"`
+				} `json:"progressDetail"`
+			}
+			if json.Unmarshal(data, &ev) != nil {
+				return
+			}
+			progressMu.Lock()
+			if ev.ID != "" && ev.ProgressDetail != nil && ev.ProgressDetail.Total > 0 {
+				layers[ev.ID] = [2]int64{ev.ProgressDetail.Current, ev.ProgressDetail.Total}
+			}
+			var downloaded, total int64
+			for _, pair := range layers {
+				downloaded += pair[0]
+				total += pair[1]
+			}
+			now := h.store.now()
+			if !lastPersist.IsZero() && now.Sub(lastPersist) < 500*time.Millisecond {
+				progressMu.Unlock()
+				return
+			}
+			lastPersist = now
+			snap := map[string]any{}
+			for k, v := range progress {
+				snap[k] = v
+			}
+			snap["downloadedBytes"] = downloaded
+			snap["totalBytes"] = total
+			if total > 0 {
+				pct := int(downloaded * 100 / total)
+				if pct > 99 {
+					pct = 99
+				}
+				snap["percent"] = pct
+			}
+			if strings.TrimSpace(ev.Status) != "" {
+				snap["message"] = strings.TrimSpace(ev.Status)
+			}
+			snap["updatedAt"] = now
+			progressMu.Unlock()
+			_ = h.saveACPInstall(ctx, s.TenantID, s.ID, profile, snap)
+		})
+		runErr := pullACPAdapterImage(ctx, runner, image, streamID)
+		detach()
+		progressMu.Lock()
+		var downloaded, total int64
+		for _, pair := range layers {
+			downloaded += pair[0]
+			total += pair[1]
+		}
+		progressMu.Unlock()
+		progress["downloadedBytes"], progress["totalBytes"] = downloaded, total
 		progress["percent"], progress["updatedAt"], progress["finishedAt"] = 100, h.store.now(), h.store.now()
 		if runErr != nil {
 			progress["state"], progress["message"], progress["error"] = "failed", runErr.Error(), runErr.Error()
@@ -651,10 +714,12 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	runtime := map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID, "state": "starting"}
 	go func() {
-		ctx, cancel := context.WithTimeout(httpx.WithPrincipal(h.deps.RunContext(), p), 45*time.Second)
+		ctx, cancel := context.WithTimeout(httpx.WithPrincipal(h.deps.RunContext(), p), computerImagePullTimeout)
 		defer cancel()
 		if _, startErr := h.acp.ensure(ctx, p.TenantID, sess.AgentID, sess.ID); startErr != nil {
-			_, _ = h.store.AppendEvent(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID, "acp.runtime.updated", nil, map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID, "state": "error", "error": startErr.Error()})
+			if state, snapErr := h.acp.snapshot(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID); snapErr != nil || state == nil || state["state"] != "error" {
+				_, _ = h.store.AppendEvent(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID, "acp.runtime.updated", nil, map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID, "state": "error", "error": startErr.Error()})
+			}
 		}
 	}()
 	httpx.JSON(w, http.StatusCreated, map[string]any{"session": sess, "runtime": runtime})

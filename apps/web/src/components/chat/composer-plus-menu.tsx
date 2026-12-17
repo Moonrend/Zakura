@@ -28,7 +28,11 @@ const KIND_LABEL: Record<ComposerToolGroup["kind"], string> = {
   mcp: "MCP",
 };
 
-export type ComposerSlashCommand = { name: string; description?: string };
+export type ComposerSlashCommand = {
+  name: string;
+  description?: string;
+  input?: { hint?: string } | null;
+};
 
 function ConnectorGroups({
   groups,
@@ -113,7 +117,7 @@ export function ComposerPlusMenu({
   onToggleGroup: (id: string) => void;
   /** ACP Agent 通过 session/update 公告的斜杠命令；仅 ACP 执行方显示 */
   commands?: readonly ComposerSlashCommand[];
-  onCommand?: (name: string) => void;
+  onCommand?: (command: ComposerSlashCommand) => void;
   /** 当前执行方：zakura 或 ACP profile id。技能/连接器是 Zakura 运行时的概念 */
   runtimeId?: string;
   nudgeToken?: number;
@@ -176,12 +180,23 @@ export function ComposerPlusMenu({
               {commands!.map((command) => (
                 <DropdownMenuItem
                   key={command.name}
-                  onClick={() => onCommand?.(command.name)}
+                  onClick={() => onCommand?.(command)}
                   className="items-start gap-2"
                 >
                   <SquareTerminal />
                   <span className="min-w-0 flex-1 pr-1">
-                    <span className="block truncate font-mono text-[13px]">/{command.name}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate font-mono text-[13px]">/{command.name}</span>
+                      {command.input?.hint ? (
+                        <span className="max-w-full truncate rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
+                          {command.input.hint}
+                        </span>
+                      ) : command.input === null ? (
+                        <span className="shrink-0 rounded border border-border/60 px-1 py-0.5 text-[10px] leading-none text-muted-foreground/75">
+                          无参数
+                        </span>
+                      ) : null}
+                    </span>
                     {command.description ? (
                       <span className="mt-0.5 line-clamp-2 text-[11px] font-normal text-muted-foreground">
                         {command.description}

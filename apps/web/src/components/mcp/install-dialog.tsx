@@ -9,7 +9,9 @@ import {
 import {
   McpInstallFlow,
   type McpInstallPhase,
+  type McpTargetScope,
 } from "@/components/mcp/install-flow";
+import type { SpaceItem } from "@/lib/spaces";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import {
@@ -43,6 +45,8 @@ type McpInstallDialogProps = {
   onPhaseChange?: (phase: McpInstallPhase) => void;
   title?: string;
   description?: string;
+  targetScope?: McpTargetScope;
+  spaces?: SpaceItem[];
 };
 
 function isBusyPhase(phase: McpInstallPhase) {
@@ -70,6 +74,8 @@ export function McpInstallDialog({
   onPhaseChange,
   title,
   description,
+  targetScope,
+  spaces,
 }: McpInstallDialogProps) {
   const [phase, setPhase] = useState<McpInstallPhase>("idle");
   const openRef = useRef(open);
@@ -92,7 +98,20 @@ export function McpInstallDialog({
   const headerTitle = title ?? (config ? `安装 ${config.name}` : "安装 MCP");
   const headerDesc = description?.trim() || null;
 
-  const firstStdioId = previewOptions.find((o) => o.prefer === "stdio")?.id;
+  const visiblePreviewOptions =
+    targetScope?.kind === "tenant"
+      ? previewOptions.filter((o) => o.prefer === "http")
+      : previewOptions;
+  const firstStdioId = visiblePreviewOptions.find(
+    (o) => o.prefer === "stdio",
+  )?.id;
+  const targetScopeKey = targetScope
+    ? targetScope.kind === "tenant"
+      ? "tenant"
+      : targetScope.kind === "space"
+        ? `space:${targetScope.spaceId}`
+        : `agent:${targetScope.agentId}`
+    : "picker";
 
   function handleOpenChange(next: boolean) {
     if (!next && busy) {
@@ -110,10 +129,7 @@ export function McpInstallDialog({
   function handlePhaseChange(next: McpInstallPhase) {
     setPhase(next);
     onPhaseChange?.(next);
-    // 安装开始：收起弹窗，进度改由卡片顶栏；授权 / 出错时再打开弹窗
-    if (next === "creating") {
-      onOpenChange(false);
-    } else if (next === "awaiting_oauth" || next === "error") {
+    if (next === "awaiting_oauth" || next === "error") {
       onOpenChange(true);
     }
   }
@@ -146,14 +162,14 @@ export function McpInstallDialog({
         ) : (
           <div className={cn("space-y-4", !showChrome && "sr-only")}>
             {showChrome &&
-            previewOptions.length > 1 &&
+            visiblePreviewOptions.length > 1 &&
             storeServer &&
             onSelectPreview &&
             (phase === "idle" || phase === "error") ? (
               <div className="space-y-1.5">
                 <Label>安装方案</Label>
                 <div className="space-y-1.5">
-                  {previewOptions.map((opt) => {
+                  {visiblePreviewOptions.map((opt) => {
                     const active =
                       config.storeMeta?.prefer === opt.prefer &&
                       (opt.prefer === "http"
@@ -202,9 +218,11 @@ export function McpInstallDialog({
             ) : null}
 
             <McpInstallFlow
-              key={selectedId ?? config.id}
+              key={`${selectedId ?? config.id}:${targetScopeKey}`}
               config={config}
               hideProgress
+              targetScope={targetScope}
+              spaces={spaces}
               onPhaseChange={handlePhaseChange}
               onComplete={(result) => {
                 const dialogWasOpen = openRef.current;

@@ -1,31 +1,147 @@
 "use client";
 import { useEffect, useRef } from "react";
+import {
+  normalizeBotShape,
+  resolveBotColor,
+  resolveBotEyeColor,
+} from "@/lib/bot-appearance";
+import { cn } from "@/lib/utils";
 import type { Character } from "./engine";
 import { labels, type Mood } from "./state";
 
-export function AgentCharacter({mood}: {mood: Mood}) {
+export function AgentCharacter({
+  mood,
+  name,
+  color,
+  shape,
+  label,
+  staticFrame = false,
+  ariaHidden,
+  className,
+  svgClassName,
+}: {
+  mood: Mood;
+  name?: string | null;
+  color?: string | null;
+  shape?: string | null;
+  label?: string;
+  staticFrame?: boolean;
+  ariaHidden?: boolean;
+  className?: string;
+  svgClassName?: string;
+}) {
+  const resolvedColor = resolveBotColor(name ?? "Bot", color);
+  const resolvedEyeColor = resolveBotEyeColor(resolvedColor);
+  const resolvedShape = normalizeBotShape(shape);
+
   const svg = useRef<SVGSVGElement>(null);
   const actor = useRef<Character | null>(null);
+  const characterCtorRef = useRef<typeof Character | null>(null);
   const current = useRef(mood);
+  const colorRef = useRef(resolvedColor);
+  const eyeColorRef = useRef(resolvedEyeColor);
+  const shapeRef = useRef(resolvedShape);
+
+  colorRef.current = resolvedColor;
+  eyeColorRef.current = resolvedEyeColor;
+  shapeRef.current = resolvedShape;
+
   useEffect(() => {
     current.current = mood;
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    actor.current?.setState(mood, {resetEyes: reduced});
+    const reduced =
+      staticFrame || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    actor.current?.setState(mood, { resetEyes: reduced });
     if (reduced) actor.current?._paint(performance.now());
-  }, [mood]);
+  }, [mood, staticFrame]);
+
+  useEffect(() => {
+    actor.current?.setInk(resolvedColor);
+    actor.current?.setEyeColor(resolvedEyeColor);
+    if (
+      staticFrame ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      actor.current?._paint(performance.now());
+    }
+  }, [resolvedColor, resolvedEyeColor, staticFrame]);
+
+  useEffect(() => {
+    const reduced =
+      staticFrame || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!actor.current) return;
+    if (reduced && characterCtorRef.current && svg.current) {
+      const Ctor = characterCtorRef.current;
+      actor.current.destroy();
+      actor.current = new Ctor(svg.current, {
+        mode: "agent",
+        state: current.current,
+        shape: resolvedShape,
+        reduceMotion: true,
+        inkFlat: colorRef.current,
+        eyeColor: eyeColorRef.current,
+      });
+      actor.current.destroy();
+      return;
+    }
+    actor.current.setShape(resolvedShape);
+  }, [resolvedShape, staticFrame]);
+
   useEffect(() => {
     let mounted = true;
     const preference = matchMedia("(prefers-reduced-motion: reduce)");
     const mount = async () => {
-      const {Character} = await import("./engine");
+      const { Character: Ctor } = await import("./engine");
       if (!mounted || !svg.current) return;
+      characterCtorRef.current = Ctor;
+      const reduced = staticFrame || preference.matches;
       actor.current?.destroy();
-      actor.current = new Character(svg.current, {mode:"agent", state:current.current, reduceMotion:preference.matches, inkFlat:"currentColor", eyeColor:"var(--background)"});
-      if (preference.matches) actor.current.destroy();
+      actor.current = new Ctor(svg.current, {
+        mode: "agent",
+        state: current.current,
+        shape: shapeRef.current,
+        reduceMotion: reduced,
+        inkFlat: colorRef.current,
+        eyeColor: eyeColorRef.current,
+      });
+      if (reduced) actor.current.destroy();
     };
     void mount();
-    preference.addEventListener("change", mount);
-    return () => { mounted = false; preference.removeEventListener("change", mount); actor.current?.destroy(); actor.current = null; };
-  }, []);
-  return <span className="inline-flex size-8 shrink-0 items-center justify-center text-foreground" title={labels[mood]}><svg ref={svg} role="img" aria-label={labels[mood]} className="size-7" /></span>;
+    if (!staticFrame) {
+      preference.addEventListener("change", mount);
+    }
+    return () => {
+      mounted = false;
+      if (!staticFrame) {
+        preference.removeEventListener("change", mount);
+      }
+      actor.current?.destroy();
+      actor.current = null;
+    };
+  }, [staticFrame]);
+
+  const accessibleLabel = label || labels[mood];
+  const titleText = ariaHidden
+    ? undefined
+    : label
+      ? `${label} · ${labels[mood]}`
+      : labels[mood];
+
+  return (
+    <span
+      aria-hidden={ariaHidden || undefined}
+      className={cn(
+        "inline-flex size-8 shrink-0 items-center justify-center",
+        className,
+      )}
+      style={{ color: resolvedColor }}
+      title={titleText}
+    >
+      <svg
+        ref={svg}
+        role={ariaHidden ? undefined : "img"}
+        aria-label={ariaHidden ? undefined : accessibleLabel}
+        className={cn("size-7", svgClassName)}
+      />
+    </span>
+  );
 }

@@ -5,6 +5,7 @@
  * 新建走 Agent 对话创建；本面板只负责查看与管理。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   Copy,
@@ -15,6 +16,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -310,39 +313,61 @@ export function AutomationPanel({
               {groupedSchedules.named.map(([name, items]) => (
                 <div key={name} className="mb-4">
                   <div className="px-2 pb-1 pt-2 text-[11px] text-muted-foreground/70">{name}</div>
-                  <ul>
-                    {items.map((s) => (
-                      <li key={s.id}>
-                        <TaskPageRow
-                          schedule={s}
-                          busy={busyId === s.id}
-                          onOpen={() => openEdit(s)}
-                          onToggle={(on) => void toggleSchedule(s, on)}
-                          onRun={() => void runSchedule(s)}
-                          onDelete={() => void removeSchedule(s)}
-                        />
-                      </li>
-                    ))}
-                  </ul>
+                  <FluidList>
+                    <AnimatePresence initial={false}>
+                      {items.map((s) => (
+                        <motion.div
+                          key={s.id}
+                          layout="position"
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+                        >
+                          <FluidItem>
+                            <TaskPageRow
+                              schedule={s}
+                              busy={busyId === s.id}
+                              onOpen={() => openEdit(s)}
+                              onToggle={(on) => void toggleSchedule(s, on)}
+                              onRun={() => void runSchedule(s)}
+                              onDelete={() => void removeSchedule(s)}
+                            />
+                          </FluidItem>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </FluidList>
                 </div>
               ))}
               {groupedSchedules.unbound.length > 0 ? (
                 <div>
                   <div className="px-2 pb-1 pt-2 text-[11px] text-muted-foreground/70">其他任务</div>
-                  <ul>
-                    {groupedSchedules.unbound.map((s) => (
-                      <li key={s.id}>
-                        <TaskPageRow
-                          schedule={s}
-                          busy={busyId === s.id}
-                          onOpen={() => openEdit(s)}
-                          onToggle={(on) => void toggleSchedule(s, on)}
-                          onRun={() => void runSchedule(s)}
-                          onDelete={() => void removeSchedule(s)}
-                        />
-                      </li>
-                    ))}
-                  </ul>
+                  <FluidList>
+                    <AnimatePresence initial={false}>
+                      {groupedSchedules.unbound.map((s) => (
+                        <motion.div
+                          key={s.id}
+                          layout="position"
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+                        >
+                          <FluidItem>
+                            <TaskPageRow
+                              schedule={s}
+                              busy={busyId === s.id}
+                              onOpen={() => openEdit(s)}
+                              onToggle={(on) => void toggleSchedule(s, on)}
+                              onRun={() => void runSchedule(s)}
+                              onDelete={() => void removeSchedule(s)}
+                            />
+                          </FluidItem>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </FluidList>
                 </div>
               ) : null}
             </div>
@@ -524,19 +549,22 @@ export function AutomationPanel({
                     ))}
                   </SelectContent>
                 </Select>
-                {form.preset === "custom" ? (
-                  <Input
-                    placeholder="@every_45m 或 0 9 * * 1-5"
-                    value={form.customPattern}
-                    onChange={(e) =>
-                      setForm((f) => (f ? { ...f, customPattern: e.target.value } : f))
-                    }
-                  />
-                ) : (
+                <Disclosure open={form.preset === "custom"}>
+                  <div className="pt-1.5">
+                    <Input
+                      placeholder="@every_45m 或 0 9 * * 1-5"
+                      value={form.customPattern}
+                      onChange={(e) =>
+                        setForm((f) => (f ? { ...f, customPattern: e.target.value } : f))
+                      }
+                    />
+                  </div>
+                </Disclosure>
+                {form.preset !== "custom" ? (
                   <p className="text-[11px] text-muted-foreground">
                     {describePattern(patternFromWhenPreset(form.preset, form.customPattern))}
                   </p>
-                )}
+                ) : null}
                   </>
                 )}
               </div>

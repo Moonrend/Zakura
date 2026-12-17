@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronRight, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
+import { cn } from "@/lib/utils";
 import type { PendingToolApproval } from "@/lib/tool-approvals";
+
+const APPROVAL_EASE = [0.32, 0.72, 0, 1] as const;
 
 type ApprovalDecision = { requestId: string; decision: "approved" | "denied"; alwaysAllow?: boolean };
 
@@ -22,18 +27,47 @@ export function ToolApprovalTray({ items, onResolve }: {
   const pending = items.filter(item => !submitted.has(item.requestId) && !item.resolved
     && (!item.expiresAt || Date.parse(item.expiresAt) > now));
   const item = pending[0];
-  if (!item) return null;
-  return <aside aria-label="待审批工具调用" className="pointer-events-none absolute inset-x-4 bottom-full z-30 pb-3">
-    <div className="mx-auto flex max-w-3xl justify-end">
-      <div className="pointer-events-auto w-full max-w-sm overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-border motion-safe:animate-rise">
-        <div className="flex items-center justify-between px-3 pt-3 text-xs text-muted-foreground"><span>等待你的批准</span>{pending.length > 1 ? <span>还有 {pending.length - 1} 项</span> : null}</div>
-        <ToolApprovalCard key={item.requestId} item={item} onResolve={async input => {
-          await onResolve(input);
-          setSubmitted(current => new Set(current).add(input.requestId));
-        }} />
-      </div>
-    </div>
-  </aside>;
+  return (
+    <AnimatePresence>
+      {item ? (
+        <motion.aside
+          key="tool-approval-tray"
+          aria-label="待审批工具调用"
+          initial={{ opacity: 0, y: 12, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 10, scale: 0.96 }}
+          transition={{ duration: 0.2, ease: APPROVAL_EASE }}
+          className="pointer-events-none absolute inset-x-4 bottom-full z-30 pb-3"
+        >
+          <div className="mx-auto flex max-w-3xl justify-end">
+            <div className="pointer-events-auto w-full max-w-sm overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-surface-6">
+              <div className="flex items-center justify-between px-3.5 pt-3 text-xs text-muted-foreground">
+                <span>等待你的批准</span>
+                {pending.length > 1 ? <span>还有 {pending.length - 1} 项</span> : null}
+              </div>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={item.requestId}
+                  initial={{ opacity: 0, x: 10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -10 }}
+                  transition={{ duration: 0.16, ease: APPROVAL_EASE }}
+                >
+                  <ToolApprovalCard
+                    item={item}
+                    onResolve={async (input) => {
+                      await onResolve(input);
+                      setSubmitted((current) => new Set(current).add(input.requestId));
+                    }}
+                  />
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </div>
+        </motion.aside>
+      ) : null}
+    </AnimatePresence>
+  );
 }
 
 export function ToolApprovalCard({ item, onResolve }: {
@@ -41,6 +75,7 @@ export function ToolApprovalCard({ item, onResolve }: {
   onResolve: (input: ApprovalDecision) => Promise<unknown>;
 }) {
   const [pending, setPending] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   let argumentsText = item.argumentsJson ?? "";
   let fields: Record<string, unknown> = {};
   try {
@@ -59,13 +94,36 @@ export function ToolApprovalCard({ item, onResolve }: {
     finally { setPending(false); }
   }
   if (item.resolved || expired) return null;
-  return <div className="max-h-[min(26rem,55dvh)] space-y-2.5 overflow-y-auto p-3 text-sm">
+  return <div className="max-h-[min(26rem,55dvh)] space-y-2.5 overflow-y-auto p-3.5 text-sm">
     <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{builtinToolLabel(item.qualifiedName || item.toolName) || item.title || item.qualifiedName || item.toolName || "工具调用"}</span></div>
-    {summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
+    {summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface-2/60 p-2.5 font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
     {item.ai?.degraded ? <p className="text-xs text-muted-foreground">AI 审批不可用，请人工确认。</p> : item.ai?.decision === "deny" ? <p className="text-xs text-muted-foreground">AI 建议拒绝{item.ai.rationale ? `：${item.ai.rationale}` : ""}</p> : item.reason === "ai_low_confidence" ? <p className="text-xs text-muted-foreground">AI 置信度不足，请人工确认。</p> : null}
-    {argumentsText || item.ai ? <details className="text-xs text-muted-foreground"><summary className="cursor-pointer weight-hover">调用详情</summary>{argumentsText ? <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2 font-mono text-[11px] text-foreground">{argumentsText}</pre> : null}{item.ai ? <div className="mt-2 space-y-1"><p>{item.ai.model}</p>{Number.isFinite(item.ai.confidence) ? <p>置信度 {Math.round(item.ai.confidence * 100)}%</p> : null}{item.ai.rationale ? <p className="break-words">{item.ai.rationale}</p> : null}</div> : null}</details> : null}
-    <div className="flex items-center gap-2">
-      {seconds !== null ? <span className="mr-auto text-[11px] text-muted-foreground">{seconds < 60 ? `${seconds} 秒` : `${Math.ceil(seconds / 60)} 分钟`}后超时</span> : <span className="mr-auto" />}
+    {argumentsText || item.ai ? (
+      <div className="text-xs text-muted-foreground">
+        <button
+          type="button"
+          aria-expanded={detailsOpen}
+          onClick={() => setDetailsOpen((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-md py-0.5 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronRight
+            className={cn(
+              "size-3.5 transition-transform duration-200 ease-fluid",
+              detailsOpen && "rotate-90",
+            )}
+          />
+          调用详情
+        </button>
+        <Disclosure open={detailsOpen}>
+          <div className="pt-2 space-y-2">
+            {argumentsText ? <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface-2/70 p-2.5 font-mono text-[11px] text-foreground">{argumentsText}</pre> : null}
+            {item.ai ? <div className="space-y-1"><p>{item.ai.model}</p>{Number.isFinite(item.ai.confidence) ? <p>置信度 {Math.round(item.ai.confidence * 100)}%</p> : null}{item.ai.rationale ? <p className="break-words">{item.ai.rationale}</p> : null}</div> : null}
+          </div>
+        </Disclosure>
+      </div>
+    ) : null}
+    <div className="flex items-center gap-2 pt-0.5">
+      {seconds !== null ? <span className="mr-auto text-[11px] tabular-nums text-muted-foreground">{seconds < 60 ? `${seconds} 秒` : `${Math.ceil(seconds / 60)} 分钟`}后超时</span> : <span className="mr-auto" />}
       <Button size="sm" variant="ghost" disabled={pending} onClick={() => void resolve("denied")}>拒绝</Button>
       <Button size="sm" disabled={pending} onClick={() => void resolve("approved")}>{pending ? "处理中…" : "批准"}</Button>
     </div>

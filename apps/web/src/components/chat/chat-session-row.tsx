@@ -9,6 +9,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
+import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import {
@@ -51,6 +52,13 @@ export interface ChatSessionRowProps {
   listProject?: string | null;
 }
 
+const SESSION_INDICATOR_SPRING = {
+  type: "spring" as const,
+  stiffness: 500,
+  damping: 38,
+  mass: 0.7,
+};
+
 /** 侧边栏单条会话：内联重命名 + 操作菜单（Fork / 移动 / 归档 / 删除） */
 export function ChatSessionRow({
   session: s,
@@ -74,7 +82,8 @@ export function ChatSessionRow({
   onPickUser,
   listProject = null,
 }: ChatSessionRowProps) {
-  const isActive = s.id === sessionId || s.id === pendingSessionId;
+  const activeTargetId = pendingSessionId ?? sessionId;
+  const isActive = activeTargetId !== null && s.id === activeTargetId;
   return (
     <div
       aria-busy={s.id === pendingSessionId || undefined}
@@ -82,15 +91,25 @@ export function ChatSessionRow({
         "group animate-rise relative flex items-center rounded-lg text-sm",
         "transition-colors duration-150 ease-fluid",
         isActive
-          ? "bg-selected/40 text-foreground session-row-active"
+          ? "text-foreground session-row-active"
           : "text-foreground/70 hover:text-foreground",
       )}
     >
       {isActive && (
-        <span
-          aria-hidden
-          className="animate-pop absolute top-1/2 left-0 h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-foreground/60"
-        />
+        <>
+          <motion.span
+            layoutId="chat-active-session-bg"
+            transition={SESSION_INDICATOR_SPRING}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 rounded-lg bg-selected/40"
+          />
+          <motion.span
+            layoutId="chat-active-session-bar"
+            transition={SESSION_INDICATOR_SPRING}
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-0 z-[1] h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-foreground/65"
+          />
+        </>
       )}
       {renamingId === s.id ? (
         <Input
@@ -118,7 +137,7 @@ export function ChatSessionRow({
           */}
           <a
             href={agentId ? chatSessionHref(agentId, s.id) : undefined}
-            className="weight-hover flex min-w-0 flex-1 items-center gap-1.5 truncate px-2 py-1.5 text-left"
+            className="weight-hover relative z-[1] flex min-w-0 flex-1 items-center gap-1.5 truncate px-2 py-1.5 text-left"
             onClick={(e) => {
               if (!agentId || shouldLetBrowserHandleClick(e)) return;
               e.preventDefault();
@@ -162,7 +181,7 @@ export function ChatSessionRow({
           <PresenceAvatars
             peers={peers}
             onPick={onPickUser}
-            className="pr-0.5"
+            className="relative z-[1] pr-0.5"
           />
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -170,7 +189,7 @@ export function ChatSessionRow({
                 <button
                   type="button"
                   aria-label="会话操作"
-                  className="mr-1 rounded p-1 text-muted-foreground hover:bg-muted max-md:opacity-60 md:opacity-0 md:group-hover:opacity-100 md:data-[popup-open]:opacity-100"
+                  className="relative z-[1] mr-1 rounded p-1 text-muted-foreground transition-opacity duration-150 hover:bg-muted max-md:opacity-60 md:opacity-0 md:group-hover:opacity-100 md:data-[popup-open]:opacity-100"
                 />
               }
             >

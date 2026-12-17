@@ -4,67 +4,65 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Fluid Functionalism：八级表面 + 交互叠层。页面底是 surface-1，卡片靠阴影抬升而不是硬边。 */
+/* Fluid Functionalism × Material Design 3 Surface Container 色阶与同心圆角体系 */
 :root {
-  --surface-1: #fafafa;
-  --surface-2: #fcfcfc;
+  --surface-1: #f7f8fa;
+  --surface-2: #f1f3f6;
   --surface-3: #ffffff;
   --surface-4: #ffffff;
   --surface-5: #ffffff;
   --surface-6: #ffffff;
   --surface-7: #ffffff;
   --surface-8: #ffffff;
-  --shadow-color: rgb(0 0 0 / 0.06);
-  --shadow-1: 0 0 0 1px var(--shadow-color);
-  --shadow-2: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color);
-  --shadow-3: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
-    0 3px 3px -1.5px var(--shadow-color);
-  --shadow-4: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
-    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color);
-  --shadow-5: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
-    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color),
-    0 12px 12px -6px var(--shadow-color);
-  --shadow-6: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
-    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color),
-    0 12px 12px -6px var(--shadow-color), 0 24px 24px -12px var(--shadow-color);
-  --hover: rgb(0 0 0 / 0.04);
-  --active: rgb(0 0 0 / 0.07);
-  --selected: rgb(212 212 212);
+  --shadow-color: rgb(15 23 42 / 0.065);
+  --shadow-1: 0 0 0 1px rgb(15 23 42 / 0.055);
+  --shadow-2: 0 0 0 1px rgb(15 23 42 / 0.055), 0 1px 2px -0.5px rgb(15 23 42 / 0.06);
+  --shadow-3: 0 0 0 1px rgb(15 23 42 / 0.06), 0 1px 2px -0.5px rgb(15 23 42 / 0.05),
+    0 4px 8px -2px rgb(15 23 42 / 0.06);
+  --shadow-4: 0 0 0 1px rgb(15 23 42 / 0.06), 0 2px 4px -1px rgb(15 23 42 / 0.05),
+    0 8px 16px -4px rgb(15 23 42 / 0.07);
+  --shadow-5: 0 0 0 1px rgb(15 23 42 / 0.065), 0 4px 8px -2px rgb(15 23 42 / 0.06),
+    0 14px 28px -6px rgb(15 23 42 / 0.09);
+  --shadow-6: 0 0 0 1px rgb(15 23 42 / 0.07), 0 6px 12px -3px rgb(15 23 42 / 0.07),
+    0 24px 44px -10px rgb(15 23 42 / 0.12);
+  --hover: rgb(15 23 42 / 0.045);
+  --active: rgb(15 23 42 / 0.075);
+  --selected: oklch(0.918 0.008 265);
   --destructive-light: #fef2f2;
   --focus-ring: #6b97ff;
 
   --background: var(--surface-1);
-  --foreground: oklch(0.145 0 0);
+  --foreground: oklch(0.165 0.006 265);
   --card: var(--surface-3);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: var(--surface-3);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
+  --card-foreground: oklch(0.165 0.006 265);
+  --popover: var(--surface-4);
+  --popover-foreground: oklch(0.165 0.006 265);
+  --primary: oklch(0.22 0.008 265);
+  --primary-foreground: oklch(0.988 0 0);
+  --secondary: oklch(0.956 0.004 265);
+  --secondary-foreground: oklch(0.22 0.008 265);
+  --muted: oklch(0.956 0.004 265);
+  --muted-foreground: oklch(0.51 0.01 265);
+  --accent: oklch(0.956 0.004 265);
+  --accent-foreground: oklch(0.22 0.008 265);
+  --destructive: oklch(0.577 0.215 27.325);
+  --border: oklch(0.912 0.004 265);
+  --input: oklch(0.902 0.005 265);
   --ring: var(--focus-ring);
-  --radius: 0.625rem;
+  --radius: 0.75rem;
 
-  --sidebar: var(--surface-3);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar: var(--surface-2);
+  --sidebar-foreground: oklch(0.185 0.006 265);
+  --sidebar-primary: oklch(0.22 0.008 265);
+  --sidebar-primary-foreground: oklch(0.988 0 0);
   --sidebar-accent: var(--hover);
-  --sidebar-accent-foreground: oklch(0.145 0 0);
-  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-accent-foreground: oklch(0.165 0.006 265);
+  --sidebar-border: oklch(0.908 0.004 265);
   --sidebar-ring: var(--focus-ring);
 
-  --success: oklch(0.45 0 0);
-  --success-foreground: oklch(0.985 0 0);
-  --warning: oklch(0.7 0 0);
+  --success: oklch(0.53 0.135 152);
+  --success-foreground: oklch(0.988 0 0);
+  --warning: oklch(0.68 0.14 75);
   --warning-foreground: oklch(0.205 0 0);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
@@ -93,14 +91,14 @@
 }
 
 .dark {
-  --surface-1: #171717;
-  --surface-2: #1e1e1e;
-  --surface-3: #252525;
-  --surface-4: #2c2c2c;
-  --surface-5: #333333;
-  --surface-6: #3a3a3a;
-  --surface-7: #414141;
-  --surface-8: #484848;
+  --surface-1: #16171b;
+  --surface-2: #121317;
+  --surface-3: #1e2026;
+  --surface-4: #252830;
+  --surface-5: #2d303a;
+  --surface-6: #353944;
+  --surface-7: #3d424f;
+  --surface-8: #464c5a;
   --dm-hi-base: rgba(255, 255, 255, 0.01);
   --dm-hi-mid: rgba(255, 255, 255, 0.02);
   --dm-hi-high: rgba(255, 255, 255, 0.04);
@@ -127,42 +125,42 @@
     0 12px 12px -6px var(--dm-drop), 0 24px 24px -12px var(--dm-drop);
   --hover: rgb(255 255 255 / 0.06);
   --active: rgb(255 255 255 / 0.1);
-  --selected: rgb(82 82 82);
+  --selected: oklch(0.335 0.01 265);
   --destructive-light: #450a0a;
   --focus-ring: #6b97ff;
 
   --background: var(--surface-1);
-  --foreground: oklch(0.985 0 0);
+  --foreground: oklch(0.965 0.003 265);
   --card: var(--surface-3);
-  --card-foreground: oklch(0.985 0 0);
+  --card-foreground: oklch(0.965 0.003 265);
   --popover: var(--surface-4);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+  --popover-foreground: oklch(0.965 0.003 265);
+  --primary: oklch(0.935 0.004 265);
+  --primary-foreground: oklch(0.195 0.006 265);
+  --secondary: oklch(0.278 0.007 265);
+  --secondary-foreground: oklch(0.965 0.003 265);
+  --muted: oklch(0.278 0.007 265);
+  --muted-foreground: oklch(0.695 0.008 265);
+  --accent: oklch(0.278 0.007 265);
+  --accent-foreground: oklch(0.965 0.003 265);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: var(--focus-ring);
 
   --sidebar: var(--surface-2);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.922 0 0);
-  --sidebar-primary-foreground: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.955 0.003 265);
+  --sidebar-primary: oklch(0.935 0.004 265);
+  --sidebar-primary-foreground: oklch(0.195 0.006 265);
   --sidebar-accent: var(--hover);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-accent-foreground: oklch(0.965 0.003 265);
+  --sidebar-border: oklch(1 0 0 / 9%);
   --sidebar-ring: var(--focus-ring);
 
-  --success: oklch(0.85 0 0);
-  --success-foreground: oklch(0.205 0 0);
-  --warning: oklch(0.75 0 0);
-  --warning-foreground: oklch(0.145 0 0);
+  --success: oklch(0.75 0.125 152);
+  --success-foreground: oklch(0.195 0 0);
+  --warning: oklch(0.79 0.13 78);
+  --warning-foreground: oklch(0.165 0 0);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -338,7 +336,7 @@
   }
 
   .animate-in-page {
-    animation: page-enter var(--duration-normal) var(--ease-out-soft) both;
+    animation: page-enter 220ms var(--ease-fluid) backwards;
   }
 
   .onboarding-step-enter {
@@ -623,7 +621,28 @@
 
   /** 右侧面板推入 */
   .animate-slide-in-right {
-    animation: slide-in-right 320ms var(--ease-fluid) both;
+    animation: slide-in-right 320ms var(--ease-fluid) backwards;
+  }
+
+  /** 标签页与会话内容切换：用 backwards 结束即释放 transform，不劫持内部 fixed 浮层 */
+  .animate-tab-from-right {
+    animation: tab-enter-from-right 220ms var(--ease-fluid) backwards;
+  }
+
+  .animate-tab-from-left {
+    animation: tab-enter-from-left 220ms var(--ease-fluid) backwards;
+  }
+
+  .animate-tab-from-bottom {
+    animation: tab-enter-from-bottom 220ms var(--ease-fluid) backwards;
+  }
+
+  .animate-tab-from-top {
+    animation: tab-enter-from-top 220ms var(--ease-fluid) backwards;
+  }
+
+  .animate-session-switch {
+    animation: session-switch-enter 200ms var(--ease-fluid) backwards;
   }
 
   /* 对端改了模型/思考等：控件自己闪一下，不另加彩色光晕 */
@@ -667,6 +686,61 @@
   from {
     opacity: 0;
     transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-enter-from-right {
+  from {
+    opacity: 0;
+    transform: translate3d(10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-enter-from-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-enter-from-bottom {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-enter-from-top {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes session-switch-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -1329,4 +1403,48 @@
 .chat-shell .bot-round:hover { background-color: var(--accent); }
 @media (min-width: 768px) {
   .chat-shell .bot-round { width: 32px; height: 32px; }
+}
+
+@keyframes composer-indeterminate-primary {
+  0% {
+    transform: translateX(-100%) scaleX(0.28);
+  }
+  50% {
+    transform: translateX(48%) scaleX(0.55);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.22);
+  }
+}
+
+@keyframes composer-indeterminate-secondary {
+  0% {
+    transform: translateX(-150%) scaleX(0.16);
+  }
+  40% {
+    transform: translateX(-10%) scaleX(0.42);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.26);
+  }
+}
+
+.composer-indeterminate-primary {
+  transform-origin: left center;
+  animation: composer-indeterminate-primary 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.composer-indeterminate-secondary {
+  transform-origin: left center;
+  animation: composer-indeterminate-secondary 1.5s cubic-bezier(0.4, 0, 0.2, 1) 0.55s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-indeterminate-primary,
+  .composer-indeterminate-secondary {
+    animation: none;
+    transform: none;
+    width: 100%;
+    opacity: 0.45;
+  }
 }

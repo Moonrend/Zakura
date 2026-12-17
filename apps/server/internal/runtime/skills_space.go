@@ -93,6 +93,13 @@ func (h *handler) registerSpaceSkills(r chi.Router) {
 	r.Patch("/spaces/{spaceId}/skills/{skillId}/auto-update", h.patchSpaceSkillAutoUpdate)
 	r.Delete("/spaces/{spaceId}/skills/{skillId}", h.deleteSpaceSkill)
 	r.Get("/spaces/{spaceId}/skills/{skillId}/file", h.getSpaceSkillFile)
+
+	r.Get("/agents/{agentId}/skills", h.listAgentSkills)
+	r.Post("/agents/{agentId}/skills/install", h.installSkill)
+	r.Get("/agents/{agentId}/skills/{skillId}", h.getAgentSkill)
+	r.Patch("/agents/{agentId}/skills/{skillId}", h.patchAgentSkill)
+	r.Delete("/agents/{agentId}/skills/{skillId}", h.deleteAgentSkill)
+	r.Get("/agents/{agentId}/skills/{skillId}/file", h.getAgentSkillFile)
 }
 func (h *handler) authorizeSkillSpace(w http.ResponseWriter, r *http.Request) (string, bool) {
 	space := chi.URLParam(r, "spaceId")
@@ -110,87 +117,6 @@ func (h *handler) authorizeSkillSpace(w http.ResponseWriter, r *http.Request) (s
 	}
 	return space, true
 }
-func (h *handler) skillAgent(w http.ResponseWriter, r *http.Request) (Agent, bool) {
-	p := principal(r)
-	id := chi.URLParam(r, "id")
-	if err := httpx.AuthorizeResource(r.Context(), h.deps, p, "", id); err != nil {
-		skillHTTPError(w, err)
-		return Agent{}, false
-	}
-	a, err := h.store.GetAgent(r.Context(), p.TenantID, id)
-	if err != nil {
-		skillHTTPError(w, err)
-		return Agent{}, false
-	}
-	return a, true
-}
-
-// Adopt legacy rows only when all references identify the exact same snapshot.
-// Ambiguity is persisted and visible, never resolved by whichever Agent writes last.
-func (h *handler) canonicalizeSpaceSkills(ctx context.Context, tenant, space string) error {
-	unlock := lockSkillSpace(tenant, space)
-	defer unlock()
-	type legacySkillRef struct {
-		Name    string  `gorm:"column:name"`
-		SkillID string  `gorm:"column:skill_id"`
-		Version *string `gorm:"column:version"`
-		Enabled bool    `gorm:"column:enabled"`
-	}
-	var rows []legacySkillRef
-	if err := h.deps.Gorm.WithContext(ctx).Table("agent_skills AS a").Select("a.name,a.skill_id,a.version,a.enabled").Joins("JOIN agents g ON g.id=a.agent_id AND g.tenant_id=a.tenant_id").Where("a.tenant_id=? AND g.space_id=?", tenant, space).Order("a.name,a.skill_id").Scan(&rows).Error; err != nil {
-		return err
-	}
-	groups := map[string][]legacySkillRef{}
-	for _, row := range rows {
-		groups[row.Name] = append(groups[row.Name], row)
-	}
-	for name, refs := range groups {
-		var count int64
-		if err := h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("tenant_id=? AND space_id=? AND name=?", tenant, space, name).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			continue
-		}
-		var source models.Skill
-		if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND id=?", tenant, refs[0].SkillID).Take(&source).Error; err != nil {
-			return err
-		}
-		status := "installed"
-		message := ""
-		enabled := false
-		for _, ref := range refs {
-			if ref.Enabled {
-				enabled = true
-			}
-			if ref.SkillID != refs[0].SkillID || !sameSkillVersion(ref.Version, refs[0].Version) {
-				status = "conflict"
-				message = "legacy Agent references disagree on source or revision"
-			}
-		}
-		if !sameSkillVersion(source.Version, refs[0].Version) {
-			status = "conflict"
-			message = "legacy installed revision is unavailable in the registry"
-		}
-		var files []skillFile
-		_ = json.Unmarshal([]byte(source.FilesJSON), &files)
-		files, _, err := normalizeSkillFiles(files)
-		if err != nil {
-			status = "conflict"
-			message = "legacy snapshot is invalid: " + err.Error()
-		}
-		filesRaw, _ := json.Marshal(files)
-		now := runtimeTimeString(h.store.now())
-		row := spaceSkill{ID: h.store.id(), TenantID: tenant, SpaceID: space, SkillID: refs[0].SkillID, Name: name, Enabled: enabled, Version: refs[0].Version, Revision: skillRevision(files), FilesJSON: string(filesRaw), Path: "/skills/" + name, AutoUpdate: source.AutoUpdate, Status: status, CreatedAt: now, UpdatedAt: now}
-		if message != "" {
-			row.Error = &message
-		}
-		if err := h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "space_id"}, {Name: "name"}}, DoNothing: true}).Create(&row).Error; err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 func (h *handler) spaceSkillRecord(ctx context.Context, tenant, space, id string) (spaceSkill, error) {
 	var row spaceSkill
@@ -198,86 +124,131 @@ func (h *handler) spaceSkillRecord(ctx context.Context, tenant, space, id string
 	return row, err
 }
 func (h *handler) spaceSkillDTO(ctx context.Context, row spaceSkill) (map[string]any, error) {
-	var m models.Skill
-	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND id=?", row.TenantID, row.SkillID).Take(&m).Error; err != nil {
+	if tRow, err := h.tenantSkillRecord(ctx, row.TenantID, row.SkillID); err == nil {
+		spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, row.TenantID, "skill", "space", row.SpaceID)
+		return h.inheritedTenantSkillSpaceDTO(ctx, tRow, row.SpaceID, spaceOverrides)
+	}
+	return h.spaceSkillOwnedDTO(ctx, row)
+}
+
+func (h *handler) spaceSkillOwnedDTO(ctx context.Context, row spaceSkill) (map[string]any, error) {
+	dto, err := h.buildScopedSkillBaseDTO(ctx, row.TenantID, row.SkillID, row.Version, row.AutoUpdate, row.FilesJSON, row.CreatedAt, row.UpdatedAt)
+	if err != nil {
 		return nil, err
 	}
-	skill := skillFromModel(m)
-	skill.Version = row.Version
-	skill.AutoUpdate = row.AutoUpdate
-	skill.CreatedAt = memoryProviderTime(row.CreatedAt)
-	skill.UpdatedAt = memoryProviderTime(row.UpdatedAt)
-	var files []skillFile
-	_ = json.Unmarshal([]byte(row.FilesJSON), &files)
-	skill.FileCount = len(files)
-	skill.SizeBytes = 0
-	for _, f := range files {
-		b, _ := skillFileBytes(f)
-		skill.SizeBytes += int64(len(b))
-	}
-	out := []Skill{skill}
-	h.enrichSkillRepoState(ctx, out)
-	raw, _ := json.Marshal(out[0])
-	dto := map[string]any{}
-	_ = json.Unmarshal(raw, &dto)
-	delete(dto, "files")
-	ids := []string{}
-	var err error
-	if row.Enabled && row.Status == "installed" {
-		err = h.deps.Gorm.WithContext(ctx).Model(&models.Agent{}).Where("tenant_id=? AND space_id=?", row.TenantID, row.SpaceID).Order("id").Pluck("id", &ids).Error
-	}
-	dto["agentIds"] = ids
 	dto["enabled"] = row.Enabled
 	dto["spaceId"] = row.SpaceID
 	dto["installationId"] = row.ID
+	dto["path"] = row.Path
 	dto["revision"] = row.Revision
 	dto["status"] = row.Status
 	dto["error"] = row.Error
-	return dto, err
+	dto["globalInstalled"] = false
+	dto["installScope"] = "space"
+	return dto, nil
 }
+
+func (h *handler) resolveSpaceSkillForRead(ctx context.Context, tenant, space, idOrName string) (dto map[string]any, filesJSON, scope string, tRow tenantSkill, sRow spaceSkill, err error) {
+	spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, tenant, "skill", "space", space)
+	if row, e := h.tenantSkillRecord(ctx, tenant, idOrName); e == nil {
+		d, dErr := h.inheritedTenantSkillSpaceDTO(ctx, row, space, spaceOverrides)
+		if dErr != nil {
+			return nil, "", "", tenantSkill{}, spaceSkill{}, dErr
+		}
+		return d, row.FilesJSON, "tenant", row, spaceSkill{}, nil
+	} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+		return nil, "", "", tenantSkill{}, spaceSkill{}, e
+	}
+	if row, e := h.spaceSkillRecord(ctx, tenant, space, idOrName); e == nil {
+		d, dErr := h.spaceSkillOwnedDTO(ctx, row)
+		if dErr != nil {
+			return nil, "", "", tenantSkill{}, spaceSkill{}, dErr
+		}
+		return d, row.FilesJSON, "space", tenantSkill{}, row, nil
+	} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+		return nil, "", "", tenantSkill{}, spaceSkill{}, e
+	}
+	return nil, "", "", tenantSkill{}, spaceSkill{}, ErrNotFound
+}
+
 func (h *handler) listSpaceSkills(w http.ResponseWriter, r *http.Request) {
 	space, ok := h.authorizeSkillSpace(w, r)
 	if !ok {
 		return
 	}
+	ctx := r.Context()
 	tenant := principal(r).TenantID
-	if err := h.canonicalizeSpaceSkills(r.Context(), tenant, space); err != nil {
-		skillHTTPError(w, err)
-		return
-	}
+	includeInherited := r.URL.Query().Get("includeInherited") == "1"
+
 	var rows []spaceSkill
-	if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND space_id=?", tenant, space).Order("name").Find(&rows).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND space_id=?", tenant, space).Order("name").Find(&rows).Error; err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	out := []map[string]any{}
-	for _, row := range rows {
-		dto, err := h.spaceSkillDTO(r.Context(), row)
+
+	if !includeInherited {
+		out := make([]map[string]any, 0, len(rows))
+		for _, row := range rows {
+			dto, err := h.spaceSkillOwnedDTO(ctx, row)
+			if err != nil {
+				skillHTTPError(w, err)
+				return
+			}
+			out = append(out, dto)
+		}
+		httpx.JSON(w, 200, map[string]any{"skills": out, "unregistered": h.unregisteredSpaceSkills(ctx, tenant, space, rows)})
+		return
+	}
+
+	tenantRows, err := h.loadTenantSkills(ctx, tenant)
+	if err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, tenant, "skill", "space", space)
+	byName := map[string]map[string]any{}
+	for _, tRow := range tenantRows {
+		dto, err := h.inheritedTenantSkillSpaceDTO(ctx, tRow, space, spaceOverrides)
 		if err != nil {
 			skillHTTPError(w, err)
 			return
 		}
-		out = append(out, dto)
+		byName[tRow.Name] = dto
 	}
-	httpx.JSON(w, 200, map[string]any{"skills": out, "unregistered": h.unregisteredSpaceSkills(r.Context(), tenant, space, rows)})
+	for _, row := range rows {
+		if _, exists := byName[row.Name]; exists {
+			continue
+		}
+		dto, err := h.spaceSkillOwnedDTO(ctx, row)
+		if err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		byName[row.Name] = dto
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		out = append(out, byName[name])
+	}
+	httpx.JSON(w, 200, map[string]any{"skills": out, "unregistered": h.unregisteredSpaceSkills(ctx, tenant, space, rows)})
 }
 func (h *handler) getSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	space, ok := h.authorizeSkillSpace(w, r)
 	if !ok {
 		return
 	}
-	row, err := h.spaceSkillRecord(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
-	if err != nil {
-		skillHTTPError(w, err)
-		return
-	}
-	dto, err := h.spaceSkillDTO(r.Context(), row)
+	dto, filesJSON, _, _, _, err := h.resolveSpaceSkillForRead(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
 	files := []skillFile{}
-	_ = json.Unmarshal([]byte(row.FilesJSON), &files)
+	_ = json.Unmarshal([]byte(filesJSON), &files)
 	httpx.JSON(w, 200, map[string]any{"skill": dto, "files": files})
 }
 
@@ -409,17 +380,11 @@ func (h *handler) replaceSpaceSnapshot(ctx context.Context, row spaceSkill, file
 			return e
 		}
 		if remove {
-			if e = tx.Where("tenant_id=? AND name=? AND agent_id IN (SELECT id FROM agents WHERE tenant_id=? AND space_id=?)", row.TenantID, row.Name, row.TenantID, row.SpaceID).Delete(&models.AgentSkill{}).Error; e != nil {
-				return e
-			}
 			return tx.Where("id=?", row.ID).Delete(&spaceSkill{}).Error
 		}
 		raw, _ := json.Marshal(normalized)
 		now := runtimeTimeString(h.store.now())
-		if e = tx.Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"files_json": string(raw), "revision": skillRevision(normalized), "version": version, "status": "installed", "error": nil, "updated_at": now}).Error; e != nil {
-			return e
-		}
-		return tx.Model(&models.AgentSkill{}).Where("tenant_id=? AND skill_id=? AND name=? AND agent_id IN (SELECT id FROM agents WHERE tenant_id=? AND space_id=?)", row.TenantID, row.SkillID, row.Name, row.TenantID, row.SpaceID).Updates(map[string]any{"version": version, "status": "installed", "error": nil, "updated_at": now}).Error
+		return tx.Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"files_json": string(raw), "revision": skillRevision(normalized), "version": version, "status": "installed", "error": nil, "updated_at": now}).Error
 	})
 	if finish != nil {
 		if e := finish(err == nil); err == nil && e != nil {
@@ -433,9 +398,16 @@ func (h *handler) deleteSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := h.spaceSkillRecord(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
+	ctx := r.Context()
+	tenant := principal(r).TenantID
+	paramID := chi.URLParam(r, "skillId")
+	if _, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
+		httpx.Error(w, http.StatusBadRequest, "inherited skill cannot be deleted at Space scope")
+		return
+	}
+	row, err := h.spaceSkillRecord(ctx, tenant, space, paramID)
 	if err == nil {
-		err = h.replaceSpaceSnapshot(r.Context(), row, nil, nil, true)
+		err = h.replaceSpaceSnapshot(ctx, row, nil, nil, true)
 	}
 	if err != nil {
 		skillHTTPError(w, err)
@@ -456,29 +428,58 @@ func (h *handler) patchSpaceSkill(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "enabled or autoUpdate is required")
 		return
 	}
+	ctx := r.Context()
 	tenant := principal(r).TenantID
-	row, err := h.spaceSkillRecord(r.Context(), tenant, space, chi.URLParam(r, "skillId"))
+	paramID := chi.URLParam(r, "skillId")
+	_, _, scope, tRow, sRow, err := h.resolveSpaceSkillForRead(ctx, tenant, space, paramID)
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	updates := map[string]any{"updated_at": runtimeTimeString(h.store.now())}
+	now := runtimeTimeString(h.store.now())
+	if scope == "tenant" {
+		if b.Enabled != nil {
+			if err := h.upsertScopedPluginOverride(ctx, tenant, "skill", tRow.SkillID, "space", space, *b.Enabled); err != nil {
+				statusErr(w, err)
+				return
+			}
+		}
+		if b.AutoUpdate != nil {
+			if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id = ?", tRow.ID).Updates(map[string]any{
+				"auto_update": *b.AutoUpdate,
+				"updated_at":  now,
+			}).Error; err != nil {
+				skillHTTPError(w, err)
+				return
+			}
+			tRow.AutoUpdate = *b.AutoUpdate
+		}
+		spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, tenant, "skill", "space", space)
+		dto, err := h.inheritedTenantSkillSpaceDTO(ctx, tRow, space, spaceOverrides)
+		if err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		httpx.JSON(w, 200, map[string]any{"skill": dto})
+		return
+	}
+	updates := map[string]any{"updated_at": now}
 	if b.Enabled != nil {
 		updates["enabled"] = *b.Enabled
 	}
 	if b.AutoUpdate != nil {
 		updates["auto_update"] = *b.AutoUpdate
 	}
-	if err = h.deps.Gorm.WithContext(r.Context()).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(updates).Error; err != nil {
+	if err = h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("id=?", sRow.ID).Updates(updates).Error; err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	row, err = h.spaceSkillRecord(r.Context(), tenant, space, row.ID)
+	row, err := h.spaceSkillRecord(ctx, tenant, space, sRow.ID)
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	dto, err := h.spaceSkillDTO(r.Context(), row)
+	dto, err := h.spaceSkillOwnedDTO(ctx, row)
 	if err != nil {
 		skillHTTPError(w, err)
 		return
@@ -497,9 +498,20 @@ func (h *handler) patchSpaceSkillAutoUpdate(w http.ResponseWriter, r *http.Reque
 		httpx.Error(w, 400, "enabled is required")
 		return
 	}
-	row, err := h.spaceSkillRecord(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
+	ctx := r.Context()
+	tenant := principal(r).TenantID
+	paramID := chi.URLParam(r, "skillId")
+	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
+		if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id=?", tRow.ID).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		h.getSpaceSkill(w, r)
+		return
+	}
+	row, err := h.spaceSkillRecord(ctx, tenant, space, paramID)
 	if err == nil {
-		err = h.deps.Gorm.WithContext(r.Context()).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error
+		err = h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error
 	}
 	if err != nil {
 		skillHTTPError(w, err)
@@ -512,13 +524,24 @@ func (h *handler) updateSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := h.spaceSkillRecord(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
+	ctx := r.Context()
+	tenant := principal(r).TenantID
+	paramID := chi.URLParam(r, "skillId")
+	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
+		if _, err := h.updateSkillFromCache(ctx, tenant, tRow.SkillID); err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+		h.getSpaceSkill(w, r)
+		return
+	}
+	row, err := h.spaceSkillRecord(ctx, tenant, space, paramID)
 	if err == nil {
 		var files []skillFile
 		var version *string
-		files, version, err = h.cachedSkillUpdate(r.Context(), row.TenantID, row.SkillID)
+		files, version, err = h.cachedSkillUpdate(ctx, row.TenantID, row.SkillID)
 		if err == nil {
-			err = h.replaceSpaceSnapshot(r.Context(), row, files, version, false)
+			err = h.replaceSpaceSnapshot(ctx, row, files, version, false)
 		}
 	}
 	if err != nil {
@@ -559,12 +582,12 @@ func (h *handler) getSpaceSkillFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := h.spaceSkillRecord(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
+	_, filesJSON, _, _, _, err := h.resolveSpaceSkillForRead(r.Context(), principal(r).TenantID, space, chi.URLParam(r, "skillId"))
 	if err != nil {
 		skillHTTPError(w, err)
 		return
 	}
-	writeSkillFile(w, r, row.FilesJSON)
+	writeSkillFile(w, r, filesJSON)
 }
 func writeSkillFile(w http.ResponseWriter, r *http.Request, raw string) {
 	requested := r.URL.Query().Get("path")
@@ -594,6 +617,25 @@ func (h *handler) updateSkillFromCache(ctx context.Context, tenant, skillID stri
 	if err != nil {
 		return Skill{}, err
 	}
+	raw, _ := json.Marshal(files)
+	now := runtimeTimeString(h.store.now())
+	var tRows []tenantSkill
+	if err = h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND skill_id=?", tenant, skillID).Find(&tRows).Error; err != nil {
+		return Skill{}, err
+	}
+	for _, tRow := range tRows {
+		if err = h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id=?", tRow.ID).Updates(map[string]any{
+			"files_json": string(raw),
+			"revision":   skillRevision(files),
+			"version":    version,
+			"status":     "installed",
+			"error":      nil,
+			"updated_at": now,
+		}).Error; err != nil {
+			return Skill{}, err
+		}
+		_, _ = h.stageTenantSkillToAllSpaces(ctx, tenant, tRow.Name, files, false)
+	}
 	var rows []spaceSkill
 	if err = h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND skill_id=?", tenant, skillID).Find(&rows).Error; err != nil {
 		return Skill{}, err
@@ -603,8 +645,16 @@ func (h *handler) updateSkillFromCache(ctx context.Context, tenant, skillID stri
 			return Skill{}, err
 		}
 	}
-	raw, _ := json.Marshal(files)
-	if err = h.deps.Gorm.WithContext(ctx).Model(&models.Skill{}).Where("tenant_id=? AND id=?", tenant, skillID).Updates(map[string]any{"files_json": string(raw), "version": version, "file_count": len(files), "size_bytes": size, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
+	var aRows []agentSkill
+	if err = h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND skill_id=?", tenant, skillID).Find(&aRows).Error; err != nil {
+		return Skill{}, err
+	}
+	for _, row := range aRows {
+		if err = h.replaceAgentSnapshot(ctx, row, files, version, false); err != nil {
+			return Skill{}, err
+		}
+	}
+	if err = h.deps.Gorm.WithContext(ctx).Model(&models.Skill{}).Where("tenant_id=? AND id=?", tenant, skillID).Updates(map[string]any{"files_json": string(raw), "version": version, "file_count": len(files), "size_bytes": size, "updated_at": now}).Error; err != nil {
 		return Skill{}, err
 	}
 	var m models.Skill
@@ -616,21 +666,13 @@ func (h *handler) enabledSpacePromptSkills(ctx context.Context, tenant, agent st
 	if err != nil {
 		return nil
 	}
-	if err = h.canonicalizeSpaceSkills(ctx, tenant, a.SpaceID); err != nil {
-		return nil
-	}
-	var rows []struct {
-		Name        string `gorm:"column:name"`
-		Description string `gorm:"column:description"`
-		Path        string `gorm:"column:path"`
-	}
-	err = h.deps.Gorm.WithContext(ctx).Table("space_skills AS i").Select("i.name,s.description,i.path").Joins("JOIN skills s ON s.id=i.skill_id AND s.tenant_id=i.tenant_id").Where("i.tenant_id=? AND i.space_id=? AND i.enabled=? AND i.status='installed'", tenant, a.SpaceID, true).Order("i.name").Scan(&rows).Error
+	effective, err := h.effectiveSkillsForTarget(ctx, tenant, a.SpaceID, a.ID)
 	if err != nil {
 		return nil
 	}
-	out := []promptSkill{}
-	for _, row := range rows {
-		out = append(out, promptSkill{Name: row.Name, Description: row.Description, Path: path.Join(row.Path, "SKILL.md")})
+	out := make([]promptSkill, 0, len(effective))
+	for _, item := range effective {
+		out = append(out, promptSkill{Name: item.Name, Description: item.Description, Path: path.Join(item.Path, "SKILL.md")})
 	}
 	return out
 }
@@ -650,6 +692,9 @@ func (h *handler) unregisteredSpaceSkills(ctx context.Context, tenant, space str
 		known[row.Name] = true
 	}
 	for _, entry := range entries {
+		if entry.Name == "global" || strings.HasPrefix(entry.Name, ".") {
+			continue
+		}
 		if entry.IsDir && !known[entry.Name] && entry.Name == slugify(entry.Name) {
 			if _, err := fs.read(ctx, "/skills/"+entry.Name+"/SKILL.md"); err == nil {
 				out = append(out, entry.Name)

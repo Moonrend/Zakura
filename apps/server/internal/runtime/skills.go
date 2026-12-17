@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -16,7 +12,6 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type skillFile struct {
@@ -34,7 +29,6 @@ func (h *handler) registerSkills(r chi.Router) {
 	r.Post("/skills/repos/*", h.syncSkillRepoBySlug)
 	r.Get("/skills/cache", h.skillCacheStatus)
 	r.Get("/skills/auto-update", h.skillAutoUpdateStatus)
-	r.Put("/skills/auto-update", h.putSkillAutoUpdate)
 	r.Post("/skills/check-updates", h.checkSkillUpdates)
 	r.Get("/skills/tokens", h.listSkillTokens)
 	r.Put("/skills/tokens/{provider}", h.putSkillToken)
@@ -44,14 +38,10 @@ func (h *handler) registerSkills(r chi.Router) {
 	r.Post("/skills/install", h.installSkill)
 	r.Get("/skills/search", h.searchSkillStore)
 	r.Get("/skills/{id}", h.getSkill)
+	r.Patch("/skills/{id}", h.patchSkill)
 	r.Post("/skills/{id}/update", h.updateSkill)
 	r.Delete("/skills/{id}", h.deleteSkill)
 	r.Patch("/skills/{id}/auto-update", h.patchSkillAutoUpdate)
-	r.Get("/agents/{id}/skills", h.listAgentSkills)
-	r.Post("/agents/{id}/skills", h.attachSkill)
-	r.Patch("/agents/{id}/skills/{name}", h.patchAgentSkill)
-	r.Delete("/agents/{id}/skills/{name}", h.detachSkill)
-	r.Get("/agents/{id}/skills/{name}/file", h.getAgentSkillFile)
 	r.Get("/memory-providers/meta", h.memoryProviderMeta)
 	r.Get("/memory-providers", h.listMemoryProviders)
 	r.Post("/memory-providers", h.createMemoryProvider)
@@ -89,12 +79,41 @@ func (h *handler) skillByID(r *http.Request, id string) (Skill, error) {
 	h.enrichSkillRepoState(r.Context(), out)
 	return out[0], nil
 }
+
+func (h *handler) skillByIDOrName(r *http.Request, idOrName string) (Skill, error) {
+	x, err := h.skillByID(r, idOrName)
+	if err == nil || !errors.Is(err, ErrNotFound) {
+		return x, err
+	}
+	tenant := principal(r).TenantID
+	var m models.Skill
+	e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND name = ?", tenant, idOrName).Take(&m).Error
+	if errors.Is(e, gorm.ErrRecordNotFound) {
+		h.syncBuiltinSkills(r.Context(), tenant)
+		e = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND name = ?", tenant, idOrName).Take(&m).Error
+	}
+	if errors.Is(e, gorm.ErrRecordNotFound) {
+		return Skill{}, ErrNotFound
+	}
+	if e != nil {
+		return Skill{}, e
+	}
+	out := []Skill{skillFromModel(m)}
+	h.enrichSkillRepoState(r.Context(), out)
+	return out[0], nil
+}
+
 func (h *handler) listSkills(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.authorizeSkillSpace(w, r); !ok {
 		return
 	}
 	p := principal(r)
 	h.syncBuiltinSkills(r.Context(), p.TenantID)
+	tenantRows, e := h.loadTenantSkills(r.Context(), p.TenantID)
+	if e != nil {
+		statusErr(w, e)
+		return
+	}
 	q := h.deps.Gorm.WithContext(r.Context()).Model(&models.Skill{}).Where("tenant_id = ?", p.TenantID)
 	if term := strings.TrimSpace(r.URL.Query().Get("q")); term != "" {
 		x := "%" + strings.ToLower(term) + "%"
@@ -112,199 +131,192 @@ func (h *handler) listSkills(w http.ResponseWriter, r *http.Request) {
 		out = append(out, x)
 	}
 	h.enrichSkillRepoState(r.Context(), out)
-	httpx.JSON(w, 200, map[string]any{"skills": out, "items": out})
-}
-func legacyValidateSkillFiles(files []skillFile) (int64, error) {
-	var size int64
-	seen := map[string]bool{}
-	for _, f := range files {
-		clean := path.Clean(strings.TrimPrefix(f.Path, "/"))
-		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsAny(clean, "\\\x00") || seen[clean] {
-			return 0, errors.New("invalid or duplicate skill file path")
+	onlyInstalled := r.URL.Query().Get("installed") == "1"
+	dtos := make([]map[string]any, 0, len(out))
+	for _, x := range out {
+		dto := tenantCatalogSkillDTO(x, tenantRows)
+		if onlyInstalled && dto["globalInstalled"] != true {
+			continue
 		}
-		seen[clean] = true
-		size += int64(len(f.Content))
-		if size > 10<<20 {
-			return 0, errors.New("skill content exceeds 10 MiB")
-		}
+		dtos = append(dtos, dto)
 	}
-	return size, nil
-}
-func (h *handler) legacyInstallSkill(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Name           string          `json:"name"`
-		Title          string          `json:"title"`
-		Description    string          `json:"description"`
-		Version        *string         `json:"version"`
-		Source         json.RawMessage `json:"source"`
-		Homepage       *string         `json:"homepage"`
-		License        *string         `json:"license"`
-		Files          []skillFile     `json:"files"`
-		AutoUpdate     *bool           `json:"autoUpdate"`
-		SkillID        string          `json:"skillId"`
-		Names          []string        `json:"names"`
-		AgentIDs       []string        `json:"agentIds"`
-		All            bool            `json:"all"`
-		ExternalSource string          `json:"sourceUrl"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil {
-		httpx.Error(w, 400, "invalid JSON")
-		return
-	}
-	if isBuiltin, builtinID := builtinSourceRef(b.Source); isBuiltin {
-		if builtinID == "" {
-			httpx.Error(w, 400, "builtinId required")
-			return
-		}
-		h.syncBuiltinSkills(r.Context(), principal(r).TenantID)
-		if b.SkillID == "" && len(b.Names) == 0 {
-			b.Names = []string{builtinID}
-		}
-	}
-	if b.SkillID != "" || len(b.Names) > 0 {
-		h.installExistingSkills(w, r, b.SkillID, b.Names, b.AgentIDs, b.All)
-		return
-	}
-	b.Name = slugify(b.Name)
-	if b.Name == "" {
-		httpx.Error(w, 400, "name required")
-		return
-	}
-	size, e := validateSkillFiles(b.Files)
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	hasManifest := false
-	for _, f := range b.Files {
-		if path.Base(f.Path) == "SKILL.md" {
-			hasManifest = true
-		}
-	}
-	if !hasManifest {
-		httpx.Error(w, 400, "SKILL.md is required")
-		return
-	}
-	auto := true
-	if b.AutoUpdate != nil {
-		auto = *b.AutoUpdate
-	}
-	files, _ := json.Marshal(b.Files)
-	now := h.store.now()
-	id := h.store.id()
-	var repoKey *string
-	if rk := repoKeyOfSource(skillSourceFromJSON(b.Source)); rk != "" {
-		repoKey = &rk
-	}
-	m := models.Skill{ID: &id, TenantID: principal(r).TenantID, Name: b.Name, Title: b.Title, Description: b.Description, Version: b.Version, SourceJSON: validJSON(b.Source, "{}"), Homepage: b.Homepage, License: b.License, FilesJSON: string(files), FileCount: int32(len(b.Files)), SizeBytes: int32(size), RepoKey: repoKey, AutoUpdate: auto, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
-	if e = h.deps.Gorm.WithContext(r.Context()).Create(&m).Error; e != nil {
-		statusErr(w, e)
-		return
-	}
-	x, _ := h.skillByID(r, id)
-	httpx.JSON(w, http.StatusCreated, map[string]any{"skills": []Skill{x}, "installs": []any{}, "warnings": []any{}})
+	httpx.JSON(w, 200, map[string]any{"skills": dtos, "items": dtos})
 }
 
-func (h *handler) legacyInstallExistingSkills(w http.ResponseWriter, r *http.Request, skillID string, names, agentIDs []string, all bool) {
-	tenant := principal(r).TenantID
-	q := h.deps.Gorm.WithContext(r.Context()).Model(&models.Skill{}).Where("tenant_id = ?", tenant)
-	if skillID != "" {
-		q = q.Where("id = ?", skillID)
-	} else {
-		slugs := make([]string, 0, len(names))
-		for _, name := range names {
-			slugs = append(slugs, slugify(name))
-		}
-		q = q.Where("name IN ?", slugs)
-	}
-	var ms []models.Skill
-	if err := q.Find(&ms).Error; err != nil {
-		statusErr(w, err)
-		return
-	}
-	skills := []Skill{}
-	for _, m := range ms {
-		skills = append(skills, skillFromModel(m))
-	}
-	h.enrichSkillRepoState(r.Context(), skills)
-	if len(skills) == 0 {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	if all {
-		agentIDs = nil
-		_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.Agent{}).Where("tenant_id = ?", tenant).Pluck("id", &agentIDs).Error
-	}
-	installs := []map[string]any{}
-	warnings := []string{}
-	now := runtimeTimeString(h.store.now())
-	for _, agent := range agentIDs {
-		if _, err := h.store.GetAgent(r.Context(), tenant, agent); err != nil {
-			statusErr(w, err)
-			return
-		}
-	}
-	for _, agent := range agentIDs {
-		for _, skill := range skills {
-			if err := h.materializeSkill(r.Context(), tenant, agent, skill.Name, skill.Files); err != nil {
-				warnings = append(warnings, skill.Name+": "+err.Error())
-				continue
-			}
-			id := h.store.id()
-			e := h.deps.Gorm.WithContext(r.Context()).
-				Clauses(clause.OnConflict{
-					Columns: []clause.Column{{Name: "agent_id"}, {Name: "name"}},
-					DoUpdates: clause.Assignments(map[string]any{
-						"skill_id": gorm.Expr("excluded.skill_id"), "enabled": true, "version": gorm.Expr("excluded.version"),
-						"status": "installed", "error": nil, "updated_at": gorm.Expr("excluded.updated_at"),
-					}),
-				}).
-				Table("agent_skills").
-				Create(map[string]any{"id": id, "tenant_id": tenant, "agent_id": agent, "skill_id": skill.ID, "name": skill.Name, "enabled": true, "path": "/skills/" + skill.Name, "version": skill.Version, "status": "installed", "error": nil, "created_at": now, "updated_at": now}).Error
-			if e == nil {
-				installs = append(installs, map[string]any{"id": id, "agentId": agent, "skillId": skill.ID, "name": skill.Name, "enabled": true, "path": "/skills/" + skill.Name, "version": skill.Version, "status": "installed"})
-			} else {
-				warnings = append(warnings, skill.Name+": "+e.Error())
-			}
-		}
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"skills": skills, "installs": installs, "warnings": warnings})
-}
 func (h *handler) getSkill(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.authorizeSkillSpace(w, r); !ok {
 		return
 	}
-	x, e := h.skillByID(r, chi.URLParam(r, "id"))
+	x, e := h.skillByIDOrName(r, chi.URLParam(r, "id"))
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	files := []skillFile{}
 	_ = json.Unmarshal(x.Files, &files)
-	httpx.JSON(w, 200, map[string]any{"skill": x, "files": files})
+	tenantRows, _ := h.loadTenantSkills(r.Context(), principal(r).TenantID)
+	httpx.JSON(w, 200, map[string]any{"skill": tenantCatalogSkillDTO(x, tenantRows), "files": files})
 }
+
+func (h *handler) patchSkill(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.authorizeSkillSpace(w, r); !ok {
+		return
+	}
+	var b struct {
+		Enabled    *bool `json:"enabled"`
+		AutoUpdate *bool `json:"autoUpdate"`
+	}
+	if httpx.DecodeJSON(r, &b) != nil || (b.Enabled == nil && b.AutoUpdate == nil) {
+		httpx.Error(w, 400, "enabled or autoUpdate is required")
+		return
+	}
+	ctx := r.Context()
+	tenant := principal(r).TenantID
+	skill, err := h.skillByIDOrName(r, chi.URLParam(r, "id"))
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	now := runtimeTimeString(h.store.now())
+	if b.AutoUpdate != nil {
+		if err := h.deps.Gorm.WithContext(ctx).Model(&models.Skill{}).Where("tenant_id = ? AND id = ?", tenant, skill.ID).Updates(map[string]any{"auto_update": *b.AutoUpdate, "updated_at": now}).Error; err != nil {
+			statusErr(w, err)
+			return
+		}
+		_ = h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("tenant_id = ? AND skill_id = ?", tenant, skill.ID).Updates(map[string]any{"auto_update": *b.AutoUpdate, "updated_at": now}).Error
+		skill.AutoUpdate = *b.AutoUpdate
+	}
+	if b.Enabled != nil {
+		var existing tenantSkill
+		err := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND (skill_id = ? OR name = ?)", tenant, skill.ID, skill.Name).Take(&existing).Error
+		if err == nil {
+			updates := map[string]any{"enabled": *b.Enabled, "updated_at": now}
+			if b.AutoUpdate != nil {
+				updates["auto_update"] = *b.AutoUpdate
+			}
+			if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+				statusErr(w, err)
+				return
+			}
+			if *b.Enabled {
+				var files []skillFile
+				if json.Unmarshal([]byte(existing.FilesJSON), &files) == nil {
+					if norm, _, nErr := normalizeSkillFiles(files); nErr == nil {
+						_, _ = h.stageTenantSkillToAllSpaces(ctx, tenant, existing.Name, norm, false)
+					}
+				}
+			}
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			if *b.Enabled {
+				_, files, _, uErr := h.upsertTenantSkillSnapshot(ctx, tenant, skill, true, b.AutoUpdate)
+				if uErr != nil {
+					statusErr(w, uErr)
+					return
+				}
+				_, _ = h.stageTenantSkillToAllSpaces(ctx, tenant, skill.Name, files, false)
+			}
+		} else {
+			statusErr(w, err)
+			return
+		}
+	}
+	updated, err := h.skillByID(r, skill.ID)
+	if err != nil {
+		statusErr(w, err)
+		return
+	}
+	updated.Files = nil
+	tenantRows, _ := h.loadTenantSkills(ctx, tenant)
+	httpx.JSON(w, 200, map[string]any{"skill": tenantCatalogSkillDTO(updated, tenantRows)})
+}
+
 func (h *handler) deleteSkill(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.authorizeSkillSpace(w, r); !ok {
 		return
 	}
+	ctx := r.Context()
 	tenant := principal(r).TenantID
+	paramID := chi.URLParam(r, "id")
+	targetID := paramID
+	targetName := ""
+	isBuiltin := false
+	if skill, err := h.skillByIDOrName(r, paramID); err == nil {
+		targetID = skill.ID
+		targetName = skill.Name
+		isBuiltin = skill.Builtin
+	} else if !errors.Is(err, ErrNotFound) {
+		statusErr(w, err)
+		return
+	}
+
+	var tRow tenantSkill
+	wasGlobal := false
+	if err := h.deps.Gorm.WithContext(ctx).
+		Where("tenant_id = ? AND (id = ? OR skill_id = ? OR name = ?)", tenant, paramID, targetID, func() string {
+			if targetName != "" {
+				return targetName
+			}
+			return paramID
+		}()).
+		Take(&tRow).Error; err == nil {
+		wasGlobal = true
+		targetID = tRow.SkillID
+		targetName = tRow.Name
+		if err := h.deps.Gorm.WithContext(ctx).Where("id = ?", tRow.ID).Delete(&tenantSkill{}).Error; err != nil {
+			statusErr(w, err)
+			return
+		}
+		_, _ = h.stageTenantSkillToAllSpaces(ctx, tenant, tRow.Name, nil, true)
+		h.deleteScopedPluginOverrides(ctx, tenant, "skill", targetID, "space")
+		var spaceRefs, agentRefs int64
+		_ = h.deps.Gorm.WithContext(ctx).Model(&spaceSkill{}).Where("tenant_id = ? AND skill_id = ?", tenant, targetID).Count(&spaceRefs).Error
+		_ = h.deps.Gorm.WithContext(ctx).Model(&agentSkill{}).Where("tenant_id = ? AND skill_id = ?", tenant, targetID).Count(&agentRefs).Error
+		if spaceRefs == 0 && agentRefs == 0 {
+			h.deleteScopedPluginOverrides(ctx, tenant, "skill", targetID)
+			if !isBuiltin {
+				_ = h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND id = ? AND builtin = false", tenant, targetID).Delete(&models.Skill{}).Error
+			}
+		}
+		httpx.JSON(w, 200, map[string]any{"ok": true})
+		return
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		statusErr(w, err)
+		return
+	}
+
 	var rows []spaceSkill
-	if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND skill_id=?", tenant, chi.URLParam(r, "id")).Find(&rows).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND skill_id = ?", tenant, targetID).Find(&rows).Error; err != nil {
 		skillHTTPError(w, err)
 		return
 	}
 	for _, row := range rows {
-		if err := h.replaceSpaceSnapshot(r.Context(), row, nil, nil, true); err != nil {
+		if err := h.replaceSpaceSnapshot(ctx, row, nil, nil, true); err != nil {
 			skillHTTPError(w, err)
 			return
 		}
 	}
-	res := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ? AND builtin = false", principal(r).TenantID, chi.URLParam(r, "id")).Delete(&models.Skill{})
+	var aRows []agentSkill
+	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND skill_id = ?", tenant, targetID).Find(&aRows).Error; err != nil {
+		skillHTTPError(w, err)
+		return
+	}
+	for _, row := range aRows {
+		if err := h.replaceAgentSnapshot(ctx, row, nil, nil, true); err != nil {
+			skillHTTPError(w, err)
+			return
+		}
+	}
+	h.deleteScopedPluginOverrides(ctx, tenant, "skill", targetID)
+	if isBuiltin {
+		httpx.Error(w, 404, "Not found or builtin skill")
+		return
+	}
+	res := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND id = ? AND builtin = false", tenant, targetID).Delete(&models.Skill{})
 	if res.Error != nil {
 		statusErr(w, res.Error)
 		return
 	}
-	if res.RowsAffected == 0 {
+	if res.RowsAffected == 0 && !wasGlobal {
 		httpx.Error(w, 404, "Not found or builtin skill")
 		return
 	}
@@ -332,250 +344,6 @@ func (h *handler) patchSkillAutoUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	x, _ := h.skillByID(r, chi.URLParam(r, "id"))
 	httpx.JSON(w, 200, map[string]any{"skill": x})
-}
-
-func (h *handler) legacyListAgentSkills(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	agent := chi.URLParam(r, "id")
-	if _, e := h.store.GetAgent(r.Context(), p.TenantID, agent); e != nil {
-		statusErr(w, e)
-		return
-	}
-	type agentSkillRecord struct {
-		ID          string  `gorm:"column:id"`
-		Name        string  `gorm:"column:name"`
-		Enabled     bool    `gorm:"column:enabled"`
-		Path        string  `gorm:"column:path"`
-		Version     *string `gorm:"column:version"`
-		Status      string  `gorm:"column:status"`
-		Error       *string `gorm:"column:error"`
-		SkillID     string  `gorm:"column:skill_id"`
-		Title       string  `gorm:"column:title"`
-		Description string  `gorm:"column:description"`
-	}
-	var recs []agentSkillRecord
-	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT a.id AS id, a.name AS name, a.enabled AS enabled, a.path AS path, a.version AS version, a.status AS status, a.error AS error, s.id AS skill_id, s.title AS title, s.description AS description FROM agent_skills a JOIN skills s ON s.id = a.skill_id WHERE a.tenant_id = ? AND a.agent_id = ? ORDER BY a.name`, p.TenantID, agent).Scan(&recs).Error; e != nil {
-		statusErr(w, e)
-		return
-	}
-	out := make([]map[string]any, 0)
-	registered := map[string]bool{}
-	for _, rec := range recs {
-		registered[rec.Name] = true
-		out = append(out, map[string]any{"id": rec.ID, "name": rec.Name, "enabled": rec.Enabled, "path": rec.Path, "version": rec.Version, "status": rec.Status, "error": rec.Error, "skillId": rec.SkillID, "title": rec.Title, "description": rec.Description})
-	}
-	unregistered := []string{}
-	if remote, selected, err := h.remoteWorkspace(r.Context(), p.TenantID, agent); err == nil && selected {
-		_, entries, _ := remote.list(r.Context(), "/skills")
-		for _, entry := range entries {
-			if !entry.IsDir || registered[entry.Name] {
-				continue
-			}
-			if _, _, err := remote.read(r.Context(), "/skills/"+entry.Name+"/SKILL.md", 1<<20); err == nil {
-				unregistered = append(unregistered, entry.Name)
-			}
-		}
-	} else if err == nil {
-		if workspace, localErr := h.workspaceFor(r.Context(), p.TenantID, agent); localErr == nil {
-			entries, _ := os.ReadDir(filepath.Join(workspace.root, "skills"))
-			for _, entry := range entries {
-				if entry.IsDir() && !registered[entry.Name()] {
-					if _, statErr := os.Stat(filepath.Join(workspace.root, "skills", entry.Name(), "SKILL.md")); statErr == nil {
-						unregistered = append(unregistered, entry.Name())
-					}
-				}
-			}
-		}
-	}
-	sort.Strings(unregistered)
-	httpx.JSON(w, 200, map[string]any{"skills": out, "unregistered": unregistered})
-}
-func (h *handler) legacyAttachSkill(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		SkillID       string   `json:"skillId"`
-		Name          string   `json:"name"`
-		Enabled       *bool    `json:"enabled"`
-		Names         []string `json:"names"`
-		Source        string   `json:"source"`
-		WorkspacePath string   `json:"workspacePath"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil {
-		httpx.Error(w, 400, "invalid JSON")
-		return
-	}
-	p := principal(r)
-	agent := chi.URLParam(r, "id")
-	if _, e := h.store.GetAgent(r.Context(), p.TenantID, agent); e != nil {
-		statusErr(w, e)
-		return
-	}
-	if b.SkillID == "" {
-		if len(b.Names) > 0 {
-			b.Name = b.Names[0]
-		}
-		if b.Name == "" && b.Source != "" {
-			parts := strings.FieldsFunc(strings.TrimSuffix(b.Source, "/"), func(r rune) bool { return r == '/' || r == '#' })
-			if len(parts) > 0 {
-				b.Name = parts[len(parts)-1]
-			}
-		}
-		var found models.Skill
-		if err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND name = ?", p.TenantID, slugify(b.Name)).Take(&found).Error; err == nil && found.ID != nil {
-			b.SkillID = *found.ID
-		}
-	}
-	var sm models.Skill
-	e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", p.TenantID, b.SkillID).Take(&sm).Error
-	if errors.Is(e, gorm.ErrRecordNotFound) {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	name := sm.Name
-	version := sm.Version
-	if b.Name != "" {
-		name = slugify(b.Name)
-	}
-	enabled := true
-	if b.Enabled != nil {
-		enabled = *b.Enabled
-	}
-	if e = h.materializeSkill(r.Context(), p.TenantID, agent, name, json.RawMessage(sm.FilesJSON)); e != nil {
-		statusErr(w, e)
-		return
-	}
-	now := h.store.now()
-	asID := h.store.id()
-	as := models.AgentSkill{ID: &asID, TenantID: p.TenantID, AgentID: agent, SkillID: b.SkillID, Name: name, Enabled: enabled, Path: "/skills/" + name, Version: version, Status: "installed", CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
-	if e = h.deps.Gorm.WithContext(r.Context()).Create(&as).Error; e != nil {
-		statusErr(w, e)
-		return
-	}
-	var skill Skill
-	skill, _ = h.skillByID(r, b.SkillID)
-	install := map[string]any{"name": name, "skillId": b.SkillID, "agentId": agent, "enabled": enabled, "path": "/skills/" + name, "version": version, "status": "installed"}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"skills": []Skill{skill}, "installs": []any{install}, "warnings": []any{}})
-}
-func (h *handler) patchAgentSkill(w http.ResponseWriter, r *http.Request) {
-	a, ok := h.skillAgent(w, r)
-	if !ok {
-		return
-	}
-	var b struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil || b.Enabled == nil {
-		httpx.Error(w, 400, "enabled required")
-		return
-	}
-	var row spaceSkill
-	err := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id=? AND space_id=? AND name=?", a.TenantID, a.SpaceID, chi.URLParam(r, "name")).Take(&row).Error
-	if err != nil {
-		skillHTTPError(w, err)
-		return
-	}
-	now := runtimeTimeString(h.store.now())
-	if err = h.deps.Gorm.WithContext(r.Context()).Model(&spaceSkill{}).Where("id=?", row.ID).Updates(map[string]any{"enabled": *b.Enabled, "updated_at": now}).Error; err != nil {
-		skillHTTPError(w, err)
-		return
-	}
-	row.Enabled = *b.Enabled
-	row.UpdatedAt = now
-	dto, err := h.spaceSkillDTO(r.Context(), row)
-	if err != nil {
-		skillHTTPError(w, err)
-		return
-	}
-	httpx.JSON(w, 200, map[string]any{"skill": dto})
-}
-func (h *handler) legacyPatchAgentSkill(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Enabled bool `json:"enabled"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil {
-		httpx.Error(w, 400, "invalid JSON")
-		return
-	}
-	p := principal(r)
-	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.AgentSkill{}).Where("tenant_id = ? AND agent_id = ? AND name = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "name")).Updates(map[string]any{"enabled": b.Enabled, "updated_at": runtimeTimeString(h.store.now())})
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	type agentSkillRow struct {
-		ID          string  `gorm:"column:id"`
-		Name        string  `gorm:"column:name"`
-		Enabled     bool    `gorm:"column:enabled"`
-		Path        string  `gorm:"column:path"`
-		Version     *string `gorm:"column:version"`
-		Status      string  `gorm:"column:status"`
-		Error       *string `gorm:"column:error"`
-		SkillID     string  `gorm:"column:skill_id"`
-		Title       string  `gorm:"column:title"`
-		Description string  `gorm:"column:description"`
-	}
-	var rec agentSkillRow
-	e := h.deps.Gorm.WithContext(r.Context()).Table("agent_skills AS a").Select("a.id AS id, a.name AS name, a.enabled AS enabled, a.path AS path, a.version AS version, a.status AS status, a.error AS error, a.skill_id AS skill_id, s.title AS title, s.description AS description").Joins("JOIN skills s ON s.id = a.skill_id").Where("a.tenant_id = ? AND a.agent_id = ? AND a.name = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "name")).Take(&rec).Error
-	if errors.Is(e, gorm.ErrRecordNotFound) {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"skill": map[string]any{"id": rec.ID, "name": rec.Name, "enabled": rec.Enabled, "path": rec.Path, "version": rec.Version, "status": rec.Status, "error": rec.Error, "skillId": rec.SkillID, "title": rec.Title, "description": rec.Description}})
-}
-func (h *handler) detachSkill(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.skillAgent(w, r); !ok {
-		return
-	}
-	p := principal(r)
-	res := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND agent_id = ? AND name = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "name")).Delete(&models.AgentSkill{})
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	httpx.JSON(w, 200, map[string]any{"ok": true})
-}
-func (h *handler) legacyGetAgentSkillFile(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	var row struct {
-		FilesJSON string `gorm:"column:files_json"`
-	}
-	e := h.deps.Gorm.WithContext(r.Context()).Table("agent_skills AS a").Select("s.files_json AS files_json").Joins("JOIN skills s ON s.id = a.skill_id").Where("a.tenant_id = ? AND a.agent_id = ? AND a.name = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "name")).Take(&row).Error
-	if errors.Is(e, gorm.ErrRecordNotFound) {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	filesRaw := row.FilesJSON
-	requested := path.Clean(strings.TrimPrefix(r.URL.Query().Get("path"), "/"))
-	var files []skillFile
-	_ = json.Unmarshal([]byte(filesRaw), &files)
-	for _, f := range files {
-		if path.Clean(strings.TrimPrefix(f.Path, "/")) == requested {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.WriteHeader(200)
-			_, _ = w.Write([]byte(f.Content))
-			return
-		}
-	}
-	statusErr(w, ErrNotFound)
 }
 
 func (h *handler) memoryProviderMeta(w http.ResponseWriter, r *http.Request) {
@@ -648,7 +416,7 @@ func (h *handler) listMemoryProviders(w http.ResponseWriter, r *http.Request) {
 			if a.ID != nil {
 				id = *a.ID
 			}
-			agents = append(agents, map[string]any{"id": id, "name": a.Name, "slug": a.Slug, "enableMemory": a.EnableMemory, "memoryProviderId": a.MemoryProviderID})
+			agents = append(agents, map[string]any{"id": id, "name": a.Name, "slug": a.Slug, "enableMemory": effectiveAgentMemoryEnabled(r.Context(), h.store, p.TenantID, Agent{EnableMemory: a.EnableMemory, SpaceID: a.SpaceID}), "memoryProviderId": a.MemoryProviderID})
 		}
 	}
 	httpx.JSON(w, 200, map[string]any{"providers": out, "agents": agents, "kinds": memoryProviderKinds(), "note": "Manage memory providers here; select one for each Agent on its memory page."})

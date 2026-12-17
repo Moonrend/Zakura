@@ -192,20 +192,23 @@ func TestWorkspaceGuardRetainsUncertainRemoteButProjectIntentRetryable(t *testin
 	}
 	run(409) // Project rename/delete persists its own projectOperations intent.
 	var count int64
-	_ = h.deps.Gorm.Table("computer_workspace_leases").Where("space_id=?", a.SpaceID).Count(&count).Error
+	_ = h.deps.Gorm.Table("computer_workspace_shared_leases").Where("space_id=?", a.SpaceID).Count(&count).Error
 	if count != 0 {
 		t.Fatal("project recovery retry deadlocked")
 	}
 	run(502)
 	var intent string
-	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
+	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_shared_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
 	if !strings.Contains(intent, `"uncertain":true`) {
 		t.Fatalf("uncertain remote claim lost %q", intent)
 	}
-	_ = h.deps.Gorm.Table("computer_workspace_leases").Where("space_id=?", a.SpaceID).Update("expires_at", 0).Error
-	err := h.deps.Gorm.Transaction(func(tx *gorm.DB) error { return h.store.guardSpaceWorkspaceTx(tx, "tenant", a.SpaceID) })
-	if !errors.Is(err, ErrConflict) {
-		t.Fatalf("expired uncertain claim admitted run %v", err)
+	_ = h.deps.Gorm.Table("computer_workspace_shared_leases").Where("space_id=?", a.SpaceID).Update("expires_at", 0).Error
+	if _, err := h.acquireSpaceWorkspace(context.Background(), "tenant", a.SpaceID, "migrating", false, nil); !errors.Is(err, errWorkspaceStarting) {
+		t.Fatalf("expired uncertain shared claim admitted exclusive migration: %v", err)
+	}
+	// Parallel chat runs remain admitted while only a shared write is uncertain; exclusive lifecycle leases still block them.
+	if err := h.deps.Gorm.Transaction(func(tx *gorm.DB) error { return h.store.guardSpaceWorkspaceTx(tx, "tenant", a.SpaceID) }); err != nil {
+		t.Fatalf("uncertain shared write unnecessarily blocked parallel chat run: %v", err)
 	}
 }
 
@@ -234,7 +237,7 @@ func TestWorkspaceGuardNestedFinishMemoizesWithoutDatabaseWrite(t *testing.T) {
 	finish(nil)
 	finish(nil)
 	var intent string
-	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
+	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_shared_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
 	if !strings.Contains(intent, `"uncertain":true`) {
 		t.Fatalf("nested cause lost %q", intent)
 	}
@@ -253,7 +256,7 @@ func TestWorkspaceGuardRemoteError400MarkerRetainsClaim(t *testing.T) {
 		t.Fatalf("response %d", response.Code)
 	}
 	var intent string
-	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
+	_ = h.deps.DB.QueryRow(`SELECT intent_json FROM computer_workspace_shared_leases WHERE space_id=?`, a.SpaceID).Scan(&intent)
 	if !strings.Contains(intent, `"uncertain":true`) {
 		t.Fatalf("remote400 cause lost %q", intent)
 	}

@@ -248,6 +248,16 @@ export type AcpPromptCapabilities = {
   embeddedContext?: boolean;
 };
 
+export type AcpCommandInput = {
+  hint?: string;
+} | null;
+
+export type AcpAvailableCommand = {
+  name: string;
+  description?: string;
+  input?: AcpCommandInput;
+};
+
 export type AcpRuntimeStatus = {
   runtimeId: string;
   sessionId?: string;
@@ -273,7 +283,7 @@ export type AcpRuntimeStatus = {
     currentId?: string;
     available: AcpOptionInfo[];
   };
-  availableCommands?: Array<{ name: string; description?: string }>;
+  availableCommands?: AcpAvailableCommand[];
   /**
    * Agent 在 initialize 时声明的 prompt 能力。用于在发送 session/prompt 前
    * 判断可否携带 image / audio / 嵌入式 resource，避免盲发被拒。
@@ -1026,6 +1036,8 @@ export function parseAcpPermissionPolicy(raw: unknown): AcpPermissionPolicy {
 
 export function parseAcpAgentSetup(id: string, raw: unknown): AcpAgentSetup {
   const rec = asRecord(raw) ?? {};
+  const normalizedId = normalizeAcpProfileId(id);
+  const setupMode = parseAcpSetupMode(rec.setupMode);
   const managed = asStringMap(rec.managed);
   const args = Array.isArray(rec.args)
     ? rec.args.filter((a): a is string => typeof a === "string").slice(0, 32)
@@ -1035,10 +1047,18 @@ export function parseAcpAgentSetup(id: string, raw: unknown): AcpAgentSetup {
   const displayName = typeof rec.displayName === "string" ? rec.displayName.trim() : "";
   const pinnedVersion =
     typeof rec.pinnedVersion === "string" ? rec.pinnedVersion.trim() : "";
+  const hasNativeCredentials = Boolean(
+    managed.api_key?.trim() || managed.base_url?.trim() || managed.oauth_token?.trim(),
+  );
+  const defaultZakuraRoute =
+    !command &&
+    setupMode === "api_key" &&
+    !hasNativeCredentials &&
+    lookupBuiltinAcpProfile(normalizedId)?.supportsZakuraRoute === true;
   return {
-    id: normalizeAcpProfileId(id),
+    id: normalizedId,
     enabled: rec.enabled === true,
-    setupMode: parseAcpSetupMode(rec.setupMode),
+    setupMode,
     ...(displayName ? { displayName } : {}),
     ...(command ? { command } : {}),
     ...(args?.length ? { args } : {}),
@@ -1055,7 +1075,8 @@ export function parseAcpAgentSetup(id: string, raw: unknown): AcpAgentSetup {
         ? "zakura"
         : rec.modelProvider === "native"
           ? "native"
-          : Boolean(managed.zakura_api_key?.trim() || managed.zakura_base_url?.trim())
+          : Boolean(managed.zakura_api_key?.trim() || managed.zakura_base_url?.trim()) ||
+              defaultZakuraRoute
             ? "zakura"
             : "native",
   };

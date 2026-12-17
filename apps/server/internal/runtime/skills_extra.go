@@ -231,57 +231,13 @@ func (h *handler) installRecommendedSkills(ctx context.Context, tenant, agentID 
 		return
 	}
 	h.syncBuiltinSkills(ctx, tenant)
-	if err = h.canonicalizeSpaceSkills(ctx, tenant, a.SpaceID); err != nil {
-		return
-	}
+	h.syncTenantGlobalSkillsToSpace(ctx, tenant, a.SpaceID)
 	for _, def := range builtins.Recommended() {
 		var m models.Skill
 		if err = h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND name=? AND builtin=true", tenant, def.Name).Take(&m).Error; err != nil {
 			continue
 		}
 		_, _ = h.installSpaceSnapshot(ctx, tenant, a.SpaceID, skillFromModel(m))
-	}
-}
-func (h *handler) legacyInstallRecommendedSkills(ctx context.Context, tenant, agentID string) {
-	if tenant == "" || agentID == "" {
-		return
-	}
-	h.syncBuiltinSkills(ctx, tenant)
-	recommended := builtins.Recommended()
-	names := make([]string, 0, len(recommended))
-	for _, def := range recommended {
-		names = append(names, def.Name)
-	}
-	if len(names) == 0 {
-		return
-	}
-	var ms []models.Skill
-	if e := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND builtin = true AND name IN ?", tenant, names).Find(&ms).Error; e != nil {
-		return
-	}
-	now := runtimeTimeString(h.store.now())
-	for _, m := range ms {
-		if m.ID == nil {
-			continue
-		}
-		status := "installed"
-		var installError *string
-		if err := h.materializeSkill(ctx, tenant, agentID, m.Name, json.RawMessage(m.FilesJSON)); err != nil {
-			status = "error"
-			message := err.Error()
-			installError = &message
-		}
-		id := h.store.id()
-		_ = h.deps.Gorm.WithContext(ctx).
-			Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "agent_id"}, {Name: "name"}},
-				DoUpdates: clause.Assignments(map[string]any{
-					"skill_id": gorm.Expr("excluded.skill_id"), "enabled": true, "version": gorm.Expr("excluded.version"),
-					"status": status, "error": installError, "updated_at": now,
-				}),
-			}).
-			Table("agent_skills").
-			Create(map[string]any{"id": id, "tenant_id": tenant, "agent_id": agentID, "skill_id": *m.ID, "name": m.Name, "enabled": true, "path": "/skills/" + m.Name, "version": m.Version, "status": status, "error": installError, "created_at": now, "updated_at": now}).Error
 	}
 }
 
@@ -791,28 +747,6 @@ func (h *handler) skillAutoUpdatePayload(r *http.Request, tenant string) map[str
 func (h *handler) skillAutoUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, h.skillAutoUpdatePayload(r, principal(r).TenantID))
 }
-func (h *handler) putSkillAutoUpdate(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if httpx.DecodeJSON(r, &b) != nil || b.Enabled == nil {
-		httpx.Error(w, 400, "enabled is required")
-		return
-	}
-	tenant := principal(r).TenantID
-	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.Skill{}).Where("tenant_id = ? AND builtin = false", tenant).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())})
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	state, _ := h.getSetting(r.Context(), tenant, skillAutoUpdateKey)
-	if state == nil {
-		state = map[string]any{}
-	}
-	state["enabled"] = *b.Enabled
-	_ = h.putSetting(r.Context(), tenant, skillAutoUpdateKey, state)
-	httpx.JSON(w, 200, map[string]any{"enabled": *b.Enabled, "updated": res.RowsAffected})
-}
 func (h *handler) checkSkillUpdates(w http.ResponseWriter, r *http.Request) {
 	tenant := principal(r).TenantID
 	type skillRow struct {
@@ -1200,6 +1134,39 @@ func (h *handler) activeSkillTenantIDs(ctx context.Context, limit int) []string 
 
 func (h *handler) autoUpdateTenant(ctx context.Context, tenant string) skillUpdateSummary {
 	summary := skillUpdateSummary{Updated: []string{}, Failed: []skillUpdateFailure{}}
+	var tRows []tenantSkill
+	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND auto_update=? AND status='installed'", tenant, true).Find(&tRows).Error; err == nil {
+		for _, tRow := range tRows {
+			files, version, err := h.cachedSkillUpdate(ctx, tenant, tRow.SkillID)
+			if err != nil {
+				summary.Failed = append(summary.Failed, skillUpdateFailure{Name: tRow.Name, Error: err.Error()})
+				continue
+			}
+			if sameSkillVersion(tRow.Version, version) {
+				summary.UpToDate++
+				continue
+			}
+			normalized, _, err := normalizeSkillFiles(files)
+			if err != nil {
+				summary.Failed = append(summary.Failed, skillUpdateFailure{Name: tRow.Name, Error: err.Error()})
+				continue
+			}
+			raw, _ := json.Marshal(normalized)
+			if err = h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id=?", tRow.ID).Updates(map[string]any{
+				"files_json": string(raw),
+				"revision":   skillRevision(normalized),
+				"version":    version,
+				"status":     "installed",
+				"error":      nil,
+				"updated_at": runtimeTimeString(h.store.now()),
+			}).Error; err != nil {
+				summary.Failed = append(summary.Failed, skillUpdateFailure{Name: tRow.Name, Error: err.Error()})
+				continue
+			}
+			_, _ = h.stageTenantSkillToAllSpaces(ctx, tenant, tRow.Name, normalized, false)
+			summary.Updated = append(summary.Updated, tRow.Name)
+		}
+	}
 	var rows []spaceSkill
 	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND auto_update=? AND status='installed'", tenant, true).Find(&rows).Error; err != nil {
 		return summary
@@ -1218,6 +1185,25 @@ func (h *handler) autoUpdateTenant(ctx context.Context, tenant string) skillUpda
 			summary.Failed = append(summary.Failed, skillUpdateFailure{Name: row.Name, Error: err.Error()})
 		} else {
 			summary.Updated = append(summary.Updated, row.Name)
+		}
+	}
+	var aRows []agentSkill
+	if err := h.deps.Gorm.WithContext(ctx).Where("tenant_id=? AND auto_update=? AND status='installed'", tenant, true).Find(&aRows).Error; err == nil {
+		for _, aRow := range aRows {
+			files, version, err := h.cachedSkillUpdate(ctx, tenant, aRow.SkillID)
+			if err != nil {
+				summary.Failed = append(summary.Failed, skillUpdateFailure{Name: aRow.Name, Error: err.Error()})
+				continue
+			}
+			if sameSkillVersion(aRow.Version, version) {
+				summary.UpToDate++
+				continue
+			}
+			if err = h.replaceAgentSnapshot(ctx, aRow, files, version, false); err != nil {
+				summary.Failed = append(summary.Failed, skillUpdateFailure{Name: aRow.Name, Error: err.Error()})
+			} else {
+				summary.Updated = append(summary.Updated, aRow.Name)
+			}
 		}
 	}
 	summary.BuiltinSynced = h.syncBuiltinSkills(ctx, tenant)

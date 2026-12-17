@@ -1,6 +1,8 @@
 "use client";
 
+import { useId } from "react";
 import Link from "next/link";
+import { LayoutGroup, motion } from "framer-motion";
 import { Check, Loader2, AlertCircle, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SaveStatus } from "@/hooks/use-auto-save";
@@ -137,7 +139,7 @@ export function SettingsSaveIndicator({
   );
 }
 
-/** 单层设置区块，避免卡片套卡片 */
+/** 单层设置区块：M3 Large 同心圆角容器，内嵌表格自动降为次级容器色避免卡片套卡片 */
 export function SettingsSection({
   id,
   title,
@@ -157,18 +159,18 @@ export function SettingsSection({
     <section
       id={id}
       className={cn(
-        "scroll-mt-20 space-y-3 rounded-lg bg-card p-4 shadow-surface-2 transition-[box-shadow,background-color] duration-150 ease-fluid",
+        "settings-section scroll-mt-20 space-y-3.5 rounded-2xl bg-card p-5 shadow-surface-2 transition-[box-shadow,background-color] duration-150 ease-fluid",
         className,
       )}
     >
       {title || description || action ? (
-        <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div className="min-w-0 space-y-0.5">
             {title ? (
-              <div className="text-sm font-medium">{title}</div>
+              <div className="text-[15px] font-medium tracking-tight text-foreground">{title}</div>
             ) : null}
             {description ? (
-              <p className="text-xs text-muted-foreground">{description}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
             ) : null}
           </div>
           {action ? <div className="shrink-0">{action}</div> : null}
@@ -236,43 +238,59 @@ export function SettingsCategoryNav({
   onSelect?: (id: string) => void;
   className?: string;
 }) {
+  const navId = useId();
   return (
-    <FluidList
-      className={cn(
-        "scrollbar-subtle scrollbar-x-compact scrollbar-edge-pad -mx-1 flex gap-1 overflow-x-auto px-1 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0",
-        className,
-      )}
-      aria-label="设置分类"
-    >
-      {items.map((item) => {
-        const active = activeId === item.id;
-        return (
-          <FluidItem key={item.id} className="shrink-0 md:w-full">
-            <button
-              type="button"
-              onClick={() => {
-                onSelect?.(item.id);
-                const el = document.getElementById(`settings-${item.id}`);
-                el?.scrollIntoView({ behavior: "smooth", block: "start" });
-              }}
-              className={cn(
-                "weight-hover w-full shrink-0 rounded-lg px-3 py-2 text-left text-sm transition-colors",
-                active
-                  ? "bg-selected/50 font-medium text-accent-foreground"
-                  : "text-muted-foreground",
-              )}
-            >
-              <div>{item.label}</div>
-              {item.description ? (
-                <div className="mt-0.5 hidden text-[11px] font-normal opacity-80 md:block">
-                  {item.description}
-                </div>
-              ) : null}
-            </button>
-          </FluidItem>
-        );
-      })}
-    </FluidList>
+    <LayoutGroup id={navId}>
+      <FluidList
+        className={cn(
+          "scrollbar-subtle scrollbar-x-compact scrollbar-edge-pad -mx-1 flex gap-1 overflow-x-auto px-1 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0",
+          className,
+        )}
+        aria-label="设置分类"
+      >
+        {items.map((item) => {
+          const active = activeId === item.id;
+          return (
+            <FluidItem key={item.id} className="shrink-0 md:w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect?.(item.id);
+                  const el = document.getElementById(`settings-${item.id}`);
+                  el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+                className={cn(
+                  "weight-hover relative w-full shrink-0 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-fluid",
+                  active
+                    ? "font-medium text-accent-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {active ? (
+                  <motion.span
+                    layoutId="settings-category-active-bg"
+                    transition={{
+                      type: "spring",
+                      stiffness: 500,
+                      damping: 38,
+                      mass: 0.7,
+                    }}
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 rounded-lg bg-selected/50"
+                  />
+                ) : null}
+                <div className="relative z-[1]">{item.label}</div>
+                {item.description ? (
+                  <div className="relative z-[1] mt-0.5 hidden text-[11px] font-normal opacity-80 md:block">
+                    {item.description}
+                  </div>
+                ) : null}
+              </button>
+            </FluidItem>
+          );
+        })}
+      </FluidList>
+    </LayoutGroup>
   );
 }
 

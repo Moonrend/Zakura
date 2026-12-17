@@ -372,14 +372,7 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 	case "usage_update":
 		emit("run_log", map[string]any{"level": "info", "message": "ACP 用量", "data": map[string]any{"cost": update["used"]}})
 	case "available_commands_update":
-		commands := []any{}
-		list, _ := update["availableCommands"].([]any)
-		for _, raw := range list {
-			command, _ := raw.(map[string]any)
-			if name := acpText(command["name"]); name != "" {
-				commands = append(commands, map[string]any{"name": name, "description": command["description"]})
-			}
-		}
+		commands := normalizeACPCommands(update["availableCommands"])
 		effect.commands = commands
 		emit("session_update", map[string]any{"acpCommands": commands})
 	case "current_mode_update":
@@ -436,6 +429,36 @@ func acpStateOnlyUpdate(kind string) bool {
 type acpOption struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+func normalizeACPCommands(raw any) []any {
+	list, _ := raw.([]any)
+	commands := make([]any, 0, len(list))
+	for _, item := range list {
+		command, _ := item.(map[string]any)
+		if command == nil {
+			continue
+		}
+		name := strings.TrimSpace(acpText(command["name"]))
+		if name == "" {
+			continue
+		}
+		entry := map[string]any{"name": name}
+		if desc := strings.TrimSpace(acpText(command["description"])); desc != "" {
+			entry["description"] = desc
+		}
+		if input, ok := command["input"].(map[string]any); ok && input != nil {
+			if hint := strings.TrimSpace(acpText(input["hint"])); hint != "" {
+				entry["input"] = map[string]any{"hint": hint}
+			} else {
+				entry["input"] = nil
+			}
+		} else {
+			entry["input"] = nil
+		}
+		commands = append(commands, entry)
+	}
+	return commands
 }
 
 func flattenACPOptions(raw any) []acpOption {

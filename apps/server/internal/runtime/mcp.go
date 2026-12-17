@@ -30,6 +30,9 @@ type mcpInstance struct {
 	ID, Name, Ref, Status string
 	TenantID              string
 	AgentID               *string
+	InstallScope          string
+	OwnerSpaceID          *string
+	OwnerAgentID          *string
 	Config, Secret        json.RawMessage
 }
 type rpcEnvelope struct {
@@ -150,6 +153,9 @@ func (h *handler) migrateLegacyComponentConfigs(ctx context.Context) {
 
 func (h *handler) registerMCP(r chi.Router) {
 	h.registerSpaceMCP(r)
+	r.Get("/mcp/instances", h.listTenantMCPInstances)
+	r.Get("/agents/{agentId}/mcp", h.listAgentMCP)
+	r.Patch("/agents/{agentId}/mcp/{instanceId}", h.patchAgentMCP)
 	r.Get("/mcp/tools", h.listMCPTools)
 	r.Get("/instances/{id}/tools", h.listInstanceTools)
 	r.Get("/mcp/policies", h.listMCPPolicies)
@@ -192,10 +198,13 @@ func (h *handler) getMCPInstance(ctx context.Context, tenant, id string) (mcpIns
 		ComponentRef string  `gorm:"column:component_ref"`
 		Status       string  `gorm:"column:status"`
 		AgentID      *string `gorm:"column:agent_id"`
+		InstallScope string  `gorm:"column:install_scope"`
+		OwnerSpaceID *string `gorm:"column:owner_space_id"`
+		OwnerAgentID *string `gorm:"column:owner_agent_id"`
 		ConfigJSON   string  `gorm:"column:config_json"`
 		SecretJSON   string  `gorm:"column:secret_json"`
 	}
-	e := h.deps.Gorm.WithContext(ctx).Table("component_instances").Select("id,name,component_ref,status,agent_id,config_json,secret_json").Where("tenant_id=? AND id=? AND component_type='mcp'", tenant, id).Take(&row).Error
+	e := h.deps.Gorm.WithContext(ctx).Table("component_instances").Select("id,name,component_ref,status,agent_id,install_scope,owner_space_id,owner_agent_id,config_json,secret_json").Where("tenant_id=? AND id=? AND component_type='mcp'", tenant, id).Take(&row).Error
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		return x, ErrNotFound
 	}
@@ -204,6 +213,9 @@ func (h *handler) getMCPInstance(ctx context.Context, tenant, id string) (mcpIns
 	x.Ref = row.ComponentRef
 	x.Status = row.Status
 	x.AgentID = row.AgentID
+	x.InstallScope = row.InstallScope
+	x.OwnerSpaceID = row.OwnerSpaceID
+	x.OwnerAgentID = row.OwnerAgentID
 	x.Config = json.RawMessage(row.ConfigJSON)
 	x.Secret = json.RawMessage(row.SecretJSON)
 	x.TenantID = tenant
@@ -361,7 +373,12 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 			token = sec.APIKey
 		}
 		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+			authVal := strings.TrimSpace(token)
+			lower := strings.ToLower(authVal)
+			if !strings.HasPrefix(lower, "bearer ") && !strings.HasPrefix(lower, "basic ") {
+				authVal = "Bearer " + authVal
+			}
+			req.Header.Set("Authorization", authVal)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -451,7 +468,12 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 			token = sec.APIKey
 		}
 		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+			authVal := strings.TrimSpace(token)
+			lower := strings.ToLower(authVal)
+			if !strings.HasPrefix(lower, "bearer ") && !strings.HasPrefix(lower, "basic ") {
+				authVal = "Bearer " + authVal
+			}
+			req.Header.Set("Authorization", authVal)
 		}
 		if resp, err := client.Do(req); err == nil {
 			_ = resp.Body.Close()
@@ -669,10 +691,14 @@ type stdioImportBody struct {
 	AuthMode                                                           string            `json:"authMode"`
 	ClientID                                                           string            `json:"clientId"`
 	ClientSecret                                                       string            `json:"clientSecret"`
+	OAuthClientID                                                      string            `json:"oauthClientId"`
+	OAuthClientSecret                                                  string            `json:"oauthClientSecret"`
 	AgentID                                                            *string           `json:"agentId"`
+	OwnerAgentID                                                       *string           `json:"ownerAgentId"`
 	AgentIDs                                                           []string          `json:"agentIds"`
 	SpaceID                                                            *string           `json:"spaceId"`
 	SpaceIDs                                                           []string          `json:"spaceIds"`
+	InstallScope                                                       string            `json:"installScope"`
 	All                                                                bool              `json:"all"`
 	Start                                                              *bool             `json:"start"`
 	RuntimeNodeID                                                      *string           `json:"runtimeNodeId"`
@@ -834,18 +860,39 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 		body.URL = body.MCPURL
 	}
 	if body.APIKey != "" {
+		cleanKey := strings.TrimSpace(body.APIKey)
 		if body.HeaderName == "" || strings.EqualFold(body.HeaderName, "Authorization") {
-			body.Token = body.APIKey
+			if strings.HasPrefix(strings.ToLower(cleanKey), "bearer ") {
+				cleanKey = strings.TrimSpace(cleanKey[len("bearer "):])
+			}
+			body.Token = cleanKey
 		} else {
 			if body.Headers == nil {
 				body.Headers = map[string]string{}
 			}
-			body.Headers[body.HeaderName] = body.APIKey
+			body.Headers[body.HeaderName] = cleanKey
 		}
+	}
+	if body.ClientID == "" {
+		body.ClientID = strings.TrimSpace(body.OAuthClientID)
+	}
+	if body.ClientSecret == "" {
+		body.ClientSecret = strings.TrimSpace(body.OAuthClientSecret)
 	}
 	if body.AuthMode == "oauth" {
 		stopped := false
 		body.Start = &stopped
+	}
+	installScope := strings.TrimSpace(body.InstallScope)
+	isTenantScope := installScope == "tenant"
+	isAgentScope := installScope == "agent"
+	if isTenantScope {
+		if (p.APIKey || p.OAuth) && (p.SpaceID != "" || p.AgentID != "") {
+			return nil, ErrNotFound
+		}
+		if body.Command != "" {
+			return nil, errors.New("stdio MCP requires a specific Space")
+		}
 	}
 	if body.Name == "" || body.Command == "" && body.URL == "" {
 		return nil, errors.New("name and command or url required")
@@ -863,42 +910,135 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 	if body.Command != "" && body.Image != "" && !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
 		return nil, errors.New("custom stdio images require an administrator")
 	}
-	if body.All {
-		return nil, errors.New("explicit Space bindings required; all is not supported")
-	}
 	agents := append([]string{}, body.AgentIDs...)
 	if body.AgentID != nil {
 		agents = append(agents, *body.AgentID)
 	}
-	agents = uniqueStrings(agents)
-	spaces := append([]string{}, body.SpaceIDs...)
-	if body.SpaceID != nil {
-		spaces = append(spaces, *body.SpaceID)
+	if body.OwnerAgentID != nil {
+		agents = append(agents, *body.OwnerAgentID)
 	}
-	for _, id := range agents {
-		a, err := h.store.GetAgent(ctx, p.TenantID, id)
+	agents = uniqueStrings(agents)
+	spaces := []string{}
+	ownerSpace := ""
+	var targetAgent Agent
+	if isAgentScope {
+		candidateAgents := []string{}
+		if body.AgentID != nil && strings.TrimSpace(*body.AgentID) != "" {
+			candidateAgents = append(candidateAgents, strings.TrimSpace(*body.AgentID))
+		}
+		if body.OwnerAgentID != nil && strings.TrimSpace(*body.OwnerAgentID) != "" {
+			candidateAgents = append(candidateAgents, strings.TrimSpace(*body.OwnerAgentID))
+		}
+		for _, id := range body.AgentIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				candidateAgents = append(candidateAgents, trimmed)
+			}
+		}
+		candidateAgents = uniqueStrings(candidateAgents)
+		if len(candidateAgents) != 1 {
+			return nil, errors.New("agent MCP requires exactly one agentId")
+		}
+		var err error
+		targetAgent, err = h.store.GetAgent(ctx, p.TenantID, candidateAgents[0])
 		if err != nil {
 			return nil, ErrNotFound
 		}
-		if _, _, err = h.authorizeMCPScope(ctx, p, a.SpaceID, id); err != nil {
+		if body.SpaceID != nil && strings.TrimSpace(*body.SpaceID) != "" && strings.TrimSpace(*body.SpaceID) != targetAgent.SpaceID {
+			return nil, errors.New("Agent belongs to another Space")
+		}
+		for _, sp := range body.SpaceIDs {
+			if trimmed := strings.TrimSpace(sp); trimmed != "" && trimmed != targetAgent.SpaceID {
+				return nil, errors.New("Agent belongs to another Space")
+			}
+		}
+		if _, _, err = h.authorizeMCPScope(ctx, p, targetAgent.SpaceID, targetAgent.ID); err != nil {
 			return nil, err
 		}
-		spaces = append(spaces, a.SpaceID)
-	}
-	spaces = uniqueStrings(spaces)
-	if len(spaces) == 0 && p.SpaceID != "" {
-		spaces = append(spaces, p.SpaceID)
-	}
-	if len(spaces) == 0 {
-		return nil, errors.New("owning Space required")
-	}
-	for _, space := range spaces {
-		if _, _, err := h.authorizeMCPScope(ctx, p, space, p.AgentID); err != nil {
+		ownerSpace = targetAgent.SpaceID
+		agents = []string{targetAgent.ID}
+	} else if isTenantScope {
+		allSpaces, err := h.store.ListSpaces(ctx, p.TenantID)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if body.Command != "" && len(spaces) != 1 {
-		return nil, errors.New("stdio MCP requires exactly one owning Space")
+		if len(allSpaces) == 0 {
+			return nil, errors.New("at least one Space is required")
+		}
+		spaceSet := make(map[string]bool, len(allSpaces))
+		defaultSpaceID := ""
+		for _, sp := range allSpaces {
+			spaceSet[sp.ID] = true
+			spaces = append(spaces, sp.ID)
+			if sp.Slug == "default" && defaultSpaceID == "" {
+				defaultSpaceID = sp.ID
+			}
+		}
+		if body.SpaceID != nil && strings.TrimSpace(*body.SpaceID) != "" {
+			requested := strings.TrimSpace(*body.SpaceID)
+			if !spaceSet[requested] {
+				return nil, ErrNotFound
+			}
+			ownerSpace = requested
+		} else if defaultSpaceID != "" {
+			ownerSpace = defaultSpaceID
+		} else {
+			ownerSpace = allSpaces[0].ID
+		}
+		body.SpaceID = &ownerSpace
+		for _, id := range agents {
+			a, err := h.store.GetAgent(ctx, p.TenantID, id)
+			if err != nil {
+				return nil, ErrNotFound
+			}
+			if _, _, err = h.authorizeMCPScope(ctx, p, a.SpaceID, id); err != nil {
+				return nil, err
+			}
+		}
+		for _, space := range spaces {
+			if _, _, err := h.authorizeMCPScope(ctx, p, space, p.AgentID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if body.All {
+			return nil, errors.New("explicit Space bindings required; all is not supported")
+		}
+		spaces = append(spaces, body.SpaceIDs...)
+		if body.SpaceID != nil {
+			spaces = append(spaces, *body.SpaceID)
+		}
+		for _, id := range agents {
+			a, err := h.store.GetAgent(ctx, p.TenantID, id)
+			if err != nil {
+				return nil, ErrNotFound
+			}
+			if _, _, err = h.authorizeMCPScope(ctx, p, a.SpaceID, id); err != nil {
+				return nil, err
+			}
+			spaces = append(spaces, a.SpaceID)
+		}
+		spaces = uniqueStrings(spaces)
+		if len(spaces) == 0 && p.SpaceID != "" {
+			spaces = append(spaces, p.SpaceID)
+		}
+		if len(spaces) == 0 {
+			return nil, errors.New("owning Space required")
+		}
+		for _, space := range spaces {
+			if _, _, err := h.authorizeMCPScope(ctx, p, space, p.AgentID); err != nil {
+				return nil, err
+			}
+		}
+		if body.Command != "" && len(spaces) != 1 {
+			return nil, errors.New("stdio MCP requires exactly one owning Space")
+		}
+		ownerSpace = spaces[0]
+		if body.SpaceID != nil && *body.SpaceID != "" {
+			ownerSpace = *body.SpaceID
+		}
+		if body.Command == "" && len(spaces) > 1 && (body.SpaceID == nil || *body.SpaceID == "") {
+			return nil, errors.New("remote MCP with multiple consumers requires an explicit owning spaceId")
+		}
 	}
 	if body.URL != "" {
 		if _, err := h.providerURL(body.URL, ""); err != nil {
@@ -911,26 +1051,31 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 	if slug == "" {
 		slug = slugify(body.Name)
 	}
-	ownerSpace := spaces[0]
-	if body.SpaceID != nil && *body.SpaceID != "" {
-		ownerSpace = *body.SpaceID
+	scopeValue := "space"
+	if isTenantScope {
+		scopeValue = "tenant"
+	} else if isAgentScope {
+		scopeValue = "agent"
 	}
-	if body.Command == "" && len(spaces) > 1 && (body.SpaceID == nil || *body.SpaceID == "") {
-		return nil, errors.New("remote MCP with multiple consumers requires an explicit owning spaceId")
-	}
-	cfg := map[string]any{"url": body.URL, "transport": "http", "ownerSpaceId": ownerSpace}
+	cfg := map[string]any{"url": body.URL, "transport": "http", "ownerSpaceId": ownerSpace, "installScope": scopeValue}
 	if body.Command != "" {
-		exec, err := h.resolveServerComputer(ctx, p.TenantID, spaces[0])
+		exec, err := h.resolveServerComputer(ctx, p.TenantID, ownerSpace)
 		if err != nil {
 			return nil, err
 		}
 		if body.RuntimeNodeID != nil && *body.RuntimeNodeID != "" && *body.RuntimeNodeID != exec.nodeID {
 			return nil, errors.New("stdio runtime node must be the owning Space server computer")
 		}
-		cfg = map[string]any{"ownerSpaceId": spaces[0], "serverComputerId": exec.computer.ID, "command": body.Command, "args": body.Args, "workingDir": body.WorkingDir, "packageManager": body.PackageManager, "bridgeImage": body.Image}
+		cfg = map[string]any{"ownerSpaceId": ownerSpace, "installScope": scopeValue, "serverComputerId": exec.computer.ID, "command": body.Command, "args": body.Args, "workingDir": body.WorkingDir, "packageManager": body.PackageManager, "bridgeImage": body.Image}
 		if body.OCIPlatformApproved {
 			cfg[stdioOCIApprovalKey] = true
 		}
+	}
+	if isAgentScope {
+		cfg["ownerAgentId"] = targetAgent.ID
+	}
+	if body.ClientID != "" {
+		cfg["oauthClientId"] = body.ClientID
 	}
 	envKeys := make([]string, 0, len(body.Env))
 	for key := range body.Env {
@@ -939,20 +1084,46 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 	slices.Sort(envKeys)
 	cfg["environmentVariables"] = envKeys
 	cfgRaw, _ := json.Marshal(cfg)
-	secretPayload, _ := json.Marshal(map[string]any{"token": body.Token, "headers": body.Headers, "env": body.Env})
+	secMap := map[string]any{"token": body.Token, "headers": body.Headers, "env": body.Env}
+	if body.ClientSecret != "" {
+		secMap["clientSecret"] = body.ClientSecret
+	}
+	secretPayload, _ := json.Marshal(secMap)
 	enc, err := secretBox(h.deps.Secret, "mcp:"+id, secretPayload)
 	if err != nil {
 		return nil, err
 	}
 	sec, _ := json.Marshal(map[string]any{"enc": enc, "hasToken": body.Token != "", "hasHeaders": len(body.Headers) > 0, "environmentVariables": envKeys})
 	now := runtimeTimeString(h.store.now())
+	var instanceAgentID any = nil
+	if isAgentScope {
+		instanceAgentID = targetAgent.ID
+	}
 	err = h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if e := tx.Table("component_instances").Create(map[string]any{"id": id, "tenant_id": p.TenantID, "agent_id": nil, "component_type": "mcp", "component_ref": slug, "name": body.Name, "config_json": string(cfgRaw), "secret_json": string(sec), "status": "stopped", "last_error": nil, "created_at": now, "updated_at": now}).Error; e != nil {
+		if e := tx.Table("component_instances").Create(map[string]any{
+			"id":             id,
+			"tenant_id":      p.TenantID,
+			"agent_id":       instanceAgentID,
+			"install_scope":  scopeValue,
+			"owner_space_id": nullString(ownerSpace),
+			"owner_agent_id": instanceAgentID,
+			"component_type": "mcp",
+			"component_ref":  slug,
+			"name":           body.Name,
+			"config_json":    string(cfgRaw),
+			"secret_json":    string(sec),
+			"status":         "stopped",
+			"last_error":     nil,
+			"created_at":     now,
+			"updated_at":     now,
+		}).Error; e != nil {
 			return e
 		}
-		for _, space := range spaces {
-			if e := tx.Table("agent_bindings").Create(map[string]any{"id": h.store.id(), "tenant_id": p.TenantID, "space_id": space, "agent_id": nil, "instance_id": id, "created_at": now}).Error; e != nil {
-				return e
+		if !isAgentScope {
+			for _, space := range spaces {
+				if e := tx.Table("agent_bindings").Create(map[string]any{"id": h.store.id(), "tenant_id": p.TenantID, "space_id": space, "agent_id": nil, "instance_id": id, "created_at": now}).Error; e != nil {
+					return e
+				}
 			}
 		}
 		return nil
@@ -969,16 +1140,47 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 			started = true
 		}
 	}
+	h.invalidateTenantToolCatalogs(ctx, p.TenantID)
 	instance, err := h.getInstance(ctx, p.TenantID, id)
 	if err != nil {
 		return nil, err
 	}
 	result := h.instanceDTO(ctx, p.TenantID, instance, false)
 	result["slug"] = slug
-	out := map[string]any{"instance": result, "started": started, "boundAgentIds": agents, "boundSpaceIds": spaces}
+	out := map[string]any{"instance": result, "started": started, "boundAgentIds": agents, "boundSpaceIds": spaces, "installScope": scopeValue}
+	if isAgentScope {
+		out["ownerAgentId"] = targetAgent.ID
+	}
 	if body.AuthMode == "oauth" {
 		out["authRequired"] = true
-		out["oauth"] = map[string]any{"ok": false, "needsByoClient": true, "error": "Install saved. Authorize this instance before starting."}
+		redirectURI := strings.TrimRight(h.deps.PublicURL, "/") + "/api/mcp/upstream-oauth/callback"
+		prepared, _, oauthErr := h.prepareMCPUpstreamOAuth(ctx, p, mcpOAuthStartInput{
+			InstanceID:   id,
+			MCPURL:       body.URL,
+			ClientID:     body.ClientID,
+			ClientSecret: body.ClientSecret,
+		})
+		if oauthErr == nil {
+			out["oauth"] = map[string]any{
+				"ok":           true,
+				"authorizeUrl": prepared.AuthorizeURL,
+				"redirectUri":  prepared.RedirectURI,
+				"clientSource": prepared.ClientSource,
+			}
+		} else {
+			var needsClient mcpOAuthNeedsClientError
+			isNeedsClient := errors.As(oauthErr, &needsClient)
+			if isNeedsClient && needsClient.RedirectURI != "" {
+				redirectURI = needsClient.RedirectURI
+			}
+			out["oauth"] = map[string]any{
+				"ok":               false,
+				"needsByoClient":   isNeedsClient,
+				"needsPatFallback": true,
+				"redirectUri":      redirectURI,
+				"error":            oauthErr.Error(),
+			}
+		}
 	}
 	if startError != "" {
 		out["startError"] = startError
@@ -1190,7 +1392,16 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 		envKeys = append(envKeys, key)
 	}
 	slices.Sort(envKeys)
-	config := map[string]any{"url": endpoint, "ownerSpaceId": owner, "serverComputerId": exec.computer.ID, "runtimeNodeId": nodeID, "dataSpaceId": dataSpaceID, "dataPath": dataPath, "command": body.Command, "args": body.Args, "environmentVariables": envKeys, "workingDir": body.WorkingDir, "packageManager": packageManager, "bridgeImage": image}
+	installScope := "space"
+	ownerAgentID := ""
+	if existingInst, instErr := h.getMCPInstance(ctx, tenant, instanceID); instErr == nil {
+		installScope = canonicalMCPInstallScope(existingInst.InstallScope, existingInst.Config, existingInst.AgentID, existingInst.OwnerAgentID)
+		ownerAgentID = canonicalMCPOwnerAgentID(existingInst.OwnerAgentID, existingInst.Config, existingInst.AgentID)
+	}
+	config := map[string]any{"url": endpoint, "installScope": installScope, "ownerSpaceId": owner, "serverComputerId": exec.computer.ID, "runtimeNodeId": nodeID, "dataSpaceId": dataSpaceID, "dataPath": dataPath, "command": body.Command, "args": body.Args, "environmentVariables": envKeys, "workingDir": body.WorkingDir, "packageManager": packageManager, "bridgeImage": image}
+	if ownerAgentID != "" {
+		config["ownerAgentId"] = ownerAgentID
+	}
 	if body.OCIPlatformApproved {
 		config[stdioOCIApprovalKey] = true
 	}
@@ -1202,7 +1413,7 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	labels, _ := json.Marshal(map[string]string{"zakura.instance": instanceID, "zakura.purpose": "component"})
 	ports, _ := json.Marshal(running.Ports)
 	err = lease.fenced(ctx, func(tx *gorm.DB) error {
-		if e := tx.Exec(`UPDATE component_instances SET config_json=?,status='running',last_error=NULL,updated_at=? WHERE id=? AND tenant_id=?`, string(cfg), runtimeTimeString(now), instanceID, tenant).Error; e != nil {
+		if e := tx.Exec(`UPDATE component_instances SET config_json=?,install_scope=?,owner_space_id=?,owner_agent_id=?,status='running',last_error=NULL,updated_at=? WHERE id=? AND tenant_id=?`, string(cfg), installScope, nullString(owner), nullString(ownerAgentID), runtimeTimeString(now), instanceID, tenant).Error; e != nil {
 			return e
 		}
 		row := map[string]any{"id": h.store.id(), "tenant_id": tenant, "instance_id": instanceID, "space_id": dataSpaceID, "docker_id": running.DockerID, "name": running.Name, "image": image, "purpose": "component", "status": "running", "labels_json": string(labels), "ports_json": string(ports), "runtime_node_id": nodeID, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}
@@ -1579,7 +1790,9 @@ func (h *handler) installMCPStoreEntry(w http.ResponseWriter, r *http.Request) {
 		SpaceID      *string           `json:"spaceId"`
 		SpaceIDs     []string          `json:"spaceIds"`
 		AgentID      *string           `json:"agentId"`
+		OwnerAgentID *string           `json:"ownerAgentId"`
 		AgentIDs     []string          `json:"agentIds"`
+		InstallScope string            `json:"installScope"`
 		All          bool              `json:"all"`
 		Start        *bool             `json:"start"`
 		Config       json.RawMessage   `json:"config"`
@@ -1639,7 +1852,9 @@ func (h *handler) installMCPStoreEntry(w http.ResponseWriter, r *http.Request) {
 	body.SpaceID = b.SpaceID
 	body.SpaceIDs = b.SpaceIDs
 	body.AgentID = b.AgentID
+	body.OwnerAgentID = b.OwnerAgentID
 	body.AgentIDs = b.AgentIDs
+	body.InstallScope = b.InstallScope
 	body.All = b.All
 	body.Start = b.Start
 	if body.Env == nil {

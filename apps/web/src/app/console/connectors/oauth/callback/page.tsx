@@ -31,7 +31,7 @@ function CallbackInner() {
           { method: "POST", json: { code, state } },
         );
         toast.success("授权完成");
-        router.replace("/dashboard/connectors?oauth=1");
+        router.replace("/dashboard/spaces");
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -53,9 +53,9 @@ function CallbackInner() {
           variant="outline"
           size="sm"
           nativeButton={false}
-          render={<Link href="/dashboard/connectors" />}
+          render={<Link href="/dashboard/spaces" />}
         >
-          返回连接器
+          返回 Spaces
         </Button>
       </div>
     </div>

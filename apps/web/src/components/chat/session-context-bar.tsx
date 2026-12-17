@@ -1,7 +1,7 @@
 "use client";
 
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { Check, ChevronDown, FolderGit2, Loader2 } from "lucide-react";
+import { Check, ChevronDown, FolderGit2 } from "lucide-react";
 
 import {
   DropdownMenu,
@@ -83,14 +83,8 @@ export function SessionContextBar({
           render={
             <ContextTrigger
               aria-label="选择执行 Agent"
-              title={runtimeLoading ? "Agent 启动中" : runtimeDisabled ? runtimeDisabledHint : "选择执行 Agent"}
-              icon={
-                runtimeLoading ? (
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <RuntimeIcon id={current?.id ?? runtimeId} />
-                )
-              }
+              title={runtimeLoading ? "Agent 加载中…" : runtimeDisabled ? runtimeDisabledHint : "选择执行 Agent"}
+              icon={<RuntimeIcon id={current?.id ?? runtimeId} />}
               label={current?.label ?? runtimeId}
               className={flashRuntime ? "animate-remote-nudge" : undefined}
             />

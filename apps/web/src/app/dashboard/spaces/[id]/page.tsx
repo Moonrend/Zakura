@@ -1,7 +1,9 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { AgentCard } from "@/components/agent-card";
@@ -31,12 +33,34 @@ import {
   updateSpace,
   type SpaceItem,
 } from "@/lib/spaces";
+import { cn } from "@/lib/utils";
+
+const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 
 const AGENT_KEYS = [
   { name: "name", weight: 3 },
   { name: "slug", weight: 2 },
   { name: "description", weight: 1 },
 ];
+
+function spaceWorkspaceView(status: string): {
+  label: "运行中" | "启动中" | "已停止" | "异常";
+  toneClass: string;
+} {
+  switch (status) {
+    case "running":
+    case "ready":
+      return { label: "运行中", toneClass: "text-success" };
+    case "starting":
+    case "provisioning":
+      return { label: "启动中", toneClass: "text-warning" };
+    case "error":
+    case "failed":
+      return { label: "异常", toneClass: "text-destructive" };
+    default:
+      return { label: "已停止", toneClass: "text-muted-foreground" };
+  }
+}
 
 function SpaceDetailPageContent() {
   const { id } = useParams<{ id: string }>();
@@ -181,15 +205,37 @@ function SpaceDetailPageContent() {
     );
   }
 
+  const workspaceView = spaceWorkspaceView(space.workspaceStatus);
+
   return (
     <div className="settings-page">
       <SettingsHeader
         title={space.name}
-        description={space.description || undefined}
+        description={
+          <>
+            {space.description ? (
+              <>
+                <span>{space.description}</span>
+                <span aria-hidden="true" className="mx-1.5 text-muted-foreground/50">
+                  ·
+                </span>
+              </>
+            ) : null}
+            <Link
+              href={`/dashboard/spaces/${encodeURIComponent(id)}/settings/computer`}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+            >
+              <span>工作区：</span>
+              <span className={workspaceView.toneClass}>
+                {workspaceView.label}
+              </span>
+            </Link>
+          </>
+        }
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={openSettings}>
-              重命名
+              空间设置
             </Button>
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <Plus />
@@ -229,16 +275,40 @@ function SpaceDetailPageContent() {
             <FluidList
               axis="xy"
               gapClick={false}
-              className="grid gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3 xl:grid-cols-4"
-              highlightClassName="rounded-xl"
+              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+              highlightClassName="rounded-2xl"
             >
-              {filtered.map((a) => (
-                <AgentCard
-                  key={a.id}
-                  agent={a}
-                  onSelect={(item) => openAgent(item.id)}
-                />
-              ))}
+              <AnimatePresence initial={false}>
+                {filtered.map((a) => (
+                  <motion.div
+                    key={a.id}
+                    layout
+                    initial={{ opacity: 0, scale: 0.96, y: 6 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      scale: 0.96,
+                      transition: { duration: 0.14 },
+                    }}
+                    transition={{
+                      duration: 0.2,
+                      ease: FLUID_EASE,
+                      layout: {
+                        type: "spring",
+                        stiffness: 460,
+                        damping: 36,
+                        mass: 0.7,
+                      },
+                    }}
+                    className="h-full"
+                  >
+                    <AgentCard
+                      agent={a}
+                      onSelect={(item) => openAgent(item.id)}
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
             </FluidList>
           )}
         </div>

@@ -36,17 +36,24 @@ export function PasskeyManagerDialog({
   const { confirm } = useConfirmDialog();
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState("");
   const [addBusy, setAddBusy] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  const [renameTarget, setRenameTarget] = useState<Credential | null>(null);
   const [editingName, setEditingName] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const loadCredentials = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api<{ credentials: Credential[] }>("/api/me/mfa", { cacheTtlMs: false });
+      const res = await api<{ credentials: Credential[] }>("/api/me/mfa", {
+        cacheTtlMs: false,
+      });
       setCredentials(res.credentials);
     } catch (err) {
       setError(errMessage(err));
@@ -57,9 +64,12 @@ export function PasskeyManagerDialog({
 
   useEffect(() => {
     if (!open) {
+      setAddOpen(false);
       setName("");
-      setEditingId(null);
+      setAddError(null);
+      setRenameTarget(null);
       setEditingName("");
+      setRenameError(null);
       setError(null);
       return;
     }
@@ -68,25 +78,30 @@ export function PasskeyManagerDialog({
 
   async function add() {
     setAddBusy(true);
-    setError(null);
+    setAddError(null);
     try {
       const { startRegistration } = await import("@simplewebauthn/browser");
-      const options = await api<Record<string, unknown>>("/api/me/mfa/webauthn/register/options", {
-        method: "POST",
-      });
-      const json = (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
+      const options = await api<Record<string, unknown>>(
+        "/api/me/mfa/webauthn/register/options",
+        {
+          method: "POST",
+        },
+      );
+      const json =
+        (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
       const response = await startRegistration({ optionsJSON: json } as never);
       await api("/api/me/mfa/webauthn/register", {
         method: "POST",
         json: { response, name: name.trim() || "Passkey" },
       });
       setName("");
+      setAddOpen(false);
       await loadCredentials();
       onChanged();
       toast.success("已添加通行密钥");
     } catch (err) {
       if (err instanceof Error && err.name === "NotAllowedError") return;
-      setError(errMessage(err));
+      setAddError(errMessage(err));
     } finally {
       setAddBusy(false);
     }
@@ -94,15 +109,19 @@ export function PasskeyManagerDialog({
 
   async function rename(id: string) {
     setRenameBusy(true);
-    setError(null);
+    setRenameError(null);
     try {
-      await api(`/api/me/mfa/webauthn/${id}`, { method: "PATCH", json: { name: editingName.trim() } });
-      setEditingId(null);
+      await api(`/api/me/mfa/webauthn/${id}`, {
+        method: "PATCH",
+        json: { name: editingName.trim() },
+      });
+      setRenameTarget(null);
       setEditingName("");
       await loadCredentials();
       onChanged();
+      toast.success("已重命名通行密钥");
     } catch (err) {
-      setError(errMessage(err));
+      setRenameError(errMessage(err));
     } finally {
       setRenameBusy(false);
     }
@@ -127,105 +146,190 @@ export function PasskeyManagerDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>通行密钥</DialogTitle>
-          <DialogDescription>
-            本机指纹、面容或硬件密钥。登录时可直接免密登录，也能当作登录第二因素。
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>通行密钥</DialogTitle>
+            <DialogDescription>
+              本机指纹、面容或硬件密钥。登录时可直接免密登录，也可作为第二验证因素。
+            </DialogDescription>
+          </DialogHeader>
 
-        {loading ? (
-          <div className="flex items-center justify-center py-6 text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-          </div>
-        ) : credentials.length === 0 ? (
-          <p className="py-2 text-sm text-muted-foreground">暂无通行密钥</p>
-        ) : (
-          <div className="divide-y">
-            {credentials.map((credential) => (
-              <div key={credential.id} className="py-2.5 first:pt-0 last:pb-0">
-                {editingId === credential.id ? (
-                  <div className="flex items-center gap-2">
-                    <Input
-                      autoFocus
-                      maxLength={40}
-                      value={editingName}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void rename(credential.id);
-                      }}
-                    />
+          {loading ? (
+            <div className="flex items-center justify-center py-6 text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+            </div>
+          ) : credentials.length === 0 ? (
+            <p className="py-2 text-sm text-muted-foreground">暂无通行密钥</p>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {credentials.map((credential) => (
+                <div
+                  key={credential.id}
+                  className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm">
+                      {credential.name || "Passkey"}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {formatWhen(credential.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant="ghost"
                       onClick={() => {
-                        setEditingId(null);
-                        setEditingName("");
+                        setRenameTarget(credential);
+                        setEditingName(credential.name ?? "");
+                        setRenameError(null);
                       }}
                     >
-                      取消
+                      重命名
                     </Button>
-                    <Button size="sm" disabled={renameBusy} onClick={() => void rename(credential.id)}>
-                      {renameBusy ? <Loader2 className="animate-spin" /> : null}
-                      保存
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void remove(credential)}
+                    >
+                      删除
                     </Button>
                   </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm">{credential.name || "Passkey"}</div>
-                      <div className="text-xs text-muted-foreground">{formatWhen(credential.createdAt)}</div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setEditingId(credential.id);
-                          setEditingName(credential.name ?? "");
-                        }}
-                      >
-                        重命名
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void remove(credential)}>
-                        删除
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+                </div>
+              ))}
+            </div>
+          )}
 
-        <div className="space-y-2 border-t pt-3">
+          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                setName("");
+                setAddError(null);
+                setAddOpen(true);
+              }}
+            >
+              添加通行密钥
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={addOpen}
+        onOpenChange={(next) => {
+          if (!addBusy) {
+            setAddOpen(next);
+            if (!next) {
+              setName("");
+              setAddError(null);
+            }
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>添加通行密钥</DialogTitle>
+            <DialogDescription>
+              名称仅用于在列表中区分设备，点击继续后将调起系统验证。
+            </DialogDescription>
+          </DialogHeader>
+
           <div className="space-y-1.5">
-            <Label htmlFor="passkey-new-name">添加通行密钥</Label>
+            <Label htmlFor="passkey-new-name">设备名称</Label>
             <Input
               id="passkey-new-name"
+              autoFocus
               value={name}
               placeholder="Passkey"
               maxLength={40}
               onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !addBusy) void add();
+              }}
             />
           </div>
-          <p className="text-xs text-muted-foreground">浏览器会弹出系统对话框。名称只用来在列表里区分设备。</p>
-        </div>
 
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          {addError ? <p className="text-xs text-destructive">{addError}</p> : null}
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            关闭
-          </Button>
-          <Button disabled={addBusy} onClick={() => void add()}>
-            {addBusy ? <Loader2 className="animate-spin" /> : null}
-            添加通行密钥
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={addBusy}
+              onClick={() => setAddOpen(false)}
+            >
+              取消
+            </Button>
+            <Button disabled={addBusy} onClick={() => void add()}>
+              {addBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              继续验证
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(next) => {
+          if (!renameBusy && !next) {
+            setRenameTarget(null);
+            setEditingName("");
+            setRenameError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>重命名通行密钥</DialogTitle>
+            <DialogDescription className="sr-only">
+              修改通行密钥名称
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="passkey-rename-input">名称</Label>
+            <Input
+              id="passkey-rename-input"
+              autoFocus
+              maxLength={40}
+              value={editingName}
+              onChange={(e) => setEditingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && renameTarget && !renameBusy) {
+                  void rename(renameTarget.id);
+                }
+              }}
+            />
+          </div>
+
+          {renameError ? (
+            <p className="text-xs text-destructive">{renameError}</p>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={renameBusy}
+              onClick={() => setRenameTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={renameBusy || !editingName.trim()}
+              onClick={() => renameTarget && void rename(renameTarget.id)}
+            >
+              {renameBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

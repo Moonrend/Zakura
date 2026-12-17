@@ -161,7 +161,7 @@ func platformServiceContainerBody(image string, env []string, key, mode, network
 }
 
 func ensureDockerNetwork(ctx context.Context, name string) error {
-	_, _, e := dockerCall(ctx, http.MethodPost, "/v1.43/networks/create", map[string]any{"Name": name, "CheckDuplicate": true, "Driver": "bridge", "Labels": map[string]string{"zakura.managed": "true"}})
+	_, _, e := dockerCall(ctx, http.MethodPost, "/networks/create", map[string]any{"Name": name, "Driver": "bridge", "Labels": map[string]string{"zakura.managed": "true"}})
 	if e == nil {
 		return nil
 	}
@@ -442,8 +442,8 @@ func dockerPull(ctx context.Context, image string) error {
 	} else {
 		q.Set("tag", tag)
 	}
-	if _, _, e := dockerCall(ctx, http.MethodPost, "/v1.43/images/create?"+q.Encode(), nil); e != nil {
-		return e
+	if err := dockerPullStream(ctx, "/images/create?"+q.Encode()); err != nil {
+		return err
 	}
 	return nil
 }
@@ -542,7 +542,13 @@ func (h *handler) deployPlatformServiceBody(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			logPSProgress(key, "pull", "镜像拉取完成", "ok", 40, "")
-		} else if _, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/images/"+url.PathEscape(image)+"/json", nil); e != nil {
+		} else if _, status, e := dockerCall(r.Context(), http.MethodGet, "/images/"+url.PathEscape(image)+"/json", nil); e != nil {
+			if status != http.StatusNotFound {
+				logPSProgress(key, "checking", e.Error(), "error", -1, "")
+				finishPSProgress(key, e.Error(), "")
+				httpx.Error(w, 502, e.Error())
+				return
+			}
 			logPSProgress(key, "pull", "拉取镜像 "+image, "info", 15, "pulling")
 			if e := dockerPull(r.Context(), image); e != nil {
 				logPSProgress(key, "pull", e.Error(), "error", -1, "")
@@ -564,17 +570,17 @@ func (h *handler) deployPlatformServiceBody(w http.ResponseWriter, r *http.Reque
 					short = short[:12]
 				}
 				logPSProgress(key, "cleanup", "移除旧容器 "+short, "info", 10, "")
-				_, _, _ = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+id+"/stop?t=10", nil)
-				_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+id+"?force=true", nil)
+				_, _, _ = dockerCall(r.Context(), http.MethodPost, "/containers/"+id+"/stop?t=10", nil)
+				_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/containers/"+id+"?force=true", nil)
 			}
 		}
-		if listed, _, e := dockerCall(r.Context(), http.MethodGet, "/v1.43/containers/json?all=true&filters="+url.QueryEscape(`{"label":["com.zakura.platform-service=`+key+`"]}`), nil); e == nil {
+		if listed, _, e := dockerCall(r.Context(), http.MethodGet, "/containers/json?all=true&filters="+url.QueryEscape(`{"label":["com.zakura.platform-service=`+key+`"]}`), nil); e == nil {
 			var containers []struct {
 				ID string `json:"Id"`
 			}
 			if json.Unmarshal(listed, &containers) == nil {
 				for _, c := range containers {
-					_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/v1.43/containers/"+c.ID+"?force=true", nil)
+					_, _, _ = dockerCall(r.Context(), http.MethodDelete, "/containers/"+c.ID+"?force=true", nil)
 				}
 			}
 		}
@@ -588,7 +594,7 @@ func (h *handler) deployPlatformServiceBody(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		body := platformServiceContainerBody(image, stringList(cfg["env"]), key, mode, network, containerPort, hostPort)
-		raw, _, e := dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/create?name="+url.QueryEscape(name), body)
+		raw, _, e := dockerCall(r.Context(), http.MethodPost, "/containers/create?name="+url.QueryEscape(name), body)
 		if e != nil {
 			logPSProgress(key, "create", e.Error(), "error", -1, "")
 			finishPSProgress(key, e.Error(), "")
@@ -602,7 +608,7 @@ func (h *handler) deployPlatformServiceBody(w http.ResponseWriter, r *http.Reque
 			httpx.Error(w, 502, "invalid Docker response")
 			return
 		}
-		if _, _, e = dockerCall(r.Context(), http.MethodPost, "/v1.43/containers/"+created.ID+"/start", nil); e != nil {
+		if _, _, e = dockerCall(r.Context(), http.MethodPost, "/containers/"+created.ID+"/start", nil); e != nil {
 			logPSProgress(key, "start", e.Error(), "error", -1, "")
 			finishPSProgress(key, e.Error(), "")
 			httpx.Error(w, 502, e.Error())

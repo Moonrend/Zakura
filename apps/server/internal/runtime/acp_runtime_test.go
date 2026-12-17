@@ -324,12 +324,21 @@ promptDone:
 	// process is represented by clearing the process through a fresh server over
 	// the same durable database.  RegisterRoutes reconstructs the manager.
 	server.Close()
+	_, _ = d.DB.Exec(`UPDATE runtime_nodes SET status='offline' WHERE id='node'`)
 	router2 := chi.NewRouter()
 	RegisterRoutes(router2, d)
 	server2 := httptest.NewServer(router2)
 	defer server2.Close()
 	fake2 := &fakeACPAdapter{}
 	startACPRunner(t, server2.URL, runnerToken, fake2)
+	for time.Now().Before(deadline.Add(2 * time.Second)) {
+		var status string
+		_ = d.DB.QueryRow(`SELECT status FROM runtime_nodes WHERE id='node'`).Scan(&status)
+		if status == "online" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	for time.Now().Before(deadline.Add(2 * time.Second)) {
 		code, out = doJSON(t, server2.Client(), http.MethodGet, server2.URL+"/api/agents/"+agent.ID+"/sessions/"+sid+"/acp-runtime", token, nil)
 		if code == 200 && out["state"] == "idle" && fake2.loadCount() > 0 {

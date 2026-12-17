@@ -1,10 +1,11 @@
 "use client";
 
 import { characterMood } from "./agent-character/state";
-import { AgentSelect } from "@/components/agent-select";
+import { SpaceAgentSwitcher } from "./space-agent-switcher";
+import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
+import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import { ComputerSelector } from "@/components/computer-selector";
 import { ComputerSessionApproval } from "@/components/computer-session-approval";
 import { useRouter } from "next/navigation";
@@ -81,7 +82,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { api, ApiError } from "@/lib/api";
 import { type AgentListItem } from "@/lib/agents";
-import { BotThread } from "./bot-thread";
+import { BotThread, type BotProfileMeta } from "./bot-thread";
 import { SpaceBotInbox } from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
@@ -168,16 +169,120 @@ import {
   buildContextWindowInfo,
 } from "./chat-helpers";
 
-const WorkspaceTerminalDialog = dynamic(
-  () => import("@/components/workspace-terminal-dialog").then((m) => m.WorkspaceTerminalDialog),
-  { ssr: false },
-);
-
 type ChatAcpAuthMethod = { id: string; name: string; description?: string; type?: string };
-type ChatAcpAuthStatus = Omit<AcpRuntimeStatus, "state" | "authMethods"> & {
+type ChatAcpCommand = { name: string; description?: string; input?: { hint?: string } | null };
+type ChatAcpAuthStatus = Omit<AcpRuntimeStatus, "state" | "authMethods" | "availableCommands"> & {
   state: AcpRuntimeState | "auth_required" | "error";
   authMethods?: ChatAcpAuthMethod[];
+  availableCommands?: ChatAcpCommand[];
 };
+type ChatAcpRuntimeView = {
+  state?: ChatAcpAuthStatus["state"];
+  authMethods?: ChatAcpAuthMethod[];
+  authRequired?: boolean;
+  mcpReconnectRequired?: boolean;
+  error?: string;
+  modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
+  availableCommands?: ChatAcpCommand[];
+  models?: { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
+  reasoning?: { current?: string; available: Array<{ id: string; name: string }>; configId?: string };
+};
+
+function normalizeAcpOptionList(raw: unknown): Array<{ id: string; name: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ id: string; name: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.id ?? obj.value ?? obj.modelId ?? "").trim();
+    if (!id) continue;
+    const name = String(obj.name ?? obj.title ?? id).trim() || id;
+    out.push({ id, name });
+  }
+  return out;
+}
+
+function normalizeAcpCommands(raw: unknown): ChatAcpCommand[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChatAcpCommand[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name ?? "").trim();
+    if (!name) continue;
+    const description = typeof obj.description === "string" && obj.description.trim()
+      ? obj.description.trim()
+      : undefined;
+    const rawInput = obj.input;
+    let input: { hint?: string } | null | undefined;
+    if (rawInput === null) {
+      input = null;
+    } else if (rawInput && typeof rawInput === "object") {
+      const hint = typeof (rawInput as Record<string, unknown>).hint === "string"
+        ? String((rawInput as Record<string, unknown>).hint).trim()
+        : "";
+      input = hint ? { hint } : null;
+    }
+    out.push({ name, description, ...(input !== undefined ? { input } : {}) });
+  }
+  return out;
+}
+
+function mergeAcpRuntime(
+  prev: ChatAcpRuntimeView | null,
+  next: Partial<ChatAcpAuthStatus> & { configOptions?: unknown },
+  opts?: { authoritative?: boolean },
+): ChatAcpRuntimeView {
+  const nextModesAvail = normalizeAcpOptionList(next.modes?.available);
+  const modes = next.modes
+    ? {
+        currentId: next.modes.currentId ?? prev?.modes?.currentId,
+        available: nextModesAvail.length > 0 ? nextModesAvail : (prev?.modes?.available ?? []),
+      }
+    : prev?.modes;
+
+  const nextModelsAvail = normalizeAcpOptionList(next.models?.available);
+  const models = next.models
+    ? {
+        currentId: next.models.currentId ?? prev?.models?.currentId,
+        available: nextModelsAvail.length > 0 ? nextModelsAvail : (prev?.models?.available ?? []),
+        configId: next.models.configId ?? prev?.models?.configId,
+      }
+    : prev?.models;
+
+  const nextReasoningAvail = normalizeAcpOptionList(next.reasoning?.available);
+  const hasExplicitEmptyReasoning =
+    opts?.authoritative && !next.reasoning && Array.isArray(next.configOptions);
+  const reasoning = next.reasoning
+    ? {
+        current: next.reasoning.current ?? prev?.reasoning?.current,
+        available:
+          nextReasoningAvail.length > 0 ? nextReasoningAvail : (prev?.reasoning?.available ?? []),
+        configId: next.reasoning.configId ?? prev?.reasoning?.configId,
+      }
+    : hasExplicitEmptyReasoning
+      ? undefined
+      : prev?.reasoning;
+
+  const parsedCommands = normalizeAcpCommands(next.availableCommands);
+  const availableCommands =
+    parsedCommands && (parsedCommands.length > 0 || !prev?.availableCommands?.length)
+      ? parsedCommands
+      : prev?.availableCommands;
+
+  return {
+    ...prev,
+    ...(next.state !== undefined ? { state: next.state } : {}),
+    ...(next.error !== undefined ? { error: next.error } : next.state === "idle" || next.state === "active" ? { error: undefined } : {}),
+    ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
+    ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
+    ...(next.mcpReconnectRequired !== undefined ? { mcpReconnectRequired: next.mcpReconnectRequired } : {}),
+    ...(modes ? { modes } : {}),
+    ...(models ? { models } : {}),
+    reasoning,
+    ...(availableCommands ? { availableCommands } : {}),
+  };
+}
 
 export function ChatApp() {
   const { confirm } = useConfirmDialog();
@@ -224,6 +329,7 @@ export function ChatApp() {
   const [newProjectWithWorkspace, setNewProjectWithWorkspace] = useState(false);
   const [newProjectBusy, setNewProjectBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionAgentId, setSessionAgentId] = useState<string | null>(null);
   /** 会话类型过滤：chat=日常对话；subagent/delegate/system=系统产生的对话记录 */
   const [kindFilter, setKindFilter] = useState<CloudAgentSessionKind | "all">("chat");
   const [events, setEvents] = useState<CloudAgentEvent[]>([]);
@@ -244,6 +350,7 @@ export function ChatApp() {
    */
   const [pendingSessionId, setPendingSessionId] = useState<string | null>(null);
   const pendingSessionRequestRef = useRef(0);
+  const [transcriptSwitchTick, setTranscriptSwitchTick] = useState(0);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [agentReady, setAgentReady] = useState(false);
@@ -305,17 +412,7 @@ export function ChatApp() {
   /** 实时事件流断开（正在自动重连）；收到任何事件即恢复 */
   const [realtimeOffline, setRealtimeOffline] = useState(false);
   const defaultRuntimeRef = useRef(ZAKURA_RUNTIME_ID);
-  const [acpRuntime, setAcpRuntime] = useState<{
-    state?: ChatAcpAuthStatus["state"];
-    authMethods?: ChatAcpAuthMethod[];
-    authRequired?: boolean;
-    mcpReconnectRequired?: boolean;
-    error?: string;
-    modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
-    availableCommands?: Array<{ name: string; description?: string }>;
-    models?: { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
-    reasoning?: { current?: string; available: Array<{ id: string; name: string }>; configId?: string };
-  } | null>(null);
+  const [acpRuntime, setAcpRuntime] = useState<ChatAcpRuntimeView | null>(null);
   const [acpAuthPending, setAcpAuthPending] = useState(false);
   const [acpAuthDetail, setAcpAuthDetail] = useState<string | null>(null);
   const [acpAuthTerminal, setAcpAuthTerminal] = useState<{
@@ -340,6 +437,38 @@ export function ChatApp() {
     return () => { acpAuthRefreshRef.current += 1; };
   }, [agentId, sessionId]);
 
+  // 防止 prepareAcpDraft 返回后 Socket.IO 加入房间前丢失 acp.runtime.updated 事件，
+  // 在 starting 状态下做轻量级兜底轮询，就绪或失败后立即停止。
+  const acpStarting = acpRuntime?.state === "starting" || Boolean(acpPreparingProfileId);
+  useEffect(() => {
+    if (!agentId || !sessionId || !acpStarting || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const aid = agentId;
+    const sid = sessionId;
+    const poll = async () => {
+      try {
+        const status = await fetchAcpRuntime(aid, sid);
+        if (cancelled || sessionIdRef.current !== sid || acpAuthAgentRef.current !== aid) return;
+        setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+        if (status.state !== "starting") {
+          setAcpPreparingProfileId(null);
+          return;
+        }
+      } catch {
+        // 瞬时网络波动不中断轮询
+      }
+      if (!cancelled) {
+        timer = window.setTimeout(() => void poll(), 1200);
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 900);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [agentId, sessionId, acpStarting, draftRuntimeId]);
+
   async function refreshAcpAfterAuthentication(aid: string, sid: string) {
     const generation = ++acpAuthRefreshRef.current;
     const current = () => generation === acpAuthRefreshRef.current
@@ -359,7 +488,7 @@ export function ChatApp() {
           if (!current()) return;
           last = status;
           lastError = undefined;
-          setAcpRuntime(status);
+          setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
           if (!status.authRequired && (status.state === "idle" || status.state === "active")) {
             setAcpAuthDetail(null);
             setAcpAuthTerminal(null);
@@ -389,7 +518,7 @@ export function ChatApp() {
     try {
       const status = await reconnectAcpRuntime(aid, sid);
       if (current()) {
-        setAcpRuntime(status);
+        setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
         setAcpAuthDetail(null);
       }
     } catch (error) {
@@ -538,6 +667,35 @@ export function ChatApp() {
     [peers, meUser?.id],
   );
   const agent = agents.find((a) => a.id === agentId) ?? null;
+  const switcherSpaces = useMemo(
+    () =>
+      agents
+        .filter((item) => item.id.startsWith("gateway:") && item.spaceId)
+        .map((item) => ({
+          id: item.spaceId!,
+          name: item.spaceName || item.name.replace(/ · AI Gateway$/, ""),
+        })),
+    [agents],
+  );
+  const ensureSpaceAgents = useCallback(async (targetSpaceId: string) => {
+    try {
+      const items = await api<AgentListItem[]>(
+        `/api/agents?spaceId=${encodeURIComponent(targetSpaceId)}`,
+        { cacheTtlMs: false },
+      );
+      setAgents((previous) => {
+        const kept = previous.filter(
+          (item) =>
+            item.id.startsWith("gateway:") || item.spaceId !== targetSpaceId,
+        );
+        return [...items, ...kept];
+      });
+      return items;
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : String(cause));
+      return [];
+    }
+  }, []);
   // Search results and presence links can navigate directly to another Space.
   useEffect(() => {
     if (!agentId || agent) return;
@@ -550,7 +708,16 @@ export function ChatApp() {
     })().catch(error => { if (!cancelled) toast.error(error instanceof Error ? error.message : String(error)); });
     return () => { cancelled = true; };
   }, [agentId, agent]);
-  const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
+  const sessionMatchesAgent = Boolean(
+    sessionId && agentId && sessionAgentId === agentId,
+  );
+  const activeSession = sessionMatchesAgent
+    ? (sessions.find((s) => s.id === sessionId) ?? null)
+    : null;
+  const visibleEvents = useMemo(
+    () => (sessionMatchesAgent ? events : []),
+    [sessionMatchesAgent, events],
+  );
   // Older cloud sessions may have a null/undefined origin after schema
   // migrations. Treat those as ordinary sessions instead of crashing render.
   const isGatewaySession = Boolean(agentId && gatewaySpaceId(agentId)) || activeSession?.origin?.channel === "openai-gateway";
@@ -563,7 +730,7 @@ export function ChatApp() {
    */
   const activeRunId = useMemo(() => {
     let latest: { runId: string; ended: boolean } | null = null;
-    for (const ev of events) {
+    for (const ev of visibleEvents) {
       if (ev.type === "run_start" && ev.runId) {
         latest = { runId: ev.runId, ended: false };
       } else if (ev.type === "run_end" && ev.runId && latest?.runId === ev.runId) {
@@ -572,36 +739,36 @@ export function ChatApp() {
     }
     if (latest) return latest.ended ? null : latest.runId;
     return activeSession?.activeRunId ?? null;
-  }, [events, activeSession?.activeRunId]);
+  }, [visibleEvents, activeSession?.activeRunId]);
   /**
    * 队列只在运行期存在（停止/完成后服务端自动继续出队），
    * 因此「有排队消息」也按运行中展示，避免出队间隙闪成空闲。
    */
-  const mood = useMemo(() => characterMood(events, activeRunId), [events, activeRunId]);
+  const mood = useMemo(() => characterMood(visibleEvents, activeRunId), [visibleEvents, activeRunId]);
   const displayMood = realtimeOffline ? "sleeping" : uploads.length ? "uploading" : sending ? "sending" : mood;
   const runActive = Boolean(activeRunId) || queue.length > 0;
   const canContinue =
-    Boolean(sessionId) && hasChatRoute && !runActive && !sending && Boolean(lastCancelledRunId(events));
+    Boolean(sessionId) && sessionMatchesAgent && hasChatRoute && !runActive && !sending && Boolean(lastCancelledRunId(visibleEvents));
 
   // 串行发送链在 state 提交前就可能读取会话 id，保持同步镜像
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
   const turns = useMemo(
-    () => isGatewaySession ? buildGatewayConversationTurns(events) : buildConversationTurns(events, { variantByMessage, branchByParent }),
-    [events, variantByMessage, branchByParent, isGatewaySession],
+    () => isGatewaySession ? buildGatewayConversationTurns(visibleEvents) : buildConversationTurns(visibleEvents, { variantByMessage, branchByParent }),
+    [visibleEvents, variantByMessage, branchByParent, isGatewaySession],
   );
-  const pendingApprovals = useMemo(() => pendingToolApprovals(events), [events]);
+  const pendingApprovals = useMemo(() => pendingToolApprovals(visibleEvents), [visibleEvents]);
   const currentModelItem = useMemo(() => {
     if (!models.length) return undefined;
     if (!model) return models.find((m) => m.isDefault) ?? models[0];
     return models.find((m) => m.alias === model) ?? models.find((m) => m.isDefault) ?? models[0];
   }, [model, models]);
   const contextWindow = useMemo(() => {
-    if (isGatewaySession) return buildContextWindowInfo(events, currentModelItem);
+    if (isGatewaySession) return buildContextWindowInfo(visibleEvents, currentModelItem);
     const runs = new Set(turns.map((turn) => turn.activeRunId).filter(Boolean));
     const users = new Set(turns.map((turn) => turn.message.seq));
-    const branchEvents = events.filter((ev) => {
+    const branchEvents = visibleEvents.filter((ev) => {
       const p = ev.payload as Record<string, unknown>;
       if ((ev.type === "context_compacting" || ev.type === "context_compacted") && typeof p.anchorRunId === "string") return runs.has(p.anchorRunId);
       if (ev.type === "user_message" && p.steer !== true) return users.has(ev.seq);
@@ -610,6 +777,96 @@ export function ChatApp() {
     return buildContextWindowInfo(branchEvents, currentModelItem);
   }, [events, currentModelItem, turns, isGatewaySession]);
   const itemCount = useMemo(() => turns.reduce((n, t) => n + t.items.length, 0), [turns]);
+  const isCurrentBotGroup = Boolean(
+    Array.isArray(agent?.config?.botGroupMembers) ||
+      agent?.description === "Bot group",
+  );
+  const currentAgentColor =
+    agent?.avatarColor ||
+    (typeof agent?.config?.avatarColor === "string"
+      ? agent.config.avatarColor
+      : null);
+  const currentAgentShape =
+    agent?.avatarShape ||
+    (typeof agent?.config?.avatarShape === "string"
+      ? agent.config.avatarShape
+      : null);
+  const botProfiles = useMemo(() => {
+    const map = new Map<string, BotProfileMeta>();
+    const currentSpaceId = agent?.spaceId;
+    for (const item of agents) {
+      if (item.id.startsWith("gateway:")) continue;
+      const meta: BotProfileMeta = {
+        name: item.name,
+        color:
+          item.avatarColor ||
+          (typeof item.config?.avatarColor === "string"
+            ? item.config.avatarColor
+            : null),
+        shape:
+          item.avatarShape ||
+          (typeof item.config?.avatarShape === "string"
+            ? item.config.avatarShape
+            : null),
+      };
+      map.set(item.id, meta);
+      if (!currentSpaceId || item.spaceId === currentSpaceId) {
+        map.set(`name:${item.name}`, meta);
+      }
+    }
+    return map;
+  }, [agents, agent?.spaceId]);
+  const syncLoadedBots = useCallback((loadedBots: ReadonlyArray<{
+    id: string;
+    name: string;
+    description?: string;
+    spaceId: string;
+    spaceName: string;
+    avatarUrl?: string;
+    avatarColor?: string;
+    avatarShape?: string;
+  }>) => {
+    setAgents((prev) => {
+      let changed = false;
+      const byId = new Map(loadedBots.map((b) => [b.id, b]));
+      const next = prev.map((item) => {
+        const bot = byId.get(item.id);
+        if (!bot) return item;
+        byId.delete(item.id);
+        const nextUrl = bot.avatarUrl || null;
+        const nextColor = bot.avatarColor || null;
+        const nextShape = bot.avatarShape || null;
+        if (
+          (item.avatarUrl ?? null) === nextUrl &&
+          (item.avatarColor ?? null) === nextColor &&
+          (item.avatarShape ?? null) === nextShape &&
+          item.name === bot.name
+        ) {
+          return item;
+        }
+        changed = true;
+        return {
+          ...item,
+          name: bot.name,
+          avatarUrl: nextUrl,
+          avatarColor: nextColor,
+          avatarShape: nextShape,
+        };
+      });
+      if (byId.size > 0) {
+        changed = true;
+        for (const bot of byId.values()) {
+          next.push({
+            ...bot,
+            slug: bot.id,
+            enableComputer: false,
+            enableMemory: true,
+          });
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
   const listedForSidebar = useMemo(() => {
     const raw = activeProject
       ? sessions.filter(
@@ -856,15 +1113,17 @@ export function ChatApp() {
         setAcpAuthDetail("排队消息的原授权已无法确认；请移除该消息，再以当前身份重新发送。重连不会自动重发。");
       }
       if (ev.type === "acp.runtime.updated") {
-        setAcpRuntime(ev.payload as ChatAcpAuthStatus);
-        const state = (ev.payload as ChatAcpAuthStatus).state;
-        if (state !== "starting") setAcpPreparingProfileId(null);
+        const payload = ev.payload as ChatAcpAuthStatus;
+        setAcpRuntime((prev) => mergeAcpRuntime(prev, payload, { authoritative: true }));
+        if (payload.state !== "starting") setAcpPreparingProfileId(null);
       }
       if ((ev.type === "run_error" || ev.type === "run_end") && liveRef.current.runtimeId !== ZAKURA_RUNTIME_ID) {
         const aid = acpAuthAgentRef.current;
         const sid = ev.sessionId;
         if (aid) void fetchAcpRuntime(aid, sid).then((status) => {
-          if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) setAcpRuntime(status);
+          if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
+            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+          }
         }).catch(() => { /* The persisted run error remains visible. */ });
       }
       // 服务端队列快照：全量替换（只认更新的 seq，重放不回退）
@@ -879,7 +1138,7 @@ export function ChatApp() {
         const p = ev.payload as {
           acpState?: AcpRuntimeState;
           acpError?: string;
-          acpCommands?: Array<{ name: string; description?: string }>;
+          acpCommands?: ChatAcpCommand[];
           acpModeId?: string;
           acpModes?: { currentId?: string; available: Array<{ id: string; name: string }> };
           acpModels?: {
@@ -902,24 +1161,25 @@ export function ChatApp() {
           p.acpModels ||
           p.acpReasoning
         ) {
-          setAcpRuntime((prev) => ({
-            ...prev,
-            ...(p.acpState ? { state: p.acpState } : {}),
-            ...(p.acpError ? { error: p.acpError, state: "closed" as const } : {}),
-            ...(p.acpCommands ? { availableCommands: p.acpCommands } : {}),
-            ...(p.acpModes
-              ? { modes: p.acpModes }
-              : p.acpModeId
-                ? {
-                    modes: {
-                      currentId: p.acpModeId,
-                      available: prev?.modes?.available ?? [],
-                    },
-                  }
-                : {}),
-            ...(p.acpModels ? { models: p.acpModels } : {}),
-            ...(p.acpReasoning ? { reasoning: p.acpReasoning } : {}),
-          }));
+          setAcpRuntime((prev) =>
+            mergeAcpRuntime(prev, {
+              ...(p.acpState ? { state: p.acpState } : {}),
+              ...(p.acpError ? { error: p.acpError, state: "closed" as const } : {}),
+              ...(p.acpCommands ? { availableCommands: p.acpCommands } : {}),
+              ...(p.acpModes
+                ? { modes: p.acpModes }
+                : p.acpModeId
+                  ? {
+                      modes: {
+                        currentId: p.acpModeId,
+                        available: prev?.modes?.available ?? [],
+                      },
+                    }
+                  : {}),
+              ...(p.acpModels ? { models: p.acpModels } : {}),
+              ...(p.acpReasoning ? { reasoning: p.acpReasoning } : {}),
+            }),
+          );
           if (!acpControlPendingRef.current) {
             const live = liveRef.current;
             const flashes: Array<keyof ComposerRemoteFlash> = [];
@@ -970,7 +1230,11 @@ export function ChatApp() {
       if (requestId !== pendingSessionRequestRef.current) return;
       setBotThreadId(res.session.origin?.platform === "zakurabot" ? sid : null);
       const prevSid = sessionIdRef.current;
+      if (prevSid !== null && prevSid !== sid) {
+        setTranscriptSwitchTick((n) => n + 1);
+      }
       setSessionId(sid);
+      setSessionAgentId(aid);
       sessionIdRef.current = sid;
       setEvents(res.events);
       const hasMore = Boolean(res.hasMore);
@@ -1009,62 +1273,44 @@ export function ChatApp() {
           : ZAKURA_RUNTIME_ID,
       );
       if (res.session.kind === "acp") {
-        let commands: Array<{ name: string; description?: string }> | undefined;
-        let modeId: string | undefined;
-        let modes: { currentId?: string; available: Array<{ id: string; name: string }> } | undefined;
-        let models: {
-          currentId?: string;
-          available: Array<{ id: string; name: string }>;
-          configId?: string;
-        } | undefined;
-        let reasoning: {
-          current?: string;
-          available: Array<{ id: string; name: string }>;
-          configId?: string;
-        } | undefined;
-        let acpState: AcpRuntimeState | undefined;
-        let acpError: string | undefined;
+        let hydrated: ChatAcpRuntimeView = {};
         for (const ev of res.events) {
+          if (ev.type === "acp.runtime.updated") {
+            hydrated = mergeAcpRuntime(hydrated, ev.payload as ChatAcpAuthStatus, {
+              authoritative: true,
+            });
+            continue;
+          }
           if (ev.type !== "session_update") continue;
           const p = ev.payload as {
             acpState?: AcpRuntimeState;
             acpError?: string;
-            acpCommands?: Array<{ name: string; description?: string }>;
+            acpCommands?: ChatAcpCommand[];
             acpModeId?: string;
             acpModes?: { currentId?: string; available: Array<{ id: string; name: string }> };
-            acpModels?: typeof models;
-            acpReasoning?: typeof reasoning;
+            acpModels?: ChatAcpRuntimeView["models"];
+            acpReasoning?: ChatAcpRuntimeView["reasoning"];
           };
-          if (p.acpCommands) commands = p.acpCommands;
-          if (p.acpModes) modes = p.acpModes;
-          if (p.acpModeId) modeId = p.acpModeId;
-          if (p.acpModels) models = p.acpModels;
-          if (p.acpReasoning) reasoning = p.acpReasoning;
-          if (p.acpState) acpState = p.acpState;
-          if (p.acpError) acpError = p.acpError;
+          hydrated = mergeAcpRuntime(hydrated, {
+            ...(p.acpState ? { state: p.acpState } : {}),
+            ...(p.acpError ? { error: p.acpError, state: "closed" as const } : {}),
+            ...(p.acpCommands ? { availableCommands: p.acpCommands } : {}),
+            ...(p.acpModes
+              ? { modes: p.acpModes }
+              : p.acpModeId
+                ? { modes: { currentId: p.acpModeId, available: hydrated.modes?.available ?? [] } }
+                : {}),
+            ...(p.acpModels ? { models: p.acpModels } : {}),
+            ...(p.acpReasoning ? { reasoning: p.acpReasoning } : {}),
+          });
         }
-        setAcpRuntime({
-          state: acpError ? "closed" : acpState,
-          error: acpError,
-          availableCommands: commands,
-          modes: modes ?? (modeId ? { currentId: modeId, available: [] } : undefined),
-          models,
-          reasoning,
-        });
+        setAcpRuntime(hydrated);
         void fetchAcpRuntime(aid, sid)
           .then((status) => {
-            setAcpRuntime((prev) => ({
-              ...prev,
-              state: status.state,
-              error: status.error,
-              authMethods: status.authMethods,
-              authRequired: status.authRequired,
-              mcpReconnectRequired: status.mcpReconnectRequired,
-              availableCommands: status.availableCommands ?? prev?.availableCommands,
-              modes: status.modes ?? prev?.modes,
-              models: status.models ?? prev?.models,
-              reasoning: status.reasoning ?? prev?.reasoning,
-            }));
+            if (requestId !== pendingSessionRequestRef.current || sessionIdRef.current !== sid) {
+              return;
+            }
+            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
             if (status.state === "idle" || status.state === "active") {
               setAcpPreparingProfileId(null);
             }
@@ -1074,6 +1320,9 @@ export function ChatApp() {
             }
           })
           .catch((err) => {
+            if (requestId !== pendingSessionRequestRef.current || sessionIdRef.current !== sid) {
+              return;
+            }
             console.warn("[acp runtime]", err);
             const msg = err instanceof Error ? err.message : String(err);
             if (!/^HTTP 5\d\d$/.test(msg)) {
@@ -1154,6 +1403,7 @@ export function ChatApp() {
     const prevTop = scrollEl?.scrollTop ?? 0;
     try {
       const res = await getCloudSession(aid, sid, { beforeSeq });
+      if (sessionIdRef.current !== sid) return;
       const hasMore = Boolean(res.hasMore) && res.events.length > 0;
       hasMoreHistoryRef.current = hasMore;
       setHasMoreHistory(hasMore);
@@ -1265,6 +1515,7 @@ export function ChatApp() {
     setDisabledGroupIds([]);
     setComposerCap({ skills: [], groups: [] });
     setFileRequest(null);
+    const reqAtStart = pendingSessionRequestRef.current;
     let cancelled = false;
     (async () => {
       try {
@@ -1329,13 +1580,15 @@ export function ChatApp() {
         // 有待发送 prompt 时开新会话草稿，避免挂在旧对话上
         if (pendingPromptRef.current && !gatewaySpaceId(agentId)) {
           setSessionId(null);
+          setSessionAgentId(null);
           resetConversationEvents();
           seqRef.current = 0;
           setSessions(list);
         } else if (pending && pending.agentId === agentId) {
           await loadSession(agentId, pending.sessionId);
-        } else {
+        } else if (pendingSessionRequestRef.current === reqAtStart) {
           setSessionId(null);
+          setSessionAgentId(null);
           setAcpRuntime(null);
           resetConversationEvents();
           seqRef.current = 0;
@@ -1370,6 +1623,7 @@ export function ChatApp() {
         const created = await createCloudSession(agentId);
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setSessionId(created.id);
+        setSessionAgentId(agentId);
         seqRef.current = 0;
         resetConversationEvents();
         await sendCloudMessage(agentId, created.id, prompt, null);
@@ -1418,6 +1672,7 @@ export function ChatApp() {
         if (list[0]) await loadSession(agentId, list[0].id);
         else {
           setSessionId(null);
+          setSessionAgentId(null);
           resetConversationEvents();
           seqRef.current = 0;
         }
@@ -1430,15 +1685,20 @@ export function ChatApp() {
 
   // —— 会话事件订阅（重连与 afterSeq 续传由传输层处理）——
   useEffect(() => {
-    if (!sessionId || !agentId) return;
+    if (!sessionId || !agentId || sessionAgentId !== agentId) {
+      setRealtimeOffline(false);
+      return;
+    }
+    setRealtimeOffline(false);
     return subscribeCloudEvents(agentId, sessionId, seqRef.current, {
       onEvent: mergeEvent,
+      onReady: () => setRealtimeOffline(false),
       onError: (msg) => {
         console.warn("[chat realtime]", msg);
         setRealtimeOffline(true);
       },
     });
-  }, [agentId, sessionId, mergeEvent]);
+  }, [agentId, sessionId, sessionAgentId, mergeEvent]);
 
   // —— 平台事件：其它会话新建/更新（含 Gateway）同步侧栏 ——
   useEffect(() => {
@@ -1658,7 +1918,11 @@ export function ChatApp() {
     pendingSessionRequestRef.current += 1;
     setPendingSessionId(null);
     setAcpPreparingProfileId(null);
+    if (sid !== null) {
+      setTranscriptSwitchTick((n) => n + 1);
+    }
     setSessionId(null);
+    setSessionAgentId(null);
     sessionIdRef.current = null;
     resetConversationEvents();
     setVariantByMessage({});
@@ -1674,6 +1938,63 @@ export function ChatApp() {
     setSelectedSkills([]);
     setMainPane("chat");
     composerRef.current?.focus();
+  }
+
+  function handleSelectSwitcherTarget(_spaceId: string, nextAgentId: string) {
+    botNavigation.current++;
+    setBotAccountOpen(false);
+    const wasBotTab = botTab;
+    if (wasBotTab) {
+      setBotTab(false);
+      setBotThreadId(null);
+      setActiveProject(null);
+      goPane("chat");
+    }
+    if (nextAgentId !== agentId) {
+      pendingSessionRef.current = null;
+      setTranscriptSwitchTick((n) => n + 1);
+      setAgentId(nextAgentId);
+    } else if (wasBotTab) {
+      handleNewSession(null);
+    }
+    closeNavOnMobile();
+  }
+
+  function handleSelectSwitcherBot(targetSpaceId: string) {
+    setBotAccountOpen(false);
+    goPane("chat");
+    setSidebarOpen(true);
+    if (botTab && agent?.spaceId === targetSpaceId) {
+      return;
+    }
+    botNavigation.current++;
+    setBotTab(true);
+    setActiveProject(null);
+    if (agent?.spaceId !== targetSpaceId) {
+      setBotThreadId(null);
+      pendingSessionRequestRef.current += 1;
+      setPendingSessionId(null);
+      setSessionId(null);
+      setSessionAgentId(null);
+      sessionIdRef.current = null;
+      resetConversationEvents();
+      const spaceAgents = agents.filter(
+        (item) =>
+          item.spaceId === targetSpaceId &&
+          !item.id.startsWith("gateway:") &&
+          !Array.isArray(item.config?.botGroupMembers) &&
+          item.description !== "Bot group",
+      );
+      const fallbackTarget =
+        spaceAgents[0] ??
+        agents.find((item) => item.spaceId === targetSpaceId) ??
+        null;
+      if (fallbackTarget && fallbackTarget.id !== agentId) {
+        pendingSessionRef.current = null;
+        setTranscriptSwitchTick((n) => n + 1);
+        setAgentId(fallbackTarget.id);
+      }
+    }
   }
 
   function enterProject(slug: string) {
@@ -1727,6 +2048,7 @@ export function ChatApp() {
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         draftKeyRef.current = created.id;
         setSessionId(created.id);
+        setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
         seqRef.current = 0;
         resetConversationEvents();
@@ -1753,6 +2075,7 @@ export function ChatApp() {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
           setSessionId(null);
+          setSessionAgentId(null);
           resetConversationEvents();
           seqRef.current = 0;
         }
@@ -1772,6 +2095,7 @@ export function ChatApp() {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
           setSessionId(null);
+          setSessionAgentId(null);
           resetConversationEvents();
           seqRef.current = 0;
         }
@@ -1849,6 +2173,7 @@ export function ChatApp() {
         const created = prepared.session;
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setSessionId(created.id);
+        setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
         draftKeyRef.current = created.id;
         setAcpRuntime(prepared.runtime);
@@ -2227,6 +2552,7 @@ export function ChatApp() {
         });
         draftKeyRef.current = created.id;
         setSessionId(created.id);
+        setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
         seqRef.current = 0;
         queueSeqRef.current = 0;
@@ -2243,21 +2569,12 @@ export function ChatApp() {
         runOptions,
       );
       if (draftRuntimeId !== ZAKURA_RUNTIME_ID) {
-        void fetchAcpRuntime(agentId, sid)
-          .then((status) =>
-            setAcpRuntime((prev) => ({
-              ...prev,
-              state: status.state,
-              error: status.error,
-              authMethods: status.authMethods,
-              authRequired: status.authRequired,
-              mcpReconnectRequired: status.mcpReconnectRequired,
-              availableCommands: status.availableCommands ?? prev?.availableCommands,
-              modes: status.modes ?? prev?.modes,
-              models: status.models ?? prev?.models,
-              reasoning: status.reasoning ?? prev?.reasoning,
-            })),
-          )
+        const targetSid = sid;
+        void fetchAcpRuntime(agentId, targetSid)
+          .then((status) => {
+            if (sessionIdRef.current !== targetSid) return;
+            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+          })
           .catch((err) => {
             console.warn("[acp runtime]", err);
           });
@@ -2584,80 +2901,92 @@ export function ChatApp() {
             : "w-0 overflow-hidden border-r-0 max-md:-translate-x-full",
         )}
       >
-        {/* Agent 切换 */}
+        {/* Space & Agent 两级悬浮切换器（子菜单含 Bot 切换） */}
         <div className={cn("p-2 pb-0", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
-          <AgentSelect agents={agents.filter(item => item.id.startsWith("gateway:")).map(item => ({ id: item.spaceId!, name: item.spaceName || item.name }))} value={agent?.spaceId ?? null} label="切换 Space" onChange={async space => {
-            const navigation = ++botNavigation.current;
-            try {
-              const items = await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space)}`, { cacheTtlMs: false });
-              if (navigation !== botNavigation.current) return;
-              setAgents(previous => [...items, ...previous.filter(item => item.id.startsWith("gateway:"))]);
-              setAgentId(items[0]?.id || `gateway:${space}`);
-            } catch (cause) { toast.error(cause instanceof Error ? cause.message : String(cause)); }
-          }} />
-          <div className="my-2 grid grid-cols-2 rounded-lg bg-muted p-1">
-            {([false, true] as const).map(bot => <button key={String(bot)} type="button" aria-pressed={botTab === bot} className={cn("rounded-md py-1 text-sm", botTab === bot && "bg-background shadow-sm")} onClick={() => {
-              setBotAccountOpen(false);
-              if (bot === botTab) return;
-              botNavigation.current++;
-              setBotTab(bot);
-              if (!bot) {
-                const spaceAgents = agents.filter(item => item.spaceId === agent?.spaceId);
-                const targetAgent = (agentId ? spaceAgents.find(item => item.id === agentId) : undefined) ?? spaceAgents[0];
-                setBotThreadId(null);
-                setActiveProject(null);
-                handleNewSession(null);
-                if (targetAgent && targetAgent.id !== agentId) {
-                  pendingSessionRef.current = null;
-                  setAgentId(targetAgent.id);
-                }
-              }
-            }}>{bot ? "Bots" : "对话"}</button>)}
-          </div>
-          {!botTab && <AgentSelect agents={agents.filter(item => item.spaceId === agent?.spaceId)} value={agentId} label="切换 Agent" onChange={id => { setAgentId(id); closeNavOnMobile(); }} />}
+          <SpaceAgentSwitcher
+            spaces={switcherSpaces}
+            agents={agents}
+            currentSpaceId={agent?.spaceId ?? null}
+            currentAgentId={agentId}
+            isBotTab={botTab}
+            onEnsureSpaceAgents={ensureSpaceAgents}
+            onSelectTarget={handleSelectSwitcherTarget}
+            onSelectBot={handleSelectSwitcherBot}
+          />
         </div>
-        {botTab ? agent?.spaceId && <SpaceBotInbox selectedMood={displayMood} key={agent.spaceId} space={agent.spaceId} preferred={agentId} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={(sessionId && botThreadId === sessionId) || activeSession?.origin?.platform === "zakurabot" ? agentId : null} open={async (bot, options) => {
-          const navigation = ++botNavigation.current;
-          const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
-          if (navigation !== botNavigation.current) return;
-          if (bot.id === agentId) await loadSession(bot.id, session.sessionId);
-          else {
-            if (!agents.some(item => item.id === bot.id)) setAgents(items => [...items, { ...bot, slug: bot.id, enableComputer: false, enableMemory: true }]);
-            pendingSessionRef.current = { agentId: bot.id, sessionId: session.sessionId };
-            setAgentId(bot.id);
-          }
-          goPane("chat");
-          if (!options?.auto) closeNavOnMobile();
-        }} /> : <>
+        <AnimatePresence mode="wait" initial={false}>
+        {botTab ? (
+          <motion.div
+            key={`sidebar-bots:${agent?.spaceId ?? "none"}`}
+            initial={{ opacity: 0, x: 10 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 10 }}
+            transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {agent?.spaceId && <SpaceBotInbox selectedMood={displayMood} key={agent.spaceId} space={agent.spaceId} preferred={agentId} onBotsLoaded={syncLoadedBots} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? agentId : null} open={async (bot, options) => {
+              const navigation = ++botNavigation.current;
+              const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
+              if (navigation !== botNavigation.current) return;
+              if (bot.id === agentId) await loadSession(bot.id, session.sessionId);
+              else {
+                if (!agents.some(item => item.id === bot.id)) setAgents(items => [...items, { ...bot, slug: bot.id, enableComputer: false, enableMemory: true }]);
+                pendingSessionRef.current = { agentId: bot.id, sessionId: session.sessionId };
+                setAgentId(bot.id);
+              }
+              goPane("chat");
+              if (!options?.auto) closeNavOnMobile();
+            }} />}
+          </motion.div>
+        ) : (
+          <motion.div
+            key="sidebar-conversations"
+            initial={{ opacity: 0, x: -10 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
         {/* 新对话 + 搜索 */}
         <div className="flex flex-col gap-1 p-2">
-          {activeProject ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={leaveProject}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-hover hover:text-foreground"
+          <AnimatePresence initial={false}>
+            {activeProject ? (
+              <motion.div
+                key={`project-bar:${activeProject}`}
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                className="overflow-hidden"
               >
-                <ArrowLeft className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 truncate">
-                  {activeProjectRow?.name ?? activeProject}
-                </span>
-              </button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label="项目设置"
-                className="shrink-0 text-muted-foreground"
-                onClick={() => {
-                  setSettingsProject(activeProject);
-                  goPane("project-settings");
-                }}
-              >
-                <Settings2 className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : null}
+                <div className="flex items-center gap-1 pb-0.5">
+                  <button
+                    type="button"
+                    onClick={leaveProject}
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-fluid hover:bg-hover hover:text-foreground"
+                  >
+                    <ArrowLeft className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0 truncate">
+                      {activeProjectRow?.name ?? activeProject}
+                    </span>
+                  </button>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="项目设置"
+                    className="shrink-0 text-muted-foreground"
+                    onClick={() => {
+                      setSettingsProject(activeProject);
+                      goPane("project-settings");
+                    }}
+                  >
+                    <Settings2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
           {!isGatewaySession && <button
             type="button"
             onClick={() => {
@@ -2727,7 +3056,10 @@ export function ChatApp() {
 
         {/* 会话列表 */}
         <ScrollArea className="min-h-0 flex-1">
-          <div className="flex flex-col gap-3 p-2 pt-0">
+          <div
+            key={`${agentId ?? "none"}:${activeProject ?? "__all__"}`}
+            className="animate-session-switch flex flex-col gap-3 p-2 pt-0"
+          >
             {sidebarSessions.length === 0 && (activeProject || projectRows.length === 0) ? (
               <div className="px-2 py-3 text-xs text-muted-foreground">
                 {activeProject ? "这个项目还没有对话" : "还没有对话"}
@@ -2773,8 +3105,9 @@ export function ChatApp() {
             )}
           </div>
         </ScrollArea>
-
-        </>}
+          </motion.div>
+        )}
+        </AnimatePresence>
         {/* 底部 */}
         <div className={cn("border-t border-sidebar-border p-2", botTab && agent?.spaceId && !botAccountOpen && "max-md:hidden")}>
           {meUser ? (
@@ -2803,7 +3136,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread mood={displayMood} key={sessionId} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} group={Array.isArray(agent?.config?.botGroupMembers) || agent?.description === "Bot group"} events={events} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -2818,19 +3151,54 @@ export function ChatApp() {
           >
             <PanelLeft className="h-4 w-4" />
           </Button>
-          <span className="min-w-0 truncate text-sm text-foreground/90">
-            {mainPane === "files"
-              ? "文件"
-              : mainPane === "tasks"
-                ? "任务"
-                : mainPane === "projects"
-                  ? "项目"
-                  : mainPane === "project-settings"
-                    ? (settingsProjectRec?.name ?? "项目设置")
-                    : activeProjectRow
-                      ? `${agent?.name ?? ""} · ${activeProjectRow.name}`
-                      : agent?.name}
-          </span>
+          <AnimatePresence mode="wait" initial={false}>
+            {mainPane === "chat" ? (
+              <motion.div
+                key="header-chat"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.32, 0.72, 0, 1] }}
+                className="flex min-w-0 items-center"
+              >
+                <SpaceAgentSwitcher
+                  variant="header"
+                  headerLabel={
+                    botTab
+                      ? undefined
+                      : activeProjectRow
+                        ? `${agent?.name ?? ""} · ${activeProjectRow.name}`
+                        : agent?.name
+                  }
+                  spaces={switcherSpaces}
+                  agents={agents}
+                  currentSpaceId={agent?.spaceId ?? null}
+                  currentAgentId={agentId}
+                  isBotTab={botTab}
+                  onEnsureSpaceAgents={ensureSpaceAgents}
+                  onSelectTarget={handleSelectSwitcherTarget}
+                  onSelectBot={handleSelectSwitcherBot}
+                />
+              </motion.div>
+            ) : (
+              <motion.span
+                key={`header-${mainPane}`}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.32, 0.72, 0, 1] }}
+                className="min-w-0 truncate px-2 text-sm text-foreground/90"
+              >
+                {mainPane === "files"
+                  ? "文件"
+                  : mainPane === "tasks"
+                    ? "任务"
+                    : mainPane === "projects"
+                      ? "项目"
+                      : (settingsProjectRec?.name ?? "项目设置")}
+              </motion.span>
+            )}
+          </AnimatePresence>
           <PresenceAvatars
             peers={othersOnSession(peers, sessionId, meUser?.id ?? "")}
             onPick={goToPeer}
@@ -2886,7 +3254,10 @@ export function ChatApp() {
         </header>
 
         <div
-          className={cn("relative flex min-h-0 flex-1 flex-col", mainPane !== "chat" && "hidden")}
+          className={cn(
+            "relative flex min-h-0 flex-1 flex-col",
+            mainPane === "chat" ? "animate-session-switch" : "hidden",
+          )}
         >
         <div
           ref={scrollRef}
@@ -2909,6 +3280,10 @@ export function ChatApp() {
                 )}
               </div>
             )}
+            <div
+              key={transcriptSwitchTick}
+              className="animate-session-switch flex flex-1 flex-col"
+            >
             <ChatMessages
               turns={turns}
               runActive={runActive}
@@ -2916,6 +3291,8 @@ export function ChatApp() {
               agentName={agent?.name}
               agentId={agentId}
               sessionId={sessionId}
+              isBotGroup={isCurrentBotGroup}
+              botProfiles={botProfiles}
               canAct={!isGatewaySession && (hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID) && !runActive && !sending}
               editingMessageId={editingTarget?.messageId ?? null}
               readOnly={isGatewaySession}
@@ -2968,6 +3345,7 @@ export function ChatApp() {
                 );
               }}
             />
+            </div>
               </>
             )}
           </div>
@@ -2986,18 +3364,29 @@ export function ChatApp() {
               }
             }}
           /> : null}
-          {!atBottom && !emptyConversation && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => scrollToBottom("smooth")}
-              className="animate-pop absolute top-0 left-1/2 z-10 h-auto -translate-x-1/2 -translate-y-[calc(100%+0.375rem)] gap-1 rounded-lg border-border/50 bg-background/90 px-3 py-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-            >
-              <ArrowDown className="size-3.5" />
-              回到底部
-            </Button>
-          )}
+          <AnimatePresence>
+            {!atBottom && !emptyConversation ? (
+              <motion.div
+                key="scroll-to-bottom"
+                initial={{ opacity: 0, y: 8, scale: 0.92 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.92 }}
+                transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+                className="absolute top-0 left-1/2 z-10 -translate-x-1/2 -translate-y-[calc(100%+0.375rem)]"
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => scrollToBottom("smooth")}
+                  className="h-auto gap-1 rounded-full border-border/60 bg-background/95 px-3 py-1.5 text-xs font-normal text-muted-foreground shadow-surface-3 backdrop-blur-sm hover:text-foreground"
+                >
+                  <ArrowDown className="size-3.5" />
+                  回到底部
+                </Button>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
           {agentId && sessionId && !isNewSession && !isGatewaySession && agent?.spaceId && (
             <div className="mx-auto mb-2 max-w-3xl">
               <ComputerSessionApproval agentId={agentId} sessionId={sessionId} spaceId={agent.spaceId} />
@@ -3099,6 +3488,7 @@ export function ChatApp() {
                   if (agentId && previousSessionId && previousUnused) {
                     await discardUnusedAcpDraft(agentId, previousSessionId);
                     setSessionId(null);
+                    setSessionAgentId(null);
                     sessionIdRef.current = null;
                     resetConversationEvents();
                     seqRef.current = 0;
@@ -3111,10 +3501,17 @@ export function ChatApp() {
                 if (agentId) {
                   setAcpPreparingProfileId(id);
                   try {
+                    if (previousSessionId && previousUnused) {
+                      await discardUnusedAcpDraft(agentId, previousSessionId);
+                      setSessionId(null);
+                      setSessionAgentId(null);
+                      sessionIdRef.current = null;
+                    }
                     const prepared = await prepareAcpDraft(agentId, id, draftProject);
                     const created = prepared.session;
                     setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
                     setSessionId(created.id);
+                    setSessionAgentId(agentId);
                     sessionIdRef.current = created.id;
                     draftKeyRef.current = created.id;
                     setAcpRuntime(prepared.runtime);
@@ -3124,9 +3521,6 @@ export function ChatApp() {
                     seqRef.current = 0;
                     queueSeqRef.current = 0;
                     setQueue([]);
-                    if (previousSessionId && previousUnused) {
-                      await discardUnusedAcpDraft(agentId, previousSessionId);
-                    }
                     if (prepared.runtime.state !== "starting") {
                       setAcpPreparingProfileId(null);
                     }
@@ -3150,62 +3544,82 @@ export function ChatApp() {
             acpControlPending={acpControlPending}
             onAcpModeChange={(modeId) => {
               if (!agentId || !sessionId || acpControlPending) return;
+              const targetSid = sessionId;
+              const prevSnapshot = acpRuntime;
               liveRef.current.acpMode = modeId;
               setAcpControlPending("mode");
-              void setAcpMode(agentId, sessionId, modeId)
+              setAcpRuntime((prev) =>
+                prev?.modes
+                  ? { ...prev, modes: { ...prev.modes, currentId: modeId } }
+                  : prev,
+              );
+              void setAcpMode(agentId, targetSid, modeId)
                 .then((status) => {
-                  setAcpRuntime((prev) => ({
-                    ...prev,
-                    modes: status.modes ?? prev?.modes,
-                    availableCommands: status.availableCommands ?? prev?.availableCommands,
-                    models: status.models ?? prev?.models,
-                    reasoning: status.reasoning ?? prev?.reasoning,
-                  }));
-                  toast.success("Agent 模式已切换");
+                  if (sessionIdRef.current !== targetSid) return;
+                  setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
                 })
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                .catch((err) => {
+                  if (sessionIdRef.current === targetSid) {
+                    setAcpRuntime(prevSnapshot);
+                    liveRef.current.acpMode = prevSnapshot?.modes?.currentId;
+                  }
+                  toast.error(err instanceof Error ? err.message : String(err));
+                })
                 .finally(() => setAcpControlPending(null));
             }}
             onAcpModelChange={(modelId) => {
               if (!agentId || !sessionId || acpControlPending) return;
+              const targetSid = sessionId;
+              const prevSnapshot = acpRuntime;
               liveRef.current.acpModel = modelId;
               setAcpControlPending("model");
-              void setAcpModel(agentId, sessionId, modelId)
+              setAcpRuntime((prev) =>
+                prev?.models
+                  ? { ...prev, models: { ...prev.models, currentId: modelId } }
+                  : prev,
+              );
+              void setAcpModel(agentId, targetSid, modelId)
                 .then((status) => {
-                  setAcpRuntime((prev) => ({
-                    ...prev,
-                    models: status.models ?? prev?.models,
-                    reasoning: status.reasoning ?? prev?.reasoning,
-                    modes: status.modes ?? prev?.modes,
-                    availableCommands: status.availableCommands ?? prev?.availableCommands,
-                  }));
-                  toast.success(
-                    status.modelChange === "restart"
-                      ? "模型已切换，Agent 已自动重启并创建新会话"
-                      : "模型已切换",
-                  );
+                  if (sessionIdRef.current !== targetSid) return;
+                  setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+                  if (status.modelChange === "restart") {
+                    toast.success("模型已切换，Agent 已自动重启并创建新会话");
+                  }
                 })
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                .catch((err) => {
+                  if (sessionIdRef.current === targetSid) {
+                    setAcpRuntime(prevSnapshot);
+                    liveRef.current.acpModel = prevSnapshot?.models?.currentId;
+                  }
+                  toast.error(err instanceof Error ? err.message : String(err));
+                })
                 .finally(() => setAcpControlPending(null));
             }}
             onAcpReasoningChange={(value) => {
               if (!agentId || !sessionId || acpControlPending) return;
               const configId = acpRuntime?.reasoning?.configId;
               if (!configId) return;
+              const targetSid = sessionId;
+              const prevSnapshot = acpRuntime;
               liveRef.current.acpReasoning = value;
               setAcpControlPending("reasoning");
-              void setAcpConfigOption(agentId, sessionId, configId, value)
+              setAcpRuntime((prev) =>
+                prev?.reasoning
+                  ? { ...prev, reasoning: { ...prev.reasoning, current: value } }
+                  : prev,
+              );
+              void setAcpConfigOption(agentId, targetSid, configId, value)
                 .then((status) => {
-                  setAcpRuntime((prev) => ({
-                    ...prev,
-                    models: status.models ?? prev?.models,
-                    reasoning: status.reasoning ?? prev?.reasoning,
-                    modes: status.modes ?? prev?.modes,
-                    availableCommands: status.availableCommands ?? prev?.availableCommands,
-                  }));
-                  toast.success("思考强度已更新");
+                  if (sessionIdRef.current !== targetSid) return;
+                  setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
                 })
-                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                .catch((err) => {
+                  if (sessionIdRef.current === targetSid) {
+                    setAcpRuntime(prevSnapshot);
+                    liveRef.current.acpReasoning = prevSnapshot?.reasoning?.current;
+                  }
+                  toast.error(err instanceof Error ? err.message : String(err));
+                })
                 .finally(() => setAcpControlPending(null));
             }}
             sending={sending}
@@ -3223,14 +3637,12 @@ export function ChatApp() {
               ) : null
             }
             queueSlot={
-              queue.length > 0 ? (
-                <MessageQueue
-                  items={queue}
-                  onEdit={handleQueuedEdit}
-                  onRemove={handleQueuedRemove}
-                  onInterrupt={handleQueuedInterrupt}
-                />
-              ) : null
+              <MessageQueue
+                items={queue}
+                onEdit={handleQueuedEdit}
+                onRemove={handleQueuedRemove}
+                onInterrupt={handleQueuedInterrupt}
+              />
             }
             canRecallQueued={queue.length > 0}
             onRecallQueued={handleRecallQueued}
@@ -3289,8 +3701,19 @@ export function ChatApp() {
         />
       </div>
 
+      <AnimatePresence mode="wait">
       {agentId && mainPane === "files" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
+        <motion.div
+          key="pane-files"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+          transformTemplate={(_, generated) =>
+            generated === "none" || generated === "translateY(0px)" ? "none" : generated
+          }
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <FilePanel
             agentId={agentId}
             fsEnabled={Boolean(agent?.enableComputer)}
@@ -3302,11 +3725,21 @@ export function ChatApp() {
               setCollabFile(path ? { path, dir } : null);
             }}
           />
-        </div>
+        </motion.div>
       ) : null}
 
       {mainPane === "tasks" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
+        <motion.div
+          key="pane-tasks"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+          transformTemplate={(_, generated) =>
+            generated === "none" || generated === "translateY(0px)" ? "none" : generated
+          }
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <AutomationPanel
             agentId={agentId}
             projects={projects.map((p) => p.slug)}
@@ -3324,11 +3757,21 @@ export function ChatApp() {
               closeNavOnMobile();
             }}
           />
-        </div>
+        </motion.div>
       ) : null}
 
       {mainPane === "projects" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <motion.div
+          key="pane-projects"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+          transformTemplate={(_, generated) =>
+            generated === "none" || generated === "translateY(0px)" ? "none" : generated
+          }
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
           <ProjectListPane
             projects={listedProjects}
             sessionCountBySlug={sessionCountBySlug}
@@ -3344,11 +3787,21 @@ export function ChatApp() {
             peersByProject={peersByProject}
             onPickUser={goToPeer}
           />
-        </div>
+        </motion.div>
       ) : null}
 
       {mainPane === "project-settings" && agentId && settingsProjectRec ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <motion.div
+          key={`pane-project-settings:${settingsProjectRec.slug}`}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 6 }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+          transformTemplate={(_, generated) =>
+            generated === "none" || generated === "translateY(0px)" ? "none" : generated
+          }
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
           <ProjectSettingsPane
             agentId={agentId}
             project={settingsProjectRec}
@@ -3364,8 +3817,9 @@ export function ChatApp() {
             onOpenDir={openProjectDir}
             onDelete={(slug) => void handleDeleteProject(slug)}
           />
-        </div>
+        </motion.div>
       ) : null}
+      </AnimatePresence>
       </div>
 
       </>}

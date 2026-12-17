@@ -74,8 +74,8 @@ services:
         read_only: true
         volume:
           nocopy: true
-      # Docker Socket 赋予节点宿主管理权限；控制面不挂载此 Socket。
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Docker Socket 赋予节点宿主管理权限；控制面不挂载此 Socket（macOS 用户态运行时可通过 ZAKURA_DOCKER_SOCK 覆盖）。
+      - ${ZAKURA_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
     depends_on:
       server:
         condition: service_healthy

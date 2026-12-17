@@ -4,8 +4,16 @@ import { ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 
 export type ConnectorOauthField = {
   key: string;
@@ -35,11 +43,13 @@ export type ConnectorOauthFormProps = {
   onSave: () => void;
   enableLabel?: string;
   enableHint?: string;
+  plain?: boolean;
+  className?: string;
 };
 
 /** 连接器配置表单：OAuth、静态令牌和自定义字段共用 */
 export function ConnectorOauthForm({
-  title = "OAuth 客户端",
+  title,
   description,
   fields,
   configuredFields,
@@ -55,15 +65,28 @@ export function ConnectorOauthForm({
   onSave,
   enableLabel = "启用",
   enableHint,
+  plain = false,
+  className,
 }: ConnectorOauthFormProps) {
+  const resolvedTitle = title ?? (plain ? undefined : "OAuth 客户端");
+
   return (
-    <section className="space-y-5 rounded-lg bg-card shadow-surface-2 p-5">
-      <header>
-        <h2 className="text-sm font-medium">{title}</h2>
-        {description ? (
-          <p className="mt-1 text-xs text-muted-foreground">{description}</p>
-        ) : null}
-      </header>
+    <section
+      className={cn(
+        plain
+          ? "space-y-5"
+          : "space-y-4 rounded-xl bg-surface-2/60 p-4 ring-1 ring-border/65",
+        className,
+      )}
+    >
+      {resolvedTitle || description ? (
+        <header>
+          {resolvedTitle ? <h2 className="text-sm font-medium">{resolvedTitle}</h2> : null}
+          {description ? (
+            <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+          ) : null}
+        </header>
+      ) : null}
 
       <div className="flex items-center justify-between gap-4">
         <div>
@@ -96,22 +119,33 @@ export function ConnectorOauthForm({
                 disabled={!canManage}
               />
             ) : field.type === "select" ? (
-              <select
-                id={`cred-${field.key}`}
-                value={draft[field.key] ?? field.defaultValue ?? ""}
-                onChange={(event) =>
-                  onDraftChange({ ...draft, [field.key]: event.target.value })
-                }
-                disabled={!canManage}
-                className="flex h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <option value="">请选择</option>
-                {(field.options ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              (() => {
+                const selectItems = (field.options ?? [])
+                  .filter((option) => option.value !== "")
+                  .map((option) => ({ value: option.value, label: option.label }));
+                const currentValue = (draft[field.key] ?? field.defaultValue ?? "") || null;
+                return (
+                  <Select
+                    value={currentValue}
+                    onValueChange={(value) =>
+                      onDraftChange({ ...draft, [field.key]: value ?? "" })
+                    }
+                    items={selectItems}
+                    disabled={!canManage}
+                  >
+                    <SelectTrigger id={`cred-${field.key}`} className="w-full">
+                      <SelectValue placeholder={field.placeholder ?? "请选择…"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {selectItems.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                );
+              })()
             ) : field.type === "textarea" ? (
               <Textarea
                 id={`cred-${field.key}`}

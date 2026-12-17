@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,19 +46,122 @@ func DiscoverSocket() string {
 // DiscoverDarwinUnixSocket returns a unix:// socket URI for common macOS
 // container runtimes when /var/run/docker.sock is absent.
 func DiscoverDarwinUnixSocket(getenv func(string) string) string {
-	relatives := []string{
-		filepath.Join(".orbstack", "run", "docker.sock"),
-		filepath.Join(".docker", "run", "docker.sock"),
-		filepath.Join(".colima", "default", "docker.sock"),
-		filepath.Join(".rd", "docker.sock"),
-		filepath.Join(".local", "share", "containers", "podman", "machine", "podman.sock"),
+	return discoverDarwinUnixSocketWithUsersDir(getenv, "/Users")
+}
+
+func discoverDarwinUnixSocketWithUsersDir(getenv func(string) string, usersDir string) string {
+	homes := darwinCandidateHomesWithUsersDir(getenv, usersDir)
+	if getenv != nil {
+		if cfgDir := strings.TrimSpace(getenv("DOCKER_CONFIG")); cfgDir != "" {
+			if sock := dockerContextUnixSocketFromDir(cfgDir, strings.TrimSpace(getenv("DOCKER_CONTEXT"))); sock != "" {
+				return sock
+			}
+		}
 	}
-	for _, home := range darwinCandidateHomes(getenv) {
-		for _, rel := range relatives {
-			candidate := filepath.Join(home, rel)
+	for _, home := range homes {
+		if getenv != nil {
+			if sock := dockerContextUnixSocketFromDir(filepath.Join(home, ".docker"), strings.TrimSpace(getenv("DOCKER_CONTEXT"))); sock != "" {
+				return sock
+			}
+		}
+		for _, candidate := range darwinSocketCandidatesForHome(home) {
 			if isUnixSocket(candidate) {
 				return "unix://" + candidate
 			}
+		}
+	}
+	return ""
+}
+
+func darwinSocketCandidatesForHome(home string) []string {
+	relatives := []string{
+		filepath.Join(".orbstack", "run", "docker.sock"),
+		filepath.Join(".docker", "run", "docker.sock"),
+		filepath.Join("Library", "Containers", "com.docker.docker", "Data", "docker.raw.sock"),
+		filepath.Join("Library", "Containers", "com.docker.docker", "Data", "docker-cli.sock"),
+		filepath.Join(".colima", "default", "docker.sock"),
+		filepath.Join(".config", "colima", "default", "docker.sock"),
+		filepath.Join(".rd", "docker.sock"),
+		filepath.Join(".lima", "docker", "sock", "docker.sock"),
+		filepath.Join(".lima", "default", "sock", "docker.sock"),
+		filepath.Join(".local", "share", "containers", "podman", "machine", "podman.sock"),
+		filepath.Join(".local", "share", "containers", "podman", "machine", "applehv", "podman.sock"),
+		filepath.Join(".local", "share", "containers", "podman", "machine", "libkrun", "podman.sock"),
+		filepath.Join(".local", "share", "containers", "podman", "machine", "qemu", "podman.sock"),
+	}
+	candidates := make([]string, 0, len(relatives)+4)
+	for _, rel := range relatives {
+		candidates = append(candidates, filepath.Join(home, rel))
+	}
+	for _, colimaRoot := range []string{
+		filepath.Join(home, ".colima"),
+		filepath.Join(home, ".config", "colima"),
+	} {
+		entries, err := os.ReadDir(colimaRoot)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.IsDir() || name == "default" || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+				continue
+			}
+			candidates = append(candidates, filepath.Join(colimaRoot, name, "docker.sock"))
+		}
+	}
+	return candidates
+}
+
+func dockerContextUnixSocketFromDir(configDir, explicitCtx string) string {
+	ctxName := explicitCtx
+	if ctxName == "" {
+		raw, err := os.ReadFile(filepath.Join(configDir, "config.json"))
+		if err != nil {
+			return ""
+		}
+		var cfg struct {
+			CurrentContext string `json:"currentContext"`
+		}
+		if json.Unmarshal(raw, &cfg) != nil {
+			return ""
+		}
+		ctxName = strings.TrimSpace(cfg.CurrentContext)
+	}
+	if ctxName == "" || ctxName == "default" {
+		return ""
+	}
+	host := lookupDockerContextHost(configDir, ctxName)
+	if path, ok := strings.CutPrefix(host, "unix://"); ok && isUnixSocket(path) {
+		return "unix://" + path
+	}
+	return ""
+}
+
+func lookupDockerContextHost(configDir, contextName string) string {
+	metaRoot := filepath.Join(configDir, "contexts", "meta")
+	entries, err := os.ReadDir(metaRoot)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(metaRoot, entry.Name(), "meta.json"))
+		if err != nil {
+			continue
+		}
+		var meta struct {
+			Name      string `json:"Name"`
+			Endpoints map[string]struct {
+				Host string `json:"Host"`
+			} `json:"Endpoints"`
+		}
+		if json.Unmarshal(raw, &meta) != nil || meta.Name != contextName {
+			continue
+		}
+		if ep, ok := meta.Endpoints["docker"]; ok {
+			return strings.TrimSpace(ep.Host)
 		}
 	}
 	return ""
@@ -79,6 +183,10 @@ func isUnixSocket(path string) bool {
 }
 
 func darwinCandidateHomes(getenv func(string) string) []string {
+	return darwinCandidateHomesWithUsersDir(getenv, "/Users")
+}
+
+func darwinCandidateHomesWithUsersDir(getenv func(string) string, usersDir string) []string {
 	seen := map[string]bool{}
 	var homes []string
 	add := func(dir string) {
@@ -91,17 +199,19 @@ func darwinCandidateHomes(getenv func(string) string) []string {
 	}
 	if getenv != nil {
 		add(getenv("HOME"))
-		if sudoUser := strings.TrimSpace(getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" && !strings.ContainsAny(sudoUser, `/\`) {
-			add(filepath.Join("/Users", sudoUser))
+		if sudoUser := strings.TrimSpace(getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" && !strings.ContainsAny(sudoUser, `/\`) && usersDir != "" {
+			add(filepath.Join(usersDir, sudoUser))
 		}
 	}
-	if entries, err := os.ReadDir("/Users"); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if !entry.IsDir() || name == "Shared" || strings.HasPrefix(name, ".") {
-				continue
+	if usersDir != "" {
+		if entries, err := os.ReadDir(usersDir); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() || name == "Shared" || strings.HasPrefix(name, ".") {
+					continue
+				}
+				add(filepath.Join(usersDir, name))
 			}
-			add(filepath.Join("/Users", name))
 		}
 	}
 	return homes

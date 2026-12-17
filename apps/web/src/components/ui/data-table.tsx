@@ -3,6 +3,13 @@
 import { ArrowDown, ArrowUp, ChevronsUpDown, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { TableCell, TableHead, TableRow } from "@/components/ui/table";
 
 export type SortOrder = "asc" | "desc";
@@ -25,7 +32,7 @@ export function ListToolbar({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-2 rounded-lg bg-card p-2.5 shadow-surface-2",
+        "flex flex-wrap items-center gap-2 rounded-xl bg-card p-2.5 shadow-surface-2",
         className,
       )}
     >
@@ -146,20 +153,31 @@ export function DataTablePagination({
       </span>
       <div className="flex items-center gap-2">
         {onPageSizeChange ? (
-          <label className="flex items-center gap-1">
-            <span className="sr-only">每页条数</span>
-            <select
-              value={pageSize}
-              onChange={(e) => onPageSizeChange(Number(e.target.value))}
-              className="h-7 rounded-md border border-input bg-background px-1.5 text-[11px]"
+          <Select
+            value={String(pageSize)}
+            items={pageSizeOptions.map((n) => ({
+              value: String(n),
+              label: `${n} / 页`,
+            }))}
+            onValueChange={(v) => {
+              if (v) onPageSizeChange(Number(v));
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label="每页条数"
+              className="h-7 min-w-[5.25rem] text-[11px]"
             >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
               {pageSizeOptions.map((n) => (
-                <option key={n} value={n}>
+                <SelectItem key={n} value={String(n)}>
                   {n} / 页
-                </option>
+                </SelectItem>
               ))}
-            </select>
-          </label>
+            </SelectContent>
+          </Select>
         ) : null}
         <span className="tabular-nums">
           {page} / {pageCount}

@@ -50,12 +50,17 @@ func (h *handler) mcpBuiltinTools(ctx context.Context, p httpx.Principal, space 
 	if err != nil {
 		return nil, err
 	}
-	agent := Agent{EnableMemory: true}
+	spaceMemory := true
+	if spaceRecord, spaceErr := h.store.GetSpace(ctx, p.TenantID, space); spaceErr == nil {
+		spaceMemory = spaceConfigMemoryEnabled(spaceRecord.Config)
+	}
+	agent := Agent{EnableMemory: spaceMemory}
 	if agentID != "" {
 		agent, err = h.store.GetAgent(ctx, p.TenantID, agentID)
 		if err != nil {
 			return nil, err
 		}
+		agent.EnableMemory = agent.EnableMemory && spaceMemory
 		sandbox, err := h.agentSandboxRequired(ctx, p.TenantID, agentID)
 		if err != nil {
 			return nil, err

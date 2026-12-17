@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   ArrowUpCircle,
-  ChevronDown,
-  ChevronRight,
   Loader2,
   RefreshCw,
   ScrollText,
@@ -20,6 +18,14 @@ import {
 import { SettingsHeader } from "@/components/settings-shell";
 import { PlatformTransactionalEmailPanel } from "@/components/platform-transactional-email-panel";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -81,14 +87,15 @@ export default function PlatformServicesPage() {
   const [data, setData] = useState<ListPayload | null>(null);
   const [forbidden, setForbidden] = useState(false);
   const [actionKey, setActionKey] = useState<string | null>(null);
-  const [showConfig, setShowConfig] = useState<Record<string, boolean>>({});
-  const [showLog, setShowLog] = useState<Record<string, boolean>>({});
+  const [configKey, setConfigKey] = useState<string | null>(null);
+  const [logKey, setLogKey] = useState<string | null>(null);
+  const [logRefreshing, setLogRefreshing] = useState(false);
   const [liveLogs, setLiveLogs] = useState<Record<string, string>>({});
   const [containerLogs, setContainerLogs] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<
     Record<string, { hostPort: string; image: string }>
   >({});
-  const logRefs = useRef<Record<string, HTMLPreElement | null>>({});
+  const logPreRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
     if (me.multiTenant && !me.isPlatformAdmin) {
@@ -147,7 +154,6 @@ export default function PlatformServicesPage() {
           ...prev,
           [ev.serviceKey]: progressLog(ev.snapshot),
         }));
-        setShowLog((p) => ({ ...p, [ev.serviceKey]: true }));
         if (ev.snapshot.done || !ev.snapshot.running) {
           void load();
         } else {
@@ -188,13 +194,28 @@ export default function PlatformServicesPage() {
     return () => clearInterval(t);
   }, [anyBusy, load]);
 
+  const configService = useMemo(
+    () => data?.services.find((s) => s.key === configKey) ?? null,
+    [data, configKey],
+  );
+  const logService = useMemo(
+    () => data?.services.find((s) => s.key === logKey) ?? null,
+    [data, logKey],
+  );
+  const activeLogBody = useMemo(() => {
+    if (!logService) return "";
+    return (
+      containerLogs[logService.key] ||
+      liveLogs[logService.key] ||
+      progressLog(logService.progress)
+    );
+  }, [logService, containerLogs, liveLogs]);
+
   useEffect(() => {
-    for (const [key, el] of Object.entries(logRefs.current)) {
-      if (el && (liveLogs[key] || containerLogs[key])) {
-        el.scrollTop = el.scrollHeight;
-      }
+    if (logKey && logPreRef.current && activeLogBody) {
+      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
     }
-  }, [liveLogs, containerLogs]);
+  }, [logKey, activeLogBody]);
 
   async function runAction(key: string, path: string, body?: unknown) {
     setActionKey(key);
@@ -213,6 +234,7 @@ export default function PlatformServicesPage() {
   }
 
   async function fetchLogs(key: string) {
+    setLogRefreshing(true);
     try {
       const res = await api<{ logs: string }>(
         `/api/platform-services/${key}/logs?tail=200`,
@@ -227,9 +249,11 @@ export default function PlatformServicesPage() {
                 .join("\n")
             : "";
       setContainerLogs((p) => ({ ...p, [key]: text || "(empty)" }));
-      setShowLog((p) => ({ ...p, [key]: true }));
+      setLogKey(key);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLogRefreshing(false);
     }
   }
 
@@ -249,6 +273,7 @@ export default function PlatformServicesPage() {
         },
       });
       toast.success("已保存");
+      setConfigKey(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -272,6 +297,16 @@ export default function PlatformServicesPage() {
     return <PageLoading />;
   }
 
+  const configDraft = configService
+    ? (drafts[configService.key] ?? { hostPort: "", image: "" })
+    : { hostPort: "", image: "" };
+  const configBusy = Boolean(
+    configService &&
+      (actionKey === configService.key ||
+        configService.lifecycle.busy ||
+        configService.progress?.running),
+  );
+
   return (
     <div className="settings-page">
       <SettingsHeader
@@ -287,18 +322,15 @@ export default function PlatformServicesPage() {
 
       {!me.multiTenant ? <PlatformTransactionalEmailPanel /> : null}
 
-      <div className="divide-y rounded-lg bg-card shadow-surface-2">
+      <div className="divide-y rounded-2xl bg-card shadow-surface-2">
         {data.services.map((s) => {
           const lc = s.lifecycle;
           const busy = Boolean(actionKey === s.key || lc.busy || s.progress?.running);
           const progressText = liveLogs[s.key] || progressLog(s.progress);
           const d = drafts[s.key] ?? { hostPort: "", image: "" };
           const actions = new Set(lc.actions);
-          const logOpen = showLog[s.key] || busy;
-          const cfgOpen = showConfig[s.key];
-          const logBody = containerLogs[s.key]
-            ? containerLogs[s.key]
-            : progressText;
+          const hasContainer = s.containers.some((c) => c.dockerId);
+          const canViewLogs = Boolean(hasContainer || progressText || containerLogs[s.key]);
 
           return (
             <section key={s.key} className="p-4">
@@ -412,12 +444,16 @@ export default function PlatformServicesPage() {
                       停用
                     </Button>
                   )}
-                  {s.containers.some((c) => c.dockerId) && (
+                  {canViewLogs && (
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy}
-                      onClick={() => void fetchLogs(s.key)}
+                      onClick={() => {
+                        setLogKey(s.key);
+                        if (hasContainer) {
+                          void fetchLogs(s.key);
+                        }
+                      }}
                     >
                       <ScrollText className="size-3.5" />
                       日志
@@ -426,107 +462,147 @@ export default function PlatformServicesPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() =>
-                      setShowConfig((p) => ({ ...p, [s.key]: !p[s.key] }))
-                    }
+                    onClick={() => setConfigKey(s.key)}
                   >
-                    {cfgOpen ? (
-                      <ChevronDown className="size-3.5" />
-                    ) : (
-                      <ChevronRight className="size-3.5" />
-                    )}
                     镜像/端口
                   </Button>
                 </div>
               </div>
-
-              {/* Single log pane: progress during deploy, container logs on demand */}
-              {logOpen && logBody ? (
-                <div className="mt-3">
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-[11px] text-muted-foreground">
-                      {containerLogs[s.key] ? "容器日志" : "部署日志"}
-                    </span>
-                    {!busy && (
-                      <button
-                        type="button"
-                        className="text-[11px] text-muted-foreground hover:text-foreground"
-                        onClick={() =>
-                          setShowLog((p) => ({ ...p, [s.key]: false }))
-                        }
-                      >
-                        收起
-                      </button>
-                    )}
-                  </div>
-                  <pre
-                    ref={(el) => {
-                      logRefs.current[s.key] = el;
-                    }}
-                    className={cn(
-                      "max-h-48 overflow-auto rounded-md border border-border bg-muted/30 p-2.5",
-                      "font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all",
-                    )}
-                  >
-                    {logBody}
-                  </pre>
-                </div>
-              ) : null}
-
-              {cfgOpen && (
-                <div className="mt-3 grid gap-3 border-t border-border pt-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <Label className="text-xs">镜像</Label>
-                    <Input
-                      className="font-mono text-xs"
-                      value={d.image}
-                      placeholder={s.catalogDefaultImage}
-                      onChange={(e) =>
-                        setDrafts((prev) => ({
-                          ...prev,
-                          [s.key]: { ...d, image: e.target.value },
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">主机端口</Label>
-                    <Input
-                      className="font-mono text-xs"
-                      value={d.hostPort}
-                      placeholder={
-                        s.catalogDefaultHostPort != null
-                          ? String(s.catalogDefaultHostPort)
-                          : ""
-                      }
-                      onChange={(e) =>
-                        setDrafts((prev) => ({
-                          ...prev,
-                          [s.key]: { ...d, hostPort: e.target.value },
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() => void saveConfig(s.key)}
-                    >
-                      保存
-                    </Button>
-                    <span className="ml-2 text-[11px] text-muted-foreground">
-                      仅写配置，不会自动部署 · 网页侧映射{" "}
-                      {s.mapsTo.kind}/{s.mapsTo.id}
-                    </span>
-                  </div>
-                </div>
-              )}
             </section>
           );
         })}
       </div>
+
+      <Dialog
+        open={Boolean(configService)}
+        onOpenChange={(open) => {
+          if (!open && !configBusy) setConfigKey(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              配置镜像与端口 — {configService?.name ?? ""}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              配置容器镜像与主机端口映射
+            </DialogDescription>
+          </DialogHeader>
+
+          {configService ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="platform-service-image">镜像</Label>
+                <Input
+                  id="platform-service-image"
+                  className="font-mono text-xs"
+                  value={configDraft.image}
+                  placeholder={configService.catalogDefaultImage}
+                  onChange={(e) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      [configService.key]: {
+                        ...configDraft,
+                        image: e.target.value,
+                      },
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="platform-service-port">主机端口</Label>
+                <Input
+                  id="platform-service-port"
+                  className="font-mono text-xs"
+                  value={configDraft.hostPort}
+                  placeholder={
+                    configService.catalogDefaultHostPort != null
+                      ? String(configService.catalogDefaultHostPort)
+                      : ""
+                  }
+                  onChange={(e) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      [configService.key]: {
+                        ...configDraft,
+                        hostPort: e.target.value,
+                      },
+                    }))
+                  }
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                仅保存配置，不会自动重新部署 · 映射{" "}
+                {configService.mapsTo.kind}/{configService.mapsTo.id}
+              </p>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={configBusy}
+              onClick={() => setConfigKey(null)}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={configBusy}
+              onClick={() => configService && void saveConfig(configService.key)}
+            >
+              {configBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(logService)}
+        onOpenChange={(open) => {
+          if (!open) setLogKey(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>运行日志 — {logService?.name ?? ""}</DialogTitle>
+            <DialogDescription className="sr-only">
+              查看服务部署与容器运行日志
+            </DialogDescription>
+          </DialogHeader>
+
+          <pre
+            ref={logPreRef}
+            className="max-h-[60vh] overflow-auto rounded-xl bg-surface-2 p-3.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
+          >
+            {activeLogBody || "暂无日志输出"}
+          </pre>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLogKey(null)}>
+              取消
+            </Button>
+            <Button
+              disabled={logRefreshing}
+              onClick={() => {
+                if (!logService) return;
+                if (logService.containers.some((c) => c.dockerId)) {
+                  void fetchLogs(logService.key);
+                } else {
+                  void load();
+                }
+              }}
+            >
+              {logRefreshing ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="size-3.5" />
+              )}
+              刷新
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

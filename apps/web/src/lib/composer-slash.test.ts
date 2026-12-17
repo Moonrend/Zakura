@@ -47,9 +47,10 @@ describe("filterComposerSlashItems", () => {
 });
 
 describe("applyComposerSlash", () => {
-  it("replaces the draft token with /name plus a trailing space", () => {
+  it("replaces the draft token with /name plus a trailing space when expecting args", () => {
     const draft = parseComposerSlash("note\n/re");
     assert.ok(draft);
     assert.equal(applyComposerSlash("note\n/re", draft, "review"), "note\n/review ");
+    assert.equal(applyComposerSlash("note\n/st", parseComposerSlash("note\n/st")!, "status", false), "note\n/status");
   });
 });

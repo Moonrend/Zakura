@@ -168,18 +168,26 @@ func (h *handler) agentMCPInstances(ctx context.Context, tenant, agentID, spaceI
 		Name string `gorm:"column:name"`
 		Ref  string `gorm:"column:component_ref"`
 	}
+	policies, policyErr := h.effectiveMCPPolicies(ctx, tenant, agentID, spaceID)
+	if policyErr != nil {
+		return []mcpInstance{}
+	}
+	spaceOverrides, _ := h.loadScopedPluginOverrides(ctx, tenant, "mcp", "space", spaceID)
+	var agentOverrides map[string]bool
+	if agentID != "" {
+		agentOverrides, _ = h.loadScopedPluginOverrides(ctx, tenant, "mcp", "agent", agentID)
+	}
 	seen := map[string]bool{}
 	out := []mcpInstance{}
-	add := func(id string) {
+	add := func(id string, isAgentOwned bool) {
 		if id == "" || seen[id] {
 			return
 		}
 		seen[id] = true
+		if isMCPDisabledByOverrides(spaceOverrides, agentOverrides, id, isAgentOwned) || !policies.instanceAllowed(id) {
+			return
+		}
 		if inst, err := h.getMCPInstance(ctx, tenant, id); err == nil {
-			policies, e := h.effectiveMCPPolicies(ctx, tenant, agentID, spaceID)
-			if e != nil || !policies.instanceAllowed(inst.ID) {
-				return
-			}
 			if _, stdio := stdioBodyFromConfig(inst.Config); stdio {
 				owner, e := h.mcpOwnerSpace(ctx, inst)
 				if e != nil || owner != spaceID {
@@ -191,15 +199,17 @@ func (h *handler) agentMCPInstances(ctx context.Context, tenant, agentID, spaceI
 	}
 	var spaceRows []row
 	if spaceID != "" {
-		_ = h.deps.Gorm.WithContext(ctx).Raw(`SELECT DISTINCT i.id AS id,i.name AS name,i.component_ref AS component_ref FROM component_instances i JOIN agent_bindings b ON b.instance_id=i.id AND b.tenant_id=i.tenant_id WHERE i.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND i.component_type='mcp' AND i.status IN ('ready','running') ORDER BY i.name,i.id`, tenant, spaceID).Scan(&spaceRows).Error
+		_ = h.deps.Gorm.WithContext(ctx).Raw(`SELECT DISTINCT i.id AS id,i.name AS name,i.component_ref AS component_ref FROM component_instances i JOIN agent_bindings b ON b.instance_id=i.id AND b.tenant_id=i.tenant_id WHERE i.tenant_id=? AND (i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND b.space_id=? AND b.agent_id IS NULL AND i.component_type='mcp' AND i.status IN ('ready','running') ORDER BY i.name,i.id`, tenant, spaceID).Scan(&spaceRows).Error
 	}
 	for _, item := range spaceRows {
-		add(item.ID)
+		add(item.ID, false)
 	}
-	var agentRows []row
-	_ = h.deps.Gorm.WithContext(ctx).Raw(`SELECT DISTINCT id,name,component_ref FROM component_instances WHERE tenant_id=? AND agent_id=? AND component_type='mcp' AND status IN ('ready','running') ORDER BY name,id`, tenant, agentID).Scan(&agentRows).Error
-	for _, item := range agentRows {
-		add(item.ID)
+	if agentID != "" {
+		var agentRows []row
+		_ = h.deps.Gorm.WithContext(ctx).Raw(`SELECT DISTINCT id,name,component_ref FROM component_instances WHERE tenant_id=? AND (owner_agent_id=? OR agent_id=?) AND component_type='mcp' AND status IN ('ready','running') ORDER BY name,id`, tenant, agentID, agentID).Scan(&agentRows).Error
+		for _, item := range agentRows {
+			add(item.ID, true)
+		}
 	}
 	return out
 }
@@ -264,6 +274,7 @@ func (h *handler) agentToolCatalog(ctx context.Context, tenant, agentID string) 
 	if err != nil {
 		return agentCatalog{}, err
 	}
+	agent.EnableMemory = effectiveAgentMemoryEnabled(ctx, h.store, tenant, agent)
 	webDefaults, err := h.spaceWebToolDefaults(ctx, tenant, agent.SpaceID)
 	if err != nil {
 		return agentCatalog{}, err

@@ -9,7 +9,46 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+func isACPImagePlatformMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "no matching manifest for") || strings.Contains(lower, "no match for platform in manifest")
+}
+
+func pullACPAdapterImage(ctx context.Context, runner *runnerSession, image, progressStream string) error {
+	params := map[string]any{"image": image}
+	if progressStream != "" {
+		params["progressStream"] = progressStream
+	}
+	err := runner.call(ctx, "docker.pull", params, nil)
+	if err != nil && isACPImagePlatformMismatch(err) {
+		retryParams := map[string]any{"image": image, "platform": "linux/amd64"}
+		if progressStream != "" {
+			retryParams["progressStream"] = progressStream
+		}
+		if retryErr := runner.call(ctx, "docker.pull", retryParams, nil); retryErr == nil {
+			return nil
+		} else {
+			return retryErr
+		}
+	}
+	return err
+}
+
+func ensureACPAdapterImage(ctx context.Context, runner *runnerSession, image string) error {
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 10*time.Second)
+	present, probeErr := computerImagePresent(probeCtx, runner, image)
+	cancelProbe()
+	if probeErr == nil && present {
+		return nil
+	}
+	return pullACPAdapterImage(ctx, runner, image, "")
+}
 
 func (h *handler) acpSpaceRunner(ctx context.Context, tenant, space string) (*runnerSession, *resolvedExecution, error) {
 	computer, err := h.serverComputerRecord(ctx, tenant, space)
@@ -114,6 +153,15 @@ func (h *handler) requirePrivateAtomicFS(ctx context.Context, runner *runnerSess
 }
 
 func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string) (map[string]string, error) {
+	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, nil)
+}
+
+func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, onMutate func(bool)) (map[string]string, error) {
+	markMutating := func(active bool) {
+		if onMutate != nil {
+			onMutate(active)
+		}
+	}
 	home := "/workspace/.zakura/acp/" + profileID + "/home"
 	var models []acpGatewayModel
 	if setup.ModelProvider == "zakura" {
@@ -142,20 +190,32 @@ func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, ex
 		env[key] = value
 	}
 	remote := h.executionRemote(runner, exec)
+	scope, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, profileID})
+	fs := acpManagedFS{call: remote.callAny, space: exec.spaceID, home: home, scope: string(scope), secret: h.deps.Secret, onMutate: onMutate}
+	// Verify read-only capabilities before any remote write so outdated nodes
+	// fail cleanly without retaining an uncertain infrastructure claim.
+	if err := fs.verifyCapabilities(ctx); err != nil {
+		return nil, err
+	}
+	fs.capabilitiesVerified = true
 	// The managed disk must already exist; its pinned mkdir never allocates it.
+	markMutating(true)
 	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": "/"}, nil); err != nil {
 		return nil, errors.New("cannot create ACP workspace root")
 	}
+	markMutating(false)
 	// Callers already hold the shared profile writer lease. Reconcile only
 	// signed, fingerprint-matching generated files; never overwrite user OAuth.
-	scope, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, profileID})
-	fs := acpManagedFS{call: remote.callAny, space: exec.spaceID, home: home, scope: string(scope), secret: h.deps.Secret}
 	if err := fs.reconcile(ctx, setup, files); err != nil {
 		return nil, err
 	}
-	var result map[string]any
-	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(home, "/workspace")}, &result); err != nil {
-		return nil, err
+	if len(files) == 0 {
+		var result map[string]any
+		markMutating(true)
+		if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(home, "/workspace")}, &result); err != nil {
+			return nil, err
+		}
+		markMutating(false)
 	}
 	return env, nil
 }

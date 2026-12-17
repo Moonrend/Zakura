@@ -1,11 +1,16 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/go-chi/chi/v5"
 )
 
 func TestSpaceBotDirectoryAndGroupBoundaries(t *testing.T) {
@@ -129,5 +134,183 @@ func TestSpaceBotDirectoryAndGroupBoundaries(t *testing.T) {
 	if err = d.Gorm.Table("zakurabot_messages").Where("agent_id=?", b.ID).Count(&leaked).Error; err != nil || leaked != 0 {
 		t.Fatal("peer message reached a device", err)
 	}
+}
 
+func TestSessionEventsPaginationAndSpaceIsolationHTTP(t *testing.T) {
+	d := testDeps(t)
+	seedProviderAdmin(t, d, "tenant")
+	store := NewStore(d)
+	ctx := context.Background()
+	owner := httpx.Principal{TenantID: "tenant", UserID: "provider-admin-tenant", Role: "owner"}
+
+	spaceA, err := store.CreateSpace(ctx, "tenant", Space{Name: "Space A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaceB, err := store.CreateSpace(ctx, "tenant", Space{Name: "Space B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA1, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Alpha", SpaceID: spaceA.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA2, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Beta", SpaceID: spaceA.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB1, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Gamma", SpaceID: spaceB.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := &handler{deps: d, store: store, service: NewService(store)}
+	router := chi.NewRouter()
+	router.Post("/api/agents", h.createAgent)
+	router.Get("/api/agents/{id}", h.getAgent)
+	router.Patch("/api/agents/{id}", h.patchAgent)
+	router.Post("/api/zakurabot/groups", h.createBotGroup)
+	router.Get("/api/zakurabot/bots", h.zakuraBotBots)
+	router.Get("/api/agents/{id}/cloud/sessions/{sid}", h.getSession)
+	serveJSON := func(method, path string, payload any) (int, map[string]any) {
+		var reqBody *bytes.Reader
+		if payload != nil {
+			raw, _ := json.Marshal(payload)
+			reqBody = bytes.NewReader(raw)
+		} else {
+			reqBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reqBody)
+		req = req.WithContext(httpx.WithPrincipal(req.Context(), owner))
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	// Cross-space group creation or missing spaceId must be rejected.
+	code, _ := serveJSON(http.MethodPost, "/api/zakurabot/groups", map[string]any{
+		"spaceId": "",
+		"name":    "NoSpaceGroup",
+		"members": []string{botA1.ID, botB1.ID},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty spaceId group, got %d", code)
+	}
+	code, _ = serveJSON(http.MethodPost, "/api/zakurabot/groups", map[string]any{
+		"spaceId": spaceA.ID,
+		"name":    "CrossSpaceGroup",
+		"members": []string{botA1.ID, botB1.ID},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for cross-space group, got %d", code)
+	}
+	code, _ = serveJSON(http.MethodPost, "/api/zakurabot/groups", map[string]any{
+		"spaceId": spaceA.ID,
+		"name":    "SameSpaceGroup",
+		"members": []string{botA1.ID, botA2.ID},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 for same-space group, got %d", code)
+	}
+
+	// Space-filtered bot list only returns bots in spaceA.
+	code, body := serveJSON(http.MethodGet, "/api/zakurabot/bots?spaceId="+spaceA.ID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("bots list status: %d", code)
+	}
+	rawBots, _ := body["bots"].([]any)
+	for _, item := range rawBots {
+		m, _ := item.(map[string]any)
+		if m["spaceId"] != spaceA.ID || m["id"] == botB1.ID {
+			t.Fatalf("cross-space bot leaked into spaceA list: %#v", m)
+		}
+	}
+
+	// Session event pagination: seed 12 events and page backwards in chunks of 5.
+	sess, err := store.CreateSession(ctx, "tenant", "", botA1.ID, Session{Title: "History"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 12; i++ {
+		if _, err := store.AppendEvent(ctx, "tenant", botA1.ID, sess.ID, "user_message", nil, map[string]any{
+			"messageId": fmt.Sprintf("m-%d", i),
+			"content":   fmt.Sprintf("msg-%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, page1 := serveJSON(http.MethodGet, fmt.Sprintf("/api/agents/%s/cloud/sessions/%s?afterSeq=0&limit=5", botA1.ID, sess.ID), nil)
+	if code != http.StatusOK || page1["hasMore"] != true {
+		t.Fatalf("expected tail page with hasMore=true: %d %#v", code, page1)
+	}
+	ev1, _ := page1["events"].([]any)
+	if len(ev1) != 5 {
+		t.Fatalf("expected 5 events in page1, got %d", len(ev1))
+	}
+	firstSeq1 := int(ev1[0].(map[string]any)["seq"].(float64))
+	lastSeq1 := int(ev1[len(ev1)-1].(map[string]any)["seq"].(float64))
+	if firstSeq1 != 8 || lastSeq1 != 12 {
+		t.Fatalf("expected seq 8..12, got %d..%d", firstSeq1, lastSeq1)
+	}
+
+	code, page2 := serveJSON(http.MethodGet, fmt.Sprintf("/api/agents/%s/cloud/sessions/%s?beforeSeq=%d&limit=5", botA1.ID, sess.ID, firstSeq1), nil)
+	if code != http.StatusOK || page2["hasMore"] != true {
+		t.Fatalf("expected page2 with hasMore=true: %d %#v", code, page2)
+	}
+	ev2, _ := page2["events"].([]any)
+	firstSeq2 := int(ev2[0].(map[string]any)["seq"].(float64))
+	lastSeq2 := int(ev2[len(ev2)-1].(map[string]any)["seq"].(float64))
+	if len(ev2) != 5 || firstSeq2 != 3 || lastSeq2 != 7 {
+		t.Fatalf("expected seq 3..7, got len=%d %d..%d", len(ev2), firstSeq2, lastSeq2)
+	}
+
+	code, page3 := serveJSON(http.MethodGet, fmt.Sprintf("/api/agents/%s/cloud/sessions/%s?beforeSeq=%d&limit=5", botA1.ID, sess.ID, firstSeq2), nil)
+	if code != http.StatusOK || page3["hasMore"] != false {
+		t.Fatalf("expected final page3 with hasMore=false: %d %#v", code, page3)
+	}
+	ev3, _ := page3["events"].([]any)
+	firstSeq3 := int(ev3[0].(map[string]any)["seq"].(float64))
+	lastSeq3 := int(ev3[len(ev3)-1].(map[string]any)["seq"].(float64))
+	if len(ev3) != 2 || firstSeq3 != 1 || lastSeq3 != 2 {
+		t.Fatalf("expected seq 1..2, got len=%d %d..%d", len(ev3), firstSeq3, lastSeq3)
+	}
+
+	// Updating and resetting agent avatarColor & avatarShape persists and reflects in bots roster.
+	code, patched := serveJSON(http.MethodPatch, "/api/agents/"+botA1.ID, map[string]any{
+		"avatarColor": "#00c972",
+		"avatarShape": "cloud",
+	})
+	if code != http.StatusOK || patched["avatarColor"] != "#00c972" || patched["avatarShape"] != "cloud" {
+		t.Fatalf("expected patched avatar appearance, got %d %#v", code, patched)
+	}
+	code, rosterRes := serveJSON(http.MethodGet, "/api/zakurabot/bots?spaceId="+spaceA.ID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("roster fetch failed: %d", code)
+	}
+	foundUpdated := false
+	for _, item := range rosterRes["bots"].([]any) {
+		m := item.(map[string]any)
+		if m["id"] == botA1.ID {
+			foundUpdated = true
+			if m["avatarColor"] != "#00c972" || m["avatarShape"] != "cloud" {
+				t.Fatalf("roster did not reflect updated avatar appearance: %#v", m)
+			}
+		}
+	}
+	if !foundUpdated {
+		t.Fatal("botA1 missing from roster")
+	}
+	code, cleared := serveJSON(http.MethodPatch, "/api/agents/"+botA1.ID, map[string]any{
+		"avatarColor": nil,
+		"avatarShape": "",
+	})
+	if code != http.StatusOK || cleared["avatarColor"] != nil || cleared["avatarShape"] != nil {
+		t.Fatalf("expected cleared avatar appearance, got %d %#v", code, cleared)
+	}
 }

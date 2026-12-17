@@ -9,6 +9,7 @@ export type ComposerSlashItem = {
   id: string;
   name: string;
   description?: string;
+  input?: { hint?: string } | null;
   kind: "command" | "skill";
 };
 
@@ -32,7 +33,7 @@ export function filterComposerSlashItems(
   const q = query.trim().toLowerCase();
   if (!q) return [...items];
   return items.filter((item) => {
-    const haystack = `${item.name} ${item.description ?? ""}`.toLowerCase();
+    const haystack = `${item.name} ${item.description ?? ""} ${item.input?.hint ?? ""}`.toLowerCase();
     return haystack.includes(q);
   });
 }
@@ -41,6 +42,7 @@ export function applyComposerSlash(
   value: string,
   draft: ComposerSlashDraft,
   name: string,
+  expectArg = true,
 ): string {
-  return `${value.slice(0, draft.from)}/${name} `;
+  return `${value.slice(0, draft.from)}/${name}${expectArg ? " " : ""}`;
 }

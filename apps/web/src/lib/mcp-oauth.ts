@@ -118,26 +118,86 @@ export function listenMcpOauthCallback(
   };
 }
 
+export function humanizeMcpAuthError(raw: string): string {
+  const msg = raw.trim();
+  if (!msg) return "无法启动 OAuth 授权";
+  if (/mcpUrl required/i.test(msg)) {
+    return "缺少有效的 MCP 服务地址（https://...），请检查服务地址配置后重试。";
+  }
+  if (/clientId required/i.test(msg)) {
+    return "该服务不支持自动注册 OAuth 客户端，请直接改用「API Key / 令牌」粘贴密钥，或在高级选项中填写自备 OAuth Client ID。";
+  }
+  if (/invalid OAuth metadata|404/i.test(msg)) {
+    return "该服务未公开标准 OAuth 授权入口，建议切换至「API Key / 令牌」方式配置。";
+  }
+  return msg;
+}
+
 export async function startUpstreamOauth(
   instanceId: string,
   byo?: {
+    mcpUrl?: string;
     oauthClientId?: string;
     oauthClientSecret?: string;
     oauthConnectorRef?: string;
+    scope?: string;
   },
 ): Promise<{ authorizeUrl: string }> {
-  const res = await api<{
-    ok: boolean;
-    authorizeUrl?: string;
-    error?: string;
-  }>("/api/mcp/upstream-oauth/start", {
-    method: "POST",
-    json: { instanceId, ...byo },
-  });
-  if (!res.ok || !res.authorizeUrl) {
-    throw new Error(res.error || "无法启动 OAuth");
+  let resolvedUrl = byo?.mcpUrl?.trim() ?? "";
+  let fallbackClientId = byo?.oauthClientId?.trim() || undefined;
+
+  if (!resolvedUrl && instanceId) {
+    try {
+      const detail = await api<{
+        endpointUrl?: string | null;
+        config?: Record<string, unknown>;
+      }>(`/api/instances/${encodeURIComponent(instanceId)}`, {
+        cacheTtlMs: false,
+      });
+      const cfg = detail.config ?? {};
+      resolvedUrl =
+        (typeof cfg.url === "string" && cfg.url.trim()) ||
+        (typeof cfg.mcpUrl === "string" && cfg.mcpUrl.trim()) ||
+        (detail.endpointUrl?.trim() ?? "");
+      if (!fallbackClientId && typeof cfg.oauthClientId === "string" && cfg.oauthClientId.trim()) {
+        fallbackClientId = cfg.oauthClientId.trim();
+      }
+    } catch {
+      /* backend will still resolve by instanceId if reachable */
+    }
   }
-  return { authorizeUrl: res.authorizeUrl };
+
+  const clientSecret = byo?.oauthClientSecret?.trim() || undefined;
+  try {
+    const res = await api<{
+      ok?: boolean;
+      authorizeUrl?: string;
+      error?: string;
+    }>("/api/mcp/upstream-oauth/start", {
+      method: "POST",
+      json: {
+        instanceId,
+        ...(resolvedUrl ? { mcpUrl: resolvedUrl } : {}),
+        ...(fallbackClientId
+          ? { clientId: fallbackClientId, oauthClientId: fallbackClientId }
+          : {}),
+        ...(clientSecret
+          ? { clientSecret, oauthClientSecret: clientSecret }
+          : {}),
+        ...(byo?.oauthConnectorRef
+          ? { oauthConnectorRef: byo.oauthConnectorRef }
+          : {}),
+        ...(byo?.scope ? { scope: byo.scope } : {}),
+      },
+    });
+    if (!res.authorizeUrl) {
+      throw new Error(humanizeMcpAuthError(res.error || "无法启动 OAuth"));
+    }
+    return { authorizeUrl: res.authorizeUrl };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new Error(humanizeMcpAuthError(raw));
+  }
 }
 
 /** 使用用户自备 Client 直接发起授权（已有实例时） */

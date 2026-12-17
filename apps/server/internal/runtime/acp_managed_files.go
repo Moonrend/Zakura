@@ -24,9 +24,30 @@ type acpManagedRecord struct {
 }
 
 type acpManagedFS struct {
-	call               func(context.Context, string, any, any) error
-	space, home, scope string
-	secret             []byte
+	call                 func(context.Context, string, any, any) error
+	space, home, scope   string
+	secret               []byte
+	onMutate             func(bool)
+	capabilitiesVerified bool
+}
+
+func (f acpManagedFS) markMutating(active bool) {
+	if f.onMutate != nil {
+		f.onMutate(active)
+	}
+}
+
+func (f acpManagedFS) verifyCapabilities(ctx context.Context) error {
+	var info struct {
+		Capabilities map[string]any `json:"capabilities"`
+	}
+	if err := f.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
+		return errors.New("cannot verify ACP filesystem safety capabilities")
+	}
+	if info.Capabilities["privateAtomicFS"] != true || info.Capabilities["filesystemNoFollowStat"] != true {
+		return errors.New("runtime node requires an update for safe ACP authentication mode changes")
+	}
+	return nil
 }
 
 func acpManagedDigest(data []byte) string {
@@ -163,14 +184,10 @@ func acpManagedName(name string) bool {
 // agree. An intent record precedes writes, allowing a retry after partial RPC
 // failure without mistaking our new file for a user's untracked credential.
 func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acpRuntimeFile) error {
-	var info struct {
-		Capabilities map[string]bool `json:"capabilities"`
-	}
-	if err := f.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
-		return errors.New("cannot verify ACP filesystem safety capabilities")
-	}
-	if !info.Capabilities["privateAtomicFS"] || !info.Capabilities["filesystemNoFollowStat"] {
-		return errors.New("runtime node requires an update for safe ACP authentication mode changes")
+	if !f.capabilitiesVerified {
+		if err := f.verifyCapabilities(ctx); err != nil {
+			return err
+		}
 	}
 	record := acpManagedRecord{Version: 1, Files: map[string][]string{}}
 	raw, exists, err := f.read(ctx, acpManagedManifest)
@@ -204,7 +221,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		// Unprovenanced legacy artifacts are never deleted or adopted. Inspect
 		// only known generated locations; user OAuth and unrelated files survive.
 		if setup.ID == "codex" {
-			names[".codex/auth.json"], names[".codex/config.toml"] = true, true
+			names[".codex/auth.json"], names[".codex/config.toml"], names[".codex/models-catalog.json"] = true, true, true
 		}
 		if agent, ok := acpRegistryAgentFor(setup.ID); ok {
 			for name := range agent.Integration.Dotenv {
@@ -265,6 +282,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	if len(intent.Files) == 0 && !exists {
 		return nil
 	}
+	f.markMutating(true)
 	if err := f.save(ctx, intent); err != nil {
 		return err
 	}
@@ -292,7 +310,11 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			}
 		}
 	}
-	return f.save(ctx, final)
+	if err := f.save(ctx, final); err != nil {
+		return err
+	}
+	f.markMutating(false)
+	return nil
 }
 
 func acpUnmanagedOAuthSafe(profile, name string, data []byte) bool {

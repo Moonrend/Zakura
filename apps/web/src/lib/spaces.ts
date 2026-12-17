@@ -66,6 +66,11 @@ export type SpaceProviderOptions = {
     tenantDefaultBackendName?: string | null;
     space?: { enabled?: boolean };
   };
+  memory?: {
+    enabled?: boolean;
+    configured?: boolean;
+    defaultProviderName?: string | null;
+  };
   mcp: {
     mode: "all" | "selected";
     exposeWorkspaceFs?: boolean;
@@ -134,6 +139,7 @@ export async function saveSpaceProviders(
   id: string,
   body: {
     web?: { enabled: boolean };
+    memory?: { enabled: boolean };
     mcp?: {
       mode?: "all" | "selected";
       instanceIds?: string[];

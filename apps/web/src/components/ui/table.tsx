@@ -18,7 +18,10 @@ function Table({ className, children, ...props }: React.ComponentProps<"table">)
     <div
       ref={ref as React.RefObject<HTMLDivElement>}
       data-slot="table-container"
-      className="relative w-full overflow-x-auto rounded-lg bg-card shadow-surface-2"
+      className={cn(
+        "relative w-full overflow-x-auto rounded-2xl bg-card shadow-surface-2",
+        "in-[.settings-section]:rounded-xl in-[.settings-section]:bg-surface-2/60 in-[.settings-section]:shadow-none in-[.settings-section]:ring-1 in-[.settings-section]:ring-border/65",
+      )}
       {...hover.handlers}
     >
       <FluidHoverHighlight hover={hover} className="z-0 rounded-md" />

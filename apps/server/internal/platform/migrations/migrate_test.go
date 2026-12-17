@@ -98,4 +98,52 @@ func TestApplyExtendsPinnedLegacyIdentityTables(t *testing.T) {
 			t.Fatalf("legacy column %s remains NOT NULL (%d)", legacyColumn, notNull)
 		}
 	}
+	// Apply must be completely idempotent on repeated invocations.
+	if err = migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("second migrations.Apply failed: %v", err)
+	}
+}
+
+func TestMigration0038UnifiedScopedPluginsIdempotentAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	conn, err := platformdb.Open(ctx, "file:"+filepath.Join(t.TempDir(), "scoped.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.DB.Close()
+
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("first Apply: %v", err)
+	}
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("second idempotent Apply: %v", err)
+	}
+
+	for table, columns := range map[string][]string{
+		"tenant_skills":           {"id", "tenant_id", "skill_id", "name", "version", "revision", "files_json", "auto_update", "enabled", "status", "error", "created_at", "updated_at"},
+		"agent_skills":            {"id", "tenant_id", "space_id", "agent_id", "skill_id", "name", "version", "revision", "files_json", "path", "auto_update", "enabled", "status", "error", "created_at", "updated_at"},
+		"scoped_plugin_overrides": {"id", "tenant_id", "plugin_kind", "plugin_id", "scope_kind", "scope_id", "enabled", "updated_at"},
+		"component_instances":     {"install_scope", "owner_space_id", "owner_agent_id"},
+	} {
+		existing := map[string]bool{}
+		rows, err := conn.DB.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var def any
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+				t.Fatal(err)
+			}
+			existing[name] = true
+		}
+		rows.Close()
+		for _, col := range columns {
+			if !existing[col] {
+				t.Errorf("expected %s.%s after migration 0038", table, col)
+			}
+		}
+	}
 }
