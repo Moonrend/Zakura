@@ -355,6 +355,7 @@ func (h *handler) runGroupChatReply(ctx context.Context, tenant, agentID, sessio
 	if err != nil {
 		return nil, err
 	}
+	h.store.refreshGroupRollingContext(ctx, tenant, groupID)
 
 	nowStr := runtimeTimeString(h.store.now())
 	_ = h.deps.Gorm.WithContext(ctx).Exec(
@@ -448,4 +449,234 @@ func (h *handler) runChatSkip(ctx context.Context, tenant, agent, session string
 		})
 	}
 	return builtinJSON(map[string]any{"skipped": true})
+}
+
+func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, sessionID, callID string, args json.RawMessage) (json.RawMessage, error) {
+	var input struct {
+		GroupID          string `json:"groupId"`
+		GroupName        string `json:"groupName"`
+		Text             string `json:"text"`
+		ReplyToMessageID string `json:"replyToMessageId"`
+	}
+	if json.Unmarshal(args, &input) != nil || strings.TrimSpace(input.Text) == "" || len(input.Text) > 64<<10 {
+		return nil, errors.New("provide text (up to 64KB) and groupId or groupName")
+	}
+	runID, _ := ctx.Value(computerRunKey{}).(string)
+	if callID == "" || runID == "" {
+		return nil, errors.New("chat_group_send requires an active run")
+	}
+	if _, err := h.store.GetRun(ctx, tenant, agentID, sessionID, runID); err != nil {
+		return nil, err
+	}
+	bot, err := h.store.GetAgent(ctx, tenant, agentID)
+	if err != nil || strings.TrimSpace(bot.SpaceID) == "" {
+		return nil, errors.New("bot must belong to a Space")
+	}
+	actor, ok := httpx.PrincipalFrom(ctx)
+	if !ok || actor.APIKey || actor.TenantID != tenant || actor.UserID == "" {
+		return nil, errors.New("chat_group_send requires a signed-in user conversation")
+	}
+	if err := httpx.AuthorizeResource(ctx, h.deps, actor, bot.SpaceID, ""); err != nil {
+		return nil, err
+	}
+
+	groups, err := h.store.ListBotGroups(ctx, tenant, bot.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	var memberGroups []BotGroup
+	for _, g := range groups {
+		for _, m := range g.Members {
+			if m.ID == agentID {
+				memberGroups = append(memberGroups, g)
+				break
+			}
+		}
+	}
+	if len(memberGroups) == 0 {
+		return nil, errors.New("you do not belong to any group chats in this Space")
+	}
+
+	wantID := strings.TrimSpace(input.GroupID)
+	wantName := strings.TrimSpace(input.GroupName)
+	var chosen *BotGroup
+	for i := range memberGroups {
+		if wantID != "" && memberGroups[i].ID == wantID {
+			chosen = &memberGroups[i]
+			break
+		}
+	}
+	if chosen == nil && wantName != "" {
+		for i := range memberGroups {
+			if strings.EqualFold(strings.TrimSpace(memberGroups[i].Name), wantName) {
+				chosen = &memberGroups[i]
+				break
+			}
+		}
+	}
+	if chosen == nil && wantName != "" {
+		var fuzzy []*BotGroup
+		for i := range memberGroups {
+			if strings.Contains(strings.ToLower(memberGroups[i].Name), strings.ToLower(wantName)) {
+				fuzzy = append(fuzzy, &memberGroups[i])
+			}
+		}
+		if len(fuzzy) == 1 {
+			chosen = fuzzy[0]
+		}
+	}
+	if chosen == nil && wantID == "" && wantName == "" && len(memberGroups) == 1 {
+		chosen = &memberGroups[0]
+	}
+	if chosen == nil {
+		names := make([]string, 0, len(memberGroups))
+		for _, g := range memberGroups {
+			names = append(names, fmt.Sprintf("%s (%s)", g.Name, g.ID))
+		}
+		return nil, fmt.Errorf("target group not found among your groups: %s", strings.Join(names, ", "))
+	}
+
+	text := strings.TrimSpace(input.Text)
+	replyToID := strings.TrimSpace(input.ReplyToMessageID)
+	messageID := "bot:" + runID + ":" + callID
+	payload := map[string]any{
+		"messageId":         messageID,
+		"content":           text,
+		"attachments":       []any{},
+		"platform":          "zakurabot-group",
+		"groupId":           chosen.ID,
+		"botName":           bot.Name,
+		"senderAgentId":     bot.ID,
+		"toolCallId":        callID,
+		"runId":             runID,
+		"via":               "dm_bridge",
+		"requestedByUserId": actor.UserID,
+	}
+	if bot.AvatarColor != nil {
+		payload["avatarColor"] = *bot.AvatarColor
+	}
+	if bot.AvatarShape != nil {
+		payload["avatarShape"] = *bot.AvatarShape
+	}
+	if bot.AvatarURL != nil {
+		payload["avatarUrl"] = *bot.AvatarURL
+	}
+	if replyToID != "" {
+		payload["replyToMessageId"] = replyToID
+		if quote := h.lookupGroupMessageQuote(ctx, tenant, chosen.ID, replyToID); quote != nil {
+			payload["replyTo"] = quote
+		}
+	}
+
+	grpSessionID, _, _, curErr := h.store.ensureGroupMemberCursor(ctx, tenant, *chosen, bot.ID)
+	if curErr == nil && grpSessionID != "" {
+		_, _ = h.store.AppendEvent(ctx, tenant, bot.ID, grpSessionID, "bot_message", nil, payload)
+	}
+	groupEv, err := h.store.appendGroupEvent(ctx, tenant, chosen.ID, "bot_message", "bot", bot.ID, bot.Name, messageID, replyToID, payload)
+	if err != nil {
+		return nil, err
+	}
+	h.store.refreshGroupRollingContext(ctx, tenant, chosen.ID)
+	h.advanceMemberSeenSeq(ctx, tenant, chosen.ID, bot.ID, groupEv.Seq)
+
+	// Allow @mentioned peers in the target group to perceive and respond naturally!
+	go h.dispatchGroupEvent(actor, *chosen, groupEv, 1)
+
+	return builtinJSON(map[string]any{
+		"sent":      true,
+		"groupId":   chosen.ID,
+		"groupName": chosen.Name,
+		"messageId": messageID,
+		"seq":       groupEv.Seq,
+	})
+}
+
+func (h *handler) runChatDM(ctx context.Context, tenant, agentID, sessionID, callID string, args json.RawMessage) (json.RawMessage, error) {
+	var input struct {
+		Text   string `json:"text"`
+		UserID string `json:"userId"`
+	}
+	if json.Unmarshal(args, &input) != nil || strings.TrimSpace(input.Text) == "" || len(input.Text) > 64<<10 {
+		return nil, errors.New("provide text (up to 64KB)")
+	}
+	runID, _ := ctx.Value(computerRunKey{}).(string)
+	if callID == "" || runID == "" {
+		return nil, errors.New("chat_dm requires an active run")
+	}
+	if _, err := h.store.GetRun(ctx, tenant, agentID, sessionID, runID); err != nil {
+		return nil, err
+	}
+	bot, err := h.store.GetAgent(ctx, tenant, agentID)
+	if err != nil || strings.TrimSpace(bot.SpaceID) == "" {
+		return nil, errors.New("bot must belong to a Space")
+	}
+	sess, err := h.store.GetSession(ctx, tenant, agentID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var origin botOrigin
+	_ = json.Unmarshal(sess.Origin, &origin)
+
+	targetUserID := strings.TrimSpace(input.UserID)
+	if targetUserID == "" {
+		if scope := memoryTurnScopeFromContext(ctx); scope.UserID != "" {
+			targetUserID = scope.UserID
+		}
+	}
+	if targetUserID == "" {
+		if actor, ok := httpx.PrincipalFrom(ctx); ok && actor.TenantID == tenant && !actor.APIKey && actor.UserID != "" {
+			targetUserID = actor.UserID
+		}
+	}
+	if targetUserID == "" && origin.UserID != "" {
+		targetUserID = origin.UserID
+	}
+	if targetUserID == "" && sess.CreatedByUserID != nil {
+		targetUserID = strings.TrimSpace(*sess.CreatedByUserID)
+	}
+	if targetUserID == "" {
+		return nil, errors.New("unable to determine target user for private DM")
+	}
+
+	var memberRow struct {
+		Role string `gorm:"column:role"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("tenant_memberships").
+		Select("role").
+		Where("tenant_id = ? AND user_id = ? AND status = 'active'", tenant, targetUserID).
+		Take(&memberRow).Error; err != nil {
+		return nil, errors.New("target user is not an active member of this workspace")
+	}
+	targetActor := httpx.Principal{
+		TenantID: tenant,
+		UserID:   targetUserID,
+		Role:     memberRow.Role,
+	}
+	if err := httpx.AuthorizeResource(ctx, h.deps, targetActor, bot.SpaceID, bot.ID); err != nil {
+		return nil, err
+	}
+
+	_, bindings, err := h.zakuraSpaceRoster(ctx, targetActor, bot.SpaceID)
+	if err != nil || bindings[bot.ID] == "" {
+		return nil, errors.New("private DM channel is unavailable for this bot")
+	}
+	dmSessionID, err := h.zakuraBotSession(ctx, targetActor, bot.ID, bindings[bot.ID])
+	if err != nil {
+		return nil, err
+	}
+
+	messageID := "botdm:" + runID + ":" + callID
+	text := strings.TrimSpace(input.Text)
+	if err := h.store.publishBotMessage(ctx, tenant, bot.ID, dmSessionID, runID, messageID, text, callID, "", bot.ID, nil); err != nil {
+		return nil, err
+	}
+	h.store.touchBotUserProfile(ctx, tenant, bot.ID, targetUserID, "", "dm", "", "")
+
+	return builtinJSON(map[string]any{
+		"sent":      true,
+		"userId":    targetUserID,
+		"agentId":   bot.ID,
+		"sessionId": dmSessionID,
+		"messageId": messageID,
+	})
 }

@@ -41,6 +41,8 @@ type BotGroup struct {
 	AvatarURL       *string          `json:"avatarUrl"`
 	CreatedByUserID *string          `json:"createdByUserId,omitempty"`
 	LastSeq         int64            `json:"lastSeq"`
+	ContextSummary  string           `json:"contextSummary,omitempty"`
+	SummarySeq      int64            `json:"summarySeq,omitempty"`
 	Members         []BotGroupMember `json:"members"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`
@@ -225,6 +227,8 @@ type botGroupRow struct {
 	AvatarURL       *string `gorm:"column:avatar_url"`
 	CreatedByUserID *string `gorm:"column:created_by_user_id"`
 	LastSeq         int64   `gorm:"column:last_seq"`
+	ContextSummary  string  `gorm:"column:context_summary"`
+	SummarySeq      int64   `gorm:"column:summary_seq"`
 	CreatedAt       string  `gorm:"column:created_at"`
 	UpdatedAt       string  `gorm:"column:updated_at"`
 }
@@ -245,6 +249,8 @@ func (r botGroupRow) toGroup(members []BotGroupMember) BotGroup {
 		AvatarURL:       r.AvatarURL,
 		CreatedByUserID: r.CreatedByUserID,
 		LastSeq:         r.LastSeq,
+		ContextSummary:  r.ContextSummary,
+		SummarySeq:      r.SummarySeq,
 		Members:         members,
 		CreatedAt:       parseTime(r.CreatedAt),
 		UpdatedAt:       parseTime(r.UpdatedAt),
@@ -269,7 +275,7 @@ func (s *Store) GetBotGroup(ctx context.Context, tenant, groupID string) (BotGro
 	}
 	var row botGroupRow
 	err := s.deps.Gorm.WithContext(ctx).Table("bot_groups AS g").
-		Select("g.id AS id, g.tenant_id AS tenant_id, g.space_id AS space_id, s.name AS space_name, g.name AS name, g.description AS description, g.avatar_color AS avatar_color, g.avatar_shape AS avatar_shape, g.avatar_url AS avatar_url, g.created_by_user_id AS created_by_user_id, g.last_seq AS last_seq, g.created_at AS created_at, g.updated_at AS updated_at").
+		Select("g.id AS id, g.tenant_id AS tenant_id, g.space_id AS space_id, s.name AS space_name, g.name AS name, g.description AS description, g.avatar_color AS avatar_color, g.avatar_shape AS avatar_shape, g.avatar_url AS avatar_url, g.created_by_user_id AS created_by_user_id, g.last_seq AS last_seq, g.context_summary AS context_summary, g.summary_seq AS summary_seq, g.created_at AS created_at, g.updated_at AS updated_at").
 		Joins("JOIN spaces s ON s.id = g.space_id AND s.tenant_id = g.tenant_id").
 		Where("g.tenant_id = ? AND g.id = ?", tenant, groupID).
 		Take(&row).Error
@@ -289,7 +295,7 @@ func (s *Store) GetBotGroup(ctx context.Context, tenant, groupID string) (BotGro
 func (s *Store) ListBotGroups(ctx context.Context, tenant, spaceID string) ([]BotGroup, error) {
 	var rows []botGroupRow
 	q := s.deps.Gorm.WithContext(ctx).Table("bot_groups AS g").
-		Select("g.id AS id, g.tenant_id AS tenant_id, g.space_id AS space_id, s.name AS space_name, g.name AS name, g.description AS description, g.avatar_color AS avatar_color, g.avatar_shape AS avatar_shape, g.avatar_url AS avatar_url, g.created_by_user_id AS created_by_user_id, g.last_seq AS last_seq, g.created_at AS created_at, g.updated_at AS updated_at").
+		Select("g.id AS id, g.tenant_id AS tenant_id, g.space_id AS space_id, s.name AS space_name, g.name AS name, g.description AS description, g.avatar_color AS avatar_color, g.avatar_shape AS avatar_shape, g.avatar_url AS avatar_url, g.created_by_user_id AS created_by_user_id, g.last_seq AS last_seq, g.context_summary AS context_summary, g.summary_seq AS summary_seq, g.created_at AS created_at, g.updated_at AS updated_at").
 		Joins("JOIN spaces s ON s.id = g.space_id AND s.tenant_id = g.tenant_id").
 		Where("g.tenant_id = ?", tenant)
 	if spaceID != "" {
@@ -923,10 +929,17 @@ func (h *handler) sendGroupUserMessage(ctx context.Context, actor httpx.Principa
 		return BotGroupEvent{}, false, err
 	}
 
-	// Reset all bots' consecutive-speaks counters on a fresh human message.
+	// Reset all bots' consecutive-speaks counters on a fresh human message, update rolling group summary,
+	// and record cross-chat user relationship footprints for every member bot in the group.
 	_ = h.deps.Gorm.WithContext(ctx).Table("bot_group_member_cursors").
 		Where("tenant_id = ? AND group_id = ?", actor.TenantID, groupID).
 		Updates(map[string]any{"consecutive_speaks": 0, "updated_at": runtimeTimeString(h.store.now())}).Error
+	h.store.refreshGroupRollingContext(ctx, actor.TenantID, groupID)
+	if actor.UserID != "" {
+		for _, m := range group.Members {
+			h.store.touchBotUserProfile(ctx, actor.TenantID, m.ID, actor.UserID, userName, "group", groupID, "")
+		}
+	}
 
 	go h.dispatchGroupEvent(actor, group, ev, 0)
 	return ev, false, nil
@@ -1154,8 +1167,10 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 				if targetMsgID != "" {
 					_, _ = h.addOrRemoveGroupReaction(baseCtx, group.TenantID, group.ID, targetMsgID, "bot", c.agent.ID, c.agent.Name, emoji, false)
 				}
+				h.observeGroupEventPassively(baseCtx, group, c.agent, trigger)
 				h.advanceMemberSeenSeq(baseCtx, group.TenantID, group.ID, c.agent.ID, trigger.Seq)
 			default:
+				h.observeGroupEventPassively(baseCtx, group, c.agent, trigger)
 				h.advanceMemberSeenSeq(baseCtx, group.TenantID, group.ID, c.agent.ID, trigger.Seq)
 			}
 		}(i, cand)
@@ -1195,6 +1210,116 @@ func (h *handler) advanceMemberSeenSeq(ctx context.Context, tenant, groupID, age
 		`UPDATE bot_group_member_cursors SET last_seen_seq = CASE WHEN last_seen_seq < ? THEN ? ELSE last_seen_seq END, updated_at = ? WHERE tenant_id = ? AND group_id = ? AND agent_id = ?`,
 		seq, seq, runtimeTimeString(h.store.now()), tenant, groupID, agentID,
 	).Error
+}
+
+// observeGroupEventPassively implements Observation-Action decoupling (inspired by
+// MaiBot Heartflow, YesImBot, and Generative Agents): even when a member bot stays
+// silent or only reacts with an emoji in a group chat, it witnesses substantive group
+// exchanges and stores a concise group-scoped episode memory so switching to 1-on-1 DM
+// with this bot later preserves full awareness of what happened in the group.
+func (h *handler) observeGroupEventPassively(ctx context.Context, group BotGroup, bot Agent, ev BotGroupEvent) {
+	if ctx.Err() != nil || (ev.Type != "user_message" && ev.Type != "bot_message") {
+		return
+	}
+	if ev.SenderKind == "bot" && ev.SenderID == bot.ID {
+		return
+	}
+	var p map[string]any
+	if json.Unmarshal(ev.Payload, &p) != nil {
+		return
+	}
+	content := strings.TrimSpace(gwStr(p["content"]))
+	if utf8.RuneCountInString(content) < 6 {
+		return
+	}
+	if !effectiveAgentMemoryEnabled(ctx, h.store, group.TenantID, bot) {
+		return
+	}
+	speaker := strings.TrimSpace(ev.SenderName)
+	if speaker == "" {
+		speaker = "群成员"
+	}
+	roleTag := "用户"
+	if ev.SenderKind == "bot" {
+		roleTag = "同群Bot"
+	}
+	gid := group.ID
+	tagsJSON, _ := json.Marshal([]string{"group", group.Name, speaker})
+	metaJSON := raw(map[string]any{
+		"groupId":    group.ID,
+		"groupName":  group.Name,
+		"seq":        ev.Seq,
+		"senderKind": ev.SenderKind,
+		"senderName": speaker,
+		"observed":   true,
+	})
+	memText := fmt.Sprintf("群聊「%s」中 %s(%s) 提到：%s", group.Name, speaker, roleTag, truncateText(strings.ReplaceAll(content, "\n", " "), 240))
+	_, _ = h.upsertConsolidatedMemory(ctx, group.TenantID, bot.ID, Memory{
+		Content:    memText,
+		Layer:      "episode",
+		Source:     "group_observation",
+		Importance: "3",
+		ScopeKind:  "group",
+		ScopeID:    &gid,
+		Tags:       tagsJSON,
+		Metadata:   metaJSON,
+	})
+	_ = h.deps.Gorm.WithContext(ctx).Exec(
+		`UPDATE bot_group_member_cursors SET last_observed_seq = CASE WHEN last_observed_seq < ? THEN ? ELSE last_observed_seq END WHERE tenant_id = ? AND group_id = ? AND agent_id = ?`,
+		ev.Seq, ev.Seq, group.TenantID, group.ID, bot.ID,
+	).Error
+}
+
+// refreshGroupRollingContext maintains a live rolling shared room summary (`context_summary`,
+// inspired by Letta's shared `group_context` block and SillyTavern/LobeChat checkpoints)
+// so both group participants and 1-on-1 DM threads always have an up-to-date synthesis
+// of the group's ongoing topics and conclusions without replaying hundreds of raw events.
+func (s *Store) refreshGroupRollingContext(ctx context.Context, tenant, groupID string) {
+	if ctx.Err() != nil || tenant == "" || groupID == "" {
+		return
+	}
+	events, _, err := s.ListGroupEvents(ctx, tenant, groupID, 0, 0, 14)
+	if err != nil || len(events) == 0 {
+		return
+	}
+	var bullets []string
+	var maxSeq int64
+	for _, ev := range events {
+		if ev.Seq > maxSeq {
+			maxSeq = ev.Seq
+		}
+		if ev.Type != "user_message" && ev.Type != "bot_message" {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			continue
+		}
+		txt := strings.TrimSpace(gwStr(p["content"]))
+		if txt == "" {
+			continue
+		}
+		txt = truncateText(strings.ReplaceAll(txt, "\n", " "), 110)
+		who := ev.SenderName
+		if who == "" {
+			who = "成员"
+		}
+		bullets = append(bullets, who+"："+txt)
+	}
+	if len(bullets) == 0 {
+		return
+	}
+	if len(bullets) > 8 {
+		bullets = bullets[len(bullets)-8:]
+	}
+	summary := strings.Join(bullets, " ｜ ")
+	summary = truncateText(summary, 900)
+	_ = s.deps.Gorm.WithContext(ctx).Table("bot_groups").
+		Where("tenant_id = ? AND id = ?", tenant, groupID).
+		Updates(map[string]any{
+			"context_summary": summary,
+			"summary_seq":     maxSeq,
+		}).Error
 }
 
 func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Principal, group BotGroup, bot Agent, consecutiveSpeaks int, trigger BotGroupEvent, mentioned map[string]bool) groupImpulseDecision {
@@ -1642,7 +1767,7 @@ func (s *Service) buildDecentralizedGroupPrompt(ctx context.Context, tenant stri
 	sb.WriteString("  - 收到插话或新消息时，像真人一样灵活应变：若对方已抢先答完则 `chat_skip` 撤回重复发言；若用户中途改了需求或同群 Bot 抛出了新观点，顺着最新消息自然接话、修正或互动（再次发送时可带 `acknowledgeLatest: true`）。\n")
 	sb.WriteString("- **拟人化表达与社交分寸**：\n")
 	sb.WriteString("  - 保持即时通讯（IM）自然语气：简短有重点，少甩长篇大纲标题；需要查资料/跑命令时可先发一句短消息（如「我跑下测试看看」），出结果后再发第二条；针对某条具体消息回复时传入 `replyToMessageId`，需要其他成员配合时可直接 `@成员名`。\n")
-	sb.WriteString("  - 跨单聊/群聊记忆默契：善用召回的私聊与过往群聊记忆理解上下文，但注意社交边界——除非用户主动提起或希望你代为转达，不要在群里直白抖出用户私聊中的敏感私密原话。")
+	sb.WriteString("  - 跨单聊/群聊记忆默契与私聊联动：善用召回的私聊与过往群聊记忆理解上下文（例如用户说「按我们私聊说的办」时心领神会），但严守社交边界——除非用户主动提起或授权转达，不要在群里直白抖出某位用户私聊中的敏感私密信息；当用户要求「私聊发我」或涉及冗长细节/私密配置不便刷屏群聊时，可调用 `chat_dm` 发送至你与该用户的一对一私聊窗口，并在群里简短告知「已私聊发你」。")
 	return sb.String()
 }
 
@@ -1653,7 +1778,7 @@ func (s *Service) updateGroupToolMood(ctx context.Context, tenant, groupID strin
 	name := strings.TrimPrefix(strings.ToLower(calls[len(calls)-1].Name), "re_")
 	mood := "working"
 	switch {
-	case name == "chat_reply", name == "chat_react":
+	case name == "chat_reply", name == "chat_react", name == "chat_dm", name == "chat_group_send":
 		mood = "sending"
 	case name == "chat_skip":
 		return

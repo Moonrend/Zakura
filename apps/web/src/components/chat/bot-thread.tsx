@@ -17,12 +17,18 @@ import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
 import { BotFile } from "./bot-file";
 import { BotMessageMenu, type BotMessageReaction } from "./bot-message-menu";
-import type { SpaceBotActiveMember, SpaceBotMember } from "./space-bot-inbox";
+import type {
+  SpaceBotActiveMember,
+  SpaceBotMember,
+  SpaceBotSharedGroup,
+} from "./space-bot-inbox";
 import {
   ArrowUp,
   AtSign,
   Plus,
   ChevronLeft,
+  MessageSquare,
+  Settings2,
   Users,
   X,
   Paperclip,
@@ -87,6 +93,13 @@ export function BotThread({
   botProfiles,
   agentId,
   viewer,
+  sharedGroups,
+  allSpaceBots,
+  canManageGroup = false,
+  onOpenBotDM,
+  onOpenGroup,
+  onCreateGroupWithBot,
+  onUpdateGroup,
 }: {
   sessionKey: string;
   mood: Mood;
@@ -103,6 +116,13 @@ export function BotThread({
   botProfiles?: ReadonlyMap<string, BotProfileMeta>;
   agentId: string;
   viewer?: string;
+  sharedGroups?: ReadonlyArray<SpaceBotSharedGroup>;
+  allSpaceBots?: ReadonlyArray<SpaceBotMember>;
+  canManageGroup?: boolean;
+  onOpenBotDM?: (botId: string) => void;
+  onOpenGroup?: (groupId: string) => void;
+  onCreateGroupWithBot?: (botId: string) => void;
+  onUpdateGroup?: (name: string, memberIds: string[]) => Promise<void>;
   events: CloudAgentEvent[];
   hasMore?: boolean;
   loadingOlder?: boolean;
@@ -131,6 +151,17 @@ export function BotThread({
   const edge = useRef<{ x: number; y: number } | null>(null);
   const [sendPulse, setSendPulse] = useState(0);
   const [rosterOpen, setRosterOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState(false);
+  const [draftGroupName, setDraftGroupName] = useState(name);
+  const [draftMemberIds, setDraftMemberIds] = useState<string[]>([]);
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [sharedGroupsOpen, setSharedGroupsOpen] = useState(false);
+
+  useEffect(() => {
+    setRosterOpen(false);
+    setEditingGroup(false);
+    setSharedGroupsOpen(false);
+  }, [sessionKey]);
 
   const sortedEvents = useMemo(
     () => [...events].sort((a, b) => a.seq - b.seq),
@@ -313,6 +344,7 @@ export function BotThread({
             messageId: String(p.messageId ?? event.id),
             mine,
             isUserMsg,
+            viaDmBridge: p.via === "dm_bridge",
             text: typeof p.content === "string" ? p.content : "",
           },
         ];
@@ -699,9 +731,12 @@ export function BotThread({
               type="button"
               aria-label="群成员"
               aria-expanded={rosterOpen}
-              title="查看群成员与实时状态"
+              title="查看群成员、发起私聊或管理群聊"
               className="bot-round press"
-              onClick={() => setRosterOpen((v) => !v)}
+              onClick={() => {
+                setRosterOpen((v) => !v);
+                setEditingGroup(false);
+              }}
             >
               <Users size={18} />
             </Button>
@@ -712,63 +747,274 @@ export function BotThread({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -6, scale: 0.96 }}
                   transition={{ duration: 0.16 }}
-                  className="absolute right-0 top-11 z-30 w-72 rounded-2xl border border-border/80 bg-popover p-2.5 text-popover-foreground shadow-surface-5"
+                  className="absolute right-0 top-11 z-30 w-80 rounded-2xl border border-border/80 bg-popover p-2.5 text-popover-foreground shadow-surface-5"
                 >
                   <div className="mb-1.5 flex items-center justify-between px-1.5 text-xs font-medium text-muted-foreground">
-                    <span>自治群成员 ({effectiveMembers.length}) · 无主持人</span>
-                    <button
-                      type="button"
-                      aria-label="关闭成员列表"
-                      onClick={() => setRosterOpen(false)}
-                      className="rounded-md p-1 hover:bg-muted"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                  <div className="max-h-64 space-y-1 overflow-y-auto">
-                    {effectiveMembers.map((m) => {
-                      const activeState = liveActiveBots.find((a) => a.id === m.id);
-                      const mMood = activeState?.mood ?? "idle";
-                      return (
-                        <div
-                          key={m.id}
-                          className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-sm hover:bg-muted/60"
+                    <span>
+                      {editingGroup
+                        ? "编辑群聊房间"
+                        : `群成员 (${effectiveMembers.length}) · 独立 Bot 房间`}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {canManageGroup && onUpdateGroup && !editingGroup ? (
+                        <button
+                          type="button"
+                          title="编辑群名称与成员"
+                          onClick={() => {
+                            setDraftGroupName(name);
+                            setDraftMemberIds(effectiveMembers.map((m) => m.id));
+                            setEditingGroup(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-muted hover:text-foreground"
                         >
-                          <AgentCharacter
-                            mood={mMood}
-                            name={m.name}
-                            color={m.avatarColor}
-                            shape={m.avatarShape}
-                            className="size-7 shrink-0"
-                            svgClassName="size-7"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-medium">
-                              {m.name}
-                            </div>
-                            <div className="truncate text-[11px] text-muted-foreground">
-                              {mMood !== "idle"
-                                ? labels[mMood]
-                                : m.description || "群成员 Bot"}
-                            </div>
-                          </div>
+                          <Settings2 size={12} />
+                          管理
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        aria-label="关闭成员列表"
+                        onClick={() => {
+                          setRosterOpen(false);
+                          setEditingGroup(false);
+                        }}
+                        className="rounded-md p-1 hover:bg-muted"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {editingGroup && onUpdateGroup ? (
+                    <form
+                      className="space-y-2 px-1 pt-1"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!draftGroupName.trim() || draftMemberIds.length < 2 || savingGroup) return;
+                        setSavingGroup(true);
+                        try {
+                          await onUpdateGroup(draftGroupName.trim(), draftMemberIds);
+                          setEditingGroup(false);
+                        } finally {
+                          setSavingGroup(false);
+                        }
+                      }}
+                    >
+                      <input
+                        aria-label="群聊名称"
+                        value={draftGroupName}
+                        onChange={(e) => setDraftGroupName(e.target.value)}
+                        maxLength={100}
+                        placeholder="群聊名称"
+                        className="w-full rounded-xl border border-border/70 bg-muted/60 px-2.5 py-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      />
+                      <div className="max-h-52 space-y-1 overflow-y-auto">
+                        {(allSpaceBots && allSpaceBots.length > 0 ? allSpaceBots : effectiveMembers).map((b) => {
+                          const checked = draftMemberIds.includes(b.id);
+                          return (
+                            <label
+                              key={b.id}
+                              className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-xs hover:bg-muted/60"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={!checked && draftMemberIds.length >= 8}
+                                onChange={(ev) => {
+                                  setDraftMemberIds((prev) =>
+                                    ev.target.checked
+                                      ? [...prev, b.id]
+                                      : prev.filter((id) => id !== b.id),
+                                  );
+                                }}
+                                className="rounded"
+                              />
+                              <AgentCharacter
+                                mood="idle"
+                                name={b.name}
+                                color={b.avatarColor}
+                                shape={b.avatarShape}
+                                className="size-6 shrink-0"
+                                svgClassName="size-6"
+                              />
+                              <span className="truncate font-medium">{b.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          已选 {draftMemberIds.length} / 8（至少 2 人）
+                        </span>
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              insertMention(m.name);
-                              setRosterOpen(false);
-                            }}
-                            className="rounded-lg bg-muted px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent hover:text-foreground"
+                            onClick={() => setEditingGroup(false)}
+                            className="rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
                           >
-                            @Ta
+                            取消
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingGroup || draftMemberIds.length < 2 || !draftGroupName.trim()}
+                            className="rounded-lg bg-foreground px-2.5 py-1 text-xs font-medium text-background disabled:opacity-50"
+                          >
+                            {savingGroup ? "保存中…" : "保存"}
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="max-h-64 space-y-1 overflow-y-auto">
+                      {effectiveMembers.map((m) => {
+                        const activeState = liveActiveBots.find((a) => a.id === m.id);
+                        const mMood = activeState?.mood ?? "idle";
+                        return (
+                          <div
+                            key={m.id}
+                            className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-sm hover:bg-muted/60"
+                          >
+                            <AgentCharacter
+                              mood={mMood}
+                              name={m.name}
+                              color={m.avatarColor}
+                              shape={m.avatarShape}
+                              className="size-7 shrink-0"
+                              svgClassName="size-7"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium">
+                                {m.name}
+                              </div>
+                              <div className="truncate text-[11px] text-muted-foreground">
+                                {mMood !== "idle"
+                                  ? labels[mMood]
+                                  : m.description || "独立 Bot 成员"}
+                              </div>
+                            </div>
+                            {onOpenBotDM ? (
+                              <button
+                                type="button"
+                                title={`打开与 ${m.name} 的一对一私聊`}
+                                onClick={() => {
+                                  setRosterOpen(false);
+                                  onOpenBotDM(m.id);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-muted px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent hover:text-foreground"
+                              >
+                                <MessageSquare size={11} />
+                                私聊
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                insertMention(m.name);
+                                setRosterOpen(false);
+                              }}
+                              className="rounded-lg bg-muted px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent hover:text-foreground"
+                            >
+                              @Ta
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
+          </div>
+        )}
+        {!group && ((sharedGroups && sharedGroups.length > 0) || (canManageGroup && onCreateGroupWithBot && (allSpaceBots?.length ?? 0) >= 2)) && (
+          <div className="pointer-events-auto relative ml-auto">
+            {sharedGroups && sharedGroups.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="共同群聊"
+                  aria-expanded={sharedGroupsOpen}
+                  title="查看共同参与的群聊（记忆与上下文互通）"
+                  onClick={() => setSharedGroupsOpen((v) => !v)}
+                  className="press inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <Users size={13} />
+                  <span>共同群聊 ({sharedGroups.length})</span>
+                </button>
+                <AnimatePresence>
+                  {sharedGroupsOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                      transition={{ duration: 0.16 }}
+                      className="absolute right-0 top-10 z-30 w-72 rounded-2xl border border-border/80 bg-popover p-2.5 text-popover-foreground shadow-surface-5"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between px-1.5 text-xs font-medium text-muted-foreground">
+                        <span>与 {name} 的共同群聊</span>
+                        <button
+                          type="button"
+                          aria-label="关闭共同群聊"
+                          onClick={() => setSharedGroupsOpen(false)}
+                          className="rounded-md p-1 hover:bg-muted"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <div className="max-h-56 space-y-1 overflow-y-auto">
+                        {sharedGroups.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              setSharedGroupsOpen(false);
+                              onOpenGroup?.(g.id);
+                            }}
+                            className="flex w-full flex-col items-start gap-0.5 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-muted/70"
+                          >
+                            <span className="w-full truncate text-xs font-medium text-foreground">
+                              {g.name}
+                            </span>
+                            {g.preview ? (
+                              <span className="w-full truncate text-[11px] text-muted-foreground">
+                                {g.preview}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">
+                                点击跳转群聊 · 上下文互通
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                      {canManageGroup && onCreateGroupWithBot && (allSpaceBots?.length ?? 0) >= 2 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSharedGroupsOpen(false);
+                            onCreateGroupWithBot(agentId);
+                          }}
+                          className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-border/60 bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground/85 hover:bg-muted"
+                        >
+                          <Plus size={13} />
+                          拉 {name} 发起新群聊
+                        </button>
+                      ) : null}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </>
+            ) : canManageGroup && onCreateGroupWithBot ? (
+              <button
+                type="button"
+                title={`拉 ${name} 与其他 Bot 发起群聊`}
+                onClick={() => onCreateGroupWithBot(agentId)}
+                className="press inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Plus size={13} />
+                <span>拉群聊</span>
+              </button>
+            ) : null}
           </div>
         )}
       </header>
@@ -896,6 +1142,24 @@ export function BotThread({
                   {group && !m.mine ? (
                     continuesGroup ? (
                       <span aria-hidden="true" className="size-7 shrink-0" />
+                    ) : !m.isUserMsg && m.senderId && onOpenBotDM ? (
+                      <button
+                        type="button"
+                        data-sender-avatar
+                        title={`点击打开与 ${senderName} 的一对一私聊`}
+                        onClick={() => onOpenBotDM(m.senderId!)}
+                        className="inline-flex shrink-0 rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                      >
+                        <AgentCharacter
+                          mood="idle"
+                          name={senderName}
+                          color={senderColor}
+                          shape={senderShape}
+                          label={senderName}
+                          className="size-7"
+                          svgClassName="size-7"
+                        />
+                      </button>
                     ) : (
                       <span data-sender-avatar className="inline-flex shrink-0">
                         <AgentCharacter
@@ -915,8 +1179,13 @@ export function BotThread({
                     className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}
                   >
                     {group && !m.mine && !grouped && (
-                      <span className="ml-3 text-xs font-medium text-muted-foreground">
-                        {senderName}
+                      <span className="ml-3 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <span>{senderName}</span>
+                        {m.viaDmBridge ? (
+                          <span className="rounded bg-muted px-1.5 py-0.2 text-[10px] font-normal text-muted-foreground/90">
+                            私聊同步
+                          </span>
+                        ) : null}
                       </span>
                     )}
                     {m.replyTo && m.replyTo.text && (

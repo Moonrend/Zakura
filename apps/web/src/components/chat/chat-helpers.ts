@@ -200,12 +200,14 @@ export function resolveSessionKindBadge(
 export function resolveInitialBotMode(input: {
   urlMode: string | null;
   urlAgent: string | null;
+  urlGroup?: string | null;
   urlSession: string | null;
   hasPendingPrompt: boolean;
   savedMode: string | null;
   isBotGroup?: boolean;
 }): boolean {
   if (input.hasPendingPrompt) return false;
+  if (input.urlGroup) return true;
   if (input.urlMode === "bot") return true;
   if (input.urlMode === "agent") return false;
   if (input.isBotGroup) return true;
@@ -222,18 +224,25 @@ export function kindsForSidebar(
   return normalized;
 }
 
-/** 把当前 agent/session/mode/space 写回地址栏，刷新后仍停在同一对话与模式；新对话则清掉 session */
+/** 把当前 agent/session/group/mode/space 写回地址栏，群聊使用 ?group= 而绝不伪装成 ?agent= */
 export function syncChatUrl(
   agentId: string | null,
   sessionId: string | null,
-  options?: { botMode?: boolean; spaceId?: string | null },
+  options?: { botMode?: boolean; spaceId?: string | null; groupId?: string | null },
 ) {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
-  if (agentId) url.searchParams.set("agent", agentId);
-  else url.searchParams.delete("agent");
-  if (sessionId) url.searchParams.set("session", sessionId);
-  else url.searchParams.delete("session");
+  if (options?.groupId) {
+    url.searchParams.delete("agent");
+    url.searchParams.delete("session");
+    url.searchParams.set("group", options.groupId);
+  } else {
+    url.searchParams.delete("group");
+    if (agentId) url.searchParams.set("agent", agentId);
+    else url.searchParams.delete("agent");
+    if (sessionId) url.searchParams.set("session", sessionId);
+    else url.searchParams.delete("session");
+  }
   if (options?.botMode) {
     url.searchParams.set("mode", "bot");
     if (options.spaceId) url.searchParams.set("space", options.spaceId);

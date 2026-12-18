@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -132,6 +133,12 @@ var decentralizedBotGroupsSQL string
 //go:embed sql/0040_decentralized_bot_groups.postgres.sql
 var decentralizedBotGroupsPostgresSQL string
 
+//go:embed sql/0041_group_room_continuity.sql
+var groupRoomContinuitySQL string
+
+//go:embed sql/0041_group_room_continuity.postgres.sql
+var groupRoomContinuityPostgresSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -178,6 +185,7 @@ var ordered = []migration{
 	{38, "unified_scoped_plugins", unifiedScopedPluginsSQL, ""},
 	{39, "security_hardening", securityHardeningSQL, securityHardeningPostgresSQL},
 	{40, "decentralized_bot_groups", decentralizedBotGroupsSQL, decentralizedBotGroupsPostgresSQL},
+	{41, "group_room_continuity", groupRoomContinuitySQL, groupRoomContinuityPostgresSQL},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
@@ -202,6 +210,12 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 		}
 		if m.name == "channel_reply_routing" {
 			if err := migrateChannelRouting(ctx, db, dialect, rebind, m); err != nil {
+				return err
+			}
+			continue
+		}
+		if m.name == "group_room_continuity" {
+			if err := migrateGroupRoomContinuity(ctx, db, dialect, rebind, m); err != nil {
 				return err
 			}
 			continue
@@ -509,4 +523,180 @@ func columnExists(ctx context.Context, db *sql.DB, dialect string, rebind func(s
 		}
 	}
 	return false, rows.Err()
+}
+
+func migrateGroupRoomContinuity(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string, m migration) error {
+	return appdeps.InTx(ctx, db, func(tx *sql.Tx) error {
+		migrationSQL := m.sql
+		if dialect == "postgres" {
+			if m.postgres != "" {
+				migrationSQL = m.postgres
+			}
+			migrationSQL = postgresSchema(migrationSQL)
+		}
+		for _, statement := range strings.Split(migrationSQL, "-- statement-breakpoint") {
+			statement = strings.TrimSpace(statement)
+			if statement == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				if strings.HasPrefix(strings.ToUpper(statement), "ALTER TABLE ") && strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+					continue
+				}
+				return fmt.Errorf("migration %04d %s: %w", m.version, m.name, err)
+			}
+		}
+
+		// Convert any legacy fake group-agent rows in `agents` (Description="Bot group" or config_json containing "botGroupMembers")
+		// into first-class `bot_groups` + `bot_group_members`, migrate legacy frames, and remove them from `agents`.
+		type legacyGroupRow struct {
+			id, tenantID, spaceID, name, description, configJSON, createdAt, updatedAt string
+			avatarColor, avatarShape, avatarURL                                        sql.NullString
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, tenant_id, space_id, name, description, config_json, avatar_color, avatar_shape, avatar_url, created_at, updated_at FROM agents WHERE description = 'Bot group' OR config_json LIKE '%"botGroupMembers"%'`)
+		if err != nil {
+			return err
+		}
+		var legacy []legacyGroupRow
+		for rows.Next() {
+			var r legacyGroupRow
+			if err := rows.Scan(&r.id, &r.tenantID, &r.spaceID, &r.name, &r.description, &r.configJSON, &r.avatarColor, &r.avatarShape, &r.avatarURL, &r.createdAt, &r.updatedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			legacy = append(legacy, r)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+
+		legacyIDs := map[string]bool{}
+		for _, r := range legacy {
+			legacyIDs[r.id] = true
+		}
+
+		for _, r := range legacy {
+			var cfg struct {
+				Members []string `json:"botGroupMembers"`
+			}
+			_ = json.Unmarshal([]byte(r.configJSON), &cfg)
+			seen := map[string]bool{}
+			var validMembers []string
+			for _, mid := range cfg.Members {
+				mid = strings.TrimSpace(mid)
+				if mid == "" || mid == r.id || legacyIDs[mid] || seen[mid] {
+					continue
+				}
+				var exists int
+				if tx.QueryRowContext(ctx, rebind(`SELECT 1 FROM agents WHERE tenant_id = ? AND space_id = ? AND id = ?`), r.tenantID, r.spaceID, mid).Scan(&exists) == nil {
+					seen[mid] = true
+					validMembers = append(validMembers, mid)
+				}
+			}
+			if len(validMembers) >= 2 {
+				groupID := r.id
+				if !strings.HasPrefix(groupID, "grp_") {
+					groupID = "grp_" + groupID
+				}
+				desc := strings.TrimSpace(r.description)
+				if desc == "Bot group" {
+					desc = ""
+				}
+				if _, err := tx.ExecContext(ctx, rebind(`INSERT INTO bot_groups(id, tenant_id, space_id, name, description, avatar_color, avatar_shape, avatar_url, last_seq, context_summary, summary_seq, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,0,'',0,?,?) ON CONFLICT(id) DO NOTHING`),
+					groupID, r.tenantID, r.spaceID, r.name, desc, r.avatarColor, r.avatarShape, r.avatarURL, r.createdAt, r.updatedAt); err != nil {
+					return err
+				}
+				for pos, mid := range validMembers {
+					if _, err := tx.ExecContext(ctx, rebind(`INSERT INTO bot_group_members(group_id, tenant_id, agent_id, position, created_at) VALUES(?,?,?,?,?) ON CONFLICT(group_id, agent_id) DO NOTHING`),
+						groupID, r.tenantID, mid, pos, r.createdAt); err != nil {
+						return err
+					}
+				}
+				// Migrate any historical zakurabot_messages frames from the legacy group-agent into bot_group_events.
+				msgRows, msgErr := tx.QueryContext(ctx, rebind(`SELECT id, frame_json, created_at FROM zakurabot_messages WHERE tenant_id = ? AND agent_id = ? ORDER BY seq ASC`), r.tenantID, r.id)
+				if msgErr == nil {
+					var seq int64
+					type migratedEvent struct {
+						id, evType, senderKind, senderID, senderName, msgID, payloadJSON, createdAt string
+					}
+					var migrated []migratedEvent
+					for msgRows.Next() {
+						var mid, frameStr, created string
+						if msgRows.Scan(&mid, &frameStr, &created) != nil {
+							continue
+						}
+						var frame struct {
+							Message struct {
+								ID       string `json:"id"`
+								Role     string `json:"role"`
+								Text     string `json:"text"`
+								SenderID string `json:"senderAgentId"`
+								Sender   string `json:"senderName"`
+							} `json:"message"`
+						}
+						if json.Unmarshal([]byte(frameStr), &frame) != nil || strings.TrimSpace(frame.Message.Text) == "" {
+							continue
+						}
+						seq++
+						evType := "bot_message"
+						senderKind := "bot"
+						senderID := frame.Message.SenderID
+						senderName := frame.Message.Sender
+						if frame.Message.Role == "user" {
+							evType = "user_message"
+							senderKind = "user"
+							if senderName == "" {
+								senderName = "User"
+							}
+						} else if senderID == "" {
+							senderID = validMembers[0]
+							if senderName == "" {
+								senderName = "Bot"
+							}
+						}
+						mID := frame.Message.ID
+						if mID == "" {
+							mID = mid
+						}
+						pBytes, _ := json.Marshal(map[string]any{
+							"messageId":    mID,
+							"content":      frame.Message.Text,
+							"senderKind":   senderKind,
+							"senderId":     senderID,
+							"senderName":   senderName,
+							"userName":     senderName,
+							"agentId":      senderID,
+							"agentName":    senderName,
+							"migratedFrom": r.id,
+						})
+						migrated = append(migrated, migratedEvent{
+							id:          "mig_" + mid,
+							evType:      evType,
+							senderKind:  senderKind,
+							senderID:    senderID,
+							senderName:  senderName,
+							msgID:       mID,
+							payloadJSON: string(pBytes),
+							createdAt:   created,
+						})
+					}
+					_ = msgRows.Close()
+					for i, ev := range migrated {
+						_, _ = tx.ExecContext(ctx, rebind(`INSERT INTO bot_group_events(id, group_id, tenant_id, seq, type, sender_kind, sender_id, sender_name, message_id, payload_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(group_id, seq) DO NOTHING`),
+							ev.id, groupID, r.tenantID, int64(i+1), ev.evType, ev.senderKind, ev.senderID, ev.senderName, ev.msgID, ev.payloadJSON, ev.createdAt)
+					}
+					if seq > 0 {
+						_, _ = tx.ExecContext(ctx, rebind(`UPDATE bot_groups SET last_seq = ? WHERE id = ?`), int64(len(migrated)), groupID)
+					}
+				}
+			}
+			// Delete the fake group-agent row from `agents`!
+			if _, err := tx.ExecContext(ctx, rebind(`DELETE FROM agents WHERE tenant_id = ? AND id = ?`), r.tenantID, r.id); err != nil {
+				return err
+			}
+		}
+
+		_, err = tx.ExecContext(ctx, rebind(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`), m.version, m.name, time.Now().UTC().Format(time.RFC3339Nano))
+		return err
+	})
 }

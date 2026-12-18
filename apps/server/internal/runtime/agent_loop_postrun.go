@@ -190,6 +190,9 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 			Tags:       encodedTags,
 			Metadata:   raw(meta),
 		})
+		if memUserID != nil && *memUserID != "" && (layer == "preference" || layer == "fact" || layer == "social") {
+			s.store.touchBotUserProfile(ctx, req.Tenant, req.Agent, *memUserID, req.UserName, channel, origin.GroupID, content)
+		}
 	}
 }
 

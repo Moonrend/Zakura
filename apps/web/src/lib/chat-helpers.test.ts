@@ -231,6 +231,25 @@ test("syncChatUrl writes and clears mode=bot and space alongside agent and sessi
       "/chat?agent=bot-1&session=sess-1&mode=bot&space=space-1",
     );
 
+    // Group chat in Bot mode writes ?group=grp_... and never disguises the group as ?agent=
+    syncChatUrl(null, "grp_123", {
+      botMode: true,
+      spaceId: "space-1",
+      groupId: "grp_123",
+    });
+    assert.equal(currentPath, "/chat?mode=bot&space=space-1&group=grp_123");
+    assert.equal(
+      resolveInitialBotMode({
+        urlMode: null,
+        urlAgent: null,
+        urlGroup: "grp_123",
+        urlSession: null,
+        hasPendingPrompt: false,
+        savedMode: "agent",
+      }),
+      true,
+    );
+
     // Empty-space Bot mode keeps space & mode without needing a fake agent id
     syncChatUrl(null, null, { botMode: true, spaceId: "space-2" });
     assert.equal(currentPath, "/chat?mode=bot&space=space-2");

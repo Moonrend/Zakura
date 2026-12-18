@@ -40,6 +40,13 @@ export type SpaceBotActiveMember = {
   avatarShape?: string;
 };
 
+export type SpaceBotSharedGroup = {
+  id: string;
+  name: string;
+  spaceId?: string;
+  preview?: string;
+};
+
 export type SpaceBot = {
   id: string;
   kind?: "bot" | "group";
@@ -55,6 +62,7 @@ export type SpaceBot = {
   preview?: string;
   members?: SpaceBotMember[];
   activeMembers?: SpaceBotActiveMember[];
+  sharedGroups?: SpaceBotSharedGroup[];
 };
 
 export function isSpaceBotGroup(bot: Pick<SpaceBot, "id" | "kind" | "isGroup" | "description">): boolean {
@@ -87,6 +95,11 @@ export function SpaceBotInbox({
   selectedMood,
   open,
   onBotsLoaded,
+  onGroupsLoaded,
+  onCanManageLoaded,
+  createWithBotId,
+  onClearCreateWithBot,
+  refreshNonce = 0,
   mobileAccount,
 }: {
   mobileAccount: ReactNode;
@@ -94,14 +107,20 @@ export function SpaceBotInbox({
   selected: string | null;
   preferred?: string | null;
   selectedMood: Mood;
-  open: (bot: SpaceBot, options?: { auto?: boolean }) => Promise<void>;
+  open: (target: SpaceBot, options?: { auto?: boolean }) => Promise<void>;
   onBotsLoaded?: (bots: SpaceBot[]) => void;
+  onGroupsLoaded?: (groups: SpaceBot[]) => void;
+  onCanManageLoaded?: (canManage: boolean) => void;
+  createWithBotId?: string | null;
+  onClearCreateWithBot?: () => void;
+  refreshNonce?: number;
 }) {
   const prefersReducedMotion = useReducedMotion();
   const activity = useBotInboxActivity(space);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [bots, setBots] = useState<SpaceBot[] | null>(null);
+  const [groups, setGroups] = useState<SpaceBot[]>([]);
   const [opening, setOpening] = useState<string | null>(null);
   const [clickedPulse, setClickedPulse] = useState<Record<string, number>>({});
   const [canManage, setCanManage] = useState(false);
@@ -118,36 +137,66 @@ export function SpaceBotInbox({
   openRef.current = open;
   const onBotsLoadedRef = useRef(onBotsLoaded);
   onBotsLoadedRef.current = onBotsLoaded;
+  const onGroupsLoadedRef = useRef(onGroupsLoaded);
+  onGroupsLoadedRef.current = onGroupsLoaded;
+  const onCanManageLoadedRef = useRef(onCanManageLoaded);
+  onCanManageLoadedRef.current = onCanManageLoaded;
   const autoOpenedRef = useRef(false);
 
   useEffect(() => {
+    if (!createWithBotId) return;
+    setError("");
+    setMembers((prev) => (prev.includes(createWithBotId) ? prev : [createWithBotId]));
+    setCreating(true);
+    onClearCreateWithBot?.();
+  }, [createWithBotId, onClearCreateWithBot]);
+
+  useEffect(() => {
     autoOpenedRef.current = false;
+  }, [space]);
+
+  useEffect(() => {
     const controller = new AbortController();
     let pending = false;
     async function refresh() {
       if (pending || document.hidden) return;
       pending = true;
       try {
-        const result = await api<{ bots: SpaceBot[]; canManage: boolean }>(
+        const result = await api<{
+          bots: SpaceBot[];
+          groups?: SpaceBot[];
+          canManage: boolean;
+        }>(
           `/api/zakurabot/bots?spaceId=${encodeURIComponent(space)}`,
           { cacheTtlMs: false, signal: controller.signal },
         );
         if (!controller.signal.aborted) {
-          const scopedBots = result.bots.filter((bot) => bot.spaceId === space);
-          setBots(scopedBots);
-          onBotsLoadedRef.current?.(scopedBots);
+          const rawBots = result.bots.filter((bot) => bot.spaceId === space);
+          const realBots = rawBots.filter((bot) => !isSpaceBotGroup(bot));
+          const legacyInlineGroups = rawBots.filter((bot) => isSpaceBotGroup(bot));
+          const scopedGroups = [
+            ...(result.groups ?? []).filter((g) => g.spaceId === space),
+            ...legacyInlineGroups,
+          ].map((g) => ({ ...g, kind: "group" as const, isGroup: true }));
+          setBots(realBots);
+          setGroups(scopedGroups);
+          // Only sync REAL bots up into agents state — never pollute agents with group rooms!
+          onBotsLoadedRef.current?.(realBots);
+          onGroupsLoadedRef.current?.(scopedGroups);
           setCanManage(result.canManage);
+          onCanManageLoadedRef.current?.(result.canManage);
           setError("");
           if (!autoOpenedRef.current) {
             autoOpenedRef.current = true;
+            const allConversations = [...scopedGroups, ...realBots];
             const alreadySelected =
               selectedRef.current &&
-              scopedBots.some((bot) => bot.id === selectedRef.current);
+              allConversations.some((item) => item.id === selectedRef.current);
             if (!alreadySelected) {
               const target =
                 (preferredRef.current
-                  ? scopedBots.find((bot) => bot.id === preferredRef.current)
-                  : undefined) ?? scopedBots[0];
+                  ? allConversations.find((item) => item.id === preferredRef.current)
+                  : undefined) ?? realBots[0] ?? scopedGroups[0];
               if (target) {
                 void openRef.current(target, { auto: true }).catch((cause) => {
                   if (!controller.signal.aborted)
@@ -174,14 +223,18 @@ export function SpaceBotInbox({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [space]);
+  }, [space, refreshNonce]);
 
-  const groupableBots =
-    bots?.filter((bot) => !isSpaceBotGroup(bot)) ?? [];
-  const filteredBots =
-    bots?.filter((bot) =>
-      bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-    ) ?? [];
+  const groupableBots = bots ?? [];
+  const qLower = query.toLocaleLowerCase();
+  const filteredGroups = groups.filter(
+    (g) =>
+      g.name.toLocaleLowerCase().includes(qLower) ||
+      (g.members ?? []).some((m) => m.name.toLocaleLowerCase().includes(qLower)),
+  );
+  const filteredDirectBots =
+    bots?.filter((bot) => bot.name.toLocaleLowerCase().includes(qLower)) ?? [];
+  const totalMatches = filteredGroups.length + filteredDirectBots.length;
 
   return (
     <div
@@ -191,7 +244,7 @@ export function SpaceBotInbox({
       <div className="flex items-center justify-end gap-2 px-2 py-3 md:justify-between">
         <div className="mr-auto md:hidden">{mobileAccount}</div>
         <span className="mr-auto hidden font-semibold md:inline md:text-sm">
-          Bots
+          消息
         </span>
         <motion.button
           type="button"
@@ -294,7 +347,7 @@ export function SpaceBotInbox({
                 const selectedMembers =
                   group.members ??
                   groupableBots.filter((item) => members.includes(item.id));
-                const bot: SpaceBot = {
+                const createdGroup: SpaceBot = {
                   ...group,
                   kind: "group",
                   isGroup: true,
@@ -305,14 +358,18 @@ export function SpaceBotInbox({
                     selectedMembers.map((m) => m.name).join("、"),
                   members: selectedMembers,
                 };
-                setBots((rows) => [
-                  ...(rows || []).filter((row) => row.id !== bot.id),
-                  bot,
-                ]);
+                setGroups((rows) => {
+                  const next = [
+                    createdGroup,
+                    ...rows.filter((row) => row.id !== createdGroup.id),
+                  ];
+                  onGroupsLoadedRef.current?.(next);
+                  return next;
+                });
                 setCreating(false);
                 setMembers([]);
                 setName("");
-                await open(bot);
+                await open(createdGroup);
               } catch (cause) {
                 setError(
                   cause instanceof Error ? cause.message : String(cause),
@@ -394,211 +451,242 @@ export function SpaceBotInbox({
           {error}
         </p>
       )}
-      {!error && !bots?.length && (
+      {!error && !bots?.length && groups.length === 0 && (
         <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
-          {bots ? "这个 Space 还没有 Bot" : "正在载入 Bots…"}
+          {bots ? "这个 Space 还没有 Bot" : "正在载入会话…"}
         </p>
       )}
-      {!!query && bots && filteredBots.length === 0 && (
+      {!!query && bots && totalMatches === 0 && (
         <p role="status" className="px-3 text-sm text-muted-foreground">
-          没有匹配的 Bot
+          没有匹配的群聊或 Bot
         </p>
       )}
 
-      {!creating && filteredBots.length > 0 && (
+      {!creating && totalMatches > 0 && (
         <LayoutGroup id={`bot-inbox:${space}`}>
-          <div className="space-y-0.5">
-            {filteredBots.map((bot, idx) => {
-              const isSelected = selected === bot.id;
-              const isOpening = opening === bot.id;
-              const highlightTarget =
-                opening !== null && opening !== "group"
-                  ? opening === bot.id
-                  : isSelected;
-              const isGroupRow = isSpaceBotGroup(bot);
-              const mood =
-                isSelected && selectedMood !== "idle"
-                  ? selectedMood
-                  : activity
-                    ? (activity[bot.id] ?? "idle")
-                    : bot.status === "busy"
-                      ? "working"
-                      : "idle";
-              const activeNames =
-                isGroupRow && bot.activeMembers && bot.activeMembers.length > 0
-                  ? bot.activeMembers.map((m) => m.name).join("、")
-                  : "";
-              const subtitle =
-                mood === "idle" || mood === "sending"
-                  ? bot.preview || bot.description
-                  : activeNames
-                    ? `${activeNames} ${labels[mood]}`
-                    : labels[mood];
-              const pulseCount = clickedPulse[bot.id] ?? 0;
+          <div className="space-y-3">
+            {[
+              ...(filteredGroups.length > 0
+                ? [{ key: "groups", label: `群聊 (${filteredGroups.length})`, items: filteredGroups }]
+                : []),
+              ...(filteredDirectBots.length > 0
+                ? [{ key: "direct", label: groups.length > 0 ? `私聊 (${filteredDirectBots.length})` : "", items: filteredDirectBots }]
+                : []),
+            ].map((section) => (
+              <div key={section.key} className="space-y-0.5">
+                {section.label ? (
+                  <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground/80">
+                    {section.label}
+                  </div>
+                ) : null}
+                {section.items.map((bot, idx) => {
+                  const isSelected = selected === bot.id;
+                  const isOpening = opening === bot.id;
+                  const highlightTarget =
+                    opening !== null && opening !== "group"
+                      ? opening === bot.id
+                      : isSelected;
+                  const isGroupRow = isSpaceBotGroup(bot);
+                  const mood =
+                    isSelected && selectedMood !== "idle"
+                      ? selectedMood
+                      : activity
+                        ? (activity[bot.id] ?? "idle")
+                        : bot.status === "busy"
+                          ? "working"
+                          : "idle";
+                  const activeNames =
+                    isGroupRow && bot.activeMembers && bot.activeMembers.length > 0
+                      ? bot.activeMembers.map((m) => m.name).join("、")
+                      : "";
+                  const subtitle =
+                    mood === "idle" || mood === "sending"
+                      ? bot.preview || bot.description
+                      : activeNames
+                        ? `${activeNames} ${labels[mood]}`
+                        : labels[mood];
+                  const pulseCount = clickedPulse[bot.id] ?? 0;
+                  const sharedGroupCount = !isGroupRow ? (bot.sharedGroups?.length ?? 0) : 0;
 
-              return (
-                <motion.button
-                  layout={prefersReducedMotion ? false : "position"}
-                  initial={
-                    prefersReducedMotion
-                      ? false
-                      : { opacity: 0, y: 6 }
-                  }
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{
-                    opacity: {
-                      duration: 0.16,
-                      delay: Math.min(idx * 0.025, 0.15),
-                    },
-                    y: {
-                      duration: 0.2,
-                      delay: Math.min(idx * 0.025, 0.15),
-                      ease: [0.32, 0.72, 0, 1],
-                    },
-                    layout: PILL_SPRING,
-                  }}
-                  whileTap={
-                    prefersReducedMotion ? undefined : { scale: 0.975 }
-                  }
-                  type="button"
-                  key={bot.id}
-                  disabled={opening !== null}
-                  aria-busy={isOpening}
-                  aria-pressed={isSelected}
-                  className={cn(
-                    "group relative flex min-h-20 w-full items-center gap-4 overflow-hidden rounded-xl px-3 py-2 text-left transition-colors duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
-                    !highlightTarget && "hover:bg-muted/60",
-                  )}
-                  onClick={async () => {
-                    autoOpenedRef.current = true;
-                    setClickedPulse((prev) => ({
-                      ...prev,
-                      [bot.id]: (prev[bot.id] ?? 0) + 1,
-                    }));
-                    setOpening(bot.id);
-                    try {
-                      await open(bot);
-                    } catch (cause) {
-                      setError(
-                        cause instanceof Error ? cause.message : String(cause),
-                      );
-                    } finally {
-                      setOpening(null);
-                    }
-                  }}
-                >
-                  {highlightTarget ? (
-                    <motion.span
-                      layoutId="bot-inbox-selected-pill"
-                      aria-hidden="true"
-                      transition={
-                        prefersReducedMotion ? { duration: 0.01 } : PILL_SPRING
+                  return (
+                    <motion.button
+                      layout={prefersReducedMotion ? false : "position"}
+                      initial={
+                        prefersReducedMotion
+                          ? false
+                          : { opacity: 0, y: 6 }
                       }
-                      className="pointer-events-none absolute inset-0 rounded-xl bg-muted shadow-surface-1"
-                    />
-                  ) : null}
-
-                  <motion.span
-                    key={`avatar:${bot.id}:${pulseCount}`}
-                    initial={
-                      prefersReducedMotion || pulseCount === 0
-                        ? false
-                        : { scale: 0.86, rotate: -6 }
-                    }
-                    animate={
-                      isOpening && !prefersReducedMotion
-                        ? { scale: [1, 1.07, 1], rotate: 0 }
-                        : { scale: highlightTarget ? 1.03 : 1, rotate: 0 }
-                    }
-                    transition={
-                      isOpening && !prefersReducedMotion
-                        ? { duration: 0.7, repeat: Infinity, ease: "easeInOut" }
-                        : AVATAR_SPRING
-                    }
-                    className="relative z-[1] inline-flex shrink-0 items-center justify-center transition-transform duration-150 group-hover:scale-[1.04]"
-                  >
-                    {isGroupRow && bot.members && bot.members.length >= 2 && mood === "idle" ? (
-                      <span className="relative inline-flex size-11 items-center justify-center md:size-[34px]">
-                        <span className="absolute left-0 top-0">
-                          <AgentCharacter
-                            mood="idle"
-                            name={bot.members[0]!.name}
-                            color={bot.members[0]!.avatarColor}
-                            shape={bot.members[0]!.avatarShape}
-                            className="size-7 md:size-[22px]"
-                            svgClassName="size-7 md:size-[22px]"
-                          />
-                        </span>
-                        <span className="absolute bottom-0 right-0 rounded-full ring-2 ring-background">
-                          <AgentCharacter
-                            mood="idle"
-                            name={bot.members[1]!.name}
-                            color={bot.members[1]!.avatarColor}
-                            shape={bot.members[1]!.avatarShape}
-                            className="size-7 md:size-[22px]"
-                            svgClassName="size-7 md:size-[22px]"
-                          />
-                        </span>
-                      </span>
-                    ) : bot.avatarUrl && mood === "idle" ? (
-                      <BotAvatar
-                        name={bot.name}
-                        color={bot.avatarColor}
-                        url={bot.avatarUrl}
-                        shape={bot.avatarShape}
-                        className="size-11 md:size-[34px]"
-                      />
-                    ) : (
-                      <AgentCharacter
-                        mood={mood}
-                        name={bot.name}
-                        color={bot.avatarColor}
-                        shape={bot.avatarShape}
-                        className="size-11 md:size-[34px]"
-                        svgClassName="size-11 md:size-9"
-                      />
-                    )}
-                  </motion.span>
-
-                  <span className="relative z-[1] min-w-0 flex-1">
-                    <span
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        opacity: {
+                          duration: 0.16,
+                          delay: Math.min(idx * 0.025, 0.15),
+                        },
+                        y: {
+                          duration: 0.2,
+                          delay: Math.min(idx * 0.025, 0.15),
+                          ease: [0.32, 0.72, 0, 1],
+                        },
+                        layout: PILL_SPRING,
+                      }}
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.975 }
+                      }
+                      type="button"
+                      key={bot.id}
+                      disabled={opening !== null}
+                      aria-busy={isOpening}
+                      aria-pressed={isSelected}
                       className={cn(
-                        "block truncate text-[17px] font-medium transition-transform duration-150 md:text-[13px]",
-                        highlightTarget && "md:translate-x-0.5",
+                        "group relative flex min-h-20 w-full items-center gap-4 overflow-hidden rounded-xl px-3 py-2 text-left transition-colors duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
+                        !highlightTarget && "hover:bg-muted/60",
                       )}
+                      onClick={async () => {
+                        autoOpenedRef.current = true;
+                        setClickedPulse((prev) => ({
+                          ...prev,
+                          [bot.id]: (prev[bot.id] ?? 0) + 1,
+                        }));
+                        setOpening(bot.id);
+                        try {
+                          await open(bot);
+                        } catch (cause) {
+                          setError(
+                            cause instanceof Error ? cause.message : String(cause),
+                          );
+                        } finally {
+                          setOpening(null);
+                        }
+                      }}
                     >
-                      {bot.name}
-                    </span>
-                    <AnimatePresence mode="wait" initial={false}>
-                      {subtitle ? (
+                      {highlightTarget ? (
                         <motion.span
-                          key={
-                            mood === "idle" || mood === "sending"
-                              ? `preview:${subtitle}`
-                              : `mood:${mood}`
+                          layoutId="bot-inbox-selected-pill"
+                          aria-hidden="true"
+                          transition={
+                            prefersReducedMotion ? { duration: 0.01 } : PILL_SPRING
                           }
-                          initial={
-                            prefersReducedMotion
-                              ? false
-                              : { opacity: 0, y: 3 }
-                          }
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={
-                            prefersReducedMotion
-                              ? undefined
-                              : { opacity: 0, y: -3 }
-                          }
-                          transition={{ duration: 0.14 }}
-                          className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs"
-                        >
-                          {subtitle}
-                        </motion.span>
+                          className="pointer-events-none absolute inset-0 rounded-xl bg-muted shadow-surface-1"
+                        />
                       ) : null}
-                    </AnimatePresence>
-                  </span>
-                </motion.button>
-              );
-            })}
+
+                      <motion.span
+                        key={`avatar:${bot.id}:${pulseCount}`}
+                        initial={
+                          prefersReducedMotion || pulseCount === 0
+                            ? false
+                            : { scale: 0.86, rotate: -6 }
+                        }
+                        animate={
+                          isOpening && !prefersReducedMotion
+                            ? { scale: [1, 1.07, 1], rotate: 0 }
+                            : { scale: highlightTarget ? 1.03 : 1, rotate: 0 }
+                        }
+                        transition={
+                          isOpening && !prefersReducedMotion
+                            ? { duration: 0.7, repeat: Infinity, ease: "easeInOut" }
+                            : AVATAR_SPRING
+                        }
+                        className="relative z-[1] inline-flex shrink-0 items-center justify-center transition-transform duration-150 group-hover:scale-[1.04]"
+                      >
+                        {isGroupRow && bot.members && bot.members.length >= 2 && mood === "idle" ? (
+                          <span className="relative inline-flex size-11 items-center justify-center md:size-[34px]">
+                            <span className="absolute left-0 top-0">
+                              <AgentCharacter
+                                mood="idle"
+                                name={bot.members[0]!.name}
+                                color={bot.members[0]!.avatarColor}
+                                shape={bot.members[0]!.avatarShape}
+                                className="size-7 md:size-[22px]"
+                                svgClassName="size-7 md:size-[22px]"
+                              />
+                            </span>
+                            <span className="absolute bottom-0 right-0 rounded-full ring-2 ring-background">
+                              <AgentCharacter
+                                mood="idle"
+                                name={bot.members[1]!.name}
+                                color={bot.members[1]!.avatarColor}
+                                shape={bot.members[1]!.avatarShape}
+                                className="size-7 md:size-[22px]"
+                                svgClassName="size-7 md:size-[22px]"
+                              />
+                            </span>
+                          </span>
+                        ) : bot.avatarUrl && mood === "idle" ? (
+                          <BotAvatar
+                            name={bot.name}
+                            color={bot.avatarColor}
+                            url={bot.avatarUrl}
+                            shape={bot.avatarShape}
+                            className="size-11 md:size-[34px]"
+                          />
+                        ) : (
+                          <AgentCharacter
+                            mood={mood}
+                            name={bot.name}
+                            color={bot.avatarColor}
+                            shape={bot.avatarShape}
+                            className="size-11 md:size-[34px]"
+                            svgClassName="size-11 md:size-9"
+                          />
+                        )}
+                      </motion.span>
+
+                      <span className="relative z-[1] min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "block min-w-0 flex-1 truncate text-[17px] font-medium transition-transform duration-150 md:text-[13px]",
+                              highlightTarget && "md:translate-x-0.5",
+                            )}
+                          >
+                            {bot.name}
+                          </span>
+                          {isGroupRow && bot.members && bot.members.length > 0 ? (
+                            <span className="shrink-0 rounded-md bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              {bot.members.length}人
+                            </span>
+                          ) : sharedGroupCount > 0 ? (
+                            <span
+                              title={`共同参与 ${sharedGroupCount} 个群聊`}
+                              className="shrink-0 rounded-md bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                            >
+                              共{sharedGroupCount}群
+                            </span>
+                          ) : null}
+                        </span>
+                        <AnimatePresence mode="wait" initial={false}>
+                          {subtitle ? (
+                            <motion.span
+                              key={
+                                mood === "idle" || mood === "sending"
+                                  ? `preview:${subtitle}`
+                                  : `mood:${mood}`
+                              }
+                              initial={
+                                prefersReducedMotion
+                                  ? false
+                                  : { opacity: 0, y: 3 }
+                              }
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={
+                                prefersReducedMotion
+                                  ? undefined
+                                  : { opacity: 0, y: -3 }
+                              }
+                              transition={{ duration: 0.14 }}
+                              className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs"
+                            >
+                              {subtitle}
+                            </motion.span>
+                          ) : null}
+                        </AnimatePresence>
+                      </span>
+                    </motion.button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </LayoutGroup>
       )}

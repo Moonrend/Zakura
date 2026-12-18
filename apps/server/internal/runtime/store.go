@@ -320,6 +320,16 @@ func (c agentColumns) agent() Agent {
 
 const agentColumnsList = "id,tenant_id,space_id,name,slug,description,enable_memory,memory_provider_id,config_json,last_error,avatar_color,avatar_shape,avatar_url,created_at,updated_at"
 
+func isLegacyBotGroupAgent(a Agent) bool {
+	if strings.TrimSpace(a.Description) == "Bot group" {
+		return true
+	}
+	if len(a.Config) > 0 && strings.Contains(string(a.Config), `"botGroupMembers"`) {
+		return true
+	}
+	return false
+}
+
 func (s *Store) ListAgents(ctx context.Context, tenant string) ([]Agent, error) {
 	var rows []agentColumns
 	if err := s.deps.Gorm.WithContext(ctx).Table("agents").Select(agentColumnsList).Where("tenant_id = ?", tenant).Order("created_at, id").Scan(&rows).Error; err != nil {
@@ -327,7 +337,11 @@ func (s *Store) ListAgents(ctx context.Context, tenant string) ([]Agent, error) 
 	}
 	out := make([]Agent, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, c.agent())
+		a := c.agent()
+		if isLegacyBotGroupAgent(a) {
+			continue
+		}
+		out = append(out, a)
 	}
 	return out, nil
 }

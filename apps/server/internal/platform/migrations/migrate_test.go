@@ -147,3 +147,52 @@ func TestMigration0038UnifiedScopedPluginsIdempotentAndBackfill(t *testing.T) {
 		}
 	}
 }
+
+func TestMigration0041ConvertsLegacyGroupAgentRowsToBotGroups(t *testing.T) {
+	ctx := context.Background()
+	conn, err := platformdb.Open(ctx, "file:"+filepath.Join(t.TempDir(), "legacy-group.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.DB.Close()
+
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("initial Apply: %v", err)
+	}
+
+	// Simulate an upgraded DB prior to migration 0041 that had a legacy fake "Bot group" row in `agents`.
+	if _, err := conn.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 41`); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO tenants(id,slug,name,created_at,updated_at) VALUES('t1','t1','Tenant 1','2026-01-01','2026-01-01')`,
+		`INSERT INTO spaces(id,tenant_id,name,slug,created_at,updated_at) VALUES('sp1','t1','Space 1','space-1','2026-01-01','2026-01-01')`,
+		`INSERT INTO agents(id,tenant_id,space_id,name,slug,description,config_json,created_at,updated_at) VALUES('ag-a','t1','sp1','Bot A','bot-a','Backend','{}','2026-01-01','2026-01-01')`,
+		`INSERT INTO agents(id,tenant_id,space_id,name,slug,description,config_json,created_at,updated_at) VALUES('ag-b','t1','sp1','Bot B','bot-b','Frontend','{}','2026-01-01','2026-01-01')`,
+		`INSERT INTO agents(id,tenant_id,space_id,name,slug,description,config_json,created_at,updated_at) VALUES('legacy-grp','t1','sp1','老群聊','bot-legacy-grp','Bot group','{"botGroupMembers":["ag-a","ag-b"]}','2026-01-01','2026-01-01')`,
+	} {
+		if _, err := conn.DB.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("re-Apply migration 0041: %v", err)
+	}
+
+	var fakeAgentCount int
+	if err := conn.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = 'legacy-grp'`).Scan(&fakeAgentCount); err != nil {
+		t.Fatal(err)
+	}
+	if fakeAgentCount != 0 {
+		t.Fatalf("expected legacy fake group row to be removed from agents table, got count=%d", fakeAgentCount)
+	}
+	var migratedName string
+	var memberCount int
+	if err := conn.DB.QueryRowContext(ctx, `SELECT name FROM bot_groups WHERE id = 'grp_legacy-grp'`).Scan(&migratedName); err != nil || migratedName != "老群聊" {
+		t.Fatalf("expected legacy group migrated into bot_groups, got name=%q err=%v", migratedName, err)
+	}
+	if err := conn.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_group_members WHERE group_id = 'grp_legacy-grp'`).Scan(&memberCount); err != nil || memberCount != 2 {
+		t.Fatalf("expected 2 migrated group members, got %d err=%v", memberCount, err)
+	}
+}

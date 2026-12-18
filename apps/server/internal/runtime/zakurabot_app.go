@@ -99,29 +99,117 @@ func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer := h.zakuraActor(r)
+	spaceID := strings.TrimSpace(r.URL.Query().Get("spaceId"))
 	keys := make([]string, 0, len(bindings))
 	for id, binding := range bindings {
 		keys = append(keys, "zakurabot:"+viewer.TenantID+":"+viewer.UserID+":"+binding+":"+id)
 	}
 	if len(keys) > 0 {
-		var ids []string
-		err = h.deps.Gorm.WithContext(r.Context()).Table("agent_channel_threads t").Joins("JOIN cloud_agent_sessions s ON s.id=t.session_id AND s.tenant_id=t.tenant_id").Where("t.tenant_id=? AND t.external_thread_key IN ? AND s.active_run_id IS NOT NULL", viewer.TenantID, keys).Pluck("s.agent_id", &ids).Error
+		var threads []struct {
+			AgentID     string  `gorm:"column:agent_id"`
+			SessionID   string  `gorm:"column:session_id"`
+			ActiveRunID *string `gorm:"column:active_run_id"`
+		}
+		err = h.deps.Gorm.WithContext(r.Context()).Table("agent_channel_threads t").
+			Select("s.agent_id AS agent_id, t.session_id AS session_id, s.active_run_id AS active_run_id").
+			Joins("JOIN cloud_agent_sessions s ON s.id=t.session_id AND s.tenant_id=t.tenant_id").
+			Where("t.tenant_id=? AND t.external_thread_key IN ?", viewer.TenantID, keys).
+			Scan(&threads).Error
 		if err != nil {
 			statusErr(w, err)
 			return
 		}
 		busy := map[string]bool{}
-		for _, id := range ids {
-			busy[id] = true
+		dmSessionByAgent := map[string]string{}
+		for _, th := range threads {
+			dmSessionByAgent[th.AgentID] = th.SessionID
+			if th.ActiveRunID != nil && *th.ActiveRunID != "" {
+				busy[th.AgentID] = true
+			}
 		}
 		for _, agent := range agents {
-			if id, _ := agent["id"].(string); busy[id] {
+			id, _ := agent["id"].(string)
+			if busy[id] {
 				agent["status"] = "busy"
+			}
+			if sid := dmSessionByAgent[id]; sid != "" {
+				if preview := h.latestDMPeerPreview(r.Context(), viewer.TenantID, sid); preview != "" {
+					agent["preview"] = preview
+				}
 			}
 		}
 	}
+
+	groups, grpErr := h.groupRosterEntries(r.Context(), viewer, spaceID)
+	if grpErr != nil {
+		groups = []map[string]any{}
+	}
+	// Annotate each real Bot with the groups it participates in so 1-on-1 DM UI can show shared groups & one-click jump.
+	sharedByBot := map[string][]map[string]any{}
+	for _, g := range groups {
+		gid, _ := g["id"].(string)
+		gname, _ := g["name"].(string)
+		gpreview, _ := g["preview"].(string)
+		gspace, _ := g["spaceId"].(string)
+		members, _ := g["members"].([]map[string]any)
+		for _, m := range members {
+			mid, _ := m["id"].(string)
+			if mid == "" {
+				continue
+			}
+			sharedByBot[mid] = append(sharedByBot[mid], map[string]any{
+				"id":      gid,
+				"name":    gname,
+				"spaceId": gspace,
+				"preview": gpreview,
+			})
+		}
+	}
+	for _, agent := range agents {
+		id, _ := agent["id"].(string)
+		if sg := sharedByBot[id]; len(sg) > 0 {
+			agent["sharedGroups"] = sg
+		} else {
+			agent["sharedGroups"] = []map[string]any{}
+		}
+	}
+
 	actor := principal(r)
-	httpx.JSON(w, http.StatusOK, map[string]any{"bots": agents, "canManage": !actor.APIKey && !actor.IsResourceBound() && (actor.Role == "admin" || actor.Role == "owner")})
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"bots":      agents,
+		"groups":    groups,
+		"canManage": !actor.APIKey && !actor.IsResourceBound() && (actor.Role == "admin" || actor.Role == "owner"),
+	})
+}
+
+func (h *handler) latestDMPeerPreview(ctx context.Context, tenant, sessionID string) string {
+	var row struct {
+		Type    string `gorm:"column:type"`
+		Payload string `gorm:"column:payload_json"`
+	}
+	err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").
+		Select("type,payload_json").
+		Where("session_id = ? AND type IN ('user_message','bot_message','assistant_message')", sessionID).
+		Order("seq DESC").Take(&row).Error
+	if err != nil {
+		return ""
+	}
+	var p map[string]any
+	if json.Unmarshal([]byte(row.Payload), &p) != nil {
+		return ""
+	}
+	txt := strings.TrimSpace(gwStr(p["content"]))
+	if txt == "" {
+		txt = strings.TrimSpace(gwStr(p["text"]))
+	}
+	if txt == "" {
+		return ""
+	}
+	txt = strings.ReplaceAll(txt, "\n", " ")
+	if row.Type == "user_message" {
+		return truncateText("我: "+txt, 80)
+	}
+	return truncateText(txt, 80)
 }
 func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)

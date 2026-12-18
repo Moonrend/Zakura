@@ -90,6 +90,8 @@ import { BotThread, type BotProfileMeta, type BotReplyTarget } from "./bot-threa
 import type { BotMessageReaction } from "./bot-message-menu";
 import {
   SpaceBotInbox,
+  isSpaceBotGroup,
+  type SpaceBot,
   type SpaceBotActiveMember,
   type SpaceBotMember,
 } from "./space-bot-inbox";
@@ -337,6 +339,12 @@ export function ChatApp() {
     acpReasoning: undefined as string | undefined,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
+  const [activeBotGroup, setActiveBotGroup] = useState<SpaceBot | null>(null);
+  const [spaceBotList, setSpaceBotList] = useState<SpaceBot[]>([]);
+  const [spaceGroupList, setSpaceGroupList] = useState<SpaceBot[]>([]);
+  const [canManageSpaceBots, setCanManageSpaceBots] = useState(false);
+  const [createGroupWithBotId, setCreateGroupWithBotId] = useState<string | null>(null);
+  const [botInboxRefreshNonce, setBotInboxRefreshNonce] = useState(0);
   const [botGroupMembers, setBotGroupMembers] = useState<SpaceBotMember[]>([]);
   const [botGroupActiveMembers, setBotGroupActiveMembers] = useState<SpaceBotActiveMember[]>([]);
   const [botGroupReactions, setBotGroupReactions] = useState<Record<string, BotMessageReaction[]>>({});
@@ -760,8 +768,9 @@ export function ChatApp() {
     })().catch(error => { if (!cancelled) toast.error(error instanceof Error ? error.message : String(error)); });
     return () => { cancelled = true; };
   }, [agentId, agent]);
+  const activeConversationTargetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
   const sessionMatchesAgent = Boolean(
-    sessionId && agentId && sessionAgentId === agentId,
+    sessionId && activeConversationTargetId && sessionAgentId === activeConversationTargetId,
   );
   const activeSession = sessionMatchesAgent
     ? (sessions.find((s) => s.id === sessionId) ?? null)
@@ -830,7 +839,8 @@ export function ChatApp() {
   }, [events, currentModelItem, turns, isGatewaySession]);
   const itemCount = useMemo(() => turns.reduce((n, t) => n + t.items.length, 0), [turns]);
   const isCurrentBotGroup = Boolean(
-    agentId?.startsWith("grp_") ||
+    (botTab && activeBotGroup) ||
+      agentId?.startsWith("grp_") ||
       Array.isArray(agent?.config?.botGroupMembers) ||
       agent?.description === "Bot group",
   );
@@ -869,20 +879,21 @@ export function ChatApp() {
     }
     return map;
   }, [agents, agent?.spaceId]);
-  const syncLoadedBots = useCallback((loadedBots: ReadonlyArray<{
-    id: string;
-    name: string;
-    description?: string;
-    spaceId: string;
-    spaceName: string;
-    avatarUrl?: string;
-    avatarColor?: string;
-    avatarShape?: string;
-  }>) => {
+  const syncLoadedBots = useCallback((loadedBots: ReadonlyArray<SpaceBot>) => {
+    const realBots = loadedBots.filter((b) => !isSpaceBotGroup(b));
+    setSpaceBotList(realBots);
     setAgents((prev) => {
       let changed = false;
-      const byId = new Map(loadedBots.map((b) => [b.id, b]));
-      const next = prev.map((item) => {
+      const byId = new Map(realBots.map((b) => [b.id, b]));
+      // Remove any legacy fake grp_ items if ever present while updating real bots
+      const filteredPrev = prev.filter((item) => {
+        if (item.id.startsWith("grp_")) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+      const next = filteredPrev.map((item) => {
         const bot = byId.get(item.id);
         if (!bot) return item;
         byId.delete(item.id);
@@ -1077,7 +1088,11 @@ export function ChatApp() {
                       avatarRev: me.user.avatarRev ?? 0,
                     });
         const params = new URLSearchParams(window.location.search);
-        const fromUrl = params.get("agent");
+        const rawFromUrl = params.get("agent");
+        const fromUrlGroup =
+          params.get("group") ||
+          (rawFromUrl?.startsWith("grp_") ? rawFromUrl : null);
+        const fromUrl = rawFromUrl?.startsWith("grp_") ? null : rawFromUrl;
         const fromUrlMode = params.get("mode");
         const fromUrlSpace = params.get("space");
         const fromUrlSession = params.get("session");
@@ -1107,54 +1122,53 @@ export function ChatApp() {
         const preliminaryBotMode = resolveInitialBotMode({
           urlMode: fromUrlMode,
           urlAgent: fromUrl,
+          urlGroup: fromUrlGroup,
           urlSession: fromUrlSession,
           hasPendingPrompt,
           savedMode,
         });
+        const initialGroupTarget =
+          fromUrlGroup ||
+          (preliminaryBotMode && !fromUrl && !fromUrlSpace && savedBotAgent?.startsWith("grp_")
+            ? savedBotAgent
+            : null);
         const ref = preliminaryBotMode
-          ? (fromUrl || (!fromUrlSpace ? savedBotAgent : null))
+          ? (fromUrl || (!fromUrlSpace && savedBotAgent && !savedBotAgent.startsWith("grp_") ? savedBotAgent : null))
           : (fromUrl || saved);
-        const [spaces, matched] = await Promise.all([
+        const [spaces, matched, matchedGroup] = await Promise.all([
           fetchSpaces(),
-          ref && ref.startsWith("grp_")
-            ? api<{ group: { id: string; name: string; spaceId: string; description?: string } }>(
-                `/api/zakurabot/groups/${encodeURIComponent(ref)}?limit=1`,
-              )
-                .then((res): AgentListItem[] => [
-                  {
-                    id: res.group.id,
-                    name: res.group.name,
-                    slug: res.group.id,
-                    spaceId: res.group.spaceId,
-                    description: res.group.description || "Bot group",
-                    enableComputer: false,
-                    enableMemory: false,
-                  },
-                ])
-                .catch(() => [])
-            : ref && !ref.startsWith("gateway:")
-              ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`)
-              : Promise.resolve([]),
+          ref && !ref.startsWith("gateway:") && !ref.startsWith("grp_")
+            ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`).catch(() => [])
+            : Promise.resolve([]),
+          initialGroupTarget
+            ? api<{
+                group: {
+                  id: string;
+                  name: string;
+                  spaceId: string;
+                  description?: string;
+                  members?: SpaceBotMember[];
+                };
+              }>(`/api/zakurabot/groups/${encodeURIComponent(initialGroupTarget)}?limit=1`)
+                .then((res) => res.group)
+                .catch(() => null)
+            : Promise.resolve(null),
         ]);
         const matchedRef = ref
           ? matched.find((item) => item.id === ref || item.slug === ref) ?? null
           : null;
-        const matchedIsBotGroup = Boolean(
-          matchedRef &&
-            (matchedRef.id.startsWith("grp_") ||
-              Array.isArray(matchedRef.config?.botGroupMembers) ||
-              matchedRef.description === "Bot group"),
-        );
         const initialBotMode = resolveInitialBotMode({
           urlMode: fromUrlMode,
           urlAgent: fromUrl,
+          urlGroup: matchedGroup?.id ?? fromUrlGroup,
           urlSession: fromUrlSession,
           hasPendingPrompt,
           savedMode,
-          isBotGroup: matchedIsBotGroup,
+          isBotGroup: Boolean(matchedGroup),
         });
         const preferredSpace = initialBotMode
           ? (fromUrlSpace ||
+              matchedGroup?.spaceId ||
               (fromUrl && gatewaySpaceId(fromUrl)) ||
               matchedRef?.spaceId ||
               savedBotSpace ||
@@ -1168,10 +1182,7 @@ export function ChatApp() {
           ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`)
           : [];
         const list: AgentListItem[] = [
-          ...agentList,
-          ...(matchedIsBotGroup && matchedRef && !agentList.some((a) => a.id === matchedRef.id)
-            ? [matchedRef]
-            : []),
+          ...agentList.filter((a) => !a.id.startsWith("grp_") && a.description !== "Bot group"),
           ...spaces.map((s) => ({
             id: `gateway:${s.id}`,
             name: `${s.name} · AI Gateway`,
@@ -1189,33 +1200,42 @@ export function ChatApp() {
           item.description === "Bot group";
         let initial: AgentListItem | null = null;
         if (initialBotMode) {
-          const fromUrlBot =
-            fromUrl && !fromUrl.startsWith("gateway:")
-              ? list.find(
-                  (a) =>
-                    (a.id === fromUrl || a.slug === fromUrl) &&
-                    (!space || a.spaceId === space.id),
-                ) ?? null
-              : null;
-          const savedBot =
-            !fromUrl && savedBotAgent && (!fromUrlSpace || fromUrlSpace === space?.id)
-              ? list.find(
-                  (a) =>
-                    a.id === savedBotAgent &&
-                    !a.id.startsWith("gateway:") &&
-                    (!space || a.spaceId === space.id),
-                ) ?? null
-              : null;
-          initial = fromUrlBot ?? savedBot;
-          if (initial && space) {
-            lastBotBySpaceRef.current.set(space.id, initial.id);
-          }
-          if (
-            initial &&
-            fromUrlSession &&
-            (!fromUrl || initial.id === fromUrl || initial.slug === fromUrl)
-          ) {
-            pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
+          if (matchedGroup && (!space || matchedGroup.spaceId === space.id)) {
+            if (space) {
+              lastBotBySpaceRef.current.set(space.id, matchedGroup.id);
+            }
+          } else {
+            const fromUrlBot =
+              fromUrl && !fromUrl.startsWith("gateway:")
+                ? list.find(
+                    (a) =>
+                      (a.id === fromUrl || a.slug === fromUrl) &&
+                      (!space || a.spaceId === space.id),
+                  ) ?? null
+                : null;
+            const savedBot =
+              !fromUrl &&
+              savedBotAgent &&
+              !savedBotAgent.startsWith("grp_") &&
+              (!fromUrlSpace || fromUrlSpace === space?.id)
+                ? list.find(
+                    (a) =>
+                      a.id === savedBotAgent &&
+                      !a.id.startsWith("gateway:") &&
+                      (!space || a.spaceId === space.id),
+                  ) ?? null
+                : null;
+            initial = fromUrlBot ?? savedBot;
+            if (initial && space) {
+              lastBotBySpaceRef.current.set(space.id, initial.id);
+            }
+            if (
+              initial &&
+              fromUrlSession &&
+              (!fromUrl || initial.id === fromUrl || initial.slug === fromUrl)
+            ) {
+              pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
+            }
           }
         } else {
           const normalSpaceAgents = agentList.filter((a) => !isBotGroupItem(a));
@@ -1244,7 +1264,22 @@ export function ChatApp() {
         setBotTab(initialBotMode);
         setBotSpaceId(initialBotMode ? (space?.id ?? null) : null);
         setAuthed(true);
-        setAgentId(initial?.id ?? null);
+        if (initialBotMode && matchedGroup && (!space || matchedGroup.spaceId === space.id)) {
+          setActiveBotGroup({
+            id: matchedGroup.id,
+            kind: "group",
+            isGroup: true,
+            name: matchedGroup.name,
+            description: matchedGroup.description,
+            spaceId: matchedGroup.spaceId,
+            spaceName: space?.name ?? "",
+            members: matchedGroup.members,
+          });
+          setAgentId(null);
+        } else {
+          setActiveBotGroup(null);
+          setAgentId(initial?.id ?? null);
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/login");
@@ -1633,7 +1668,7 @@ export function ChatApp() {
   );
 
   const loadOlderMessages = useCallback(async () => {
-    const aid = agentId;
+    const aid = botTab && activeBotGroup ? activeBotGroup.id : agentId;
     const sid = sessionIdRef.current;
     const beforeSeq = oldestSeqRef.current;
     if (!aid || !sid || sessionAgentIdRef.current !== aid || beforeSeq <= 0) return;
@@ -1684,7 +1719,7 @@ export function ChatApp() {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [agentId, scrollEl]);
+  }, [agentId, botTab, activeBotGroup, scrollEl]);
 
   const resetConversationEvents = useCallback(() => {
     setEvents([]);
@@ -1768,6 +1803,38 @@ export function ChatApp() {
     events.length,
     loadOlderMessages,
   ]);
+
+  // —— Bot 群聊房间加载：群聊不是 Agent，独立于 agentId 加载 ——
+  useEffect(() => {
+    if (!authed || !botTab || !activeBotGroup) return;
+    let cancelled = false;
+    const targetGroupId = activeBotGroup.id;
+    setAgentReady(false);
+    try {
+      localStorage.setItem(BOT_AGENT_KEY, targetGroupId);
+    } catch {
+      /* ignore */
+    }
+    (async () => {
+      try {
+        const chatModels = await listChatModels();
+        if (cancelled) return;
+        setHasChatRoute(chatModels.length > 0);
+        setModels(chatModels);
+        if (sessionIdRef.current !== targetGroupId) {
+          await loadSession(targetGroupId, targetGroupId);
+        }
+        if (!cancelled) setAgentReady(true);
+      } catch (err) {
+        if (!cancelled) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authed, botTab, activeBotGroup?.id, loadSession]);
 
   // —— 切换 Agent：加载会话/配置/模型 ——
   useEffect(() => {
@@ -1959,12 +2026,13 @@ export function ChatApp() {
   // agentReady 后再同步 URL，避免首屏加载深链 session 前被清掉；Bot 模式空 Space（无 agentId）也同步
   useEffect(() => {
     if (!authed) return;
-    if (!agentReady && !(botTab && currentSpaceId && !agentId)) return;
+    if (!agentReady && !(botTab && currentSpaceId && !agentId && !activeBotGroup)) return;
     syncChatUrl(agentId, sessionId, {
       botMode: botTab,
       spaceId: botTab ? currentSpaceId : null,
+      groupId: botTab && activeBotGroup ? activeBotGroup.id : null,
     });
-  }, [authed, agentReady, agentId, sessionId, botTab, currentSpaceId]);
+  }, [authed, agentReady, agentId, sessionId, botTab, currentSpaceId, activeBotGroup]);
 
   // 引导深链：Agent 就绪后自动发送首条消息
   useEffect(() => {
@@ -2045,12 +2113,13 @@ export function ChatApp() {
 
   // —— 会话事件订阅（重连与 afterSeq 续传由传输层处理）——
   useEffect(() => {
-    if (!sessionId || !agentId || sessionAgentId !== agentId) {
+    const targetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
+    if (!sessionId || !targetId || sessionAgentId !== targetId) {
       setRealtimeOffline(false);
       return;
     }
     setRealtimeOffline(false);
-    return subscribeCloudEvents(agentId, sessionId, seqRef.current, {
+    return subscribeCloudEvents(targetId, sessionId, seqRef.current, {
       onEvent: mergeEvent,
       onReady: () => setRealtimeOffline(false),
       onError: (msg) => {
@@ -2058,7 +2127,7 @@ export function ChatApp() {
         setRealtimeOffline(true);
       },
     });
-  }, [agentId, sessionId, sessionAgentId, mergeEvent]);
+  }, [agentId, botTab, activeBotGroup, sessionId, sessionAgentId, mergeEvent]);
 
   // —— 平台事件：其它会话新建/更新（含 Gateway）同步侧栏 ——
   useEffect(() => {
@@ -2343,6 +2412,7 @@ export function ChatApp() {
     setBotTab(false);
     setBotSpaceId(null);
     setBotThreadId(null);
+    setActiveBotGroup(null);
     setSessionId(null);
     setSessionAgentId(null);
     sessionIdRef.current = null;
@@ -2389,6 +2459,7 @@ export function ChatApp() {
     setBotTab(true);
     setBotSpaceId(targetSpaceId);
     setBotThreadId(null);
+    setActiveBotGroup(null);
     setSessionId(null);
     setSessionAgentId(null);
     sessionIdRef.current = null;
@@ -2826,8 +2897,9 @@ export function ChatApp() {
    * 每个文件独立并发上传：一个失败不影响其余文件，也不必排队等前一个传完。
    */
   async function handleAttachFiles(files: File[]) {
-    if (files.length === 0 || !agentId) return;
-    if (!agent?.enableComputer && !(sessionId && botThreadId === sessionId)) {
+    const uploadTargetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
+    if (files.length === 0 || !uploadTargetId) return;
+    if (!activeBotGroup && !agent?.enableComputer && !(sessionId && botThreadId === sessionId)) {
       toast.error("该 Agent 未开启电脑环境，无法上传文件");
       return;
     }
@@ -2856,7 +2928,7 @@ export function ChatApp() {
       accepted.length = room;
     }
 
-    await Promise.all(accepted.map((f) => uploadOne(agentId, f)));
+    await Promise.all(accepted.map((f) => uploadOne(uploadTargetId, f)));
   }
 
   async function uploadOne(targetAgentId: string, file: File) {
@@ -2869,8 +2941,11 @@ export function ChatApp() {
       const safeName = file.name.replace(/[\\/:*?"<>|]+/g, "_");
       const form = new FormData();
       form.append("file", file);
+      const uploadEndpoint = targetAgentId.startsWith("grp_")
+        ? `/api/zakurabot/groups/${encodeURIComponent(targetAgentId)}/files`
+        : `/api/zakurabot/agents/${encodeURIComponent(targetAgentId)}/files`;
       const botFile = sessionId && botThreadId === sessionId
-        ? (await api<{file: {id: string; path: string}}>(`/api/zakurabot/agents/${encodeURIComponent(targetAgentId)}/files`, {method: "POST", body: form, signal: controller.signal})).file : null;
+        ? (await api<{file: {id: string; path: string}}>(uploadEndpoint, {method: "POST", body: form, signal: controller.signal})).file : null;
       const res = botFile ?? await fsUploadWithProgress(
         targetAgentId,
         `/uploads/${id}-${safeName}`,
@@ -2937,10 +3012,11 @@ export function ChatApp() {
     sentSkills: string[],
     sentReplyTo?: BotReplyTarget | null,
   ) {
-    if (!agentId) return;
+    const groupTargetId = botTab && activeBotGroup ? activeBotGroup.id : (agentId?.startsWith("grp_") ? agentId : null);
+    if (!groupTargetId && !agentId) return;
     setSending(true);
     try {
-      if (agentId.startsWith("grp_")) {
+      if (groupTargetId) {
         const groupAtts = (
           sentAttachments as Array<CloudAgentAttachment & { id?: string }>
         )
@@ -2948,7 +3024,7 @@ export function ChatApp() {
             typeof item.id === "string" && item.id.length > 0,
           )
           .map((item) => ({ fileId: item.id }));
-        await api(`/api/zakurabot/groups/${encodeURIComponent(agentId)}/messages`, {
+        await api(`/api/zakurabot/groups/${encodeURIComponent(groupTargetId)}/messages`, {
           method: "POST",
           json: {
             content,
@@ -2960,6 +3036,7 @@ export function ChatApp() {
         for (const url of Object.values(sentPreviews)) URL.revokeObjectURL(url);
         return;
       }
+      if (!agentId) return;
       let sid = sessionIdRef.current;
       if (sid && sessions.find((s) => s.id === sid)?.origin?.channel === "openai-gateway") {
         sid = await forkToWritableSession(sid);
@@ -3056,7 +3133,7 @@ export function ChatApp() {
    * 运行中无需特判——服务端统一决定注入 / 排队 / 直接开新回合。
    */
   function handleSend() {
-    if (!agentId) return;
+    if (!agentId && !(botTab && activeBotGroup)) return;
     const content = input.trim();
     if ((!content && attachments.length === 0) || uploads.length > 0) return;
     const sentAttachments = attachments;
@@ -3145,12 +3222,17 @@ export function ChatApp() {
   }
 
   async function handleCancel() {
+    const groupTargetId = botTab && activeBotGroup ? activeBotGroup.id : (agentId?.startsWith("grp_") ? agentId : null);
+    if (groupTargetId) {
+      try {
+        await api(`/api/zakurabot/groups/${encodeURIComponent(groupTargetId)}/stop`, { method: "POST" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
     if (!agentId || !sessionId) return;
     try {
-      if (agentId.startsWith("grp_")) {
-        await api(`/api/zakurabot/groups/${encodeURIComponent(agentId)}/stop`, { method: "POST" });
-        return;
-      }
       await cancelCloudRun(agentId, sessionId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -3371,12 +3453,35 @@ export function ChatApp() {
             transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? agentId : null} open={async (bot, options) => {
+            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} onGroupsLoaded={setSpaceGroupList} onCanManageLoaded={setCanManageSpaceBots} createWithBotId={createGroupWithBotId} onClearCreateWithBot={() => setCreateGroupWithBotId(null)} refreshNonce={botInboxRefreshNonce} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? activeConversationTargetId : null} open={async (bot, options) => {
               const navigation = ++botNavigation.current;
+              const isGroupConversation = isSpaceBotGroup(bot);
+              if (isGroupConversation) {
+                lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
+                setBotSpaceId(bot.spaceId);
+                pendingSessionRequestRef.current += 1;
+                pendingSessionRef.current = null;
+                setPendingSessionId(null);
+                setAgentId(null);
+                setActiveBotGroup(bot);
+                if (sessionIdRef.current === bot.id) {
+                  await loadSession(bot.id, bot.id);
+                } else {
+                  setSessionId(null);
+                  setSessionAgentId(null);
+                  sessionIdRef.current = null;
+                  setBotThreadId(null);
+                  resetConversationEvents();
+                }
+                goPane("chat");
+                if (!options?.auto) closeNavOnMobile();
+                return;
+              }
               const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
               if (navigation !== botNavigation.current || !botTabRef.current) return;
               lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
               setBotSpaceId(bot.spaceId);
+              setActiveBotGroup(null);
               if (bot.id === agentId) {
                 await loadSession(bot.id, session.sessionId);
               } else {
@@ -3669,7 +3774,90 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} groupMembers={botGroupMembers} initialActiveMembers={botGroupActiveMembers} initialReactions={botGroupReactions} replyTarget={botReplyTarget} onReplyTargetChange={setBotReplyTarget} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${activeConversationTargetId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={activeConversationTargetId ?? ""} viewer={meUser?.id} name={(isCurrentBotGroup ? activeBotGroup?.name : agent?.name) ?? "Bot"} avatar={isCurrentBotGroup ? activeBotGroup?.avatarUrl : agent?.avatarUrl} color={isCurrentBotGroup ? (activeBotGroup?.avatarColor ?? null) : currentAgentColor} shape={isCurrentBotGroup ? (activeBotGroup?.avatarShape ?? null) : currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} groupMembers={botGroupMembers} initialActiveMembers={botGroupActiveMembers} initialReactions={botGroupReactions} replyTarget={botReplyTarget} onReplyTargetChange={setBotReplyTarget} sharedGroups={!isCurrentBotGroup ? spaceBotList.find((b) => b.id === agentId)?.sharedGroups : undefined} allSpaceBots={spaceBotList} canManageGroup={canManageSpaceBots} onOpenBotDM={(targetBotId) => {
+        const matchedBot = spaceBotList.find((b) => b.id === targetBotId);
+        const space = currentSpaceId ?? activeBotGroup?.spaceId ?? "";
+        void (async () => {
+          const navigation = ++botNavigation.current;
+          const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(targetBotId)}`, { method: "POST", json: { action: "start" } });
+          if (navigation !== botNavigation.current || !botTabRef.current) return;
+          if (space) {
+            lastBotBySpaceRef.current.set(space, targetBotId);
+            setBotSpaceId(space);
+          }
+          setActiveBotGroup(null);
+          if (targetBotId === agentId) {
+            await loadSession(targetBotId, session.sessionId);
+          } else {
+            pendingSessionRequestRef.current += 1;
+            setPendingSessionId(null);
+            setSessionId(null);
+            setSessionAgentId(null);
+            sessionIdRef.current = null;
+            setBotThreadId(null);
+            resetConversationEvents();
+            if (matchedBot && !agentsRef.current.some((item) => item.id === matchedBot.id)) {
+              setAgents((items) => [...items, { ...matchedBot, slug: matchedBot.id, enableComputer: false, enableMemory: true }]);
+            }
+            pendingSessionRef.current = { agentId: targetBotId, sessionId: session.sessionId };
+            setAgentId(targetBotId);
+          }
+        })().catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+      }} onOpenGroup={(targetGroupId) => {
+        const matchedGrp = spaceGroupList.find((g) => g.id === targetGroupId);
+        const nextGrp: SpaceBot = matchedGrp ?? {
+          id: targetGroupId,
+          kind: "group",
+          isGroup: true,
+          name: "群聊",
+          spaceId: currentSpaceId ?? "",
+          spaceName: "",
+        };
+        botNavigation.current += 1;
+        if (nextGrp.spaceId) {
+          lastBotBySpaceRef.current.set(nextGrp.spaceId, nextGrp.id);
+          setBotSpaceId(nextGrp.spaceId);
+        }
+        pendingSessionRequestRef.current += 1;
+        pendingSessionRef.current = null;
+        setPendingSessionId(null);
+        setAgentId(null);
+        setActiveBotGroup(nextGrp);
+        setSessionId(null);
+        setSessionAgentId(null);
+        sessionIdRef.current = null;
+        setBotThreadId(null);
+        resetConversationEvents();
+      }} onCreateGroupWithBot={(targetBotId) => {
+        setSidebarOpen(true);
+        setCreateGroupWithBotId(targetBotId);
+      }} onUpdateGroup={isCurrentBotGroup && activeBotGroup ? async (nextName, nextMemberIds) => {
+        const updated = await api<{
+          group: {
+            id: string;
+            name: string;
+            description?: string;
+            members?: SpaceBotMember[];
+          };
+        }>(`/api/zakurabot/groups/${encodeURIComponent(activeBotGroup.id)}`, {
+          method: "PATCH",
+          json: { name: nextName, members: nextMemberIds },
+        });
+        setActiveBotGroup((prev) =>
+          prev
+            ? {
+                ...prev,
+                name: updated.group.name,
+                description: updated.group.description,
+                members: updated.group.members ?? prev.members,
+              }
+            : prev,
+        );
+        if (updated.group.members) {
+          setBotGroupMembers(updated.group.members);
+        }
+        setBotInboxRefreshNonce((n) => n + 1);
+      } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (

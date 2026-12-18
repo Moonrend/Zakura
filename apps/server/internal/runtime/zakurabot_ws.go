@@ -301,7 +301,7 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 		EnableComputer bool    `gorm:"column:enable_computer"`
 	}
 	var loaded []rosterAgent
-	err := query.Select("a.id AS id, a.name AS name, a.description AS description, a.space_id AS space_id, s.name AS space_name, a.avatar_color AS avatar_color, a.avatar_shape AS avatar_shape, a.avatar_url AS avatar_url, s.enable_computer AS enable_computer").Joins("JOIN spaces s ON s.id = a.space_id").Where("a.tenant_id = ?", actor.TenantID).Order("a.created_at, a.id").Find(&loaded).Error
+	err := query.Select("a.id AS id, a.name AS name, a.description AS description, a.space_id AS space_id, s.name AS space_name, a.avatar_color AS avatar_color, a.avatar_shape AS avatar_shape, a.avatar_url AS avatar_url, s.enable_computer AS enable_computer").Joins("JOIN spaces s ON s.id = a.space_id").Where("a.tenant_id = ? AND a.description != 'Bot group' AND a.config_json NOT LIKE '%\"botGroupMembers\"%'", actor.TenantID).Order("a.created_at, a.id").Find(&loaded).Error
 	if err != nil {
 		return nil, nil, err
 	}
@@ -341,9 +341,6 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 			"avatarColor": deref(item.AvatarColor), "avatarShape": deref(item.AvatarShape), "avatarUrl": deref(item.AvatarURL),
 			"capabilities": map[string]any{"files": true, "desktop": item.EnableComputer, "interactions": true},
 		})
-	}
-	if groupEntries, grpErr := h.groupRosterEntries(ctx, actor, space); grpErr == nil && len(groupEntries) > 0 {
-		agents = append(agents, groupEntries...)
 	}
 	return agents, bindings, nil
 }
@@ -394,6 +391,7 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 		Name string `gorm:"column:name"`
 	}
 	_ = h.deps.Gorm.WithContext(ctx).Table("users").Select("name").Where("id=?", actor.UserID).Take(&user).Error
+	h.store.touchBotUserProfile(ctx, actor.TenantID, agentID, actor.UserID, user.Name, "dm", "", "")
 	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
 	if err != nil {
 		return err

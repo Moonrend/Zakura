@@ -207,14 +207,30 @@ func TestDecentralizedGroupHasNoModeratorAgentAndSupportsCRUD(t *testing.T) {
 		t.Fatalf("expected exactly 3 real agents (no coordinator agent), got %d err=%v", len(agentsList), err)
 	}
 
-	// Verify /api/zakurabot/bots includes the 3 bots + 1 decentralized group.
+	// Verify /api/zakurabot/agents strictly returns ONLY real agents (never groups),
+	// and /api/zakurabot/bots cleanly separates "bots" (3 real bots with sharedGroups) and "groups" (1 group room).
+	code, zbAgentsBody := serve(http.MethodGet, "/api/zakurabot/agents?spaceId="+space.ID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("zakurabot agents status=%d", code)
+	}
+	zbAgentsArr, _ := zbAgentsBody["agents"].([]any)
+	if len(zbAgentsArr) != 3 {
+		t.Fatalf("expected strictly 3 real bots in /api/zakurabot/agents (0 groups), got %d: %#v", len(zbAgentsArr), zbAgentsArr)
+	}
+
 	code, rosterBody := serve(http.MethodGet, "/api/zakurabot/bots?spaceId="+space.ID, nil)
 	if code != http.StatusOK {
 		t.Fatalf("bots roster status=%d", code)
 	}
 	botsArr, _ := rosterBody["bots"].([]any)
-	if len(botsArr) != 4 {
-		t.Fatalf("expected 3 bots + 1 group in bot inbox roster, got %d: %#v", len(botsArr), botsArr)
+	groupsArr, _ := rosterBody["groups"].([]any)
+	if len(botsArr) != 3 || len(groupsArr) != 1 {
+		t.Fatalf("expected 3 real bots and 1 separate group room in /api/zakurabot/bots, got bots=%d groups=%d", len(botsArr), len(groupsArr))
+	}
+	firstBotMap := gwMap(botsArr[0])
+	sharedGroupsOnBot, _ := firstBotMap["sharedGroups"].([]any)
+	if len(sharedGroupsOnBot) != 1 || gwStr(gwMap(sharedGroupsOnBot[0])["id"]) != groupID {
+		t.Fatalf("expected real bot entry to include sharedGroups link to %s, got %#v", groupID, firstBotMap["sharedGroups"])
 	}
 
 	// Patch group name and add bot3.
@@ -724,5 +740,187 @@ func TestGroupBotToBotMentionRelayAndConvergence(t *testing.T) {
 	}
 	if replies[0].SenderID != fe.ID || replies[1].SenderID != be.ID {
 		t.Fatalf("expected Frontend then Backend turn order, got %s -> %s", replies[0].SenderName, replies[1].SenderName)
+	}
+}
+
+func TestGroupAndPrivateChatDeepContinuity(t *testing.T) {
+	var mu sync.Mutex
+	var capturedDesignerDMPrompt string
+	designerDMStep := 0
+	backendGroupStep := 0
+
+	h, store, space, owner, _ := newInMemoryGroupHarness(t, func(reqBody map[string]any) string {
+		sys := extractPromptSystem(reqBody)
+		allText := extractAllMessagesText(reqBody)
+
+		if strings.Contains(sys, "Extract durable memories") {
+			return textCompletion(`[]`)
+		}
+		// Impulse judge: Backend speaks on Alice's group message; Designer stays SILENT (lurking!)
+		if _, hasTools := reqBody["tools"]; !hasTools && strings.Contains(sys, "独立 Bot 成员") {
+			_, trigPart, _ := strings.Cut(allText, "当前触发消息：")
+			if strings.Contains(trigPart, "msgId=u-lurk-1") && strings.Contains(sys, "「Backend」") {
+				return textCompletion(`{"decision":"speak","relevance":0.9,"intent":"确认上线排期"}`)
+			}
+			return textCompletion(`{"decision":"silent","relevance":0.05}`)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		// 1. Backend's initial group reply to u-lurk-1, and later Backend's @mentioned turn triggered by Designer's DM->Group chat_group_send!
+		if strings.Contains(sys, "独立成员「Backend」") {
+			backendGroupStep++
+			if backendGroupStep == 1 {
+				return toolCallCompletion("be-lurk-1", "chat_reply", map[string]any{
+					"text": "收到，后端排期没问题！",
+				})
+			}
+			if backendGroupStep == 2 {
+				// Triggered by Designer's chat_group_send mentioning @Backend! Backend sends private config to Alice's DM via chat_dm AND replies in group!
+				return toolCallCompletion("be-dm-1", "chat_dm", map[string]any{
+					"text": "私密配置模板：THEME_PRIMARY=#FF6B4A，ENV_SECRET_KEY=please-set-in-vault",
+				})
+			}
+			if backendGroupStep == 3 {
+				return toolCallCompletion("be-grp-ack", "chat_reply", map[string]any{
+					"text": "配色变量已对齐，敏感环境变量模板我已经私聊发给 Alice 啦！",
+				})
+			}
+			return textCompletion("done")
+		}
+
+		// 2. Designer's 1-on-1 private DM turn (after lurking silently in the group chat!)
+		if strings.Contains(sys, "Bot 私聊") {
+			designerDMStep++
+			if designerDMStep == 1 {
+				capturedDesignerDMPrompt = sys + "\n" + allText
+				return toolCallCompletion("des-bridge-1", "chat_group_send", map[string]any{
+					"groupName": "产品设计群",
+					"text":      "我和 Alice 在私聊确认好珊瑚橙 #FF6B4A 的规范了，@Backend 请把环境变量模板私聊发给 Alice",
+				})
+			}
+			if designerDMStep == 2 {
+				return toolCallCompletion("des-dm-reply", "chat_reply", map[string]any{
+					"text": "群里刚才定的主色调是珊瑚橙 #FF6B4A，我已经同步发到「产品设计群」并 @Backend 了！",
+				})
+			}
+		}
+		return textCompletion("ok")
+	})
+
+	ctx := httpx.WithPrincipal(context.Background(), owner)
+	designer, _ := store.CreateAgent(ctx, "tenant", Agent{Name: "Designer", SpaceID: space.ID, Description: "视觉设计", EnableMemory: true})
+	backend, _ := store.CreateAgent(ctx, "tenant", Agent{Name: "Backend", SpaceID: space.ID, Description: "后端架构", EnableMemory: true})
+	_, bindings, _ := h.zakuraSpaceRoster(ctx, owner, space.ID)
+	group, err := h.createDecentralizedBotGroup(ctx, "tenant", space.ID, owner.UserID, "产品设计群", "", []string{designer.ID, backend.ID}, bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Step A: Alice posts in Group Chat. Backend replies; Designer stays SILENT (lurks).
+	if _, _, err := h.sendGroupUserMessage(ctx, owner, group.ID, "u-lurk-1", "下周五发布 v2.0，品牌主色调我们定为珊瑚橙 #FF6B4A！", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, _, _ := store.ListGroupEvents(ctx, "tenant", group.ID, 0, 0, 20)
+		mems, _ := store.ListMemories(ctx, "tenant", designer.ID, "", "", 50)
+		hasBackendReply := false
+		for _, e := range evs {
+			if e.Type == "bot_message" && e.SenderID == backend.ID {
+				hasBackendReply = true
+			}
+		}
+		if hasBackendReply && len(mems) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Verify rolling group summary AND silent lurker observation memory on Designer!
+	refreshedGroup, err := store.GetBotGroup(ctx, "tenant", group.ID)
+	if err != nil || !strings.Contains(refreshedGroup.ContextSummary, "#FF6B4A") {
+		t.Fatalf("expected rolling group context_summary to capture #FF6B4A, got %q err=%v", refreshedGroup.ContextSummary, err)
+	}
+	designerMems, _ := store.ListMemories(ctx, "tenant", designer.ID, "", "", 50)
+	foundObserved := false
+	for _, m := range designerMems {
+		if m.Source == "group_observation" && strings.Contains(m.Content, "#FF6B4A") {
+			foundObserved = true
+			break
+		}
+	}
+	if !foundObserved {
+		t.Fatalf("expected lurking Designer to record group_observation memory of #FF6B4A, got %+v", designerMems)
+	}
+
+	// Step B: Alice opens 1-on-1 Private DM with Designer and asks about what was decided in the group + asks to post back to the group!
+	designerDMSessionID, err := h.zakuraBotSession(ctx, owner, designer.ID, bindings[designer.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = h.service.Start(ctx, TurnRequest{
+		Tenant:    "tenant",
+		Agent:     designer.ID,
+		Session:   designerDMSessionID,
+		Content:   "刚才群里定的品牌主色调是什么？帮我把确认结果发回产品设计群并 @Backend",
+		MessageID: "dm-continuity-1",
+		UserID:    owner.UserID,
+		UserName:  "Alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for: Designer's chat_group_send -> Group event (`via: dm_bridge`) -> Backend wakes up in group -> Backend calls chat_dm (into Alice's 1-on-1 DM with Backend!) + chat_reply in group!
+	backendDMSessionID, err := h.zakuraBotSession(ctx, owner, backend.ID, bindings[backend.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backendDMMessages []Event
+	var bridgedGroupEvent *BotGroupEvent
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, _, _ := store.ListGroupEvents(ctx, "tenant", group.ID, 0, 0, 50)
+		bridgedGroupEvent = nil
+		backendAckInGroup := false
+		for i := range evs {
+			if evs[i].Type == "bot_message" && evs[i].SenderID == designer.ID {
+				bridgedGroupEvent = &evs[i]
+			}
+			if evs[i].Type == "bot_message" && evs[i].SenderID == backend.ID && evs[i].Seq > 3 {
+				backendAckInGroup = true
+			}
+		}
+		dmEvs, _ := store.ListEvents(ctx, "tenant", backend.ID, backendDMSessionID, 0, 20)
+		backendDMMessages = nil
+		for _, e := range dmEvs {
+			if e.Type == "bot_message" {
+				backendDMMessages = append(backendDMMessages, e)
+			}
+		}
+		if bridgedGroupEvent != nil && backendAckInGroup && len(backendDMMessages) >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	mu.Lock()
+	dmPrompt := capturedDesignerDMPrompt
+	mu.Unlock()
+	if !strings.Contains(dmPrompt, "共同群聊列表") || !strings.Contains(dmPrompt, "产品设计群") || !strings.Contains(dmPrompt, "#FF6B4A") || !strings.Contains(dmPrompt, "跨会话关系印象") {
+		t.Fatalf("expected Designer's 1-on-1 DM prompt to contain shared group topology, unified user relationship, and observed #FF6B4A context, got:\n%s", dmPrompt)
+	}
+	if bridgedGroupEvent == nil {
+		t.Fatalf("expected Designer's chat_group_send from 1-on-1 DM to post into group %s", group.ID)
+	}
+	var bridgePayload map[string]any
+	_ = json.Unmarshal(bridgedGroupEvent.Payload, &bridgePayload)
+	if gwStr(bridgePayload["via"]) != "dm_bridge" {
+		t.Fatalf("expected bridged group message to carry via=dm_bridge metadata, got %#v", bridgePayload)
+	}
+	if len(backendDMMessages) != 1 || !strings.Contains(string(backendDMMessages[0].Payload), "ENV_SECRET_KEY") {
+		t.Fatalf("expected Backend's chat_dm from group turn to deliver private template into Alice's 1-on-1 DM session, got %+v", backendDMMessages)
 	}
 }

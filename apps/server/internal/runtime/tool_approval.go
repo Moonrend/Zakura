@@ -114,7 +114,7 @@ func (c toolApprovalConfig) decision(name string, args json.RawMessage) string {
 			return "allow"
 		}
 	}
-	if c.BotReview && c.Policy == "allow_all" && name != "chat_reply" && name != "chat_react" && name != "chat_skip" && name != "chat_read_file" && c.needsAIReview(name, args) {
+	if c.BotReview && c.Policy == "allow_all" && name != "chat_reply" && name != "chat_react" && name != "chat_skip" && name != "chat_group_send" && name != "chat_dm" && name != "chat_read_file" && c.needsAIReview(name, args) {
 		return "ai"
 	}
 	if c.Policy == "allow_all" || c.Policy == "always_ask" && c.BypassAlwaysAsk {

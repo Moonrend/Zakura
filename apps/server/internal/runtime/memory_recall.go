@@ -4,6 +4,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -655,30 +657,45 @@ func (h *handler) buildCrossChatDigest(ctx context.Context, tenant, agentID stri
 	cutoff := runtimeTimeString(h.store.now().Add(-48 * time.Hour))
 	var sections []string
 
-	// 1. When currently in a Group Chat, recall recent 1-on-1 DM context with the
-	// active human speaker (with social tact guidance), plus recent activity in sibling groups.
+	// 1. Unified per-user relationship profile (inspired by MaiBot person_info & Letta human block),
+	// strictly scoped to (tenant, agentID, userID) so User A's profile never leaks to User B.
+	if userID != "" {
+		if profSection := h.formatUserRelationshipBlock(ctx, tenant, agent.SpaceID, agentID, userID, origin.GroupID); profSection != "" {
+			sections = append(sections, profSection)
+		}
+	}
+
+	// 2. When currently in a Group Chat, surface this room's rolling summary, recent 1-on-1 DM
+	// context with the active human speaker (with social tact guidance), plus sibling group activity.
 	if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+		if grp, grpErr := h.store.GetBotGroup(ctx, tenant, origin.GroupID); grpErr == nil && strings.TrimSpace(grp.ContextSummary) != "" {
+			sections = append(sections, "## 当前群聊滚动记忆摘要（Room Shared Context）\n"+strings.TrimSpace(grp.ContextSummary))
+		}
 		if userID != "" {
-			dmLines := h.recentUserDMExcerpts(ctx, tenant, agentID, userID, cutoff, 4)
+			dmLines := h.recentUserDMExcerpts(ctx, tenant, agentID, userID, cutoff, 6)
 			if len(dmLines) > 0 {
 				sections = append(sections,
-					"## 你与当前发言用户的近期私聊背景（注意社交分寸：可用于心照不宣地配合用户偏好或请求；除非用户主动提及，切勿在群内直接外泄私密原话）\n"+strings.Join(dmLines, "\n"))
+					"## 你与当前发言用户的近期私聊背景（注意社交分寸：可用于心照不宣地理解「按私聊说的办」等上下文或配合偏好；除非用户主动提及，切勿在群内直接外泄私密原话；需要单独发给该用户的内容可调用 `chat_dm` 发往私聊）\n"+strings.Join(dmLines, "\n"))
 			}
 		}
-		groupLines := h.recentGroupExcerptsForAgent(ctx, tenant, agent.SpaceID, agentID, origin.GroupID, cutoff, 1, 4)
+		groupLines := h.recentGroupExcerptsForAgent(ctx, tenant, agent.SpaceID, agentID, origin.GroupID, cutoff, 2, 4)
 		if len(groupLines) > 0 {
 			sections = append(sections, "## 你参与的其他群聊近期动态\n"+strings.Join(groupLines, "\n"))
 		}
 	} else {
-		// 2. When in 1-on-1 Bot DM or normal User Chat, bridge recent Space Group Chat
-		// conversations where this agent is a member so "刚才群里说的..." resolves immediately.
-		groupLines := h.recentGroupExcerptsForAgent(ctx, tenant, agent.SpaceID, agentID, "", cutoff, 2, 6)
+		// 3. When in 1-on-1 Bot DM or normal User Chat, bridge shared Space Group Chat topology,
+		// rolling group summaries, and recent multi-turn dialogue (including topics you silently
+		// observed while lurking!) so "刚才群里聊的..." or "发到群里" works seamlessly.
+		if sharedTopology := h.sharedGroupsTopologyForAgent(ctx, tenant, agent.SpaceID, agentID); sharedTopology != "" {
+			sections = append(sections, "## 你所在的共同群聊列表（可用 `get_messages(source=\"group\", session_id=groupId)` 查阅完整记录，或应用户要求调用 `chat_group_send` 发消息到群聊）\n"+sharedTopology)
+		}
+		groupLines := h.recentGroupExcerptsForAgent(ctx, tenant, agent.SpaceID, agentID, "", cutoff, 3, 8)
 		if len(groupLines) > 0 {
-			sections = append(sections, "## 你所在的群聊近期动态（单聊/群聊跨会话记忆桥接）\n"+strings.Join(groupLines, "\n"))
+			sections = append(sections, "## 你所在的群聊近期动态（单聊 ↔ 群聊跨会话实时记忆桥接）\n"+strings.Join(groupLines, "\n"))
 		}
 		// If currently in normal Agent Chat (not zakurabot DM), also include recent zakurabot DM with the same user.
 		if origin.Platform != "zakurabot" && userID != "" {
-			dmLines := h.recentUserDMExcerpts(ctx, tenant, agentID, userID, cutoff, 4)
+			dmLines := h.recentUserDMExcerpts(ctx, tenant, agentID, userID, cutoff, 6)
 			if len(dmLines) > 0 {
 				sections = append(sections, "## 你与该用户在 Bot 私聊中的近期对话\n"+strings.Join(dmLines, "\n"))
 			}
@@ -744,11 +761,12 @@ func (h *handler) recentUserDMExcerpts(ctx context.Context, tenant, agentID, use
 
 func (h *handler) recentGroupExcerptsForAgent(ctx context.Context, tenant, spaceID, agentID, excludeGroupID, cutoff string, maxGroups, msgsPerGroup int) []string {
 	var groups []struct {
-		ID   string `gorm:"column:id"`
-		Name string `gorm:"column:name"`
+		ID             string `gorm:"column:id"`
+		Name           string `gorm:"column:name"`
+		ContextSummary string `gorm:"column:context_summary"`
 	}
 	q := h.deps.Gorm.WithContext(ctx).Table("bot_groups AS g").
-		Select("g.id AS id, g.name AS name").
+		Select("g.id AS id, g.name AS name, g.context_summary AS context_summary").
 		Joins("JOIN bot_group_members m ON m.group_id = g.id AND m.tenant_id = g.tenant_id").
 		Where("g.tenant_id = ? AND g.space_id = ? AND m.agent_id = ? AND g.updated_at >= ? AND g.last_seq > 0", tenant, spaceID, agentID, cutoff)
 	if excludeGroupID != "" {
@@ -761,19 +779,23 @@ func (h *handler) recentGroupExcerptsForAgent(ctx context.Context, tenant, space
 	var out []string
 	for _, g := range groups {
 		var rows []struct {
+			Seq        int64  `gorm:"column:seq"`
 			SenderKind string `gorm:"column:sender_kind"`
 			SenderID   string `gorm:"column:sender_id"`
 			SenderName string `gorm:"column:sender_name"`
 			Payload    string `gorm:"column:payload_json"`
 		}
 		err := h.deps.Gorm.WithContext(ctx).Table("bot_group_events").
-			Select("sender_kind,sender_id,sender_name,payload_json").
+			Select("seq,sender_kind,sender_id,sender_name,payload_json").
 			Where("tenant_id = ? AND group_id = ? AND created_at >= ? AND type IN ('user_message','bot_message')", tenant, g.ID, cutoff).
 			Order("seq DESC").Limit(msgsPerGroup).Scan(&rows).Error
-		if err != nil || len(rows) == 0 {
+		if (err != nil || len(rows) == 0) && strings.TrimSpace(g.ContextSummary) == "" {
 			continue
 		}
-		out = append(out, "【群聊「"+g.Name+"」】")
+		out = append(out, fmt.Sprintf("【群聊「%s」(groupId: %s)】", g.Name, g.ID))
+		if strings.TrimSpace(g.ContextSummary) != "" {
+			out = append(out, "  [群话题摘要] "+truncateText(strings.ReplaceAll(strings.TrimSpace(g.ContextSummary), "\n", " / "), 360))
+		}
 		for i := len(rows) - 1; i >= 0; i-- {
 			r := rows[i]
 			var p map[string]any
@@ -795,10 +817,188 @@ func (h *handler) recentGroupExcerptsForAgent(ctx context.Context, tenant, space
 			} else if r.SenderKind == "bot" {
 				speaker += "(Bot)"
 			}
-			out = append(out, "  - "+speaker+"："+truncateText(strings.ReplaceAll(content, "\n", " "), 180))
+			out = append(out, fmt.Sprintf("  - [#%d] %s：%s", r.Seq, speaker, truncateText(strings.ReplaceAll(content, "\n", " "), 240)))
 		}
 	}
 	return out
+}
+
+func (h *handler) sharedGroupsTopologyForAgent(ctx context.Context, tenant, spaceID, agentID string) string {
+	groups, err := h.store.ListBotGroups(ctx, tenant, spaceID)
+	if err != nil || len(groups) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, g := range groups {
+		isMember := false
+		var peers []string
+		for _, m := range g.Members {
+			if m.ID == agentID {
+				isMember = true
+			} else {
+				peers = append(peers, m.Name)
+			}
+		}
+		if !isMember {
+			continue
+		}
+		peerText := ""
+		if len(peers) > 0 {
+			peerText = "，同群伙伴：" + strings.Join(peers, "、")
+		}
+		line := fmt.Sprintf("- 「%s」(groupId: `%s`%s)", g.Name, g.ID, peerText)
+		if strings.TrimSpace(g.ContextSummary) != "" {
+			line += " — 近期纪要：" + truncateText(strings.ReplaceAll(strings.TrimSpace(g.ContextSummary), "\n", "；"), 180)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+type botUserProfileRow struct {
+	TenantID         string  `gorm:"column:tenant_id"`
+	AgentID          string  `gorm:"column:agent_id"`
+	UserID           string  `gorm:"column:user_id"`
+	UserName         string  `gorm:"column:user_name"`
+	ProfileSummary   string  `gorm:"column:profile_summary"`
+	InteractionCount int64   `gorm:"column:interaction_count"`
+	LastDMAt         *string `gorm:"column:last_dm_at"`
+	LastGroupID      *string `gorm:"column:last_group_id"`
+	LastGroupAt      *string `gorm:"column:last_group_at"`
+	UpdatedAt        string  `gorm:"column:updated_at"`
+}
+
+func (s *Store) touchBotUserProfile(ctx context.Context, tenant, agentID, userID, userName, channelKind, groupID, note string) {
+	userID = strings.TrimSpace(userID)
+	agentID = strings.TrimSpace(agentID)
+	if tenant == "" || agentID == "" || userID == "" || ctx.Err() != nil {
+		return
+	}
+	nowStr := runtimeTimeString(s.now())
+	var existing botUserProfileRow
+	err := s.deps.Gorm.WithContext(ctx).Table("bot_user_profiles").
+		Select("tenant_id,agent_id,user_id,user_name,profile_summary,interaction_count,last_dm_at,last_group_id,last_group_at,updated_at").
+		Where("tenant_id = ? AND agent_id = ? AND user_id = ?", tenant, agentID, userID).
+		Take(&existing).Error
+
+	cleanName := strings.TrimSpace(userName)
+	if cleanName == "" && err == nil {
+		cleanName = existing.UserName
+	}
+	summary := ""
+	if err == nil {
+		summary = strings.TrimSpace(existing.ProfileSummary)
+	}
+	note = strings.TrimSpace(note)
+	if note != "" && !strings.Contains(strings.ToLower(summary), strings.ToLower(note)) {
+		if summary == "" {
+			summary = "- " + note
+		} else {
+			lines := strings.Split(summary, "\n")
+			merged := false
+			for i, l := range lines {
+				if tokenJaccardSimilarity(l, note) >= 0.62 {
+					lines[i] = "- " + note
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				lines = append(lines, "- "+note)
+			}
+			if len(lines) > 8 {
+				lines = lines[len(lines)-8:]
+			}
+			summary = strings.Join(lines, "\n")
+		}
+	}
+
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		row := map[string]any{
+			"tenant_id":         tenant,
+			"agent_id":          agentID,
+			"user_id":           userID,
+			"user_name":         cleanName,
+			"profile_summary":   summary,
+			"interaction_count": 1,
+			"updated_at":        nowStr,
+		}
+		if channelKind == "dm" {
+			row["last_dm_at"] = nowStr
+		} else if channelKind == "group" {
+			row["last_group_at"] = nowStr
+			if groupID != "" {
+				row["last_group_id"] = groupID
+			}
+		}
+		_ = s.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "agent_id"}, {Name: "user_id"}},
+			DoUpdates: clause.Assignments(map[string]any{"updated_at": nowStr}),
+		}).Table("bot_user_profiles").Create(row).Error
+		return
+	}
+	if err != nil {
+		return
+	}
+
+	updates := map[string]any{
+		"interaction_count": existing.InteractionCount + 1,
+		"updated_at":        nowStr,
+	}
+	if cleanName != "" {
+		updates["user_name"] = cleanName
+	}
+	if summary != existing.ProfileSummary {
+		updates["profile_summary"] = summary
+	}
+	if channelKind == "dm" {
+		updates["last_dm_at"] = nowStr
+	} else if channelKind == "group" {
+		updates["last_group_at"] = nowStr
+		if groupID != "" {
+			updates["last_group_id"] = groupID
+		}
+	}
+	_ = s.deps.Gorm.WithContext(ctx).Table("bot_user_profiles").
+		Where("tenant_id = ? AND agent_id = ? AND user_id = ?", tenant, agentID, userID).
+		Updates(updates).Error
+}
+
+func (h *handler) formatUserRelationshipBlock(ctx context.Context, tenant, spaceID, agentID, userID, currentGroupID string) string {
+	var row botUserProfileRow
+	err := h.deps.Gorm.WithContext(ctx).Table("bot_user_profiles").
+		Select("tenant_id,agent_id,user_id,user_name,profile_summary,interaction_count,last_dm_at,last_group_id,last_group_at,updated_at").
+		Where("tenant_id = ? AND agent_id = ? AND user_id = ?", tenant, agentID, userID).
+		Take(&row).Error
+	if err != nil {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 你与当前用户的跨会话关系印象（单聊 + 群聊统一档案）\n")
+	label := row.UserName
+	if label == "" {
+		label = userID
+	}
+	var footprints []string
+	if row.LastDMAt != nil && *row.LastDMAt != "" {
+		footprints = append(footprints, "有过一对一私聊互动")
+	}
+	if row.LastGroupID != nil && *row.LastGroupID != "" && *row.LastGroupID != currentGroupID {
+		if grp, grpErr := h.store.GetBotGroup(ctx, tenant, *row.LastGroupID); grpErr == nil {
+			footprints = append(footprints, "近期在群聊「"+grp.Name+"」共同交流过")
+		}
+	} else if row.LastGroupAt != nil && *row.LastGroupAt != "" {
+		footprints = append(footprints, "在群聊中有过共同讨论")
+	}
+	footText := ""
+	if len(footprints) > 0 {
+		footText = "（" + strings.Join(footprints, "；") + "）"
+	}
+	fmt.Fprintf(&sb, "- 互动对象：%s，累计跨会话互动 %d 次%s\n", label, max(int(row.InteractionCount), 1), footText)
+	if strings.TrimSpace(row.ProfileSummary) != "" {
+		sb.WriteString("- 已知偏好与共识：\n" + strings.TrimSpace(row.ProfileSummary))
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func tokenJaccardSimilarity(a, b string) float64 {

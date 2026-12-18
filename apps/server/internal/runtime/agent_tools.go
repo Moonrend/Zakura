@@ -409,6 +409,16 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("chat_skip", "Conclude your group chat turn silently without posting a message (e.g. when another member already answered or no reply is needed).", map[string]any{
 			"reason": map[string]any{"type": "string", "description": "Brief internal reason for staying silent."},
 		}),
+		directBuiltin("chat_group_send", "Post a message under your own identity into a Space Group Chat that you belong to (e.g. when a user in 1-on-1 DM asks you to sync, announce, or @mention a teammate in a shared group).", map[string]any{
+			"groupId":          map[string]any{"type": "string", "description": "Target groupId (grp_...) of a group chat you belong to. Optional if groupName is provided."},
+			"groupName":        map[string]any{"type": "string", "description": "Target group chat name in your Space. Optional if groupId is provided."},
+			"text":             map[string]any{"type": "string", "description": "Message text to post in the group chat (can include @MemberName mentions)."},
+			"replyToMessageId": map[string]any{"type": "string", "description": "Optional messageId in that group chat to quote/reply to."},
+		}, "text"),
+		directBuiltin("chat_dm", "Deliver a private 1-on-1 Direct Message to the user's private Bot DM thread with you (e.g. when in a Group Chat and asked to DM detailed/sensitive info privately without spamming the group).", map[string]any{
+			"text":   map[string]any{"type": "string", "description": "Private 1-on-1 message text to send to the user's DM with you."},
+			"userId": map[string]any{"type": "string", "description": "Optional target userId in this group; defaults to the active human speaker."},
+		}, "text"),
 		directBuiltin("ask_user", "Ask the user a question and wait for their reply. Use when a decision, confirmation, or missing information blocks progress.", map[string]any{
 			"question": map[string]any{"type": "string", "description": "The question to ask the user."},
 			"title":    map[string]any{"type": "string", "description": "Optional short title for the question."},
