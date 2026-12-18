@@ -44,32 +44,26 @@ export function BotAvatar({
         color={color}
         shape={shape}
         className={cn("size-8 overflow-visible", className)}
-        svgClassName="size-[110%]"
+        svgClassName="size-[108%]"
       />
     );
   }
-  const bg = resolveBotColor(name, color);
-  const eye = resolveBotEyeColor(bg);
-  const normalizedShape = normalizeBotShape(shape);
   return (
-    <Avatar aria-hidden="true" className={cn("after:hidden", className)}>
+    <Avatar
+      aria-hidden="true"
+      className={cn("overflow-visible after:hidden", className)}
+    >
       <AvatarImage alt="" src={url} />
-      <AvatarFallback
-        style={{
-          backgroundColor: bg,
-          clipPath:
-            normalizedShape === "hex"
-              ? "polygon(50% 0,95% 24%,95% 76%,50% 100%,5% 76%,5% 24%)"
-              : undefined,
-        }}
-      >
-        <span
-          className="absolute top-[23%] left-[52%] h-[16%] w-[7%] -rotate-[25deg] rounded-full"
-          style={{ backgroundColor: eye }}
-        />
-        <span
-          className="absolute top-[20%] left-[73%] h-[16%] w-[7%] -rotate-[25deg] rounded-full"
-          style={{ backgroundColor: eye }}
+      <AvatarFallback className="overflow-visible bg-transparent p-0">
+        <AgentCharacter
+          mood="idle"
+          staticFrame
+          ariaHidden
+          name={name}
+          color={color}
+          shape={shape}
+          className="size-full overflow-visible"
+          svgClassName="size-[108%]"
         />
       </AvatarFallback>
     </Avatar>

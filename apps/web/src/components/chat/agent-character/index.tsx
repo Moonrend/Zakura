@@ -37,6 +37,7 @@ export function AgentCharacter({
   const svg = useRef<SVGSVGElement>(null);
   const actor = useRef<Character | null>(null);
   const characterCtorRef = useRef<typeof Character | null>(null);
+  const inViewRef = useRef(true);
   const current = useRef(mood);
   const colorRef = useRef(resolvedColor);
   const eyeColorRef = useRef(resolvedEyeColor);
@@ -89,6 +90,9 @@ export function AgentCharacter({
   useEffect(() => {
     let mounted = true;
     const preference = matchMedia("(prefers-reduced-motion: reduce)");
+    const syncPause = () => {
+      actor.current?.setPaused(!inViewRef.current || document.hidden);
+    };
     const mount = async () => {
       const { Character: Ctor } = await import("./engine");
       if (!mounted || !svg.current) return;
@@ -103,16 +107,37 @@ export function AgentCharacter({
         inkFlat: colorRef.current,
         eyeColor: eyeColorRef.current,
       });
-      if (reduced) actor.current.destroy();
+      if (reduced) {
+        actor.current.destroy();
+      } else {
+        syncPause();
+      }
     };
     void mount();
+
+    let observer: IntersectionObserver | null = null;
     if (!staticFrame) {
       preference.addEventListener("change", mount);
+      document.addEventListener("visibilitychange", syncPause);
+      if (typeof IntersectionObserver !== "undefined" && svg.current) {
+        observer = new IntersectionObserver(
+          (entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            inViewRef.current = entry.isIntersecting;
+            syncPause();
+          },
+          { rootMargin: "48px" },
+        );
+        observer.observe(svg.current);
+      }
     }
     return () => {
       mounted = false;
+      observer?.disconnect();
       if (!staticFrame) {
         preference.removeEventListener("change", mount);
+        document.removeEventListener("visibilitychange", syncPause);
       }
       actor.current?.destroy();
       actor.current = null;
@@ -130,7 +155,7 @@ export function AgentCharacter({
     <span
       aria-hidden={ariaHidden || undefined}
       className={cn(
-        "inline-flex size-8 shrink-0 items-center justify-center",
+        "inline-flex size-8 shrink-0 items-center justify-center overflow-visible",
         className,
       )}
       style={{ color: resolvedColor }}
@@ -140,7 +165,7 @@ export function AgentCharacter({
         ref={svg}
         role={ariaHidden ? undefined : "img"}
         aria-label={ariaHidden ? undefined : accessibleLabel}
-        className={cn("size-7", svgClassName)}
+        className={cn("size-[30px] overflow-visible", svgClassName)}
       />
     </span>
   );

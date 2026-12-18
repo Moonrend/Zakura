@@ -464,7 +464,7 @@ export function SpaceBotInbox({
                     }
                     className="relative z-[1] inline-flex shrink-0 items-center justify-center transition-transform duration-150 group-hover:scale-[1.04]"
                   >
-                    {mood === "idle" ? (
+                    {bot.avatarUrl && mood === "idle" ? (
                       <BotAvatar
                         name={bot.name}
                         color={bot.avatarColor}

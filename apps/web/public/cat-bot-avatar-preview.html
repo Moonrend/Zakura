@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Zakura Bot 大三角 Q 弹猫耳设计预览 · Neko-Bot Studio v2</title>
+  <title>Zakura Bot 头顶宽角穿模四面体 Q 耳预览 · Neko-Bot Studio v6</title>
   <style>
     :root {
       --bg-page: #f6f7f9;
@@ -526,13 +526,13 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand-title">
-        <span class="brand-badge">Zakura Bot Mode · v2</span>
-        <h1>主圆 + 大三角形 Q 弹猫耳设计预览</h1>
-        <span class="brand-sub">无尾巴纯剪影 · 100% 保留原版全部形态变化（仅中心主圆带 Q 弹大猫耳）</span>
+        <span class="brand-badge">Zakura Bot Mode · v6</span>
+        <h1>主圆 + 头顶宽角穿模三维四面体猫耳预览</h1>
+        <span class="brand-sub">基座上移靠近头顶 (34° 冠部) · 独立 57° 外展张角 + 80° 宽顶角紧凑 3D 圆角四面体直接穿模头内</span>
       </div>
       <div class="topbar-actions">
         <div class="seg-group" role="group" aria-label="对比模式">
-          <button type="button" class="seg-btn is-active" data-compare-btn="cat">大三角 Q 耳版</button>
+          <button type="button" class="seg-btn is-active" data-compare-btn="cat">四面体 Q 耳版</button>
           <button type="button" class="seg-btn" data-compare-btn="split">原版 vs 猫耳同屏</button>
           <button type="button" class="seg-btn" data-compare-btn="orig">仅看原版</button>
         </div>
@@ -553,7 +553,7 @@
           </div>
           <div class="hero-char-col">
             <svg id="hero-neko-svg" class="hero-svg"></svg>
-            <span class="hero-char-cap">主圆 + 大三角 Q 耳 (Neko v2)</span>
+            <span class="hero-char-cap">主圆 + 头顶宽角四面体猫耳 (v6)</span>
           </div>
         </div>
 
@@ -590,28 +590,28 @@
 
         <div>
           <div class="section-eyebrow">
-            <span>大三角 Q 耳造型与弹性实时微调</span>
+            <span>三维四面体大猫耳参数微调 (头内穿模 · 宽张角 · Q 润圆角)</span>
             <div style="display:flex;align-items:center;gap:12px">
-              <label class="chk-item"><input type="checkbox" id="tog-inner" /> 显示耳蜗内衬 (默认纯色一体剪影)</label>
+              <label class="chk-item"><input type="checkbox" id="tog-3d" checked /> 显示 3D 四面体棱面光影</label>
               <button type="button" class="btn-ghost" id="btn-reset-ears" style="padding:3px 9px">重置默认</button>
             </div>
           </div>
           <div class="sliders-box">
             <label class="slider-item">
-              <span class="slider-top"><span>耳朵大小 (大三角比例)</span><span class="slider-val" id="val-size">100%</span></span>
-              <input type="range" id="rng-size" min="0.75" max="1.35" step="0.05" value="1" />
+              <span class="slider-top"><span>耳朵大小 (四面体尺寸)</span><span class="slider-val" id="val-size">100%</span></span>
+              <input type="range" id="rng-size" min="0.65" max="1.35" step="0.05" value="1" />
             </label>
             <label class="slider-item">
-              <span class="slider-top"><span>Q 润圆角 (耳尖饱满度)</span><span class="slider-val" id="val-round">100%</span></span>
-              <input type="range" id="rng-round" min="0.45" max="1.55" step="0.05" value="1" />
+              <span class="slider-top"><span>头顶位置 (越小越靠头顶中央)</span><span class="slider-val" id="val-pos">34°</span></span>
+              <input type="range" id="rng-pos" min="-16" max="22" step="1" value="0" />
             </label>
             <label class="slider-item">
-              <span class="slider-top"><span>外展角度微调</span><span class="slider-val" id="val-splay">0°</span></span>
-              <input type="range" id="rng-splay" min="-14" max="18" step="1" value="0" />
+              <span class="slider-top"><span>耳尖外展角度 (独立张角)</span><span class="slider-val" id="val-angle">57°</span></span>
+              <input type="range" id="rng-angle" min="-18" max="20" step="1" value="0" />
             </label>
             <label class="slider-item">
-              <span class="slider-top"><span>Q 弹果冻幅度</span><span class="slider-val" id="val-jelly">100%</span></span>
-              <input type="range" id="rng-jelly" min="0.3" max="1.7" step="0.1" value="1" />
+              <span class="slider-top"><span>Q 润圆角半径 (r_q)</span><span class="slider-val" id="val-round">9.0px</span></span>
+              <input type="range" id="rng-round" min="4" max="17" step="0.5" value="9" />
             </label>
           </div>
         </div>
@@ -682,6 +682,7 @@
   </main>
 
   <script>
+(function(){
 /* Adapted from blessonism/grok-icon-study, revision b7e6cd48db4eeba13271c653c38e1ad0f48037b4. Original character and geometry belong to their respective rights holders. */
 const engine = {};
 /* Extracted from Grok Bot.app v0.18.0 app.asar index-UbX-y3il.js — personal study only */
@@ -3589,8 +3590,8 @@ engine.GROK_GEO.solids = {
 })(engine);
 
 
-
-/* Zakura Neko-Bot Extension v2 — Big Q-Bouncy Triangular Cat Ears on Main Circle (All Original Morphs Preserved, No Tail) */
+window.engine = engine;
+/* Zakura Neko-Bot Extension v6 — Crown-Top Positioned (34°), Wide-Angled (57° Outward / 80° Apex), Compact Head-Intersecting 3D Q-Tetrahedron Cat Ears */
 (function (g) {
   const NS = "http://www.w3.org/2000/svg";
   const M = g.GROK_MATH;
@@ -3598,60 +3599,32 @@ engine.GROK_GEO.solids = {
   const FX = g.GROK_FX;
   const { spring, stepSpring, springSteps, clamp, lerp, rand, K2, Dke, centroid } = M;
 
-  // Big, plump, rounded-triangle ("大三角形Q的耳朵") profiles per shape
-  const BIG_Q_PROFILES = {
-    blob:     { az: 40, span: 42, len: 66, splay: 26, tipR: 16.5, bulge: 7.5, fillet: 8 },
-    squircle: { az: 37, span: 36, len: 49, splay: 21, tipR: 15.5, bulge: 6.5, fillet: 7 },
-    pebble:   { az: 40, span: 42, len: 64, splay: 27, tipR: 16.5, bulge: 8.0, fillet: 8 },
-    hex:      { az: 34, span: 38, len: 66, splay: 24, tipR: 13.5, bulge: 5.2, fillet: 7 },
-    gem:      { az: 35, span: 38, len: 66, splay: 25, tipR: 14.0, bulge: 5.5, fillet: 7 },
-    crystal:  { az: 28, span: 34, len: 67, splay: 22, tipR: 13.5, bulge: 5.2, fillet: 6 },
-    shield:   { az: 37, span: 36, len: 51, splay: 21, tipR: 15.0, bulge: 6.5, fillet: 7 },
-    cloud:    { az: 38, span: 42, len: 62, splay: 25, tipR: 18.0, bulge: 9.0, fillet: 8 },
-    teardrop: { az: 28, span: 35, len: 76, splay: 27, tipR: 15.5, bulge: 7.0, fillet: 7 },
-    leaf:     { az: 31, span: 37, len: 68, splay: 25, tipR: 15.0, bulge: 6.5, fillet: 7 },
-    capsule:  { az: 30, span: 34, len: 62, splay: 20, tipR: 15.0, bulge: 6.5, fillet: 6 },
-    dome:     { az: 38, span: 40, len: 64, splay: 24, tipR: 16.5, bulge: 7.5, fillet: 8 },
-    bean:     { az: 32, span: 35, len: 62, splay: 21, tipR: 15.5, bulge: 6.8, fillet: 7 },
-    egg:      { az: 35, span: 38, len: 64, splay: 24, tipR: 16.0, bulge: 7.0, fillet: 7 },
-    tablet:   { az: 37, span: 36, len: 54, splay: 21, tipR: 15.0, bulge: 6.5, fillet: 7 },
-    cylinder: { az: 36, span: 35, len: 52, splay: 19, tipR: 15.0, bulge: 6.2, fillet: 7 },
-    wedge:    { az: 31, span: 34, len: 64, splay: 24, tipR: 13.5, bulge: 5.2, fillet: 6 },
-    arch:     { az: 35, span: 35, len: 54, splay: 20, tipR: 15.0, bulge: 6.5, fillet: 7 },
+  // Crown-top anchor azimuth (~34° near top of head!), tangent base splay, outward apex flare, scale, and inner-skull penetration sink
+  const TETRA_PROFILES = {
+    blob:     { az: 34, splay: 35, flare: 14, scale: 1.00, sink: 7 },
+    squircle: { az: 35, splay: 33, flare: 13, scale: 0.95, sink: 15 },
+    pebble:   { az: 35, splay: 36, flare: 14, scale: 0.98, sink: 8 },
+    hex:      { az: 31, splay: 32, flare: 12, scale: 0.94, sink: 10 },
+    gem:      { az: 32, splay: 33, flare: 12, scale: 0.95, sink: 9 },
+    crystal:  { az: 26, splay: 28, flare: 11, scale: 0.86, sink: 10 },
+    shield:   { az: 33, splay: 31, flare: 12, scale: 0.92, sink: 16 },
+    cloud:    { az: 33, splay: 34, flare: 13, scale: 0.93, sink: 15 },
+    teardrop: { az: 26, splay: 30, flare: 11, scale: 0.88, sink: 11 },
+    leaf:     { az: 27, splay: 30, flare: 11, scale: 0.87, sink: 11 },
+    capsule:  { az: 25, splay: 27, flare: 10, scale: 0.82, sink: 16 },
+    dome:     { az: 34, splay: 35, flare: 13, scale: 0.95, sink: 11 },
+    bean:     { az: 28, splay: 30, flare: 11, scale: 0.86, sink: 12 },
+    egg:      { az: 30, splay: 32, flare: 12, scale: 0.90, sink: 10 },
+    tablet:   { az: 33, splay: 31, flare: 12, scale: 0.90, sink: 15 },
+    cylinder: { az: 32, splay: 30, flare: 11, scale: 0.90, sink: 15 },
+    wedge:    { az: 29, splay: 31, flare: 11, scale: 0.88, sink: 12 },
+    arch:     { az: 32, splay: 31, flare: 12, scale: 0.90, sink: 14 },
   };
 
   function svgEl(tag, attrs) {
     const n = document.createElementNS(NS, tag);
     if (attrs) for (const k in attrs) n.setAttribute(k, attrs[k]);
     return n;
-  }
-
-  function parseHexRgb(hex) {
-    if (!hex || typeof hex !== "string") return [255, 173, 18];
-    const clean = hex.trim().replace(/^#/, "");
-    if (/^[0-9a-fA-F]{3}$/.test(clean)) return clean.split("").map((c) => parseInt(c + c, 16));
-    if (/^[0-9a-fA-F]{6}$/.test(clean)) {
-      return [
-        parseInt(clean.slice(0, 2), 16),
-        parseInt(clean.slice(2, 4), 16),
-        parseInt(clean.slice(4, 6), 16),
-      ];
-    }
-    return [255, 173, 18];
-  }
-
-  function resolveInnerEarColor(fgHex, eyeHex) {
-    const [r, gc, b] = parseHexRgb(fgHex);
-    const toLin = (c) => {
-      const s = c / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    };
-    const lum = 0.2126 * toLin(r) + 0.7152 * toLin(gc) + 0.0722 * toLin(b);
-    const isDark = eyeHex === "#f5f5f5" || lum < 0.14;
-    const tgt = isDark ? [255, 182, 198] : lum > 0.70 ? [238, 144, 168] : [255, 235, 240];
-    const mix = isDark ? 0.26 : 0.34;
-    const h2 = (v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0");
-    return `#${h2(lerp(r, tgt[0], mix))}${h2(lerp(gc, tgt[1], mix))}${h2(lerp(b, tgt[2], mix))}`;
   }
 
   function sampleRingAtRad(ring, rad) {
@@ -3667,198 +3640,262 @@ engine.GROK_GEO.solids = {
     ];
   }
 
-  function lerpProfile(a, b, t) {
-    return {
-      az: lerp(a.az, b.az, t),
-      span: lerp(a.span, b.span, t),
-      len: lerp(a.len, b.len, t),
-      splay: lerp(a.splay, b.splay, t),
-      tipR: lerp(a.tipR, b.tipR, t),
-      bulge: lerp(a.bulge, b.bulge, t),
-      fillet: lerp(a.fillet, b.fillet, t),
-    };
+  function convexHull2D(pts) {
+    const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const dedup = [];
+    for (const p of sorted) {
+      if (!dedup.length || Math.hypot(p[0] - dedup[dedup.length - 1][0], p[1] - dedup[dedup.length - 1][1]) > 0.25) {
+        dedup.push(p);
+      }
+    }
+    if (dedup.length <= 2) return dedup;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (const p of dedup) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = dedup.length - 1; i >= 0; i--) {
+      const p = dedup[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+      upper.push(p);
+    }
+    upper.pop();
+    lower.pop();
+    return lower.concat(upper);
   }
 
-  function pullToward(pt, cx, cy, dist) {
-    const dx = cx - pt[0];
-    const dy = cy - pt[1];
-    const d = Math.hypot(dx, dy) || 1;
-    return [pt[0] + (dx / d) * dist, pt[1] + (dy / d) * dist];
+  function roundedTetraHullPath(pts2d, r, plump) {
+    const hull = convexHull2D(pts2d);
+    const m = hull.length;
+    const f = (v) => v.toFixed(2);
+    if (m === 0) return "";
+    if (m === 1) {
+      const [cx, cy] = hull[0];
+      return `M${f(cx - r)} ${f(cy)}A${f(r)} ${f(r)} 0 1 1 ${f(cx + r)} ${f(cy)}A${f(r)} ${f(r)} 0 1 1 ${f(cx - r)} ${f(cy)}Z`;
+    }
+    const edges = [];
+    for (let i = 0; i < m; i++) {
+      const a = hull[i], b = hull[(i + 1) % m];
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy) || 1;
+      edges.push({ a, b, nx: dy / len, ny: -dx / len, len });
+    }
+    let d = "";
+    for (let i = 0; i < m; i++) {
+      const prev = edges[(i - 1 + m) % m];
+      const cur = edges[i];
+      const p0x = cur.a[0] + prev.nx * r, p0y = cur.a[1] + prev.ny * r;
+      const p1x = cur.a[0] + cur.nx * r, p1y = cur.a[1] + cur.ny * r;
+      if (i === 0) d += `M${f(p0x)} ${f(p0y)}`;
+      let mnx = prev.nx + cur.nx, mny = prev.ny + cur.ny;
+      let mlen = Math.hypot(mnx, mny);
+      if (mlen < 1e-4) {
+        mnx = -prev.ny; mny = prev.nx; mlen = 1;
+      }
+      const pmx = cur.a[0] + (mnx / mlen) * r, pmy = cur.a[1] + (mny / mlen) * r;
+      d += `A${f(r)} ${f(r)} 0 0 1 ${f(pmx)} ${f(pmy)}A${f(r)} ${f(r)} 0 0 1 ${f(p1x)} ${f(p1y)}`;
+      const e1x = cur.b[0] + cur.nx * r, e1y = cur.b[1] + cur.ny * r;
+      const bow = plump * Math.min(cur.len / 46, 1.18);
+      const cx = (p1x + e1x) / 2 + cur.nx * bow;
+      const cy = (p1y + e1y) / 2 + cur.ny * bow;
+      d += `Q${f(cx)} ${f(cy)} ${f(e1x)} ${f(e1y)}`;
+    }
+    return d + "Z";
   }
 
-  // Sculpted Big Q-Triangle Ear with G1 tangent root fillets, plump convex flanks & superellipse rounded apex
-  function buildBigQEar(opts) {
+  function rotXYZ(pt, pitchRad, yawRad, rollRad) {
+    let [x, y, z] = pt;
+    if (pitchRad) {
+      const cp = Math.cos(pitchRad), sp = Math.sin(pitchRad);
+      const y1 = y * cp - z * sp, z1 = y * sp + z * cp;
+      y = y1; z = z1;
+    }
+    if (yawRad) {
+      const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
+      const x2 = x * cy + z * sy, z2 = -x * sy + z * cy;
+      x = x2; z = z2;
+    }
+    if (rollRad) {
+      const cr = Math.cos(rollRad), sr = Math.sin(rollRad);
+      const x3 = x * cr - y * sr, y3 = x * sr + y * cr;
+      x = x3; y = y3;
+    }
+    return [x, y, z];
+  }
+
+  // Project a Crown-Top, Outward-Flared, Wide-Opening 3D Q-Rounded Tetrahedron Ear
+  function build3DTetraEar(opts) {
     const {
-      F_in, S_in, S_mid, S_out, F_out,
-      R, earLen, angleRad, droop, bend, squash,
-      tipR, bulge, sideSign,
+      cx, cy,
+      scale, roundR, plump,
+      flareX,
+      squash, bend,
+      yawRad, pitchRad, rollRad,
+      isDarkBody,
     } = opts;
 
-    // Deeply bury base inside the main circle so union is 100% seamless
-    const B_out = pullToward(F_out, R, R + 22, 26);
-    const B_mid = pullToward(S_mid, R, R + 22, 30);
-    const B_in = pullToward(F_in, R, R + 22, 26);
+    const stretchY = clamp(1 / Math.sqrt(Math.max(squash, 0.55)), 0.76, 1.30);
+    const stretchXZ = clamp(Math.sqrt(Math.max(squash, 0.55)), 0.80, 1.24);
 
-    const ux = Math.cos(angleRad);
-    const uy = Math.sin(angleRad);
-    // Outward normal pointing toward outer cheek side
-    const nx = -uy * sideSign;
-    const ny = ux * sideSign;
-
-    // Jelly squash-and-stretch: when squashed (>1), shorter & wider; when stretched (<1), taller & sleeker
-    const stretch = clamp(1 / Math.sqrt(Math.max(squash, 0.55)), 0.78, 1.28);
-    const widthFat = clamp(squash, 0.82, 1.26);
-
-    const L = earLen * stretch;
-    const tipX = S_mid[0] + ux * L + nx * bend;
-    const tipY = S_mid[1] + uy * L + droop + ny * bend * 0.35;
-
-    // Start points just above the root fillet valley
-    const P_out0 = [lerp(S_out[0], tipX, 0.14), lerp(S_out[1], tipY, 0.14)];
-    const P_in0 = [lerp(S_in[0], tipX, 0.14), lerp(S_in[1], tipY, 0.14)];
-
-    const dOutX = tipX - P_out0[0], dOutY = tipY - P_out0[1];
-    const lOut = Math.hypot(dOutX, dOutY) || 1;
-    const dInX = tipX - P_in0[0], dInY = tipY - P_in0[1];
-    const lIn = Math.hypot(dInX, dInY) || 1;
-
-    // Generous Q-rounded apex radius clamped safely to flank lengths
-    const rTip = clamp(tipR * widthFat, 4, Math.min(lOut, lIn) * 0.44);
-    const T_out = [tipX - (dOutX / lOut) * rTip, tipY - (dOutY / lOut) * rTip];
-    const T_in = [tipX - (dInX / lIn) * rTip, tipY - (dInY / lIn) * rTip];
-
-    // Superellipse-like cubic cap handles (0.64 toward apex -> plush mochi rounded corner)
-    const capK = 0.64;
-    const capC1 = [lerp(T_out[0], tipX, capK), lerp(T_out[1], tipY, capK)];
-    const capC2 = [lerp(T_in[0], tipX, capK), lerp(T_in[1], tipY, capK)];
-
-    // Plump convex Q-flanks (outer belly + inner belly)
-    const outBelly = (bulge * widthFat + bend * 0.22);
-    const inBelly = -(bulge * 0.52 * widthFat - bend * 0.18);
-
-    const cOut1 = [
-      lerp(P_out0[0], T_out[0], 0.36) + nx * outBelly,
-      lerp(P_out0[1], T_out[1], 0.36) + ny * outBelly,
-    ];
-    const cOut2 = [
-      lerp(P_out0[0], T_out[0], 0.74) + nx * (outBelly * 0.62),
-      lerp(P_out0[1], T_out[1], 0.74) + ny * (outBelly * 0.62),
+    // Base aligns cleanly with the top-crown skull tangent while V0 flares outward at a wide ~57° angle (~80° opening!)
+    const rawV = [
+      [(flareX + bend * 0.55) * stretchXZ, -35.0 * stretchY, -2.0 * stretchXZ], // V0: Outward-Flared Top Apex
+      [-39.0 * stretchXZ, 16.5 * stretchY, -13.5 * stretchXZ],                  // V1: Wide Left Base (inside top crown)
+      [39.0 * stretchXZ, 16.5 * stretchY, -13.5 * stretchXZ],                   // V2: Wide Right Base (inside upper temple)
+      [0, 19.5 * stretchY, 19.5 * stretchXZ],                                   // V3: Front-Bottom 3D Ridge (inside skull)
     ];
 
-    const cIn1 = [
-      lerp(T_in[0], P_in0[0], 0.28) + nx * (inBelly * 0.62),
-      lerp(T_in[1], P_in0[1], 0.28) + ny * (inBelly * 0.62),
+    const V3d = rawV.map((v) => {
+      const scaled = [v[0] * scale, v[1] * scale, v[2] * scale];
+      const r = rotXYZ(scaled, pitchRad, yawRad, rollRad);
+      return [cx + r[0], cy + r[1], r[2]];
+    });
+
+    const rCorner = clamp(roundR * scale * (0.9 + 0.1 * stretchXZ), 3.0, 20 * scale);
+    const outerD = roundedTetraHullPath(V3d, rCorner, plump * scale);
+
+    const tetCenter = [0, 1, 2].map((axis) => (V3d[0][axis] + V3d[1][axis] + V3d[2][axis] + V3d[3][axis]) / 4);
+    const faceDefs = [
+      { ids: [0, 1, 3], role: "frontL" },
+      { ids: [0, 3, 2], role: "frontR" },
+      { ids: [1, 2, 3], role: "bottom" },
+      { ids: [0, 2, 1], role: "back" },
     ];
-    const cIn2 = [
-      lerp(T_in[0], P_in0[0], 0.66) + nx * inBelly,
-      lerp(T_in[1], P_in0[1], 0.66) + ny * inBelly,
-    ];
+    // Normalized studio key light (-0.72, -0.32, 0.615) => crisp 3D ridge split on both crown-top ears
+    const Lx = -0.7204, Ly = -0.3202, Lz = 0.6153;
+    const visibleFaces = [];
 
-    const f = (v) => v.toFixed(2);
-    const outerD =
-      `M${f(B_out[0])} ${f(B_out[1])}` +
-      `L${f(F_out[0])} ${f(F_out[1])}` +
-      `Q${f(S_out[0])} ${f(S_out[1])} ${f(P_out0[0])} ${f(P_out0[1])}` +
-      `C${f(cOut1[0])} ${f(cOut1[1])} ${f(cOut2[0])} ${f(cOut2[1])} ${f(T_out[0])} ${f(T_out[1])}` +
-      `C${f(capC1[0])} ${f(capC1[1])} ${f(capC2[0])} ${f(capC2[1])} ${f(T_in[0])} ${f(T_in[1])}` +
-      `C${f(cIn1[0])} ${f(cIn1[1])} ${f(cIn2[0])} ${f(cIn2[1])} ${f(P_in0[0])} ${f(P_in0[1])}` +
-      `Q${f(S_in[0])} ${f(S_in[1])} ${f(F_in[0])} ${f(F_in[1])}` +
-      `L${f(B_in[0])} ${f(B_in[1])}` +
-      `L${f(B_mid[0])} ${f(B_mid[1])}Z`;
+    for (const fd of faceDefs) {
+      const A = V3d[fd.ids[0]], B = V3d[fd.ids[1]], C = V3d[fd.ids[2]];
+      const abx = B[0] - A[0], aby = B[1] - A[1], abz = B[2] - A[2];
+      const acx = C[0] - A[0], acy = C[1] - A[1], acz = C[2] - A[2];
+      let nx = aby * acz - abz * acy;
+      let ny = abz * acx - abx * acz;
+      let nz = abx * acy - aby * acx;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
 
-    // Optional soft Q-rounded inner ear recess
-    const iBaseIn = [lerp(S_in[0], S_out[0], 0.24) + ux * 4, lerp(S_in[1], S_out[1], 0.24) + uy * 4];
-    const iBaseOut = [lerp(S_in[0], S_out[0], 0.78) + ux * 4, lerp(S_in[1], S_out[1], 0.78) + uy * 4];
-    const iBaseMid = [(iBaseIn[0] + iBaseOut[0]) / 2 - ux * 5, (iBaseIn[1] + iBaseOut[1]) / 2 - uy * 5];
-    const iTip = [lerp((iBaseIn[0] + iBaseOut[0]) / 2, tipX, 0.66), lerp((iBaseIn[1] + iBaseOut[1]) / 2, tipY, 0.66)];
-    const iR = rTip * 0.55;
-    const idOx = iTip[0] - iBaseOut[0], idOy = iTip[1] - iBaseOut[1], ilO = Math.hypot(idOx, idOy) || 1;
-    const idIx = iTip[0] - iBaseIn[0], idIy = iTip[1] - iBaseIn[1], ilI = Math.hypot(idIx, idIy) || 1;
-    const iTo = [iTip[0] - (idOx / ilO) * iR, iTip[1] - (idOy / ilO) * iR];
-    const iTi = [iTip[0] - (idIx / ilI) * iR, iTip[1] - (idIy / ilI) * iR];
-    const innerD =
-      `M${f(iBaseOut[0])} ${f(iBaseOut[1])}` +
-      `Q${f(lerp(iBaseOut[0], iTo[0], 0.5) + nx * 3.5)} ${f(lerp(iBaseOut[1], iTo[1], 0.5) + ny * 3.5)} ${f(iTo[0])} ${f(iTo[1])}` +
-      `Q${f(iTip[0])} ${f(iTip[1])} ${f(iTi[0])} ${f(iTi[1])}` +
-      `Q${f(lerp(iTi[0], iBaseIn[0], 0.5) - nx * 1.5)} ${f(lerp(iTi[1], iBaseIn[1], 0.5) - ny * 1.5)} ${f(iBaseIn[0])} ${f(iBaseIn[1])}` +
-      `Q${f(iBaseMid[0])} ${f(iBaseMid[1])} ${f(iBaseOut[0])} ${f(iBaseOut[1])}Z`;
+      const fcx = (A[0] + B[0] + C[0]) / 3 - tetCenter[0];
+      const fcy = (A[1] + B[1] + C[1]) / 3 - tetCenter[1];
+      const fcz = (A[2] + B[2] + C[2]) / 3 - tetCenter[2];
+      if (nx * fcx + ny * fcy + nz * fcz < 0) {
+        nx = -nx; ny = -ny; nz = -nz;
+      }
 
-    return { outerD, innerD };
+      if (nz > 0.02) {
+        const ndotl = nx * Lx + ny * Ly + nz * Lz;
+        visibleFaces.push({ A, B, C, nz, ndotl, role: fd.role });
+      }
+    }
+
+    const shadePolys = [];
+    for (const vf of visibleFaces) {
+      const { A, B, C, nz, ndotl, role } = vf;
+      const visWeight = clamp(nz * 2.0, 0, 1);
+      let fill = null;
+      let alpha = 0;
+
+      if (ndotl > 0.54) {
+        fill = "#ffffff";
+        alpha = (isDarkBody ? 0.17 : 0.145) * clamp((ndotl - 0.44) * 2.1, 0, 1) * visWeight;
+      } else if (ndotl < 0.38 || role === "bottom") {
+        fill = "#000000";
+        alpha = (isDarkBody ? 0.22 : 0.125) * clamp((0.44 - ndotl) * 2.0, 0, 1) * visWeight;
+      }
+
+      if (fill && alpha > 0.015) {
+        const mcX = (A[0] + B[0] + C[0]) / 3;
+        const mcY = (A[1] + B[1] + C[1]) / 3;
+        const dx = B[0] - mcX, dy = B[1] - mcY, dl = Math.hypot(dx, dy) || 1;
+        const E1 = [B[0] + (dx / dl) * (rCorner * 1.45), B[1] + (dy / dl) * (rCorner * 1.45)];
+        const rdx = C[0] - A[0], rdy = C[1] - A[1], rdl = Math.hypot(rdx, rdy) || 1;
+        const P_top = [A[0] - (rdx / rdl) * (rCorner * 1.35), A[1] - (rdy / rdl) * (rCorner * 1.35)];
+        const P_bot = [C[0] + (rdx / rdl) * (rCorner * 1.35), C[1] + (rdy / rdl) * (rCorner * 1.35)];
+
+        shadePolys.push({
+          d: `M${P_top[0].toFixed(1)} ${P_top[1].toFixed(1)}L${E1[0].toFixed(1)} ${E1[1].toFixed(1)}L${P_bot[0].toFixed(1)} ${P_bot[1].toFixed(1)}Z`,
+          fill,
+          opacity: alpha.toFixed(3),
+        });
+      }
+    }
+
+    return { outerD, shadePolys };
   }
 
-  // Dynamic ear postures adapting to all 39 states of engine.js
-  function moodEarPose(state, mt, dtState, now, stateAt, petting) {
+  function moodTetraPose(state, mt, dtState, now, stateAt, petting) {
     if (petting) {
       const w = Math.sin(now * 0.032) * 8;
-      return { pL: 8, pR: 8, sL: 6 + Math.abs(w), sR: 6 + Math.abs(w), dL: -2, dR: -2, sq: 0.94 + Math.sin(now * 0.04) * 0.08 };
+      return { lift: 3, sL: 4 + Math.abs(w), sR: 4 + Math.abs(w), yawL: 0.24, yawR: -0.24, pitch: 0.16, sq: 0.94 + Math.sin(now * 0.04) * 0.08 };
     }
     switch (state) {
       case "listening":
       case "dictating":
-        return { pL: 8, pR: 8, sL: -6, sR: -6, dL: -2, dR: -2, sq: 0.96 };
+        return { lift: 4, sL: -6, sR: -6, yawL: 0.28, yawR: -0.28, pitch: 0.14, sq: 0.95 };
       case "thinking": {
         const w = Math.sin(mt * 1.6);
-        return { pL: 4 + w * 3, pR: 1 - w * 3, sL: -4 + w * 4, sR: 8 + w * 4, dL: 0, dR: 2, sq: 1 };
+        return { lift: 2, sL: -4 + w * 4, sR: 7 + w * 4, yawL: 0.2 + w * 0.15, yawR: -0.34 + w * 0.15, pitch: 0.08, sq: 1 };
       }
       case "searching":
       case "radar": {
-        const swL = Math.sin(mt * 3.1) * 11;
-        const swR = Math.cos(mt * 2.6) * 11;
-        return { pL: 6, pR: 6, sL: 2 + swL, sR: 2 + swR, dL: -1, dR: -1, sq: 0.97 };
+        const swL = Math.sin(mt * 3.0);
+        const swR = Math.cos(mt * 2.5);
+        return { lift: 3, sL: swL * 8, sR: swR * 8, yawL: 0.18 + swL * 0.52, yawR: -0.18 + swR * 0.52, pitch: 0.10, sq: 0.97 };
       }
       case "working":
       case "progress": {
         const beat = Math.sin(mt * Math.PI * 2 * 1.6);
-        return { pL: -1 + beat * 3, pR: -1 + beat * 3, sL: 11, sR: 11, dL: 2, dR: 2, sq: 1 + Math.max(0, beat) * 0.07 };
+        return { lift: -1 + beat * 2, sL: 7, sR: 7, yawL: -0.14, yawR: 0.14, pitch: -0.12, sq: 1 + Math.max(0, beat) * 0.08 };
       }
       case "excited":
       case "celebrate":
       case "bouncing": {
         const b = Math.sin(mt * 4.4);
-        return { pL: 9, pR: 9, sL: -3, sR: -3, dL: -2, dR: -2, sq: 1 - b * 0.09 };
+        return { lift: 5, sL: -4, sR: -4, yawL: 0.22, yawR: -0.22, pitch: 0.10, sq: 1 - b * 0.10 };
       }
       case "happy":
       case "playful":
       case "laughing":
       case "proud":
-        return { pL: 6, pR: 6, sL: -3, sR: -3, dL: -2, dR: -2, sq: 0.97 };
+        return { lift: 3, sL: -3, sR: -3, yawL: 0.22, yawR: -0.22, pitch: 0.08, sq: 0.97 };
       case "curious":
       case "confused":
-        return { pL: 8, pR: -2, sL: -6, sR: 12, dL: -2, dR: 4, sq: 1 };
+        return { lift: 2, sL: -6, sR: 12, yawL: 0.32, yawR: -0.42, pitch: 0.12, sq: 1 };
       case "surprised":
       case "scared":
       case "alerting":
       case "notifying":
-        return { pL: 12, pR: 12, sL: 10, sR: 10, dL: -4, dR: -4, sq: 0.90 };
+        return { lift: 6, sL: -5, sR: -5, yawL: 0.16, yawR: -0.16, pitch: 0.05, sq: 0.89 };
       case "sad":
       case "shy":
-        // Big Q drooping airplane ears
-        return { pL: -12, pR: -12, sL: 34, sR: 34, dL: 20, dR: 20, sq: 1.08 };
+        return { lift: -4, sL: 24, sR: 24, yawL: -0.32, yawR: 0.32, pitch: 0.24, sq: 1.07 };
       case "angry":
       case "suspicious":
-        return { pL: -8, pR: -8, sL: 28, sR: 28, dL: 11, dR: 11, sq: 1.05 };
+        return { lift: -2, sL: 18, sR: 18, yawL: -0.38, yawR: 0.38, pitch: -0.18, sq: 1.05 };
       case "sleeping":
       case "drowsy":
       case "bored":
       case "powering-down":
-        return { pL: -7, pR: -7, sL: 18, sR: 18, dL: 10, dR: 10, sq: 1.04 + Math.sin(mt * 0.55) * 0.03 };
+        return { lift: -2, sL: 14, sR: 14, yawL: 0.12, yawR: -0.12, pitch: 0.20, sq: 1.04 + Math.sin(mt * 0.55) * 0.03 };
       case "waking":
         return dtState < 0.5
-          ? { pL: -8, pR: -8, sL: 20, sR: 20, dL: 12, dR: 12, sq: 1.08 }
-          : { pL: 10, pR: 10, sL: -4, sR: -4, dL: -3, dR: -3, sq: 0.92 };
+          ? { lift: -3, sL: 16, sR: 16, yawL: 0.12, yawR: -0.12, pitch: 0.22, sq: 1.08 }
+          : { lift: 5, sL: -5, sR: -5, yawL: 0.25, yawR: -0.25, pitch: 0.08, sq: 0.91 };
       case "sending": {
         const cyc = ((((now - stateAt) / 1500) % 1) + 1) % 1;
         return cyc < 0.18
-          ? { pL: -6, pR: -6, sL: 22, sR: 22, dL: 8, dR: 8, sq: 1.12 }
-          : { pL: 8, pR: 8, sL: -5, sR: -5, dL: -2, dR: -2, sq: 0.93 };
+          ? { lift: -3, sL: 15, sR: 15, yawL: -0.28, yawR: 0.28, pitch: -0.18, sq: 1.11 }
+          : { lift: 5, sL: -4, sR: -4, yawL: 0.22, yawR: -0.22, pitch: 0.10, sq: 0.92 };
       }
       case "receiving": {
         const cyc = ((((now - stateAt) / 1700) % 1) + 1) % 1;
         const pop = cyc > 0.56 && cyc < 0.88 ? Math.sin(((cyc - 0.56) / 0.32) * Math.PI) : 0;
-        return { pL: 4 + pop * 10, pR: 4 + pop * 10, sL: -3, sR: -3, dL: -pop * 4, dR: -pop * 4, sq: 1 - pop * 0.12 };
+        return { lift: 2 + pop * 6, sL: -3, sR: -3, yawL: 0.22, yawR: -0.22, pitch: 0.10, sq: 1 - pop * 0.13 };
       }
       default:
-        return { pL: 0, pR: 0, sL: 0, sR: 0, dL: 0, dR: 0, sq: 1 };
+        return { lift: 0, sL: 0, sR: 0, yawL: 0.22, yawR: -0.22, pitch: 0.10, sq: 1 };
     }
   }
 
@@ -3880,26 +3917,28 @@ engine.GROK_GEO.solids = {
       const opts = _pendingOpts || {};
       this._catOpts = {
         enabled: opts.catMode !== false,
-        innerEars: !!opts.innerEars, // Pure solid silhouette by default; optional inner ear toggle
         sizeScale: opts.earSizeScale ?? 1.0,
-        roundScale: opts.earRoundScale ?? 1.0,
-        splayOffset: opts.earSplayOffset ?? 0,
+        roundR: opts.earRoundR ?? 9.0,
+        crownOffset: opts.earCrownOffset ?? 0, // Independent top-of-head position offset (deg around 34°)
+        flareOffset: opts.earFlareOffset ?? 0, // Independent outward ear-tip angle flare (around 57° outward axis)
         jellyScale: opts.earJellyScale ?? 1.0,
+        shading3d: opts.earShading3d ?? true,
       };
 
-      this.earPitchL = spring(0);
-      this.earPitchR = spring(0);
+      this.earLiftL = spring(0);
+      this.earLiftR = spring(0);
       this.earSplayL = spring(0);
       this.earSplayR = spring(0);
-      this.earDroopL = spring(0);
-      this.earDroopR = spring(0);
-      // Q-bouncy underdamped jelly springs!
+      this.earYawL = spring(0.22);
+      this.earYawR = spring(-0.22);
+      this.earPitch = spring(0.10);
       this.earSquashL = spring(1);
       this.earSquashR = spring(1);
       this.earBendL = spring(0);
       this.earBendR = spring(0);
       this.earFlickL = spring(0);
       this.earFlickR = spring(0);
+      this.suspLagY = spring(0);
       this.petBlend = spring(0);
       this.petUntil = 0;
       this.nextFlickAt = performance.now() + rand(1500, 3800);
@@ -3909,7 +3948,6 @@ engine.GROK_GEO.solids = {
     setCatOptions(patch = {}) {
       this._initCatState();
       Object.assign(this._catOpts, patch);
-      this._updateCatColors();
       this._paint(performance.now());
     }
 
@@ -3917,10 +3955,10 @@ engine.GROK_GEO.solids = {
       this._initCatState();
       super.setState(name, opts);
       if (!this.reduceMotion && this.earSquashL) {
-        // Give ears a playful Q-jelly boing on state transitions!
         const j = this._catOpts?.jellyScale ?? 1;
-        this.earSquashL.v -= 1.6 * j;
-        this.earSquashR.v -= 1.6 * j;
+        this.earSquashL.v -= 1.7 * j;
+        this.earSquashR.v -= 1.7 * j;
+        this.suspLagY.v -= 38 * j;
       }
     }
 
@@ -3940,12 +3978,14 @@ engine.GROK_GEO.solids = {
       const j = this._catOpts.jellyScale ?? 1;
       const pick = which === "random" ? (Math.random() < 0.44 ? "left" : Math.random() < 0.88 ? "right" : "both") : which;
       if (pick === "left" || pick === "both") {
-        this.earFlickL.v += rand(210, 310) * j;
-        this.earSquashL.v += 1.9 * j;
+        this.earFlickL.v += rand(190, 280) * j;
+        this.earYawL.v += rand(3.0, 4.8) * (Math.random() < 0.5 ? 1 : -1) * j;
+        this.earSquashL.v += 1.8 * j;
       }
       if (pick === "right" || pick === "both") {
-        this.earFlickR.v += rand(210, 310) * j;
-        this.earSquashR.v += 1.9 * j;
+        this.earFlickR.v += rand(190, 280) * j;
+        this.earYawR.v += rand(3.0, 4.8) * (Math.random() < 0.5 ? 1 : -1) * j;
+        this.earSquashR.v += 1.8 * j;
       }
     }
 
@@ -3956,10 +3996,12 @@ engine.GROK_GEO.solids = {
       this.petBlend.t = 1;
       if (!this.reduceMotion) {
         const j = this._catOpts.jellyScale ?? 1;
-        this.earFlickL.v += 260 * j;
-        this.earFlickR.v += 240 * j;
-        this.earSquashL.v += 3.2 * j;
-        this.earSquashR.v += 3.0 * j;
+        this.earFlickL.v += 230 * j;
+        this.earFlickR.v += 210 * j;
+        this.earYawL.v += 4.2 * j;
+        this.earYawR.v -= 4.2 * j;
+        this.earSquashL.v += 3.0 * j;
+        this.earSquashR.v += 2.8 * j;
         this.ty.v -= 36;
         if (this.overlay.x < 0.2) this._morphEyes(2, 11);
         this.particles?.burst(16, 0.9, 0.25);
@@ -3972,52 +4014,46 @@ engine.GROK_GEO.solids = {
         const j = this._catOpts?.jellyScale ?? 1;
         this.earSquashL.v -= 3.2 * j;
         this.earSquashR.v -= 3.2 * j;
+        this.suspLagY.v += 90 * j;
       }
-    }
-
-    setColor(id, scheme) {
-      super.setColor(id, scheme);
-      this._updateCatColors();
-    }
-
-    setInk(flat) {
-      super.setInk(flat);
-      this._updateCatColors();
-    }
-
-    setEyeColor(color) {
-      super.setEyeColor(color);
-      this._updateCatColors();
-    }
-
-    _updateCatColors() {
-      if (!this.svg) return;
-      const fg = this.inkFlat || "#ffad12";
-      const bg = this.eyeColor || "#171717";
-      this.svg.style.setProperty("--ear-inner", resolveInnerEarColor(fg, bg));
     }
 
     _build() {
       this._initCatState();
       super._build();
 
-      this.earBackG = svgEl("g", { "data-q-ears-back": "" });
-      this.earFrontG = svgEl("g", { "data-q-ears-front": "" });
+      const defs = this.svg.querySelector("defs") || this.svg.insertBefore(svgEl("defs"), this.svg.firstChild);
+      this.earBackG = svgEl("g", { "data-tetra-ears-back": "" });
+      this.earFrontG = svgEl("g", { "data-tetra-ears-front": "" });
 
-      this.earNodes = [0, 1].map(() => {
-        const backOuter = svgEl("path", { fill: "var(--fg, #000)", style: "display:none" });
-        const outer = svgEl("path", { fill: "var(--fg, #000)" });
-        const inner = svgEl("path", { fill: "var(--ear-inner, #ffc261)", style: "display:none" });
-        this.earBackG.appendChild(backOuter);
-        this.earFrontG.appendChild(outer);
-        this.earFrontG.appendChild(inner);
-        return { backOuter, outer, inner };
+      const uid = Math.random().toString(36).slice(2, 8);
+      this.earNodes = [0, 1].map((idx) => {
+        const clipId = `tet-clip-${uid}-${idx}`;
+        const cp = svgEl("clipPath", { id: clipId });
+        const clipPathEl = svgEl("path");
+        cp.appendChild(clipPathEl);
+        defs.appendChild(cp);
+
+        const makeHalf = () => {
+          const gWrap = svgEl("g", { style: "display:none" });
+          const outer = svgEl("path", { fill: "var(--fg, #000)" });
+          const shadeG = svgEl("g", { "clip-path": `url(#${clipId})` });
+          const facets = [0, 1, 2].map(() => svgEl("path", { style: "display:none" }));
+          facets.forEach((fc) => shadeG.appendChild(fc));
+          gWrap.appendChild(outer);
+          gWrap.appendChild(shadeG);
+          return { gWrap, outer, facets };
+        };
+
+        const back = makeHalf();
+        const front = makeHalf();
+        this.earBackG.appendChild(back.gWrap);
+        this.earFrontG.appendChild(front.gWrap);
+        return { clipPathEl, back, front };
       });
 
-      // Attach exclusively to this.group (the main circle / body!) so ears naturally follow every morph & bounce
       this.group.insertBefore(this.earBackG, this.body);
-      this.group.insertBefore(this.earFrontG, this.body.nextSibling);
-      this._updateCatColors();
+      this.group.insertBefore(this.earFrontG, this.body);
     }
 
     _tick(now) {
@@ -4038,58 +4074,62 @@ engine.GROK_GEO.solids = {
           } else {
             this.twitchEar("random");
             const fast = this.state === "searching" || this.state === "listening" || this.state === "curious";
-            this.nextFlickAt = now + (fast ? rand(1200, 2700) : rand(2600, 5800));
+            this.nextFlickAt = now + (fast ? rand(1200, 2600) : rand(2500, 5600));
           }
         }
 
-        const pose = moodEarPose(this.state, mt, dtState, now, this.stateAt, petting);
-        let ptrL = 0, ptrR = 0;
+        const pose = moodTetraPose(this.state, mt, dtState, now, this.stateAt, petting);
+        let ptrX = 0, ptrY = 0;
         if (this.followPointer && this.pointerRaw) {
-          ptrL = clamp(-this.pointer.x * 0.26 - this.pointer.y * 0.16, -7, 8);
-          ptrR = clamp(this.pointer.x * 0.26 - this.pointer.y * 0.16, -7, 8);
+          ptrX = clamp(this.pointer.x / 18, -1, 1);
+          ptrY = clamp(this.pointer.y / 12, -1, 1);
         }
 
-        this.earPitchL.t = pose.pL + ptrL * 0.45;
-        this.earPitchR.t = pose.pR + ptrR * 0.45;
-        this.earSplayL.t = pose.sL - ptrL * 0.8 + (this._catOpts.splayOffset || 0);
-        this.earSplayR.t = pose.sR - ptrR * 0.8 + (this._catOpts.splayOffset || 0);
-        this.earDroopL.t = pose.dL;
-        this.earDroopR.t = pose.dR;
+        const crOff = this._catOpts.crownOffset || 0;
+        this.earLiftL.t = pose.lift - ptrY * 2.5;
+        this.earLiftR.t = pose.lift - ptrY * 2.5;
+        this.earSplayL.t = pose.sL + ptrX * 4.5 + crOff;
+        this.earSplayR.t = pose.sR - ptrX * 4.5 + crOff;
+        this.earYawL.t = pose.yawL + ptrX * 0.28;
+        this.earYawR.t = pose.yawR + ptrX * 0.28;
+        this.earPitch.t = pose.pitch + ptrY * 0.22;
 
-        // Feed vertical & lateral body acceleration into Q-jelly ear squash & tip bend!
         const j = this._catOpts.jellyScale ?? 1;
         const accelY = (this.ty.v - this._prevTyV) / Math.max(dt, 0.004);
         this._prevTyV = this.ty.v;
         const hopVel = this.hopAt > 0 ? Math.cos(((now - this.hopAt) / 500) * Math.PI) * 55 : 0;
 
-        this.earSquashL.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.20);
-        this.earSquashR.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.20);
+        this.suspLagY.t = this.reduceMotion ? 0 : clamp(-(this.ty.v + hopVel) * 0.06 * j, -8, 8);
+
+        this.earSquashL.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.22);
+        this.earSquashR.t = pose.sq + clamp((this.ty.v + hopVel) * 0.0022 * j, -0.16, 0.22);
         if (!this.reduceMotion && Math.abs(accelY) > 120) {
-          const impulse = clamp(accelY * 0.0007 * j, -1.8, 1.8);
-          this.earSquashL.v += impulse;
-          this.earSquashR.v += impulse;
+          const imp = clamp(accelY * 0.0007 * j, -1.8, 1.8);
+          this.earSquashL.v += imp;
+          this.earSquashR.v += imp;
         }
 
-        const whip = this.reduceMotion ? 0 : clamp((-this.tx.v * 0.16 - this.spin.v * 0.24) * j, -18, 18);
+        const whip = this.reduceMotion ? 0 : clamp((-this.tx.v * 0.16 - this.spin.v * 0.24) * j, -16, 16);
         this.earBendL.t = -whip;
         this.earBendR.t = whip;
 
         const nSteps = springSteps(dt);
         const step = dt / nSteps;
         for (let i = 0; i < nSteps; i++) {
-          stepSpring(this.earPitchL, 14, 0.56, step);
-          stepSpring(this.earPitchR, 14, 0.56, step);
+          stepSpring(this.earLiftL, 13, 0.55, step);
+          stepSpring(this.earLiftR, 13, 0.55, step);
           stepSpring(this.earSplayL, 13, 0.58, step);
           stepSpring(this.earSplayR, 13, 0.58, step);
-          stepSpring(this.earDroopL, 12, 0.65, step);
-          stepSpring(this.earDroopR, 12, 0.65, step);
-          // True Q-bouncy jelly springs (underdamped damp ~ 0.34-0.38)
+          stepSpring(this.earYawL, 14, 0.48, step);
+          stepSpring(this.earYawR, 14, 0.48, step);
+          stepSpring(this.earPitch, 13, 0.60, step);
           stepSpring(this.earSquashL, 18, 0.34, step);
           stepSpring(this.earSquashR, 18, 0.34, step);
           stepSpring(this.earBendL, 16, 0.36, step);
           stepSpring(this.earBendR, 16, 0.36, step);
           stepSpring(this.earFlickL, 24, 0.30, step);
           stepSpring(this.earFlickR, 24, 0.30, step);
+          stepSpring(this.suspLagY, 17, 0.44, step);
           stepSpring(this.petBlend, 10, 0.8, step);
         }
       }
@@ -4104,9 +4144,8 @@ engine.GROK_GEO.solids = {
       if (!this.earNodes) return;
       if (!this._catOpts?.enabled) {
         for (const n of this.earNodes) {
-          n.outer.style.display = "none";
-          n.inner.style.display = "none";
-          n.backOuter.style.display = "none";
+          n.back.gWrap.style.display = "none";
+          n.front.gWrap.style.display = "none";
         }
         return;
       }
@@ -4117,23 +4156,23 @@ engine.GROK_GEO.solids = {
       const yl = clamp(this.overlay.x, 0, 1);
       const mix = clamp(this.overlayMix.x, 0, 1);
 
-      // Smoothly blend viewBox between Big-Q-Ear Cat Head framing (yl=0) and Overlay framing (yl=1)
       const shrink = 1 - Dke(clamp((this.pxW - 44) / 90, 0, 1));
       const pScale = this.pose.scale || 1;
       const zCur = T.overlayViewZoom(this.ovKind, pScale);
       const zPrev = T.overlayViewZoom(this.ovPrev, pScale);
       const zoom = 1 + (zCur * mix + zPrev * (1 - mix) - 1) * yl * shrink;
-      const sizeBoost = clamp(this._catOpts.sizeScale ?? 1, 0.7, 1.45);
-      const baseHalf = lerp(144 + (sizeBoost - 1) * 26, T.VIEW_HALF, yl * 0.75);
+      const sb = clamp(this._catOpts.sizeScale ?? 1, 0.6, 1.45);
+      const crExtra = Math.max(0, this._catOpts.crownOffset ?? 0) * 0.45;
+      const flExtra = Math.max(0, this._catOpts.flareOffset ?? 0) * 0.55;
+      const baseHalf = lerp(142 + (sb - 1) * 26 + crExtra + flExtra, T.VIEW_HALF, yl * 0.86);
       const half = baseHalf / zoom;
       const midX = T.VIEW_MID;
-      const midY = lerp(98 - (sizeBoost - 1) * 14, T.VIEW_MID, yl);
+      const midY = lerp(104 - (sb - 1) * 10, T.VIEW_MID, yl);
       this.svg.setAttribute(
         "viewBox",
         `${(midX - half).toFixed(2)} ${(midY - half).toFixed(2)} ${(half * 2).toFixed(2)} ${(half * 2).toFixed(2)}`
       );
 
-      // Subtle purr jiggle on petting
       const petAmt = clamp(this.petBlend.x, 0, 1);
       if (petAmt > 0.01 && !this.reduceMotion) {
         const px = Math.sin(now * 0.055) * 1.4 * petAmt;
@@ -4142,19 +4181,16 @@ engine.GROK_GEO.solids = {
         this.group.setAttribute("transform", `translate(${px.toFixed(2)} ${py.toFixed(2)}) ${curTr}`);
       }
 
-      // When writing morphs this.body into an upside-down sharp pencil cone nib under the pencil barrel, tuck ears smoothly
       const pencilAmt = this.fx ? this.fx.amount("pencil", this.ovKind, this.ovPrev, yl, mix) : 0;
       const pencilVis = 1 - clamp(pencilAmt * 1.25, 0, 1);
       if (pencilVis <= 0.02) {
         for (const n of this.earNodes) {
-          n.outer.style.display = "none";
-          n.inner.style.display = "none";
-          n.backOuter.style.display = "none";
+          n.back.gWrap.style.display = "none";
+          n.front.gWrap.style.display = "none";
         }
         return;
       }
 
-      // Live contour ring of the main circle / shape (matching super._paint)
       const morphK = K2(clamp(this.shapeSpring.x, 0, 1));
       const morphing = morphK < 0.999 && this.prevRing;
       const restRing = morphing
@@ -4172,7 +4208,6 @@ engine.GROK_GEO.solids = {
         liveRing = Jc >= 1 ? to : FX.lerpRing(liveRing, to, K2(Jc));
       }
 
-      // Derive subtle 3D head yaw from live eye midpoint (fades to 0 when morphed into an overlay circle)
       const morphT = clamp(this.eyeMorph.x, 0, 1);
       const polys = this._currentPolys(morphT);
       const rawC0 = centroid(polys[0]);
@@ -4187,121 +4222,117 @@ engine.GROK_GEO.solids = {
         return R + li * R * (shape.face.sx || 1) * 1.1 + this.gazeX.x * 0.45 + (this.pointer?.x || 0) * 0.4;
       };
       const eyeMidX = (mapEyeX(rawC0) + mapEyeX(rawC1)) / 2;
-      const gazeYaw = clamp((eyeMidX - R) / R, -0.8, 0.8) * 0.18 * (1 - yl);
-
-      // Use only full-turn 3D spins (extras.turn), not overlayTurn (which parks at odd multiples of PI to hide eyes)
+      const gazeYaw = clamp((eyeMidX - R) / R, -0.8, 0.8) * 0.22 * (1 - yl);
       const cyl = this.extras?.turn != null ? this.extras.turn : 0;
       const totalYaw = gazeYaw + cyl;
 
-      // Interpolate ear profile across shape morph AND circle overlay morph (Jc -> blob circle)
-      const curProf = BIG_Q_PROFILES[this.shapeName] || BIG_Q_PROFILES.blob;
-      const prevProf = BIG_Q_PROFILES[this.prevShape] || curProf;
-      let prof = morphing ? lerpProfile(prevProf, curProf, morphK) : { ...curProf };
-      if (Jc > 0.001) {
-        prof = lerpProfile(prof, BIG_Q_PROFILES.blob, K2(Jc));
-      }
+      const curP = TETRA_PROFILES[this.shapeName] || TETRA_PROFILES.blob;
+      const prevP = TETRA_PROFILES[this.prevShape] || curP;
+      const lerpP = (a, b, t) => ({
+        az: lerp(a.az, b.az, t),
+        splay: lerp(a.splay, b.splay, t),
+        flare: lerp(a.flare, b.flare, t),
+        scale: lerp(a.scale, b.scale, t),
+        sink: lerp(a.sink, b.sink, t),
+      });
+      let prof = morphing ? lerpP(prevP, curP, morphK) : { ...curP };
+      if (Jc > 0.001) prof = lerpP(prof, TETRA_PROFILES.blob, K2(Jc));
 
-      // Small-size & shrunk-overlay readability boost so the main circle's Q-ears always read clearly
       const smallFactor = 1 - clamp((this.pxW - 26) / 42, 0, 1);
-      const overlayEarBoost = 1 + 0.30 * yl;
-      const scaleMul = (this._catOpts.sizeScale ?? 1) * (1 + 0.10 * smallFactor) * overlayEarBoost * pencilVis;
-      const roundMul = this._catOpts.roundScale ?? 1;
+      const overlayEarBoost = 1 + 0.34 * yl;
+      const scaleMul = prof.scale * sb * (1 + 0.12 * smallFactor) * overlayEarBoost * pencilVis;
 
-      const inertialDroop = this.reduceMotion ? 0 : clamp(this.ty.v * 0.085 * (this._catOpts.jellyScale ?? 1), -15, 15);
-      const inertialTilt = this.reduceMotion ? 0 : clamp(-this.spin.v * 0.14 * (this._catOpts.jellyScale ?? 1), -15, 15);
-
-      // Extra Q-bounce on thinking dots wave pulse!
-      let dotPopSquash = 0;
+      let dotPopSq = 0;
+      let dotExtraLift = 0;
       if ((this.ovKind === "dots" || this.ovPrev === "dots") && yl > 0.2 && this.fx) {
         const pulse = this.fx.dotsPulse(now, 1, yl, this.reduceMotion);
-        dotPopSquash = -(pulse.pop - 1) * 0.85;
+        dotPopSq = -(pulse.pop - 1) * 0.9;
+        dotExtraLift = (pulse.pop - 0.84) * 15;
       }
 
-      const baseLon = 65 * (Math.PI / 180);
+      const baseLon = 62 * (Math.PI / 180);
       const sinBase = Math.sin(baseLon);
+      const roundR = this._catOpts.roundR ?? 9.0;
+      const flareOffset = this._catOpts.flareOffset ?? 0;
+      const show3d = !!this._catOpts.shading3d;
 
       for (let i = 0; i < 2; i++) {
         const node = this.earNodes[i];
         const phi0 = i === 0 ? -baseLon : baseLon;
         const phi = phi0 + totalYaw;
-        const u = clamp(Math.sin(phi) / sinBase, -1.14, 1.14);
+        const u = clamp(Math.sin(phi) / sinBase, -1.12, 1.12);
         const z = Math.cos(phi);
-        const sideSign = u >= 0 ? 1 : -1;
 
-        const azRad = (prof.az * Math.PI) / 180;
-        const alphaMid = -Math.PI / 2 + u * azRad;
-        const foreshorten = 0.56 + 0.44 * Math.abs(z);
-        const halfSpanRad = ((prof.span * foreshorten * clamp(this._catOpts.sizeScale ?? 1, 0.8, 1.22)) / 2) * (Math.PI / 180);
-        const filletRad = (prof.fillet * foreshorten) * (Math.PI / 180);
-
-        const alphaIn = alphaMid - sideSign * halfSpanRad;
-        const alphaOut = alphaMid + sideSign * halfSpanRad;
-        const alphaFIn = alphaIn - sideSign * filletRad;
-        const alphaFOut = alphaOut + sideSign * filletRad;
-
-        const S_mid = sampleRingAtRad(liveRing, alphaMid);
-        const S_in = sampleRingAtRad(liveRing, alphaIn);
-        const S_out = sampleRingAtRad(liveRing, alphaOut);
-        const F_in = sampleRingAtRad(liveRing, alphaFIn);
-        const F_out = sampleRingAtRad(liveRing, alphaFOut);
-
-        const pitch = i === 0 ? this.earPitchL.x : this.earPitchR.x;
         const splay = i === 0 ? this.earSplayL.x : this.earSplayR.x;
-        const droop = (i === 0 ? this.earDroopL.x : this.earDroopR.x) + inertialDroop;
         const flick = i === 0 ? this.earFlickL.x : this.earFlickR.x;
-        const squash = (i === 0 ? this.earSquashL.x : this.earSquashR.x) + dotPopSquash;
-        const bend = (i === 0 ? this.earBendL.x : this.earBendR.x) + flick * 0.25;
+        const lift = (i === 0 ? this.earLiftL.x : this.earLiftR.x) + dotExtraLift;
+        const sq = (i === 0 ? this.earSquashL.x : this.earSquashR.x) + dotPopSq;
+        const bd = (i === 0 ? this.earBendL.x : this.earBendR.x) + flick * 0.18;
+        const localYaw = (i === 0 ? this.earYawL.x : this.earYawR.x) + totalYaw * 0.85;
+        const localPitch = this.earPitch.x;
 
-        const splayDeg = (prof.splay + splay + flick * 0.5) * u + inertialTilt;
-        const angleRad = -Math.PI / 2 + (splayDeg * Math.PI) / 180;
-        const earLen = prof.len * scaleMul * (1 + pitch * 0.012) * (0.86 + 0.14 * Math.abs(z));
+        // Anchor position sits near the top crown (prof.az ~ 34°), moving cleanly along the top skull arc
+        const effAz = clamp(prof.az + splay * 0.88, 12, 78);
+        const alphaMid = -Math.PI / 2 + u * ((effAz * Math.PI) / 180);
+        const S_mid = sampleRingAtRad(liveRing, alphaMid);
 
-        const paths = buildBigQEar({
-          F_in, S_in, S_mid, S_out, F_out,
-          R,
-          earLen,
-          angleRad,
-          droop,
-          bend,
-          squash,
-          tipR: prof.tipR * roundMul * scaleMul,
-          bulge: prof.bulge * scaleMul,
-          sideSign,
+        const rollDeg = (prof.splay + splay * 0.92 + flick * 0.42) * u;
+        const rollRad = (rollDeg * Math.PI) / 180;
+        const axisRad = -Math.PI / 2 + rollRad;
+
+        // Outward flare tilts the apex outward to a wide ~57° cat-ear direction WITHOUT sliding the base off the top crown!
+        const flareX = (prof.flare + flareOffset * 0.9) * u;
+        const centerDist = -prof.sink * scaleMul + lift;
+        const earCX = S_mid[0] + Math.cos(axisRad) * centerDist;
+        const earCY = S_mid[1] + Math.sin(axisRad) * centerDist + this.suspLagY.x;
+
+        const tet = build3DTetraEar({
+          cx: earCX,
+          cy: earCY,
+          scale: scaleMul,
+          roundR,
+          plump: 3.2,
+          flareX,
+          squash: sq,
+          bend: bd,
+          yawRad: localYaw,
+          pitchRad: localPitch,
+          rollRad,
+          isDarkBody: this.eyeColor === "#f5f5f5",
         });
 
-        if (z >= -0.05) {
-          node.backOuter.style.display = "none";
-          node.outer.style.display = "";
-          node.outer.setAttribute("d", paths.outerD);
+        node.clipPathEl.setAttribute("d", tet.outerD);
 
-          if (this._catOpts.innerEars && z > 0.08 && yl < 0.5) {
-            const op = clamp((z - 0.08) / 0.35, 0, 1) * (1 - clamp(yl * 2, 0, 1));
-            node.inner.style.display = "";
-            node.inner.setAttribute("d", paths.innerD);
-            node.inner.setAttribute("opacity", op.toFixed(3));
+        const activeHalf = z >= 0 ? node.front : node.back;
+        const hiddenHalf = z >= 0 ? node.back : node.front;
+        hiddenHalf.gWrap.style.display = "none";
+        activeHalf.gWrap.style.display = "";
+        activeHalf.outer.setAttribute("d", tet.outerD);
+
+        for (let k = 0; k < 3; k++) {
+          const fc = activeHalf.facets[k];
+          const sp = show3d ? tet.shadePolys[k] : null;
+          if (sp) {
+            fc.style.display = "";
+            fc.setAttribute("d", sp.d);
+            fc.setAttribute("fill", sp.fill);
+            fc.setAttribute("opacity", sp.opacity);
           } else {
-            node.inner.style.display = "none";
+            fc.style.display = "none";
           }
-        } else {
-          node.outer.style.display = "none";
-          node.inner.style.display = "none";
-          node.backOuter.style.display = "";
-          node.backOuter.setAttribute("d", paths.outerD);
         }
       }
     }
   }
 
   g.NekoCharacter = NekoCharacter;
-  g.NEKO_HELPERS = { BIG_Q_PROFILES, resolveInnerEarColor };
+  g.NEKO_HELPERS = { TETRA_PROFILES, build3DTetraEar };
 })(engine);
 
-
-/* Showcase UI Logic v2 — Big Q-Triangle Cat Ears on Main Circle + All Original Morphs Preserved */
+/* Showcase UI Logic v3 — Whole 3D Q-Rounded Tetrahedron Cat Ears on Main Circle */
 (function () {
   const NekoCharacter = engine.NekoCharacter;
   const GrokCharacter = engine.GrokCharacter;
-  const { resolveInnerEarColor } = engine.NEKO_HELPERS;
 
   const COLOR_PRESETS = [
     { id: "amber", label: "琥珀黄", value: "#ffad12" },
@@ -4319,39 +4350,37 @@ engine.GROK_GEO.solids = {
   ];
 
   const SHAPE_PRESETS = [
-    { id: "blob", label: "水滴 (主圆)", desc: "默认主圆轮廓，宽基底大三角 Q 耳与脸颊弧线 G1 切线圆滑相融" },
-    { id: "squircle", label: "方圆", desc: "自左上/右上圆角自然隆起饱满大三角 Q 耳" },
-    { id: "pebble", label: "鹅卵石", desc: "贴合横向鹅卵石弧顶，宽距大三角软萌猫耳" },
-    { id: "hex", label: "六边形", desc: "保留六边形形态，顶部两侧融合圆角大三角 Q 耳" },
-    { id: "gem", label: "宝石", desc: "多面宝石轮廓与饱满 Q 弹大猫耳结合" },
-    { id: "crystal", label: "晶石", desc: "窄冠晶石比例自适应收拢耳距" },
-    { id: "shield", label: "护盾", desc: "护盾顶弧两侧挺立大三角 Q 耳" },
-    { id: "cloud", label: "云朵", desc: "超大圆角蓬松 Q 耳柔和嵌入云朵顶冠" },
-    { id: "teardrop", label: "露珠", desc: "双侧加长大三角 Q 耳拱卫露珠尖顶" },
-    { id: "leaf", label: "嫩叶", desc: "草系流线与大三角 Q 耳平滑过渡" },
-    { id: "capsule", label: "胶囊", desc: "自适应 0.64 窄幅机身的大三角幼猫耳" },
-    { id: "dome", label: "穹顶", desc: "稳坐穹顶弧面的趴卧大耳猫球轮廓" },
+    { id: "blob", label: "水滴 (主圆)", desc: "默认主圆轮廓，两颗放大宽角 (48°) 的 3D 圆角四面体直接深入头内穿模结合" },
+    { id: "squircle", label: "方圆", desc: "方圆肩部内嵌穿模一对宽张角饱满四面体大三角耳" },
+    { id: "pebble", label: "鹅卵石", desc: "贴合横向鹅卵石弧度的 49° 宽展穿模四面体 Q 耳" },
+    { id: "hex", label: "六边形", desc: "多边形轮廓与穿模三维四面体几何语言天然一体" },
+    { id: "gem", label: "宝石", desc: "宝石切面主体内嵌穿模双侧立体四面体大猫耳" },
+    { id: "crystal", label: "晶石", desc: "晶簇冠部自适应深度穿模的宽角四面体猫耳" },
+    { id: "shield", label: "护盾", desc: "护盾顶弧两侧深入穿模一对宽角四面体猫耳" },
+    { id: "cloud", label: "云朵", desc: "云朵主体内嵌圆润膨胀的大号四面体 Q 耳" },
+    { id: "teardrop", label: "露珠", desc: "露珠斜肩两侧直接穿模生长出宽角四面体大耳" },
+    { id: "leaf", label: "嫩叶", desc: "嫩叶轮廓与深穿模四面体猫耳浑然一体" },
+    { id: "capsule", label: "胶囊", desc: "适配 0.64 修长比例的深穿模四面体幼猫耳" },
+    { id: "dome", label: "穹顶", desc: "穹顶弧面两侧深穿模嵌合大号宽角四面体猫耳" },
   ];
 
-  // Core 11 Zakura Bot Runtime States (preserving 100% of original engine.js morphs!)
   const CORE_BOT_STATES = [
-    { id: "idle", label: "空闲", morph: "主圆本体", desc: "纯色极简大三角 Q 耳剪影，呼吸起伏 + 随机单侧 Q 弹抖耳" },
-    { id: "thinking", label: "思考中", morph: "三圆点波浪 (dots)", desc: "保留原版三点跳动形态：仅中间主圆保留 Q 弹大猫耳 (● 🐱 ●)，随波浪弹跳形变" },
-    { id: "listening", label: "等待确认", morph: "主圆倾听", desc: "大三角 Q 耳拔高前倾，配合原版点头动作产生果冻惯性回弹" },
-    { id: "searching", label: "搜索中", morph: "主圆扫视", desc: "原版左右大幅扫视 + 360° 转身，双侧大 Q 耳如雷达交替摆动" },
-    { id: "working", label: "执行中", morph: "主圆律动", desc: "原版 1.6Hz 专注律动 + 周期转身，大 Q 耳微后掠并随节拍 Q 弹挤压" },
-    { id: "writing", label: "写入中", morph: "原版铅笔书写 (pencil)", desc: "完整保留原版变形为胶囊铅笔书写流畅墨迹，笔尖收拢猫耳不穿模" },
-    { id: "receiving", label: "读取中", morph: "原版粒子汇聚 (receive)", desc: "保留原版外部粒子飞入主圆 + 波纹扩散，仅中心主圆带 Q 耳并在接住瞬间弹跳" },
-    { id: "sending", label: "发送中", morph: "原版发射粒子 (send)", desc: "保留原版中心主圆蓄力向右上发射粒子与波纹，主圆大 Q 耳同步蓄力弹起" },
-    { id: "uploading", label: "上传中", morph: "原版轨道停靠 (dock)", desc: "保留原版粒子飞入环绕中心主圆旋转，仅中心主圆保留 Q 弹猫耳" },
-    { id: "sad", label: "运行失败", morph: "主圆低落", desc: "大三角 Q 耳向两侧大幅折叠下垂为「委屈大飞机耳」，小尺寸下一眼可辨异常" },
-    { id: "sleeping", label: "已断开", morph: "主圆休眠", desc: "保留原版闭眼均匀呼吸姿态，大三角 Q 耳柔和外摊微垂" },
+    { id: "idle", label: "空闲", morph: "主圆 + 宽角穿模四面体大耳", desc: "两颗整块大尺寸 3D 圆角四面体以 48° 宽外展角直接深入头内穿模，底部完全包入球体，棱面光影沿球面自然截断" },
+    { id: "thinking", label: "思考中", morph: "原版三点跳动 (● 🐱 ●)", desc: "保留原版三圆点波浪形态：仅中间主要圆圈穿模长出一对宽角四面体 Q 耳同步弹跳" },
+    { id: "listening", label: "等待确认", morph: "宽角四面体前倾竖耳", desc: "两颗穿模四面体大耳向上提拉并朝前旋转倾听，随点头做果冻回弹" },
+    { id: "searching", label: "搜索中", morph: "四面体 3D 雷达扫视", desc: "两颗大四面体猫耳在头内基座上绕 Y 轴交替 3D 旋转扫描，中央三维棱线清晰交替" },
+    { id: "working", label: "执行中", morph: "专注律动", desc: "原版 1.6Hz 专注节拍，穿模四面体大耳微后掠并随节拍做等体积 Q 弹挤压形变" },
+    { id: "writing", label: "写入中", morph: "原版铅笔书写", desc: "完整保留原版变形为胶囊铅笔书写墨迹，笔尖收拢时耳朵平滑缩入" },
+    { id: "receiving", label: "读取中", morph: "粒子汇入主圆", desc: "外部粒子飞入中心主圆，每次命中瞬间中心圆上的穿模四面体双耳同步 Q 弹跳起" },
+    { id: "sending", label: "发送中", morph: "主圆发射粒子", desc: "中心主圆蓄力向右上发射粒子，穿模四面体双耳同步外压蓄力再弹起" },
+    { id: "uploading", label: "上传中", morph: "轨道停靠", desc: "粒子飞入环绕中心带大号穿模四面体 Q 耳的主圆旋转" },
+    { id: "sad", label: "运行失败", morph: "宽展下垂四面体飞机耳", desc: "两颗大四面体猫耳沿头骨弧线大幅外展下垂至 70° 飞机耳，底部始终稳固嵌于头内不露底角" },
+    { id: "sleeping", label: "已断开", morph: "休眠宽垂四面体", desc: "保留原版闭眼均匀呼吸姿态，两颗穿模四面体大耳柔和向两侧外倾休眠" },
   ];
 
-  // Additional Original Morphs & Reactions from engine.js
   const EXTRA_MORPH_GROUPS = [
     {
-      title: "原版形态变形 (Agent & Product Morphs — 仅中心主圆带大 Q 耳)",
+      title: "原版形态变形 (Agent & Product Morphs — 仅中心主圆携带完整四面体猫耳)",
       items: [
         { id: "orbit", label: "轨道环绕 (orbit)" },
         { id: "radar", label: "声呐雷达 (radar)" },
@@ -4368,9 +4397,9 @@ engine.GROK_GEO.solids = {
       ],
     },
     {
-      title: "原版情绪反馈 (Reactions — 果冻 Q 耳物理联动)",
+      title: "原版情绪反馈 (Reactions — 三维四面体姿态与果冻弹性联动)",
       items: [
-        { id: "waking", label: "苏醒抖耳 (waking)" },
+        { id: "waking", label: "苏醒弹耳 (waking)" },
         { id: "happy", label: "开心 (happy)" },
         { id: "excited", label: "兴奋蹦跳 (excited)" },
         { id: "curious", label: "好奇歪头 (curious)" },
@@ -4404,15 +4433,16 @@ engine.GROK_GEO.solids = {
     mood: "idle",
     color: "#ffad12",
     shape: "blob",
-    compareMode: "cat", // "cat" | "split" | "orig"
-    activeTab: "states", // "states" | "morphs" | "shapes" | "scenarios"
+    compareMode: "cat",
+    activeTab: "states",
     catOpts: {
       enabled: true,
-      innerEars: false, // Pure solid silhouette by default!
       sizeScale: 1.0,
-      roundScale: 1.0,
-      splayOffset: 0,
+      roundR: 9.0,
+      crownOffset: 0,
+      flareOffset: 0,
       jellyScale: 1.0,
+      shading3d: true,
     },
     selectedBotIdx: 0,
   };
@@ -4439,22 +4469,24 @@ engine.GROK_GEO.solids = {
       eyeColor: resolveEyeColor(col),
       followPointer: !!overrides.followPointer,
       catMode: state.catOpts.enabled,
-      innerEars: state.catOpts.innerEars,
       earSizeScale: state.catOpts.sizeScale,
-      earRoundScale: state.catOpts.roundScale,
-      earSplayOffset: state.catOpts.splayOffset,
+      earRoundR: state.catOpts.roundR,
+      earCrownOffset: state.catOpts.crownOffset,
+      earFlareOffset: state.catOpts.flareOffset,
       earJellyScale: state.catOpts.jellyScale,
+      earShading3d: state.catOpts.shading3d,
     });
   }
 
   function applyCatOpts(actor, enabledOverride) {
     actor.setCatOptions({
       enabled: enabledOverride ?? state.catOpts.enabled,
-      innerEars: state.catOpts.innerEars,
       sizeScale: state.catOpts.sizeScale,
-      roundScale: state.catOpts.roundScale,
-      splayOffset: state.catOpts.splayOffset,
+      roundR: state.catOpts.roundR,
+      crownOffset: state.catOpts.crownOffset,
+      flareOffset: state.catOpts.flareOffset,
       jellyScale: state.catOpts.jellyScale,
+      shading3d: state.catOpts.shading3d,
     });
   }
 
@@ -4496,8 +4528,8 @@ engine.GROK_GEO.solids = {
         titleEl.textContent = `${info.label} (${info.id}) · ${info.morph}`;
         descEl.textContent = info.desc;
       } else {
-        titleEl.textContent = `原版状态：${state.mood} · 仅主圆附带大三角 Q 弹猫耳`;
-        descEl.textContent = "100% 保留原引擎形态变化、粒子与眼神动画，主圆上的大三角 Q 耳随加速度实时果冻回弹。";
+        titleEl.textContent = `原版状态：${state.mood} · 主圆 + 独立三维四面体大猫耳`;
+        descEl.textContent = "完整保留原引擎形态变化，两颗完整四面体 Q 耳随三维旋转与磁浮弹簧实时响应。";
       }
     }
 
@@ -4594,7 +4626,7 @@ engine.GROK_GEO.solids = {
       color: "#ff5eb1",
       shape: "blob",
       mood: "idle",
-      subtitle: "空闲 · 纯色大三角 Q 耳呼吸待命",
+      subtitle: "空闲 · 完整四面体双耳磁浮待命",
       unread: false,
       messages: [
         { mine: true, text: "帮我巡检今天 MCP 网关的延迟与错误率" },
@@ -4606,11 +4638,22 @@ engine.GROK_GEO.solids = {
       color: "#ffad12",
       shape: "blob",
       mood: "thinking",
-      subtitle: "思考中 · 原版三圆点跳动（中间主圆带 Q 耳）",
+      subtitle: "思考中 · 原版三圆点跳动（中间主圆带四面体 Q 耳）",
       unread: true,
       messages: [
-        { mine: true, text: "对比一下多租户连接池在高峰期的内存占用" },
-        { mine: false, text: "正在聚合最近 24 小时的采样指标（看顶栏与左侧头像：原版三圆点波浪中仅中心主圆带 Q 弹猫耳）。" },
+        { mine: true, text: "对比多租户连接池在高峰期的内存占用" },
+        { mine: false, text: "观察顶栏与左侧列表：原版三圆点波浪形态中，仅中心主圆携带一对迷你四面体猫耳。" },
+      ],
+    },
+    {
+      name: "Scout 搜索猫",
+      color: "#8b5cf6",
+      shape: "hex",
+      mood: "searching",
+      subtitle: "搜索中 · 两颗四面体猫耳 3D 旋转雷达扫描",
+      unread: false,
+      messages: [
+        { mine: false, text: "两颗独立四面体大耳正在做三维旋转雷达扫描，四个棱面随角度自然交替！" },
       ],
     },
     {
@@ -4618,22 +4661,10 @@ engine.GROK_GEO.solids = {
       color: "#228aff",
       shape: "squircle",
       mood: "writing",
-      subtitle: "写入中 · 原版胶囊铅笔流畅书写墨迹",
+      subtitle: "写入中 · 原版悬浮胶囊铅笔书写墨迹",
       unread: false,
       messages: [
-        { mine: true, text: "把猫耳组件参数整理好写入配置" },
-        { mine: false, text: "正在写入代码……保留了原版变形为铅笔书写的丝滑动效！" },
-      ],
-    },
-    {
-      name: "Emerald 同步器",
-      color: "#00c972",
-      shape: "pebble",
-      mood: "receiving",
-      subtitle: "读取中 · 外部粒子飞入中心 Q 耳主圆",
-      unread: true,
-      messages: [
-        { mine: false, text: "正在持续接收流式事件，每次粒子汇入主圆时大 Q 耳都会随之 Q 弹回跳。" },
+        { mine: false, text: "原版铅笔本身就是「悬浮胶囊笔杆 + 独立笔尖」的几何组合，与现在的独立四面体猫耳语言完全统一！" },
       ],
     },
     {
@@ -4641,11 +4672,10 @@ engine.GROK_GEO.solids = {
       color: "#ff3e51",
       shape: "blob",
       mood: "sad",
-      subtitle: "运行失败 · 委屈大飞机耳一眼识别异常",
+      subtitle: "运行失败 · 四面体大飞机耳下垂告警",
       unread: true,
       messages: [
-        { mine: true, text: "执行夜间镜像推送" },
-        { mine: false, text: "Registry 返回 401 鉴权失败，大三角猫耳已折叠为委屈飞机耳提示异常。" },
+        { mine: false, text: "构建鉴权返回 401，两颗完整四面体大耳已向外大幅翻转下垂提示异常。" },
       ],
     },
     {
@@ -4653,10 +4683,10 @@ engine.GROK_GEO.solids = {
       color: "#262626",
       shape: "dome",
       mood: "sleeping",
-      subtitle: "已断开 · 闭眼呼吸休眠垂耳",
+      subtitle: "已断开 · 闭眼呼吸四面体休眠",
       unread: false,
       messages: [
-        { mine: false, text: "Runner 离线休眠中，唤醒后大 Q 耳将立刻弹起。" },
+        { mine: false, text: "Runner 离线休眠中，石墨黑深色机身上四面体的 3D 棱面高光依然清晰可辨。" },
       ],
     },
   ];
@@ -4712,7 +4742,7 @@ engine.GROK_GEO.solids = {
 
         const ac = makeActor(svg, { mood: "idle", color: bot.color, shape: bot.shape });
         ac.setPaused(state.activeTab !== "scenarios");
-        avWrap.addEventListener("click", () => ac.pet());
+        avWrap.addEventListener("click", () => ac.bounceOnce());
         registry.bubbleActors.push(ac);
         return;
       }
@@ -4755,7 +4785,6 @@ engine.GROK_GEO.solids = {
   }
 
   function initDOM() {
-    // 1. Hero Stage
     const heroSvg = document.getElementById("hero-neko-svg");
     registry.hero = makeActor(heroSvg, { followPointer: true });
     document.getElementById("hero-stage-box")?.addEventListener("click", () => registry.hero?.pet());
@@ -4771,7 +4800,6 @@ engine.GROK_GEO.solids = {
     });
     registry.heroOrig.setPaused(true);
 
-    // 2. Size Strip
     const sizeStrip = document.getElementById("size-scale-strip");
     [
       { px: 24, label: "24px 角标" },
@@ -4788,8 +4816,8 @@ engine.GROK_GEO.solids = {
       box.style.width = `${sz.px}px`;
       box.style.height = `${sz.px}px`;
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.style.width = `${Math.round(sz.px * 1.1)}px`;
-      svg.style.height = `${Math.round(sz.px * 1.1)}px`;
+      svg.style.width = `${Math.round(sz.px * 1.12)}px`;
+      svg.style.height = `${Math.round(sz.px * 1.12)}px`;
       svg.style.overflow = "visible";
       box.appendChild(svg);
       const cap = document.createElement("span");
@@ -4799,11 +4827,10 @@ engine.GROK_GEO.solids = {
       cell.appendChild(cap);
       sizeStrip.appendChild(cell);
       const actor = makeActor(svg);
-      box.addEventListener("click", () => actor.pet());
+      box.addEventListener("click", () => actor.bounceOnce());
       registry.sizes.push({ px: sz.px, actor });
     });
 
-    // 3. Mood Buttons (Core 11 + All Extra Morphs)
     const moodGrid = document.getElementById("ctrl-mood-grid");
     CORE_BOT_STATES.forEach((m) => {
       const btn = document.createElement("button");
@@ -4832,7 +4859,6 @@ engine.GROK_GEO.solids = {
       extraMoodGrid.appendChild(btn);
     });
 
-    // 4. Colors
     const colorRow = document.getElementById("ctrl-color-row");
     COLOR_PRESETS.forEach((c) => {
       const btn = document.createElement("button");
@@ -4855,7 +4881,6 @@ engine.GROK_GEO.solids = {
       syncHeroAndSizes();
     });
 
-    // 5. Shapes
     const shapeGrid = document.getElementById("ctrl-shape-grid");
     SHAPE_PRESETS.forEach((sh) => {
       const btn = document.createElement("button");
@@ -4870,7 +4895,6 @@ engine.GROK_GEO.solids = {
       shapeGrid.appendChild(btn);
     });
 
-    // 6. Sliders & Toggles for Q-Ear Proportions
     const bindSlider = (id, valId, key, fmt) => {
       const el = document.getElementById(id);
       const out = document.getElementById(valId);
@@ -4883,38 +4907,38 @@ engine.GROK_GEO.solids = {
       });
     };
     bindSlider("rng-size", "val-size", "sizeScale", (v) => `${Math.round(v * 100)}%`);
-    bindSlider("rng-round", "val-round", "roundScale", (v) => `${Math.round(v * 100)}%`);
-    bindSlider("rng-splay", "val-splay", "splayOffset", (v) => `${v > 0 ? "+" : ""}${v}°`);
-    bindSlider("rng-jelly", "val-jelly", "jellyScale", (v) => `${Math.round(v * 100)}%`);
+    bindSlider("rng-pos", "val-pos", "crownOffset", (v) => `${Math.round(34 + v)}°`);
+    bindSlider("rng-angle", "val-angle", "flareOffset", (v) => `${Math.round(57 + v)}°`);
+    bindSlider("rng-round", "val-round", "roundR", (v) => `${v.toFixed(1)}px`);
 
     document.getElementById("btn-reset-ears")?.addEventListener("click", () => {
       state.catOpts.sizeScale = 1.0;
-      state.catOpts.roundScale = 1.0;
-      state.catOpts.splayOffset = 0;
+      state.catOpts.crownOffset = 0;
+      state.catOpts.flareOffset = 0;
+      state.catOpts.roundR = 9.0;
       state.catOpts.jellyScale = 1.0;
-      state.catOpts.innerEars = false;
+      state.catOpts.shading3d = true;
       document.getElementById("rng-size").value = "1";
       document.getElementById("val-size").textContent = "100%";
-      document.getElementById("rng-round").value = "1";
-      document.getElementById("val-round").textContent = "100%";
-      document.getElementById("rng-splay").value = "0";
-      document.getElementById("val-splay").textContent = "0°";
-      document.getElementById("rng-jelly").value = "1";
-      document.getElementById("val-jelly").textContent = "100%";
-      document.getElementById("tog-inner").checked = false;
+      document.getElementById("rng-pos").value = "0";
+      document.getElementById("val-pos").textContent = "34°";
+      document.getElementById("rng-angle").value = "0";
+      document.getElementById("val-angle").textContent = "57°";
+      document.getElementById("rng-round").value = "9";
+      document.getElementById("val-round").textContent = "9.0px";
+      document.getElementById("tog-3d").checked = true;
       syncHeroAndSizes();
     });
 
-    const togInner = document.getElementById("tog-inner");
-    if (togInner) {
-      togInner.checked = state.catOpts.innerEars;
-      togInner.addEventListener("change", () => {
-        state.catOpts.innerEars = togInner.checked;
+    const tog3d = document.getElementById("tog-3d");
+    if (tog3d) {
+      tog3d.checked = state.catOpts.shading3d;
+      tog3d.addEventListener("change", () => {
+        state.catOpts.shading3d = tog3d.checked;
         syncHeroAndSizes();
       });
     }
 
-    // Quick Actions
     document.getElementById("act-pet")?.addEventListener("click", () => {
       registry.hero?.pet();
       registry.sizes.forEach((s) => s.actor.pet());
@@ -4953,7 +4977,7 @@ engine.GROK_GEO.solids = {
       });
     });
 
-    // Tab 1: Core 11 Bot Runtime States
+    // Tab 1: Core 11 States
     const statesMatrix = document.getElementById("states-matrix-grid");
     CORE_BOT_STATES.forEach((st) => {
       const card = document.createElement("div");
@@ -4973,7 +4997,6 @@ engine.GROK_GEO.solids = {
 
       const smWrap = document.createElement("span");
       smWrap.className = "state-sm-slot";
-      smWrap.title = "真实 28px 尺寸预览";
       const svgSm = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svgSm.setAttribute("class", "avatar-svg-28");
       smWrap.appendChild(svgSm);
@@ -5011,7 +5034,7 @@ engine.GROK_GEO.solids = {
       registry.stateCards.push({ id: st.id, actorLg, actorSm });
     });
 
-    // Tab 2: All Original Morphs & Reactions Gallery
+    // Tab 2: All Original Morphs
     const morphsContainer = document.getElementById("morphs-gallery-wrap");
     EXTRA_MORPH_GROUPS.forEach((grp) => {
       const block = document.createElement("div");
@@ -5050,7 +5073,7 @@ engine.GROK_GEO.solids = {
       morphsContainer.appendChild(block);
     });
 
-    // Tab 3: All 12 Shapes Matrix
+    // Tab 3: 12 Shapes
     const shapesMatrix = document.getElementById("shapes-matrix-grid");
     SHAPE_PRESETS.forEach((sh) => {
       const card = document.createElement("div");
@@ -5087,7 +5110,7 @@ engine.GROK_GEO.solids = {
       registry.shapeCards.push({ id: sh.id, actor });
     });
 
-    // Tab 4: Simulated Zakura Inbox & Thread
+    // Tab 4: Inbox & Thread
     const inboxList = document.getElementById("sim-inbox-list");
     SIM_BOTS.forEach((bot, idx) => {
       const row = document.createElement("button");
@@ -5147,6 +5170,7 @@ engine.GROK_GEO.solids = {
   }
 })();
 
+})();
   </script>
 </body>
 </html>

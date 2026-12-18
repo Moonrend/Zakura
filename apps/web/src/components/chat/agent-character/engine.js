@@ -2904,4 +2904,7 @@ engine.GROK_GEO.solids = {
   };
 })(engine);
 
-export const Character = engine.GrokCharacter;
+import { attachNekoCharacter } from "./neko.js";
+
+export const GrokCharacter = engine.GrokCharacter;
+export const Character = attachNekoCharacter(engine);
