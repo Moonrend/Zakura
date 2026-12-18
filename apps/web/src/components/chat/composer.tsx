@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { computeComposerMaxHeight } from "@/lib/visual-viewport";
 import type { CloudAgentAttachment } from "@/lib/cloud-agent";
 import { formatSize } from "@/lib/agent-fs";
 import {
@@ -325,6 +326,8 @@ export function Composer({
   onCancelEdit,
   showContinue,
   onContinue,
+  keyboardOpen = false,
+  viewportHeight = null,
   className,
   remoteFlash,
 }: {
@@ -397,6 +400,10 @@ export function Composer({
   /** 上次 Run 中途停止：在输入卡片左上角显示「继续」chip */
   showContinue?: boolean;
   onContinue?: () => void;
+  /** 移动端虚拟键盘当前是否展开 */
+  keyboardOpen?: boolean;
+  /** 当前可用视觉视口高度（px），用于键盘弹出时按比例限制输入框最大高度 */
+  viewportHeight?: number | null;
   className?: string;
   remoteFlash?: ComposerRemoteFlash;
 }) {
@@ -458,6 +465,11 @@ export function Composer({
   const canSend =
     routeReady && !uploading && (value.trim().length > 0 || attachments.length > 0);
 
+  const maxTextareaHeight = useMemo(
+    () => computeComposerMaxHeight(viewportHeight, keyboardOpen, MAX_TEXTAREA_HEIGHT),
+    [viewportHeight, keyboardOpen],
+  );
+
   /**
    * 自动高度。不依赖 CSS `field-sizing: content`（Firefox / Safari 尚未支持），
    * 统一用测量法，超过上限转内部滚动。
@@ -466,14 +478,14 @@ export function Composer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const next = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
+    const next = Math.min(el.scrollHeight, maxTextareaHeight);
     el.style.height = `${next}px`;
-    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? "auto" : "hidden";
-  }, [textareaRef]);
+    el.style.overflowY = el.scrollHeight > maxTextareaHeight ? "auto" : "hidden";
+  }, [textareaRef, maxTextareaHeight]);
 
   useLayoutEffect(() => {
     resize();
-  }, [value, attachments.length, resize]);
+  }, [value, attachments.length, maxTextareaHeight, resize]);
 
   // 容器宽度变化（收展侧栏、旋屏）会改变换行，需要重新测量。
   // 只在宽度真的变了时才重算：容器高度本就随输入框变化，否则会自己触发自己。
@@ -826,9 +838,11 @@ export function Composer({
           }}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
+          style={{ maxHeight: `${maxTextareaHeight}px` }}
           className={cn(
-            "block min-h-16 max-h-52 w-full resize-none bg-transparent outline-none",
+            "block w-full resize-none bg-transparent outline-none",
             COMPOSER_FIELD_CLASS,
+            keyboardOpen ? "min-h-11 pt-2.5" : "min-h-16",
             "placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60",
           )}
         />

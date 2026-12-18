@@ -11,6 +11,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { cn } from "@/lib/utils";
 import { AgentCharacter } from "./agent-character";
 import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
@@ -63,6 +64,7 @@ export function BotThread({
   pending,
   inboxOpen = false,
   openInbox,
+  keyboardOpen = false,
   group,
   name,
   avatar,
@@ -96,6 +98,7 @@ export function BotThread({
   pending: boolean;
   inboxOpen?: boolean;
   openInbox: () => void;
+  keyboardOpen?: boolean;
 }) {
   const prefersReducedMotion = useReducedMotion();
   const isMobile = useIsMobile();
@@ -385,42 +388,22 @@ export function BotThread({
   useLayoutEffect(() => {
     const bar = dock.current;
     const body = content.current;
-    const viewport = window.visualViewport;
+    const viewportEl = list.current;
     if (!bar || !body) return;
     const sync = () => {
-      const parent = bar.parentElement;
-      if (!parent) return;
-      const keyboard =
-        viewport &&
-        document.activeElement === editor.current &&
-        viewport.scale === 1
-          ? Math.max(
-              0,
-              parent.getBoundingClientRect().bottom -
-                viewport.offsetTop -
-                viewport.height,
-            )
-          : 0;
-      bar.style.bottom = `${keyboard}px`;
-      body.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height + keyboard) + 12}px`;
-      if (following.current && list.current)
+      body.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height) + 12}px`;
+      if (following.current && list.current) {
         list.current.scrollTop = list.current.scrollHeight;
+      }
     };
     const observer = new ResizeObserver(sync);
     observer.observe(bar);
+    if (viewportEl) observer.observe(viewportEl);
     sync();
-    viewport?.addEventListener("resize", sync);
-    viewport?.addEventListener("scroll", sync);
-    bar.addEventListener("focusin", sync);
-    bar.addEventListener("focusout", sync);
     return () => {
       observer.disconnect();
-      viewport?.removeEventListener("resize", sync);
-      viewport?.removeEventListener("scroll", sync);
-      bar.removeEventListener("focusin", sync);
-      bar.removeEventListener("focusout", sync);
     };
-  }, [sessionKey]);
+  }, [sessionKey, keyboardOpen]);
 
   const canSend = !pending && Boolean(value.trim() || attachments.length);
 
@@ -731,7 +714,12 @@ export function BotThread({
 
       <div
         ref={dock}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto w-full max-w-2xl px-3 pb-[max(.75rem,env(safe-area-inset-bottom))]"
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto w-full max-w-2xl px-3 md:pb-3",
+          keyboardOpen
+            ? "pb-2"
+            : "pb-[max(.75rem,var(--vv-safe-bottom,env(safe-area-inset-bottom)))]",
+        )}
       >
         <motion.form
           key={`dock-pulse:${sendPulse}`}
@@ -855,7 +843,7 @@ export function BotThread({
                     if (!e.repeat) triggerSend();
                   }
                 }}
-                className="field-sizing-content max-h-32 min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none md:min-h-12 md:px-2"
+                className="field-sizing-content max-h-[min(8rem,calc(var(--vv-height,100dvh)*0.26))] min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none md:min-h-12 md:px-2"
               />
               <motion.button
                 type="submit"

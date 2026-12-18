@@ -40,7 +40,7 @@ export function SearchField({
           }
         }}
         className={cn(
-          "h-8 w-full rounded-lg border border-input bg-background/70 pr-8 pl-8 text-sm outline-none dark:bg-input/30",
+          "h-8 w-full rounded-lg border border-input bg-background/70 pr-8 pl-8 text-base outline-none md:text-sm dark:bg-input/30",
           "transition-[border-color,background-color,box-shadow] duration-200 ease-fluid",
           "placeholder:text-muted-foreground hover:border-foreground/20 focus-visible:bg-background",
           "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",

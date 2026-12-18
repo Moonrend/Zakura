@@ -875,6 +875,7 @@ export function ChatMessages({
   onAskUser,
   onUIContinue,
   readOnly,
+  keyboardOpen = false,
 }: {
   turns: ConversationTurn[];
   runActive: boolean;
@@ -887,6 +888,7 @@ export function ChatMessages({
   canAct: boolean;
   onUIContinue?: UIContinue;
   readOnly?: boolean;
+  keyboardOpen?: boolean;
   /** 正在下方 Composer 编辑的消息 id */
   editingMessageId?: string | null;
   onRegenerate: (messageId: string) => void;
@@ -925,7 +927,12 @@ export function ChatMessages({
 
   if (turns.length === 0) {
     return (
-      <div className="mt-auto flex flex-col items-center px-6 pb-10">
+      <div
+        className={cn(
+          "mt-auto flex flex-col items-center px-6",
+          keyboardOpen ? "pb-4" : "pb-10",
+        )}
+      >
         <p className="animate-rise max-w-lg text-center text-[1.65rem] font-medium leading-snug tracking-[-0.03em] text-foreground/88">
           {agentName ? welcome : "开始对话"}
         </p>

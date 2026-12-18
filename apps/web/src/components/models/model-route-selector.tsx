@@ -132,7 +132,7 @@ export function ModelRouteSelector({
         <SheetContent
           side="bottom"
           showCloseButton={false}
-          className="max-h-[min(85dvh,36rem)] gap-0 rounded-t-2xl p-0"
+          className="max-h-[min(calc(var(--vv-height,100dvh)-1rem),36rem)] gap-0 rounded-t-2xl p-0"
         >
           <SheetHeader className="border-b border-border/70 px-4 py-3">
             <SheetTitle>选择模型</SheetTitle>
@@ -150,7 +150,7 @@ export function ModelRouteSelector({
             />
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2 pb-[max(0.75rem,var(--vv-safe-bottom,env(safe-area-inset-bottom)))]">
             {filtered.length === 0 ? (
               <div className="px-2 py-8 text-center text-sm text-muted-foreground">
                 没有匹配的模型

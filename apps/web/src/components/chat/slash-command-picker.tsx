@@ -38,7 +38,7 @@ export function SlashCommandPicker({
       aria-label="斜杠命令"
       className="overflow-hidden rounded-xl border border-border/75 bg-popover text-popover-foreground shadow-surface-5"
     >
-      <div className="max-h-[min(16rem,40vh)] overflow-y-auto p-1">
+      <div className="max-h-[min(16rem,calc(var(--vv-height,100dvh)*0.32))] overflow-y-auto p-1">
         {items.map((item, index) => {
           const Icon = item.kind === "skill" ? Blocks : SquareTerminal;
           const active = index === activeIndex;

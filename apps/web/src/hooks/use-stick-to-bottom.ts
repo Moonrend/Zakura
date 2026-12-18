@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isEditableElement } from "@/lib/visual-viewport";
 
 /**
  * 粘底滚动。
@@ -62,13 +63,45 @@ export function useStickToBottom<
 
   useEffect(() => {
     if (paused || !scrollEl || !contentEl || typeof ResizeObserver === "undefined") return;
+    let lastClientHeight = scrollEl.clientHeight;
     const observer = new ResizeObserver(() => {
-      if (!stickRef.current) return;
-      scrollEl.scrollTop = scrollEl.scrollHeight;
+      const nextClientHeight = scrollEl.clientHeight;
+      const shrank = nextClientHeight < lastClientHeight;
+      lastClientHeight = nextClientHeight;
+
+      if (shrank) {
+        // 键盘弹出缩小滚动视口时，优先保持消息区内部已聚焦表单项可见，
+        // 否则若原本粘底则同步滚到底部，避免最新消息被输入框/键盘遮挡。
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLElement &&
+          scrollEl.contains(active) &&
+          isEditableElement(active)
+        ) {
+          active.scrollIntoView({ block: "nearest" });
+          return;
+        }
+        if (stickRef.current) {
+          scrollEl.scrollTop = scrollEl.scrollHeight;
+        }
+        return;
+      }
+
+      if (stickRef.current) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+        return;
+      }
+
+      const distance = scrollEl.scrollHeight - scrollEl.scrollTop - nextClientHeight;
+      if (distance <= threshold) {
+        stickRef.current = true;
+        setAtBottom(true);
+      }
     });
     observer.observe(contentEl);
+    observer.observe(scrollEl);
     return () => observer.disconnect();
-  }, [scrollEl, contentEl, paused]);
+  }, [scrollEl, contentEl, paused, threshold]);
 
   return { scrollRef, contentRef, scrollEl, atBottom, scrollToBottom, sync };
 }

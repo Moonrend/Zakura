@@ -224,7 +224,7 @@ export function SpaceBotInbox({
               placeholder="搜索"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="mb-2 w-full rounded-xl bg-muted px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="mb-2 w-full rounded-xl bg-muted px-3 py-2 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:text-sm"
             />
           </motion.div>
         )}
@@ -236,7 +236,7 @@ export function SpaceBotInbox({
           if (!opening) setCreating(value);
         }}
       >
-        <DialogContent className="max-h-[88dvh] overflow-auto sm:max-w-md">
+        <DialogContent className="max-h-[min(88dvh,calc(var(--vv-height,100dvh)-2rem))] overflow-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>发起群聊</DialogTitle>
             <DialogDescription>

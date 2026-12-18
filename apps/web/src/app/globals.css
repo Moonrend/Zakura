@@ -88,6 +88,11 @@
   --scrollbar-track: transparent;
   /* Dashboard 主内容统一最大宽度 */
   --content-max: 64rem;
+  /* 移动端视觉视口与虚拟键盘适配变量（由 useVisualViewport 动态同步） */
+  --vv-height: 100dvh;
+  --vv-offset-top: 0px;
+  --vv-bottom-inset: 0px;
+  --vv-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .dark {
@@ -762,6 +767,15 @@
    聊天页：同底、轻边。侧栏不再做成更深的色块，减少视觉分区。
    表面抬升用前景色混入，明暗模式同一套，避免卡片「贴」在页面上。
    ========================================================================== */
+
+/* 聊天页由 .chat-shell 接管视觉视口与内部滚动，禁止外层文档在手机弹键盘时发生橡皮筋偏移 */
+html:has(.chat-shell),
+body:has(.chat-shell) {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 
 .chat-shell {
   --background: oklch(0.99 0 0);

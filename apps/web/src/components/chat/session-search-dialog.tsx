@@ -74,7 +74,7 @@ export function SessionSearchDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="flex max-h-[min(86vh,40rem)] w-full min-w-0 flex-col gap-3 overflow-hidden sm:max-w-xl"
+        className="flex max-h-[min(calc(var(--vv-height,100dvh)-2rem),40rem)] w-full min-w-0 flex-col gap-3 overflow-hidden sm:max-w-xl"
         showCloseButton
       >
         <DialogHeader className="shrink-0">

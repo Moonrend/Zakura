@@ -83,6 +83,7 @@ import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { api, ApiError } from "@/lib/api";
 import { type AgentListItem } from "@/lib/agents";
 import { BotThread, type BotProfileMeta } from "./bot-thread";
@@ -675,6 +676,7 @@ export function ChatApp() {
   eventsRef.current = events;
 
   const isMobile = useIsMobile();
+  const { keyboardOpen, viewportHeight } = useVisualViewport();
   const peers = useTenantPresence({
     userId: meUser?.id ?? null,
     agentId,
@@ -3184,11 +3186,14 @@ export function ChatApp() {
   }
 
   return (
-    <div className="chat-shell flex h-svh bg-background text-foreground">
+    <div
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
+      className="chat-shell fixed inset-x-0 top-[var(--vv-offset-top,0px)] flex h-[var(--vv-height,100dvh)] overflow-hidden bg-background text-foreground"
+    >
       {/* ===== 侧边栏（桌面内联收展；移动端覆盖式抽屉） ===== */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/40 md:hidden"
+          className="absolute inset-0 z-40 bg-black/40 md:hidden"
           aria-hidden
           onClick={() => setSidebarOpen(false)}
         />
@@ -3197,7 +3202,7 @@ export function ChatApp() {
         className={cn(
           "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40",
           "md:transition-[width] md:duration-200",
-          "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-surface-6 max-md:transition-transform max-md:duration-200",
+          "max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-surface-6 max-md:transition-transform max-md:duration-200",
           botTab && "max-md:w-full md:dark:bg-[#141414]",
           sidebarOpen
             ? "w-[264px] max-md:translate-x-0"
@@ -3525,7 +3530,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -3691,6 +3696,7 @@ export function ChatApp() {
               canAct={!isGatewaySession && (hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID) && !runActive && !sending}
               editingMessageId={editingTarget?.messageId ?? null}
               readOnly={isGatewaySession}
+              keyboardOpen={keyboardOpen}
               onUIContinue={(message, state, source) => {
                 const targetAgent = agentId;
                 const targetSession = sessionId;
@@ -3747,7 +3753,14 @@ export function ChatApp() {
         </div>
 
         {/* 组合器：排队列表贴在输入框上方连成一块 */}
-        <div className="relative shrink-0 px-2.5 pt-1 pb-[max(env(safe-area-inset-bottom),0.625rem)] md:px-4 md:pb-4">
+        <div
+          className={cn(
+            "relative shrink-0 px-2.5 pt-1 md:px-4 md:pb-4",
+            keyboardOpen
+              ? "pb-2"
+              : "pb-[max(var(--vv-safe-bottom,env(safe-area-inset-bottom)),0.625rem)]",
+          )}
+        >
           {agentId && sessionId && !switchingSession && !isGatewaySession ? <ToolApprovalTray
             key={`${agentId}:${sessionId}`}
             items={pendingApprovals}
@@ -3856,6 +3869,8 @@ export function ChatApp() {
             showContinue={canContinue}
             onContinue={() => void handleContinue()}
             textareaRef={composerRef}
+            keyboardOpen={keyboardOpen}
+            viewportHeight={viewportHeight}
             routeReady={hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID}
             runtimes={acpRuntimes}
             runtimeId={draftRuntimeId}
@@ -4097,12 +4112,12 @@ export function ChatApp() {
           />}
         </div>
 
-        {/* 空会话时输入框浮到视觉中线；首条消息发出后 flex-grow 归零，输入框顺势落回底部 */}
+        {/* 空会话时输入框浮到视觉中线；首条消息发出后或手机弹出键盘时 flex-grow 归零，输入框贴合底部 */}
         <div
           aria-hidden
           className={cn(
             "shrink-0 transition-[flex-grow] duration-[520ms] ease-fluid",
-            emptyConversation ? "grow-[0.82]" : "grow-0",
+            emptyConversation && !keyboardOpen ? "grow-[0.82]" : "grow-0",
           )}
         />
         </>}
@@ -4233,7 +4248,7 @@ export function ChatApp() {
 
       </>}
       <Dialog open={newProjectOpen} onOpenChange={setNewProjectOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="text-base">新建项目</DialogTitle>
           </DialogHeader>

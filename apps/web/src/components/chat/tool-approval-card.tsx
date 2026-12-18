@@ -94,7 +94,7 @@ export function ToolApprovalCard({ item, onResolve }: {
     finally { setPending(false); }
   }
   if (item.resolved || expired) return null;
-  return <div className="max-h-[min(26rem,55dvh)] space-y-2.5 overflow-y-auto p-3.5 text-sm">
+  return <div className="max-h-[min(26rem,calc(var(--vv-height,100dvh)*0.48))] space-y-2.5 overflow-y-auto p-3.5 text-sm">
     <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{builtinToolLabel(item.qualifiedName || item.toolName) || item.title || item.qualifiedName || item.toolName || "工具调用"}</span></div>
     {summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface-2/60 p-2.5 font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
     {item.ai?.degraded ? <p className="text-xs text-muted-foreground">AI 审批不可用，请人工确认。</p> : item.ai?.decision === "deny" ? <p className="text-xs text-muted-foreground">AI 建议拒绝{item.ai.rationale ? `：${item.ai.rationale}` : ""}</p> : item.reason === "ai_low_confidence" ? <p className="text-xs text-muted-foreground">AI 置信度不足，请人工确认。</p> : null}
