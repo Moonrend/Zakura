@@ -59,7 +59,7 @@ type botFileOriginKey struct{}
 
 func withBotFileOrigin(ctx context.Context, session Session) context.Context {
 	var origin botOrigin
-	if json.Unmarshal(session.Origin, &origin) != nil || origin.Platform != "zakurabot" {
+	if json.Unmarshal(session.Origin, &origin) != nil || (origin.Platform != "zakurabot" && origin.Platform != "zakurabot-group") {
 		return ctx
 	}
 	return context.WithValue(ctx, botFileOriginKey{}, origin)
@@ -144,7 +144,28 @@ func (h *handler) readConversationFile(ctx context.Context, tenant, agent, sessi
 		return nil, errors.New("invalid fileId or offset")
 	}
 	origin, err := botOriginTx(h.deps.Gorm.WithContext(ctx), session)
-	if err != nil || origin.Platform != "zakurabot" {
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+		fileName, _, data, readErr := h.store.readGroupFile(ctx, tenant, origin.GroupID, input.FileID, 16<<20)
+		if readErr != nil {
+			return nil, ErrNotFound
+		}
+		if input.Offset > len(data) {
+			return nil, errors.New("offset exceeds file size")
+		}
+		end := min(input.Offset+16384, len(data))
+		chunk := data[input.Offset:end]
+		out := map[string]any{"name": fileName, "size": len(data), "nextOffset": end, "eof": end == len(data)}
+		if utf8.Valid(chunk) {
+			out["text"] = string(chunk)
+		} else {
+			out["base64"] = base64.StdEncoding.EncodeToString(chunk)
+		}
+		return builtinJSON(out)
+	}
+	if origin.Platform != "zakurabot" {
 		return nil, ErrNotFound
 	}
 	var file models.ZakurabotFile

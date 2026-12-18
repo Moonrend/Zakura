@@ -298,13 +298,20 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 	tools := []agentTool{directBuiltin("list_computers", "List this chat's Space computers and the immutable default selected for this run. No credentials are returned and no computer is provisioned. Use computerId on supported workspace tools to override this run default for that call only; overrides never change defaults.", map[string]any{})}
 	if agent.EnableMemory {
 		tools = append(tools,
-			directBuiltin("memory_search", "Search the agent's long-term memory for relevant notes.", map[string]any{
-				"query": map[string]any{"type": "string", "description": "Search query."},
-				"limit": map[string]any{"type": "integer", "description": "Max results. Default 8."},
+			directBuiltin("memory_search", "Search long-term memory across 1-on-1 DMs, group chats and past sessions using hybrid semantic, keyword and associative graph recall.", map[string]any{
+				"query":    map[string]any{"type": "string", "description": "Search query (topics, user preferences, people, or past events)."},
+				"layer":    map[string]any{"type": "string", "enum": []string{"fact", "preference", "episode", "social", "core", "note"}, "description": "Optional memory layer filter."},
+				"scope":    map[string]any{"type": "string", "enum": []string{"all", "dm", "group", "chat", "global"}, "description": "Optional channel scope filter. Default recalls across all permitted scopes."},
+				"group_id": map[string]any{"type": "string", "description": "Optional group chat ID to focus recall on a specific group."},
+				"limit":    map[string]any{"type": "integer", "description": "Max results. Default 8."},
 			}, "query"),
-			directBuiltin("memory_remember", "Store a note in the agent's long-term memory.", map[string]any{
-				"content": map[string]any{"type": "string", "description": "The note to remember."},
-				"title":   map[string]any{"type": "string", "description": "Short title."},
+			directBuiltin("memory_remember", "Store or consolidate a durable memory (user preference, fact, episodic milestone or social dynamic) for recall across DMs and group chats.", map[string]any{
+				"content":    map[string]any{"type": "string", "description": "Self-contained memory statement."},
+				"title":      map[string]any{"type": "string", "description": "Short topic title."},
+				"layer":      map[string]any{"type": "string", "enum": []string{"note", "fact", "preference", "episode", "social", "core"}, "description": "Memory cognitive layer. Default note."},
+				"importance": map[string]any{"type": "string", "enum": []string{"1", "2", "3", "4", "5"}, "description": "Importance 1–5. Default 3."},
+				"pinned":     map[string]any{"type": "boolean", "description": "Pin high-priority core context so it is always recalled."},
+				"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional keywords."},
 			}, "content"),
 		)
 	}
@@ -381,8 +388,10 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"fileId": map[string]any{"type": "string"},
 			"offset": map[string]any{"type": "integer", "minimum": 0},
 		}, "fileId"),
-		directBuiltin("chat_reply", "Deliver text and/or files to the user. For an existing attachment use its fileId. For a new file provide name and either text or base64.", map[string]any{
-			"text": map[string]any{"type": "string"},
+		directBuiltin("chat_reply", "Deliver a chat message bubble and/or files under your own identity. In group chats, if new messages arrived while you were drafting, chat_reply notifies you before sending so you can adapt or skip; pass acknowledgeLatest:true after incorporating them.", map[string]any{
+			"text":              map[string]any{"type": "string", "description": "Conversational message text."},
+			"replyToMessageId":  map[string]any{"type": "string", "description": "Optional messageId to quote/reply to in a multi-message stream."},
+			"acknowledgeLatest": map[string]any{"type": "boolean", "description": "Set true when resending after reviewing newly arrived group messages."},
 			"attachments": map[string]any{
 				"type": "array", "maxItems": 10,
 				"items": map[string]any{"type": "object", "properties": map[string]any{
@@ -392,6 +401,13 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 					"base64": map[string]any{"type": "string"},
 				}},
 			},
+		}),
+		directBuiltin("chat_react", "Add an emoji reaction (e.g. 👍, ❤️, 😂, 🎉, 👀) to a message in this Bot DM or Group Chat without sending a text bubble.", map[string]any{
+			"messageId": map[string]any{"type": "string", "description": "Target messageId to react to."},
+			"emoji":     map[string]any{"type": "string", "description": "Single emoji (1–16 chars)."},
+		}, "messageId", "emoji"),
+		directBuiltin("chat_skip", "Conclude your group chat turn silently without posting a message (e.g. when another member already answered or no reply is needed).", map[string]any{
+			"reason": map[string]any{"type": "string", "description": "Brief internal reason for staying silent."},
 		}),
 		directBuiltin("ask_user", "Ask the user a question and wait for their reply. Use when a decision, confirmation, or missing information blocks progress.", map[string]any{
 			"question": map[string]any{"type": "string", "description": "The question to ask the user."},
@@ -421,18 +437,18 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"limit": map[string]any{"type": "integer", "description": "Max sessions. Default 20."},
 			"kind":  map[string]any{"type": "string", "description": "Filter by session kind."},
 		}),
-		directBuiltin("search_sessions", "Search owned history for messages, tool calls, file paths, failures and summaries. Returns snippets and event sequence numbers. Specify session_id to return individual matches.", map[string]any{
-			"source":     map[string]any{"type": "string", "enum": []string{"agent", "gateway"}, "description": "Default agent. Use gateway for recorded AI Gateway conversations in this agent’s Space. Reuse the same source when reading a hit."},
+		directBuiltin("search_sessions", "Search owned history across DMs, group chats and sessions for messages, tool calls, file paths, failures and summaries. Returns snippets and sequence numbers.", map[string]any{
+			"source":     map[string]any{"type": "string", "enum": []string{"agent", "group", "gateway"}, "description": "Default agent (1-on-1 DMs & chat sessions). Use group to search group chats you belong to, or gateway for recorded AI Gateway conversations in your Space."},
 			"query":      map[string]any{"type": "string", "description": "Text or file path; optional for error or delegation history."},
 			"kind":       map[string]any{"type": "string", "enum": []string{"all", "message", "tool", "error", "summary", "delegate"}},
-			"session_id": map[string]any{"type": "string", "description": "Return matching records from this session."},
+			"session_id": map[string]any{"type": "string", "description": "Return matching records from this session or group ID."},
 			"limit":      map[string]any{"type": "integer", "description": "Max results. Default 20."},
 		}),
-		directBuiltin("get_messages", "Read recent messages from a session.", map[string]any{
-			"source":     map[string]any{"type": "string", "enum": []string{"agent", "gateway"}, "description": "Default agent. Use gateway for recorded AI Gateway conversations in this agent’s Space. Reuse the same source when reading a hit."},
+		directBuiltin("get_messages", "Read recent messages from a 1-on-1 session, group chat, or gateway conversation.", map[string]any{
+			"source":     map[string]any{"type": "string", "enum": []string{"agent", "group", "gateway"}, "description": "Default agent. Use group to read a group chat transcript (pass groupId as session_id), or gateway for recorded AI Gateway conversations."},
 			"around_seq": map[string]any{"type": "integer", "minimum": 1, "description": "Read transcript evidence near a sequence number returned by search_sessions. Includes tool activity, errors and summaries in an events array."},
 			"query":      map[string]any{"type": "string", "description": "Optional literal text to find in older messages. Results include sequence numbers for reference."},
-			"session_id": map[string]any{"type": "string", "description": "Session id. Defaults to the current session."},
+			"session_id": map[string]any{"type": "string", "description": "Session id or group id. Defaults to the current session."},
 			"limit":      map[string]any{"type": "integer", "description": "Max messages. Default 200."},
 		}),
 		directBuiltin("import_session", "Create a session from a list of chat messages.", map[string]any{
@@ -476,7 +492,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("list_automation_runs", "List recent automation runs.", map[string]any{
 			"limit": map[string]any{"type": "integer", "description": "Max runs. Default 20."},
 		}),
-		directBuiltin("space_bots", "Manage bots in the current Space. List bots, create or rename one, send a private agent-to-agent message to its peer session, or create a group hosted by a coordinator with named member agents. Use delegate_agent for a separate coding/task session.", map[string]any{
+		directBuiltin("space_bots", "Manage bots and decentralized group chats in the current Space. List bots/groups, create or rename one, send a private agent-to-agent message to a peer bot, or create a decentralized group chat where member bots speak autonomously without a moderator.", map[string]any{
 			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
 			"target": map[string]any{"type": "string", "description": "Bot id for send or rename"},
 			"name":   map[string]any{"type": "string"}, "message": map[string]any{"type": "string"},

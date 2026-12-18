@@ -713,6 +713,7 @@ func (s *Store) AppendEvent(ctx context.Context, tenant, agent, session, typ str
 	})
 	return out, e
 }
+
 type EventsPage struct {
 	Events       []Event
 	HasMore      bool
@@ -1144,34 +1145,62 @@ func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	query := s.deps.Gorm.WithContext(ctx).Table("memories").Select("id,agent_id,provider_id,layer,content,tags_json,pinned,importance,source,metadata_json,created_at,updated_at").Where("tenant_id = ? AND agent_id = ?", tenant, agent)
+	query := s.deps.Gorm.WithContext(ctx).Table("memories").Select("id,agent_id,provider_id,user_id,scope_kind,scope_id,layer,content,tags_json,pinned,importance,source,metadata_json,recall_count,last_recalled_at,created_at,updated_at").Where("tenant_id = ? AND agent_id = ?", tenant, agent)
 	if q != "" {
 		pattern := literalSearchPattern(q)
-		query = query.Where("(LOWER(content) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags_json) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
+		query = query.Where("(LOWER(content) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags_json) LIKE LOWER(?) ESCAPE '!' OR LOWER(metadata_json) LIKE LOWER(?) ESCAPE '!')", pattern, pattern, pattern)
 	}
 	if layer != "" {
 		query = query.Where("layer = ?", layer)
 	}
 	var rows []struct {
-		ID         string  `gorm:"column:id"`
-		AgentID    string  `gorm:"column:agent_id"`
-		ProviderID *string `gorm:"column:provider_id"`
-		Layer      string  `gorm:"column:layer"`
-		Content    string  `gorm:"column:content"`
-		Tags       string  `gorm:"column:tags_json"`
-		Pinned     bool    `gorm:"column:pinned"`
-		Importance string  `gorm:"column:importance"`
-		Source     string  `gorm:"column:source"`
-		Metadata   string  `gorm:"column:metadata_json"`
-		CreatedAt  string  `gorm:"column:created_at"`
-		UpdatedAt  string  `gorm:"column:updated_at"`
+		ID             string  `gorm:"column:id"`
+		AgentID        string  `gorm:"column:agent_id"`
+		ProviderID     *string `gorm:"column:provider_id"`
+		UserID         *string `gorm:"column:user_id"`
+		ScopeKind      string  `gorm:"column:scope_kind"`
+		ScopeID        *string `gorm:"column:scope_id"`
+		Layer          string  `gorm:"column:layer"`
+		Content        string  `gorm:"column:content"`
+		Tags           string  `gorm:"column:tags_json"`
+		Pinned         bool    `gorm:"column:pinned"`
+		Importance     string  `gorm:"column:importance"`
+		Source         string  `gorm:"column:source"`
+		Metadata       string  `gorm:"column:metadata_json"`
+		RecallCount    int     `gorm:"column:recall_count"`
+		LastRecalledAt *string `gorm:"column:last_recalled_at"`
+		CreatedAt      string  `gorm:"column:created_at"`
+		UpdatedAt      string  `gorm:"column:updated_at"`
 	}
 	if e := query.Order("pinned DESC, updated_at DESC").Limit(limit).Scan(&rows).Error; e != nil {
 		return nil, e
 	}
 	out := make([]Memory, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, Memory{ID: c.ID, AgentID: c.AgentID, ProviderID: c.ProviderID, Layer: c.Layer, Content: c.Content, Tags: json.RawMessage(c.Tags), Pinned: c.Pinned, Importance: c.Importance, Source: c.Source, Metadata: json.RawMessage(c.Metadata), CreatedAt: parseTime(c.CreatedAt), UpdatedAt: parseTime(c.UpdatedAt)})
+		var lastRecalled *time.Time
+		if c.LastRecalledAt != nil && *c.LastRecalledAt != "" {
+			parsed := parseTime(*c.LastRecalledAt)
+			lastRecalled = &parsed
+		}
+		out = append(out, Memory{
+			ID:             c.ID,
+			AgentID:        c.AgentID,
+			ProviderID:     c.ProviderID,
+			UserID:         c.UserID,
+			ScopeKind:      c.ScopeKind,
+			ScopeID:        c.ScopeID,
+			Layer:          c.Layer,
+			Content:        c.Content,
+			Tags:           json.RawMessage(c.Tags),
+			Pinned:         c.Pinned,
+			Importance:     c.Importance,
+			Source:         c.Source,
+			Metadata:       json.RawMessage(c.Metadata),
+			RecallCount:    c.RecallCount,
+			LastRecalledAt: lastRecalled,
+			CreatedAt:      parseTime(c.CreatedAt),
+			UpdatedAt:      parseTime(c.UpdatedAt),
+		})
 	}
 	return out, nil
 }
@@ -1185,6 +1214,9 @@ func (s *Store) CreateMemory(ctx context.Context, tenant, agent string, in Memor
 	}
 	if in.Layer == "" {
 		in.Layer = "fact"
+	}
+	if in.ScopeKind == "" {
+		in.ScopeKind = "global"
 	}
 	if in.Importance == "" {
 		in.Importance = "3"
@@ -1207,7 +1239,35 @@ func (s *Store) CreateMemory(ctx context.Context, tenant, agent string, in Memor
 	if in.Pinned {
 		pinned = 1
 	}
-	e := s.deps.Gorm.WithContext(ctx).Table("memories").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "agent_id": agent, "provider_id": in.ProviderID, "layer": in.Layer, "content": in.Content, "tags_json": validJSON(in.Tags, "[]"), "pinned": pinned, "importance": in.Importance, "source": in.Source, "metadata_json": validJSON(in.Metadata, "{}"), "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error
+	var userID, scopeID any
+	if in.UserID != nil && strings.TrimSpace(*in.UserID) != "" {
+		trimmed := strings.TrimSpace(*in.UserID)
+		in.UserID = &trimmed
+		userID = trimmed
+	}
+	if in.ScopeID != nil && strings.TrimSpace(*in.ScopeID) != "" {
+		trimmed := strings.TrimSpace(*in.ScopeID)
+		in.ScopeID = &trimmed
+		scopeID = trimmed
+	}
+	e := s.deps.Gorm.WithContext(ctx).Table("memories").Create(map[string]any{
+		"id":            in.ID,
+		"tenant_id":     tenant,
+		"agent_id":      agent,
+		"provider_id":   in.ProviderID,
+		"user_id":       userID,
+		"scope_kind":    in.ScopeKind,
+		"scope_id":      scopeID,
+		"layer":         in.Layer,
+		"content":       in.Content,
+		"tags_json":     validJSON(in.Tags, "[]"),
+		"pinned":        pinned,
+		"importance":    in.Importance,
+		"source":        in.Source,
+		"metadata_json": validJSON(in.Metadata, "{}"),
+		"created_at":    runtimeTimeString(now),
+		"updated_at":    runtimeTimeString(now),
+	}).Error
 	return in, e
 }
 func (s *Store) DeleteMemory(ctx context.Context, tenant, agent, id string) error {

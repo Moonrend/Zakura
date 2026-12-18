@@ -86,8 +86,13 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { api, ApiError } from "@/lib/api";
 import { type AgentListItem } from "@/lib/agents";
-import { BotThread, type BotProfileMeta } from "./bot-thread";
-import { SpaceBotInbox } from "./space-bot-inbox";
+import { BotThread, type BotProfileMeta, type BotReplyTarget } from "./bot-thread";
+import type { BotMessageReaction } from "./bot-message-menu";
+import {
+  SpaceBotInbox,
+  type SpaceBotActiveMember,
+  type SpaceBotMember,
+} from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
 import { CodexDevicePanel } from "@/components/space-acp-panel";
@@ -332,6 +337,10 @@ export function ChatApp() {
     acpReasoning: undefined as string | undefined,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
+  const [botGroupMembers, setBotGroupMembers] = useState<SpaceBotMember[]>([]);
+  const [botGroupActiveMembers, setBotGroupActiveMembers] = useState<SpaceBotActiveMember[]>([]);
+  const [botGroupReactions, setBotGroupReactions] = useState<Record<string, BotMessageReaction[]>>({});
+  const [botReplyTarget, setBotReplyTarget] = useState<BotReplyTarget | null>(null);
   const [botAccountOpen, setBotAccountOpen] = useState(false);
   const [botTab, setBotTab] = useState(false);
   const [botSpaceId, setBotSpaceId] = useState<string | null>(null);
@@ -821,7 +830,8 @@ export function ChatApp() {
   }, [events, currentModelItem, turns, isGatewaySession]);
   const itemCount = useMemo(() => turns.reduce((n, t) => n + t.items.length, 0), [turns]);
   const isCurrentBotGroup = Boolean(
-    Array.isArray(agent?.config?.botGroupMembers) ||
+    agentId?.startsWith("grp_") ||
+      Array.isArray(agent?.config?.botGroupMembers) ||
       agent?.description === "Bot group",
   );
   const currentAgentColor =
@@ -1106,14 +1116,33 @@ export function ChatApp() {
           : (fromUrl || saved);
         const [spaces, matched] = await Promise.all([
           fetchSpaces(),
-          ref && !ref.startsWith("gateway:") ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`) : Promise.resolve([]),
+          ref && ref.startsWith("grp_")
+            ? api<{ group: { id: string; name: string; spaceId: string; description?: string } }>(
+                `/api/zakurabot/groups/${encodeURIComponent(ref)}?limit=1`,
+              )
+                .then((res): AgentListItem[] => [
+                  {
+                    id: res.group.id,
+                    name: res.group.name,
+                    slug: res.group.id,
+                    spaceId: res.group.spaceId,
+                    description: res.group.description || "Bot group",
+                    enableComputer: false,
+                    enableMemory: false,
+                  },
+                ])
+                .catch(() => [])
+            : ref && !ref.startsWith("gateway:")
+              ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`)
+              : Promise.resolve([]),
         ]);
         const matchedRef = ref
           ? matched.find((item) => item.id === ref || item.slug === ref) ?? null
           : null;
         const matchedIsBotGroup = Boolean(
           matchedRef &&
-            (Array.isArray(matchedRef.config?.botGroupMembers) ||
+            (matchedRef.id.startsWith("grp_") ||
+              Array.isArray(matchedRef.config?.botGroupMembers) ||
               matchedRef.description === "Bot group"),
         );
         const initialBotMode = resolveInitialBotMode({
@@ -1140,6 +1169,9 @@ export function ChatApp() {
           : [];
         const list: AgentListItem[] = [
           ...agentList,
+          ...(matchedIsBotGroup && matchedRef && !agentList.some((a) => a.id === matchedRef.id)
+            ? [matchedRef]
+            : []),
           ...spaces.map((s) => ({
             id: `gateway:${s.id}`,
             name: `${s.name} · AI Gateway`,
@@ -1152,6 +1184,7 @@ export function ChatApp() {
         ];
         if (cancelled) return;
         const isBotGroupItem = (item: AgentListItem) =>
+          item.id.startsWith("grp_") ||
           Array.isArray(item.config?.botGroupMembers) ||
           item.description === "Bot group";
         let initial: AgentListItem | null = null;
@@ -1226,7 +1259,7 @@ export function ChatApp() {
   }, [router]);
 
   const refreshSessions = useCallback(async () => {
-    if (!agentId) return [];
+    if (!agentId || agentId.startsWith("grp_")) return [];
     const targetAgent = agentId;
     const kinds = kindsForSidebar(visibleKindsRef.current);
     const res = await listCloudSessions(targetAgent, { kinds, limit: 200 });
@@ -1237,7 +1270,7 @@ export function ChatApp() {
   }, [agentId]);
 
   const refreshProjects = useCallback(async () => {
-    if (!agentId || gatewaySpaceId(agentId)) return;
+    if (!agentId || gatewaySpaceId(agentId) || agentId.startsWith("grp_")) return;
     try {
       const res = await listAgentProjects(agentId);
       setProjects(res.projects);
@@ -1374,6 +1407,54 @@ export function ChatApp() {
 
   const loadSessionInner = useCallback(
     async (aid: string, sid: string, requestId: number) => {
+      if (aid.startsWith("grp_") || sid.startsWith("grp_")) {
+        const res = await api<{
+          group: {
+            id: string;
+            name: string;
+            spaceId: string;
+            description?: string;
+            members?: SpaceBotMember[];
+          };
+          events: CloudAgentEvent[];
+          hasMore?: boolean;
+          activeMembers?: SpaceBotActiveMember[];
+          reactions?: Record<string, BotMessageReaction[]>;
+        }>(`/api/zakurabot/groups/${encodeURIComponent(sid)}`, {
+          cacheTtlMs: false,
+        });
+        if (requestId !== pendingSessionRequestRef.current) return;
+        const prevSid = sessionIdRef.current;
+        if (prevSid !== null && prevSid !== sid) {
+          setTranscriptSwitchTick((n) => n + 1);
+        }
+        setBotThreadId(sid);
+        setBotGroupMembers(res.group.members ?? []);
+        setBotGroupActiveMembers(res.activeMembers ?? []);
+        setBotGroupReactions(res.reactions ?? {});
+        setBotReplyTarget(null);
+        setSessionId(sid);
+        setSessionAgentId(aid);
+        sessionIdRef.current = sid;
+        setEvents(res.events);
+        const hasMore = Boolean(res.hasMore);
+        setHasMoreHistory(hasMore);
+        hasMoreHistoryRef.current = hasMore;
+        oldestSeqRef.current = res.events[0]?.seq ?? 0;
+        setAcpRuntime(null);
+        setVariantByMessage({});
+        setBranchByParent({});
+        setEditingTarget(null);
+        const maxSeq = res.events.reduce((m, e) => Math.max(m, e.seq), 0);
+        seqRef.current = maxSeq;
+        setQueue([]);
+        queueSeqRef.current = maxSeq;
+        return;
+      }
+      setBotGroupMembers([]);
+      setBotGroupActiveMembers([]);
+      setBotGroupReactions({});
+      setBotReplyTarget(null);
       const res = await getCloudSession(aid, sid, 0);
       if (requestId !== pendingSessionRequestRef.current) return;
       const isZakuraBot = res.session.origin?.platform === "zakurabot";
@@ -1562,8 +1643,21 @@ export function ChatApp() {
     const prevHeight = scrollEl?.scrollHeight ?? 0;
     const prevTop = scrollEl?.scrollTop ?? 0;
     try {
-      const res = await getCloudSession(aid, sid, { beforeSeq });
+      const res = aid.startsWith("grp_") || sid.startsWith("grp_")
+        ? await api<{
+            events: CloudAgentEvent[];
+            hasMore?: boolean;
+            reactions?: Record<string, BotMessageReaction[]>;
+          }>(
+            `/api/zakurabot/groups/${encodeURIComponent(sid)}?beforeSeq=${encodeURIComponent(String(beforeSeq))}&limit=100`,
+            { cacheTtlMs: false },
+          )
+        : await getCloudSession(aid, sid, { beforeSeq });
       if (sessionIdRef.current !== sid) return;
+      if ("reactions" in res && res.reactions) {
+        const olderReactions = res.reactions;
+        setBotGroupReactions((prev) => ({ ...olderReactions, ...prev }));
+      }
       const hasMore = Boolean(res.hasMore) && res.events.length > 0;
       hasMoreHistoryRef.current = hasMore;
       setHasMoreHistory(hasMore);
@@ -1697,6 +1791,10 @@ export function ChatApp() {
       setSessionAgentId(null);
       sessionIdRef.current = null;
       setBotThreadId(null);
+      setBotGroupMembers([]);
+      setBotGroupActiveMembers([]);
+      setBotGroupReactions({});
+      setBotReplyTarget(null);
       setAcpRuntime(null);
       resetConversationEvents();
       setQueue([]);
@@ -1720,6 +1818,20 @@ export function ChatApp() {
     (async () => {
       try {
         if (inBotMode) {
+          if (agentId.startsWith("grp_")) {
+            const chatModels = await listChatModels();
+            if (cancelled) return;
+            setHasChatRoute(chatModels.length > 0);
+            setModels(chatModels);
+            const pending = pendingSessionRef.current;
+            pendingSessionRef.current = null;
+            const targetSid = pending && pending.agentId === agentId ? pending.sessionId : agentId;
+            if (sessionIdRef.current !== targetSid) {
+              await loadSession(agentId, targetSid);
+            }
+            if (!cancelled) setAgentReady(true);
+            return;
+          }
           const [cfg, chatModels] = await Promise.all([
             getCloudConfig(agentId),
             listChatModels(),
@@ -2823,10 +2935,31 @@ export function ChatApp() {
     parentRunId: string | null | undefined,
     sentPreviews: Record<string, string>,
     sentSkills: string[],
+    sentReplyTo?: BotReplyTarget | null,
   ) {
     if (!agentId) return;
     setSending(true);
     try {
+      if (agentId.startsWith("grp_")) {
+        const groupAtts = (
+          sentAttachments as Array<CloudAgentAttachment & { id?: string }>
+        )
+          .filter((item): item is CloudAgentAttachment & { id: string } =>
+            typeof item.id === "string" && item.id.length > 0,
+          )
+          .map((item) => ({ fileId: item.id }));
+        await api(`/api/zakurabot/groups/${encodeURIComponent(agentId)}/messages`, {
+          method: "POST",
+          json: {
+            content,
+            ...(sentReplyTo?.messageId ? { replyToMessageId: sentReplyTo.messageId } : {}),
+            ...(groupAtts.length > 0 ? { attachments: groupAtts } : {}),
+          },
+        });
+        scrollToBottom("smooth");
+        for (const url of Object.values(sentPreviews)) URL.revokeObjectURL(url);
+        return;
+      }
       let sid = sessionIdRef.current;
       if (sid && sessions.find((s) => s.id === sid)?.origin?.channel === "openai-gateway") {
         sid = await forkToWritableSession(sid);
@@ -2929,6 +3062,7 @@ export function ChatApp() {
     const sentAttachments = attachments;
     const sentPreviews = previewsRef.current;
     const sentSkills = selectedSkills;
+    const sentReplyTo = botReplyTarget;
     const parentRunId = parentForSend();
 
     // 编辑态：不追加新回合，而是按 parentKey 建分支变体；草稿仍留在协同文档里
@@ -2948,11 +3082,12 @@ export function ChatApp() {
     setAttachmentPreviews({});
     setAttachments([]);
     setSelectedSkills([]);
+    setBotReplyTarget(null);
 
     sendChainRef.current = sendChainRef.current
       .catch(() => {})
       .then(() =>
-        dispatchOutbound(content, sentAttachments, parentRunId, sentPreviews, sentSkills),
+        dispatchOutbound(content, sentAttachments, parentRunId, sentPreviews, sentSkills, sentReplyTo),
       );
   }
 
@@ -3012,6 +3147,10 @@ export function ChatApp() {
   async function handleCancel() {
     if (!agentId || !sessionId) return;
     try {
+      if (agentId.startsWith("grp_")) {
+        await api(`/api/zakurabot/groups/${encodeURIComponent(agentId)}/stop`, { method: "POST" });
+        return;
+      }
       await cancelCloudRun(agentId, sessionId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -3530,7 +3669,7 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
+      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${agentId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={agentId ?? ""} viewer={meUser?.id} name={agent?.name ?? "Bot"} avatar={agent?.avatarUrl} color={currentAgentColor} shape={currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} groupMembers={botGroupMembers} initialActiveMembers={botGroupActiveMembers} initialReactions={botGroupReactions} replyTarget={botReplyTarget} onReplyTargetChange={setBotReplyTarget} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (

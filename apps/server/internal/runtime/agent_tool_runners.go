@@ -207,12 +207,34 @@ func (h *handler) runMemorySearch(ctx context.Context, tenant, agent string, arg
 		limit = 8
 	}
 	query := builtinStringArg(args, "query")
-	items, err := h.store.ListMemories(ctx, tenant, agent, query, "", 100)
+	layer := strings.TrimSpace(builtinStringArg(args, "layer"))
+	scopeArg := strings.TrimSpace(builtinStringArg(args, "scope"))
+	groupID := strings.TrimSpace(builtinStringArg(args, "group_id"))
+	turnScope := memoryTurnScopeFromContext(ctx)
+
+	opts := memoryRecallOptions{
+		Query:     query,
+		Layer:     layer,
+		ScopeKind: turnScope.ScopeKind,
+		ScopeID:   turnScope.ScopeID,
+		UserID:    turnScope.UserID,
+		Limit:     limit,
+		Reinforce: true,
+	}
+	if scopeArg != "" && scopeArg != "all" {
+		opts.ScopeKind = scopeArg
+		opts.StrictScope = true
+	}
+	if groupID != "" {
+		opts.ScopeKind = "group"
+		opts.ScopeID = groupID
+		opts.StrictScope = true
+	}
+
+	merged, err := h.recallMemoriesHybrid(ctx, tenant, agent, opts)
 	if err != nil {
 		return nil, err
 	}
-	scored, _ := h.memoryScoredSearch(ctx, tenant, agent, query, limit)
-	merged := mergeMemorySearch(limit, scored, items)
 	results := make([]map[string]any, 0, len(merged))
 	for _, hit := range merged {
 		entry := map[string]any{
@@ -223,8 +245,17 @@ func (h *handler) runMemorySearch(ctx context.Context, tenant, agent string, arg
 			"importance": hit.Memory.Importance,
 			"createdAt":  hit.Memory.CreatedAt,
 		}
+		if hit.Memory.ScopeKind != "" && hit.Memory.ScopeKind != "global" {
+			entry["scope"] = hit.Memory.ScopeKind
+		}
+		if hit.Memory.ScopeID != nil && *hit.Memory.ScopeID != "" {
+			entry["scopeId"] = *hit.Memory.ScopeID
+		}
 		if len(hit.Memory.Tags) > 0 && string(hit.Memory.Tags) != "null" {
 			entry["tags"] = json.RawMessage(hit.Memory.Tags)
+		}
+		if len(hit.Memory.Metadata) > 0 && string(hit.Memory.Metadata) != "{}" && string(hit.Memory.Metadata) != "null" {
+			entry["metadata"] = json.RawMessage(hit.Memory.Metadata)
 		}
 		if hit.Semantic {
 			entry["score"] = memoryScoreValue(hit.Score)
@@ -246,25 +277,76 @@ func (h *handler) runMemoryRemember(ctx context.Context, tenant, agent string, a
 	if strings.TrimSpace(content) == "" {
 		return nil, errors.New("content is required")
 	}
+	layer := strings.TrimSpace(builtinStringArg(args, "layer"))
+	switch layer {
+	case "fact", "preference", "episode", "social", "core", "note":
+	default:
+		layer = "note"
+	}
+	importance := strings.TrimSpace(builtinStringArg(args, "importance"))
+	switch importance {
+	case "1", "2", "3", "4", "5":
+	default:
+		importance = "3"
+	}
+	pinned, _ := args["pinned"].(bool)
 	title := strings.TrimSpace(builtinStringArg(args, "title"))
-	tags := []string{"note"}
+	tags := []string{layer}
 	if title != "" {
-		tags = []string{"note", title}
+		tags = append(tags, title)
+	}
+	if rawTags, ok := args["tags"].([]any); ok {
+		for _, t := range rawTags {
+			if s, ok := t.(string); ok && strings.TrimSpace(s) != "" && len(tags) < 8 {
+				tags = append(tags, strings.TrimSpace(s))
+			}
+		}
 	}
 	encodedTags, err := json.Marshal(tags)
 	if err != nil {
 		return nil, err
 	}
-	record, err := h.store.CreateMemory(ctx, tenant, agent, Memory{Content: content, Source: "agent", Layer: "note", Tags: json.RawMessage(encodedTags)})
+	turnScope := memoryTurnScopeFromContext(ctx)
+	scopeKind := turnScope.ScopeKind
+	if scopeKind == "" {
+		scopeKind = "global"
+	}
+	var scopeID *string
+	if turnScope.ScopeID != "" {
+		sid := turnScope.ScopeID
+		scopeID = &sid
+	}
+	var userID *string
+	if scopeKind == "dm" && turnScope.UserID != "" {
+		uid := turnScope.UserID
+		userID = &uid
+	}
+	meta := map[string]any{}
+	if turnScope.ScopeKind != "" {
+		meta["channel"] = turnScope.ScopeKind
+	}
+	if turnScope.GroupName != "" {
+		meta["groupName"] = turnScope.GroupName
+	}
+	if title != "" {
+		meta["title"] = title
+	}
+	record, err := h.upsertConsolidatedMemory(ctx, tenant, agent, Memory{
+		Content:    content,
+		Source:     "agent",
+		Layer:      layer,
+		Importance: importance,
+		Pinned:     pinned,
+		UserID:     userID,
+		ScopeKind:  scopeKind,
+		ScopeID:    scopeID,
+		Tags:       json.RawMessage(encodedTags),
+		Metadata:   raw(meta),
+	})
 	if err != nil {
 		return nil, err
 	}
-	if cfg, cfgErr := h.agentEmbeddingConfig(ctx, tenant, agent); cfgErr == nil && cfg != nil {
-		if vector, model, embedErr := h.embedMemoryText(ctx, tenant, cfg, record.Content); embedErr == nil {
-			_ = h.setMemoryEmbedding(ctx, tenant, agent, record.ID, record.Content, vector, model)
-		}
-	}
-	return builtinJSON(map[string]any{"id": record.ID, "stored": true})
+	return builtinJSON(map[string]any{"id": record.ID, "layer": record.Layer, "stored": true})
 }
 
 func (h *handler) runFSList(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {

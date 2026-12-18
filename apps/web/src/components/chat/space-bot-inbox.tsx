@@ -21,8 +21,29 @@ import { BotAvatar } from "./bot-avatar";
 import { Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+export type SpaceBotMember = {
+  id: string;
+  name: string;
+  slug?: string;
+  description?: string;
+  avatarUrl?: string;
+  avatarColor?: string;
+  avatarShape?: string;
+};
+
+export type SpaceBotActiveMember = {
+  id: string;
+  name: string;
+  mood: Mood;
+  avatarUrl?: string;
+  avatarColor?: string;
+  avatarShape?: string;
+};
+
 export type SpaceBot = {
   id: string;
+  kind?: "bot" | "group";
+  isGroup?: boolean;
   name: string;
   description?: string;
   spaceId: string;
@@ -32,7 +53,18 @@ export type SpaceBot = {
   avatarShape?: string;
   status?: string;
   preview?: string;
+  members?: SpaceBotMember[];
+  activeMembers?: SpaceBotActiveMember[];
 };
+
+export function isSpaceBotGroup(bot: Pick<SpaceBot, "id" | "kind" | "isGroup" | "description">): boolean {
+  return (
+    bot.kind === "group" ||
+    Boolean(bot.isGroup) ||
+    bot.id.startsWith("grp_") ||
+    bot.description === "Bot group"
+  );
+}
 
 const PILL_SPRING = {
   type: "spring" as const,
@@ -145,7 +177,7 @@ export function SpaceBotInbox({
   }, [space]);
 
   const groupableBots =
-    bots?.filter((bot) => bot.description !== "Bot group") ?? [];
+    bots?.filter((bot) => !isSpaceBotGroup(bot)) ?? [];
   const filteredBots =
     bots?.filter((bot) =>
       bot.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
@@ -249,15 +281,29 @@ export function SpaceBotInbox({
               event.preventDefault();
               setOpening("group");
               try {
-                const group = await api<{ id: string; name: string }>(
+                const group = await api<{
+                  id: string;
+                  name: string;
+                  kind?: "group";
+                  description?: string;
+                  members?: SpaceBotMember[];
+                }>(
                   "/api/zakurabot/groups",
                   { method: "POST", json: { spaceId: space, name, members } },
                 );
+                const selectedMembers =
+                  group.members ??
+                  groupableBots.filter((item) => members.includes(item.id));
                 const bot: SpaceBot = {
                   ...group,
+                  kind: "group",
+                  isGroup: true,
                   spaceId: space,
                   spaceName: bots?.[0]?.spaceName || "",
-                  description: "Bot group",
+                  description:
+                    group.description ||
+                    selectedMembers.map((m) => m.name).join("、"),
+                  members: selectedMembers,
                 };
                 setBots((rows) => [
                   ...(rows || []).filter((row) => row.id !== bot.id),
@@ -369,6 +415,7 @@ export function SpaceBotInbox({
                 opening !== null && opening !== "group"
                   ? opening === bot.id
                   : isSelected;
+              const isGroupRow = isSpaceBotGroup(bot);
               const mood =
                 isSelected && selectedMood !== "idle"
                   ? selectedMood
@@ -377,10 +424,16 @@ export function SpaceBotInbox({
                     : bot.status === "busy"
                       ? "working"
                       : "idle";
+              const activeNames =
+                isGroupRow && bot.activeMembers && bot.activeMembers.length > 0
+                  ? bot.activeMembers.map((m) => m.name).join("、")
+                  : "";
               const subtitle =
                 mood === "idle" || mood === "sending"
                   ? bot.preview || bot.description
-                  : labels[mood];
+                  : activeNames
+                    ? `${activeNames} ${labels[mood]}`
+                    : labels[mood];
               const pulseCount = clickedPulse[bot.id] ?? 0;
 
               return (
@@ -464,7 +517,30 @@ export function SpaceBotInbox({
                     }
                     className="relative z-[1] inline-flex shrink-0 items-center justify-center transition-transform duration-150 group-hover:scale-[1.04]"
                   >
-                    {bot.avatarUrl && mood === "idle" ? (
+                    {isGroupRow && bot.members && bot.members.length >= 2 && mood === "idle" ? (
+                      <span className="relative inline-flex size-11 items-center justify-center md:size-[34px]">
+                        <span className="absolute left-0 top-0">
+                          <AgentCharacter
+                            mood="idle"
+                            name={bot.members[0]!.name}
+                            color={bot.members[0]!.avatarColor}
+                            shape={bot.members[0]!.avatarShape}
+                            className="size-7 md:size-[22px]"
+                            svgClassName="size-7 md:size-[22px]"
+                          />
+                        </span>
+                        <span className="absolute bottom-0 right-0 rounded-full ring-2 ring-background">
+                          <AgentCharacter
+                            mood="idle"
+                            name={bot.members[1]!.name}
+                            color={bot.members[1]!.avatarColor}
+                            shape={bot.members[1]!.avatarShape}
+                            className="size-7 md:size-[22px]"
+                            svgClassName="size-7 md:size-[22px]"
+                          />
+                        </span>
+                      </span>
+                    ) : bot.avatarUrl && mood === "idle" ? (
                       <BotAvatar
                         name={bot.name}
                         color={bot.avatarColor}

@@ -125,6 +125,13 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if source == "" {
 		source = "agent"
 	}
+	if source == "group" {
+		hits, err := h.searchAgentGroupHistory(ctx, tenant, agent, query, builtinStringArg(args, "session_id"), limit)
+		if err != nil {
+			return nil, err
+		}
+		return builtinJSON(map[string]any{"query": query, "source": source, "sessions": hits})
+	}
 	owner, err := h.historyToolOwner(ctx, tenant, agent, source)
 	if err != nil {
 		return nil, err
@@ -198,7 +205,11 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		Payload   string `gorm:"column:payload_json"`
 		CreatedAt string `gorm:"column:created_at"`
 	}
-	owner, err := h.historyToolOwner(ctx, tenant, agent, builtinStringArg(parsed, "source"))
+	source := strings.TrimSpace(builtinStringArg(parsed, "source"))
+	if source == "group" || strings.HasPrefix(sessionID, "grp_") {
+		return h.runGetGroupMessages(ctx, tenant, agent, sessionID, parsed)
+	}
+	owner, err := h.historyToolOwner(ctx, tenant, agent, source)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +238,7 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		}
 		return builtinJSON(map[string]any{"events": rows, "sessionId": sessionID})
 	}
-	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','assistant_message')`
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','assistant_message','bot_message')`
 	params := []any{tenant, scope, sessionID}
 	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
 		field := "json_extract(e.payload_json,'$.content')"
@@ -248,18 +259,23 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		switch ev.Type {
 		case "user_message":
 			role = "user"
-		case "assistant_message":
+		case "assistant_message", "bot_message":
 			role = "assistant"
 		default:
 			continue
 		}
 		var payload struct {
 			Content string `json:"content"`
+			BotName string `json:"botName"`
 		}
 		if json.Unmarshal([]byte(ev.Payload), &payload) != nil {
 			continue
 		}
-		messages = append(messages, map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt})
+		entry := map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt}
+		if ev.Type == "bot_message" && payload.BotName != "" {
+			entry["speaker"] = payload.BotName
+		}
+		messages = append(messages, entry)
 	}
 	return builtinJSON(map[string]any{"messages": messages})
 }

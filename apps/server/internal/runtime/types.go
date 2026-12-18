@@ -104,18 +104,23 @@ type QueueMessage struct {
 }
 
 type Memory struct {
-	ID         string          `json:"id"`
-	AgentID    string          `json:"agentId"`
-	ProviderID *string         `json:"providerId"`
-	Layer      string          `json:"layer"`
-	Content    string          `json:"content"`
-	Tags       json.RawMessage `json:"tags"`
-	Pinned     bool            `json:"pinned"`
-	Importance string          `json:"importance"`
-	Source     string          `json:"source"`
-	Metadata   json.RawMessage `json:"metadata"`
-	CreatedAt  time.Time       `json:"createdAt"`
-	UpdatedAt  time.Time       `json:"updatedAt"`
+	ID             string          `json:"id"`
+	AgentID        string          `json:"agentId"`
+	ProviderID     *string         `json:"providerId"`
+	UserID         *string         `json:"userId,omitempty"`
+	ScopeKind      string          `json:"scopeKind,omitempty"`
+	ScopeID        *string         `json:"scopeId,omitempty"`
+	Layer          string          `json:"layer"`
+	Content        string          `json:"content"`
+	Tags           json.RawMessage `json:"tags"`
+	Pinned         bool            `json:"pinned"`
+	Importance     string          `json:"importance"`
+	Source         string          `json:"source"`
+	Metadata       json.RawMessage `json:"metadata"`
+	RecallCount    int             `json:"recallCount,omitempty"`
+	LastRecalledAt *time.Time      `json:"lastRecalledAt,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	UpdatedAt      time.Time       `json:"updatedAt"`
 }
 
 type Skill struct {

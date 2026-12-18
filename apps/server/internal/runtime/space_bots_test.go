@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,13 +75,19 @@ func TestSpaceBotDirectoryAndGroupBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var group struct{ ID string }
+	var group struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	}
 	if err := json.Unmarshal(result, &group); err != nil {
 		t.Fatal(err)
 	}
-	agent, err := store.GetAgent(ctx, "tenant", group.ID)
-	if err != nil || agent.SpaceID != space.ID {
-		t.Fatal("group not in requested Space", err)
+	if _, err := store.GetAgent(ctx, "tenant", group.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("group chat must not create a special moderator Agent, got err=%v", err)
+	}
+	botGroup, err := store.GetBotGroup(ctx, "tenant", group.ID)
+	if err != nil || botGroup.SpaceID != space.ID || group.Kind != "group" || len(botGroup.Members) != 2 {
+		t.Fatalf("group not properly created in requested Space: %+v err=%v", botGroup, err)
 	}
 	_, bindings, err := h.zakuraSpaceRoster(ctx, actor, space.ID)
 	if err != nil {

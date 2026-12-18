@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 // Stream only coarse activity for the viewer's own Bot conversations. A short
@@ -18,6 +20,14 @@ func (h *handler) streamBotInboxActivity(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	viewer := h.zakuraActor(r)
+	spaceFilter := strings.TrimSpace(r.URL.Query().Get("spaceId"))
+	groups, _ := h.store.ListBotGroups(r.Context(), viewer.TenantID, spaceFilter)
+	authorizedGroups := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if httpx.AuthorizeResource(r.Context(), h.deps, viewer, g.SpaceID, "") == nil {
+			authorizedGroups = append(authorizedGroups, g.ID)
+		}
+	}
 	keys := make([]string, 0, len(bindings))
 	for agent, binding := range bindings {
 		keys = append(keys, "zakurabot:"+viewer.TenantID+":"+viewer.UserID+":"+binding+":"+agent)
@@ -34,7 +44,11 @@ func (h *handler) streamBotInboxActivity(w http.ResponseWriter, r *http.Request)
 	defer deadline.Stop()
 	for {
 		moods := map[string]string{}
-		var runs []struct{ AgentID, SessionID, ActiveRunID string }
+		var runs []struct {
+			AgentID     string `gorm:"column:agent_id"`
+			SessionID   string `gorm:"column:session_id"`
+			ActiveRunID string `gorm:"column:active_run_id"`
+		}
 		if len(keys) > 0 {
 			err = db.Table("agent_channel_threads t").Select("s.agent_id,t.session_id,s.active_run_id").Joins("JOIN cloud_agent_sessions s ON s.id=t.session_id AND s.tenant_id=t.tenant_id").Where("t.tenant_id=? AND t.external_thread_key IN ? AND s.active_run_id IS NOT NULL", viewer.TenantID, keys).Scan(&runs).Error
 			if err != nil {
@@ -57,6 +71,15 @@ func (h *handler) streamBotInboxActivity(w http.ResponseWriter, r *http.Request)
 			moods[run.AgentID] = "thinking"
 			if n := len(tracker.calls); n > 0 {
 				moods[run.AgentID] = tracker.calls[n-1].mood
+			}
+		}
+		for _, gid := range authorizedGroups {
+			if active := groupCoordinator.listActive(gid); len(active) > 0 {
+				m := active[0].Mood
+				if m == "" {
+					m = "thinking"
+				}
+				moods[gid] = m
 			}
 		}
 		if prev == nil || !maps.Equal(prev, moods) {

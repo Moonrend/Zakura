@@ -437,6 +437,17 @@ func (c *realtimeClient) handlePacket(ctx context.Context, packet string) error 
 			}
 			c.mu.Unlock()
 		}
+	case "subscribe:group":
+		return c.subscribeGroup(payload, ack)
+	case "unsubscribe:group":
+		if gid, _ := payload["groupId"].(string); gid != "" {
+			c.mu.Lock()
+			if cancel := c.subs["group:"+gid]; cancel != nil {
+				cancel()
+				delete(c.subs, "group:"+gid)
+			}
+			c.mu.Unlock()
+		}
 	case "presence:update":
 		c.updatePresence(payload)
 	case "sync:sub":
@@ -476,6 +487,9 @@ func (c *realtimeClient) subscribeSession(payload map[string]any, ack func(any))
 	if agent == "" || sid == "" {
 		ack(map[string]any{"ok": false, "error": "agentId and sessionId required"})
 		return nil
+	}
+	if strings.HasPrefix(sid, "grp_") {
+		return c.subscribeGroup(map[string]any{"groupId": sid, "afterSeq": float64(after), "asCloud": true}, ack)
 	}
 	space, targetAgent := "", agent
 	if id, gateway := gatewaySpace(agent); gateway {
@@ -537,6 +551,79 @@ func (c *realtimeClient) subscribeSession(payload map[string]any, ack func(any))
 	}()
 	return nil
 }
+func (c *realtimeClient) subscribeGroup(payload map[string]any, ack func(any)) error {
+	gid, _ := payload["groupId"].(string)
+	after := int64(0)
+	if n, ok := payload["afterSeq"].(float64); ok {
+		after = int64(n)
+	}
+	asCloud, _ := payload["asCloud"].(bool)
+	if gid == "" {
+		ack(map[string]any{"ok": false, "error": "groupId required"})
+		return nil
+	}
+	ctx := httpx.WithPrincipal(c.h.deps.RunContext(), c.principal)
+	grp, err := c.h.authorizeBotGroup(ctx, c.principal, gid)
+	if err != nil {
+		ack(map[string]any{"ok": false, "error": "Not found"})
+		return nil
+	}
+	subKey := "group:" + grp.ID
+	if asCloud {
+		subKey = grp.ID
+	}
+	c.mu.Lock()
+	if old := c.subs[subKey]; old != nil {
+		old()
+	}
+	subctx, cancel := context.WithCancel(c.h.deps.RunContext())
+	c.subs[subKey] = cancel
+	c.mu.Unlock()
+
+	eventName := "group"
+	if asCloud {
+		eventName = "cloud"
+	}
+	events, _, err := c.h.store.ListGroupEvents(c.h.deps.RunContext(), c.principal.TenantID, grp.ID, after, 0, 500)
+	if err != nil {
+		cancel()
+		ack(map[string]any{"ok": false, "error": err.Error()})
+		return nil
+	}
+	cursor := after
+	for _, ev := range events {
+		if ev.Seq > cursor {
+			cursor = ev.Seq
+			_ = c.emit(eventName, ev)
+		}
+	}
+	ack(map[string]any{"ok": true, "afterSeq": cursor, "activeMembers": groupCoordinator.listActive(grp.ID)})
+	go func() {
+		ticker := time.NewTicker(120 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-subctx.Done():
+				return
+			case <-c.done:
+				return
+			case <-ticker.C:
+				evs, _, e := c.h.store.ListGroupEvents(subctx, c.principal.TenantID, grp.ID, cursor, 0, 200)
+				if e != nil {
+					continue
+				}
+				for _, ev := range evs {
+					if ev.Seq > cursor {
+						cursor = ev.Seq
+						_ = c.emit(eventName, ev)
+					}
+				}
+			}
+		}
+	}()
+	return nil
+}
+
 func (c *realtimeClient) emit(name string, payload any) error {
 	raw, _ := json.Marshal([]any{name, payload})
 	return c.send("42" + string(raw))
@@ -636,19 +723,26 @@ func (c *realtimeClient) syncSubscribe(payload map[string]any, ack func(any)) er
 		ack(map[string]any{"ok": false, "error": "agentId and sessionId required"})
 		return nil
 	}
-	space, targetAgent := "", agent
-	if id, gateway := gatewaySpace(agent); gateway {
-		space, targetAgent = id, ""
-	}
 	ctx := httpx.WithPrincipal(c.h.deps.RunContext(), c.principal)
-	if httpx.AuthorizeResource(ctx, c.h.deps, c.principal, space, targetAgent) != nil {
-		ack(map[string]any{"ok": false, "error": "Not found"})
-		return nil
-	}
-	sess, e := c.h.store.GetSession(ctx, c.principal.TenantID, agent, sid)
-	if e != nil || !canAccessSession(c.principal, string(sess.Origin)) {
-		ack(map[string]any{"ok": false, "error": "Not found"})
-		return nil
+	if strings.HasPrefix(sid, "grp_") {
+		if _, err := c.h.authorizeBotGroup(ctx, c.principal, sid); err != nil {
+			ack(map[string]any{"ok": false, "error": "Not found"})
+			return nil
+		}
+	} else {
+		space, targetAgent := "", agent
+		if id, gateway := gatewaySpace(agent); gateway {
+			space, targetAgent = id, ""
+		}
+		if httpx.AuthorizeResource(ctx, c.h.deps, c.principal, space, targetAgent) != nil {
+			ack(map[string]any{"ok": false, "error": "Not found"})
+			return nil
+		}
+		sess, e := c.h.store.GetSession(ctx, c.principal.TenantID, agent, sid)
+		if e != nil || !canAccessSession(c.principal, string(sess.Origin)) {
+			ack(map[string]any{"ok": false, "error": "Not found"})
+			return nil
+		}
 	}
 	c.mu.Lock()
 	c.syncSubs[sid] = true

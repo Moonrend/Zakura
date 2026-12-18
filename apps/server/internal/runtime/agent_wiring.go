@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -10,7 +11,9 @@ import (
 
 func (h *handler) wireAgentService() {
 	h.service.memoryRecall = h.promptMemories
-	h.service.memoryWriter = h.writeAgentMemory
+	h.service.memoryWriter = h.upsertConsolidatedMemory
+	h.service.crossChatContext = h.buildCrossChatDigest
+	h.service.onGroupRunEnd = h.handleGroupMemberRunEnd
 	h.service.skillsProvider = h.promptSkills
 	h.service.projectContext = h.loadAgentProjectContext
 	h.service.attachmentReader = h.readAgentAttachment
@@ -18,15 +21,31 @@ func (h *handler) wireAgentService() {
 }
 
 func (h *handler) promptMemories(ctx context.Context, tenant, agent, query string) []promptMemory {
-	items, err := h.store.ListMemories(ctx, tenant, agent, query, "", 100)
-	if err != nil {
+	scope := memoryTurnScopeFromContext(ctx)
+	hits, err := h.recallMemoriesHybrid(ctx, tenant, agent, memoryRecallOptions{
+		Query:     query,
+		ScopeKind: scope.ScopeKind,
+		ScopeID:   scope.ScopeID,
+		UserID:    scope.UserID,
+		Limit:     10,
+	})
+	if err != nil || len(hits) == 0 {
 		return nil
 	}
-	scored, _ := h.memoryScoredSearch(ctx, tenant, agent, query, 8)
-	merged := mergeMemorySearch(8, scored, items)
-	out := make([]promptMemory, 0, len(merged))
-	for _, hit := range merged {
-		out = append(out, promptMemory{ID: hit.Memory.ID, Layer: hit.Memory.Layer, Content: hit.Memory.Content})
+	out := make([]promptMemory, 0, len(hits))
+	for _, hit := range hits {
+		label := hit.Memory.Layer
+		if len(hit.Memory.Metadata) > 0 {
+			var meta map[string]any
+			if json.Unmarshal(hit.Memory.Metadata, &meta) == nil {
+				if gname := strings.TrimSpace(gwStr(meta["groupName"])); gname != "" {
+					label += " · 群聊「" + gname + "」"
+				} else if ch := strings.TrimSpace(gwStr(meta["channel"])); ch == "dm" {
+					label += " · 私聊"
+				}
+			}
+		}
+		out = append(out, promptMemory{ID: hit.Memory.ID, Layer: label, Content: hit.Memory.Content})
 	}
 	return out
 }
@@ -49,6 +68,14 @@ func (h *handler) promptSkills(ctx context.Context, tenant, agent string) []prom
 }
 
 func (h *handler) readAgentAttachment(ctx context.Context, tenant, agent, name string, max int64) ([]byte, error) {
+	if strings.HasPrefix(name, "group-files/") {
+		origin, ok := ctx.Value(botFileOriginKey{}).(botOrigin)
+		if !ok || origin.GroupID == "" {
+			return nil, ErrNotFound
+		}
+		_, _, data, err := h.store.readGroupFile(ctx, tenant, origin.GroupID, name, max)
+		return data, err
+	}
 	if strings.HasPrefix(name, botFilePrefix) {
 		origin, ok := ctx.Value(botFileOriginKey{}).(botOrigin)
 		if !ok {

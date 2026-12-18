@@ -79,6 +79,13 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			return nil, errors.New("provide a name of 1–100 characters")
 		}
 		if input.Action == "rename" {
+			if grp, grpErr := h.store.GetBotGroup(ctx, tenant, input.Target); grpErr == nil && grp.SpaceID == source.SpaceID {
+				now := runtimeTimeString(h.store.now())
+				if err := h.deps.Gorm.WithContext(ctx).Table("bot_groups").Where("tenant_id = ? AND id = ?", tenant, grp.ID).Updates(map[string]any{"name": name, "updated_at": now}).Error; err != nil {
+					return nil, err
+				}
+				return builtinJSON(map[string]string{"id": grp.ID, "name": name, "kind": "group"})
+			}
 			if bindings[input.Target] == "" {
 				return nil, ErrNotFound
 			}
@@ -92,13 +99,21 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			}
 			return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
 		}
-		return h.createSpaceBot(ctx, tenant, source.SpaceID, name, input.Instructions, input.Members, input.Action == "group", bindings)
+		if input.Action == "group" {
+			grp, err := h.createDecentralizedBotGroup(ctx, tenant, source.SpaceID, actor.UserID, name, input.Instructions, input.Members, bindings)
+			if err != nil {
+				return nil, err
+			}
+			return builtinJSON(map[string]any{"id": grp.ID, "name": grp.Name, "kind": "group", "spaceId": grp.SpaceID, "members": grp.Members})
+		}
+		return h.createSpaceBot(ctx, tenant, source.SpaceID, name, input.Instructions, bindings)
 	default:
 		return nil, errors.New("unknown bot action")
 	}
 }
 
-func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instructions string, members []string, group bool, bindings map[string]string) (json.RawMessage, error) {
+func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instructions string, bindings map[string]string) (json.RawMessage, error) {
+	_ = bindings
 	next := Agent{SpaceID: space, Name: name, EnableMemory: true, Slug: "bot-" + h.store.id()}
 	if len([]rune(instructions)) > 4000 {
 		return nil, errors.New("instructions exceed 4000 characters")
@@ -106,24 +121,6 @@ func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instr
 	instructions = strings.TrimSpace(instructions)
 	if instructions != "" {
 		next.Config, _ = json.Marshal(map[string]any{"cloud": map[string]any{"systemPrompt": instructions}})
-	}
-	if group {
-		if len(members) < 2 || len(members) > 8 {
-			return nil, errors.New("choose two to eight members")
-		}
-		seen := map[string]bool{}
-		for _, member := range members {
-			if bindings[member] == "" || seen[member] {
-				return nil, errors.New("group members must be distinct bots in this Space")
-			}
-			memberAgent, err := h.store.GetAgent(ctx, tenant, member)
-			if err != nil || memberAgent.SpaceID != space {
-				return nil, errors.New("group members must be distinct bots in this Space")
-			}
-			seen[member] = true
-		}
-		next.Description = "Bot group"
-		next.Config, _ = json.Marshal(map[string]any{"botGroupMembers": members, "cloud": map[string]any{"systemPrompt": "Coordinate this group conversation. Use delegate_agent to obtain contributions from the relevant group members, passing the current question and necessary group context. Attribute responses to their authors. Member IDs: " + strings.Join(members, ", ") + "\n" + instructions}})
 	}
 	a, err := h.store.CreateAgent(ctx, tenant, next)
 	if err != nil {
@@ -140,8 +137,8 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		SpaceID, Name string
-		Members       []string
+		SpaceID, Name, Description string
+		Members                    []string
 	}
 	if httpx.DecodeJSON(r, &input) != nil {
 		httpx.Error(w, 400, "invalid group")
@@ -158,12 +155,20 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	result, err := h.createSpaceBot(r.Context(), actor.TenantID, input.SpaceID, input.Name, "", input.Members, true, bindings)
+	grp, err := h.createDecentralizedBotGroup(r.Context(), actor.TenantID, input.SpaceID, actor.UserID, input.Name, input.Description, input.Members, bindings)
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	httpx.JSON(w, 201, result)
+	httpx.JSON(w, 201, map[string]any{
+		"id":          grp.ID,
+		"name":        grp.Name,
+		"kind":        "group",
+		"isGroup":     true,
+		"spaceId":     grp.SpaceID,
+		"description": grp.Description,
+		"members":     grp.Members,
+	})
 }
 
 // Each receiving agent has its own execution context for this peer. Neither

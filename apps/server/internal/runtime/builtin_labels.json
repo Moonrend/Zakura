@@ -1,6 +1,8 @@
 {
   "get_messages": "读取会话消息",
   "chat_reply": "发送聊天回复",
+  "chat_react": "添加表情回应",
+  "chat_skip": "保持安静",
   "chat_read_file": "读取聊天附件",
   "ask_user": "向用户提问",
   "list_sessions": "列出最近会话",

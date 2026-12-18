@@ -52,6 +52,7 @@ export interface SpaceAgentSwitcherProps {
 
 function isBotGroupItem(item: AgentListItem): boolean {
   return (
+    item.id.startsWith("grp_") ||
     Array.isArray(item.config?.botGroupMembers) ||
     item.description === "Bot group"
   );

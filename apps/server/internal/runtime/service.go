@@ -32,6 +32,8 @@ type Service struct {
 	// Optional collaborators wired by RegisterRoutes; tests leave them nil.
 	memoryRecall     func(ctx context.Context, tenant, agent, query string) []promptMemory
 	memoryWriter     func(ctx context.Context, tenant, agent string, m Memory) (Memory, error)
+	crossChatContext func(ctx context.Context, tenant, agent string, sess Session, userID string) string
+	onGroupRunEnd    func(tenant, groupID, agentID, sessionID, runID, status string)
 	skillsProvider   func(ctx context.Context, tenant, agent string) []promptSkill
 	projectContext   func(ctx context.Context, tenant, space, agent, project string, requested []string, available []promptSkill) (*agentProjectContext, error)
 	attachmentReader func(ctx context.Context, tenant, agent, path string, max int64) ([]byte, error)

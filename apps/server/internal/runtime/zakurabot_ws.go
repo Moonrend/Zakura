@@ -192,6 +192,24 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 				_ = socket.send(map[string]any{"type": "error", "message": "Use 1–4000 characters per message", "agentId": frame.AgentID, "clientMessageId": frame.ClientMessageID})
 				continue
 			}
+			if grp, grpErr := h.authorizeBotGroup(r.Context(), actor, frame.AgentID); grpErr == nil {
+				var rawRefs json.RawMessage
+				if len(frame.Attachments) > 0 {
+					rawRefs, _ = json.Marshal(frame.Attachments)
+				}
+				atts, attErr := h.normalizeGroupAttachments(r.Context(), actor.TenantID, grp.ID, rawRefs)
+				if attErr != nil {
+					_ = socket.send(map[string]any{"type": "error", "message": attErr.Error(), "agentId": frame.AgentID, "clientMessageId": frame.ClientMessageID})
+					continue
+				}
+				ev, _, sendErr := h.sendGroupUserMessage(r.Context(), actor, grp.ID, frame.ClientMessageID, strings.TrimSpace(frame.Text), "", atts)
+				if sendErr != nil {
+					_ = socket.send(map[string]any{"type": "error", "message": sendErr.Error(), "agentId": frame.AgentID, "clientMessageId": frame.ClientMessageID})
+					continue
+				}
+				_ = socket.send(groupEventToWSFrame(grp.ID, ev))
+				continue
+			}
 			bindingID := bindings[frame.AgentID]
 			if bindingID == "" {
 				_ = socket.send(map[string]any{"type": "error", "message": "This device cannot access the requested agent", "agentId": frame.AgentID, "clientMessageId": frame.ClientMessageID})
@@ -204,6 +222,15 @@ func (h *handler) zakuraBotWS(w http.ResponseWriter, r *http.Request) {
 			if len(frame.RequestID) > 256 {
 				socket.fail("Invalid stop request", 1008, true, nil)
 				return
+			}
+			if grp, grpErr := h.authorizeBotGroup(r.Context(), actor, frame.AgentID); grpErr == nil {
+				h.interruptBotGroup(r.Context(), actor, grp)
+				ack := map[string]any{"type": "interrupt_ack", "agentId": frame.AgentID}
+				if frame.RequestID != "" {
+					ack["requestId"] = frame.RequestID
+				}
+				_ = socket.send(ack)
+				continue
 			}
 			bindingID := bindings[frame.AgentID]
 			if bindingID == "" {
@@ -309,11 +336,14 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 		}
 		bindings[item.ID] = bindingID
 		agents = append(agents, map[string]any{
-			"id": item.ID, "name": item.Name, "status": "idle", "color": "#1084fe", "unread": false,
+			"id": item.ID, "kind": "bot", "name": item.Name, "status": "idle", "color": "#1084fe", "unread": false,
 			"title": "Zakura Bot", "bindingId": bindingID, "description": item.Description, "spaceId": item.SpaceID, "spaceName": item.SpaceName,
 			"avatarColor": deref(item.AvatarColor), "avatarShape": deref(item.AvatarShape), "avatarUrl": deref(item.AvatarURL),
 			"capabilities": map[string]any{"files": true, "desktop": item.EnableComputer, "interactions": true},
 		})
+	}
+	if groupEntries, grpErr := h.groupRosterEntries(ctx, actor, space); grpErr == nil && len(groupEntries) > 0 {
+		agents = append(agents, groupEntries...)
 	}
 	return agents, bindings, nil
 }
@@ -375,6 +405,9 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 }
 
 func (h *handler) zakuraBotSession(ctx context.Context, actor httpx.Principal, agentID, bindingID string) (string, error) {
+	if grp, err := h.authorizeBotGroup(ctx, actor, agentID); err == nil {
+		return grp.ID, nil
+	}
 	key := "zakurabot:" + actor.TenantID + ":" + actor.UserID + ":" + bindingID + ":" + agentID
 	mu := h.service.sessionLock("bot-thread:" + key)
 	mu.Lock()
@@ -461,14 +494,64 @@ func (t *botActivityTracker) apply(event models.CloudAgentEvent) {
 	t.calls = append(t.calls, botActivityCall{p.ToolCallID, mood})
 }
 
+func groupEventToWSFrame(groupID string, ev BotGroupEvent) map[string]any {
+	var p map[string]any
+	_ = json.Unmarshal(ev.Payload, &p)
+	msgID := gwStr(p["messageId"])
+	if msgID == "" && ev.MessageID != nil {
+		msgID = *ev.MessageID
+	}
+	switch ev.Type {
+	case "user_message":
+		return map[string]any{
+			"type": "message",
+			"seq":  ev.Seq,
+			"message": map[string]any{
+				"id":              msgID,
+				"clientMessageId": msgID,
+				"agentId":         groupID,
+				"groupId":         groupID,
+				"role":            "user",
+				"kind":            "text",
+				"text":            gwStr(p["content"]),
+				"senderName":      ev.SenderName,
+				"attachments":     p["attachments"],
+				"replyTo":         p["replyTo"],
+				"createdAt":       ev.CreatedAt.UnixMilli(),
+			},
+		}
+	case "bot_message":
+		return map[string]any{
+			"type":      "chat_reply",
+			"seq":       ev.Seq,
+			"agentId":   groupID,
+			"groupId":   groupID,
+			"messageId": msgID,
+			"createdAt": ev.CreatedAt.UnixMilli(),
+			"payload": map[string]any{
+				"text":          gwStr(p["content"]),
+				"format":        "markdown",
+				"senderAgentId": ev.SenderID,
+				"botName":       ev.SenderName,
+				"attachments":   p["attachments"],
+				"replyTo":       p["replyTo"],
+			},
+		}
+	}
+	return nil
+}
+
 func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotSocket, actor httpx.Principal) {
 	cursors := map[string]int64{}
+	groupCursors := map[string]int64{}
 	busy := map[string]bool{}
+	groupBusy := map[string]bool{}
 	activities := map[string]string{}
 	trackers := map[string]*botActivityTracker{}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var bindings map[string]string
+	var groups []BotGroup
 	var rosterAt time.Time
 	for {
 		if time.Since(rosterAt) >= 5*time.Second {
@@ -477,7 +560,51 @@ func (h *handler) watchZakuraBotMessages(ctx context.Context, socket *zakuraBotS
 			if err != nil {
 				return
 			}
+			groups, _ = h.store.ListBotGroups(ctx, actor.TenantID, socket.spaceID)
 			rosterAt = time.Now()
+		}
+		for _, grp := range groups {
+			if httpx.AuthorizeResource(ctx, h.deps, actor, grp.SpaceID, "") != nil {
+				continue
+			}
+			gCursor, initialized := groupCursors[grp.ID]
+			var evs []BotGroupEvent
+			if initialized {
+				evs, _, _ = h.store.ListGroupEvents(ctx, actor.TenantID, grp.ID, gCursor, 0, 200)
+			} else {
+				evs, _, _ = h.store.ListGroupEvents(ctx, actor.TenantID, grp.ID, 0, 0, 100)
+			}
+			for _, ev := range evs {
+				if frame := groupEventToWSFrame(grp.ID, ev); frame != nil {
+					if err := socket.send(frame); err != nil {
+						return
+					}
+				}
+				if ev.Seq > gCursor {
+					gCursor = ev.Seq
+				}
+			}
+			groupCursors[grp.ID] = gCursor
+			activeMembers := groupCoordinator.listActive(grp.ID)
+			isActive := len(activeMembers) > 0
+			primaryMood := ""
+			if isActive {
+				primaryMood = activeMembers[0].Mood
+			}
+			if len(evs) > 0 || groupBusy[grp.ID] != isActive {
+				groupBusy[grp.ID] = isActive
+				if err := socket.send(map[string]any{
+					"type":          "typing",
+					"agentId":       grp.ID,
+					"groupId":       grp.ID,
+					"active":        isActive,
+					"executing":     primaryMood != "" && primaryMood != "thinking",
+					"activity":      primaryMood,
+					"activeMembers": activeMembers,
+				}); err != nil {
+					return
+				}
+			}
 		}
 		for agent, binding := range bindings {
 			key := agent + ":" + binding

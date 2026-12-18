@@ -233,6 +233,10 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		_ = s.store.FinishRun(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText, nil)
 		mu.Unlock()
 		s.unregisterRun(live)
+		var endOrigin botOrigin
+		if json.Unmarshal(sess.Origin, &endOrigin) == nil && endOrigin.Platform == "zakurabot-group" && endOrigin.GroupID != "" && s.onGroupRunEnd != nil {
+			go s.onGroupRunEnd(req.Tenant, endOrigin.GroupID, req.Agent, req.Session, live.id, status)
+		}
 		s.startNext(settle, req.Tenant, req.Agent, req.Session)
 	}()
 	if err := s.store.guardRunWorkspace(ctx, req.Tenant, req.Agent, req.Session, live.id); err != nil {
@@ -297,28 +301,60 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	}
 	_ = json.Unmarshal(req.Options, &opts)
 	input.RequestedSkills = opts.Skills
+	var origin botOrigin
+	_ = json.Unmarshal(sess.Origin, &origin)
+	turnScope := memoryTurnScope{
+		UserID:    req.UserID,
+		UserName:  req.UserName,
+		ScopeKind: "chat",
+		ScopeID:   req.Session,
+	}
+	if turnScope.UserID == "" {
+		turnScope.UserID = origin.UserID
+	}
+	if turnScope.UserID == "" && sess.CreatedByUserID != nil {
+		turnScope.UserID = *sess.CreatedByUserID
+	}
+	switch origin.Platform {
+	case "zakurabot":
+		turnScope.ScopeKind = "dm"
+	case "zakurabot-group":
+		turnScope.ScopeKind = "group"
+		if origin.GroupID != "" {
+			turnScope.ScopeID = origin.GroupID
+		}
+		turnScope.GroupName = origin.GroupName
+	}
+	ctx = withMemoryTurnScope(ctx, turnScope)
+
 	if agent.EnableMemory && s.memoryRecall != nil {
 		input.Memories = s.memoryRecall(ctx, req.Tenant, req.Agent, req.Content)
+	}
+	if agent.EnableMemory && s.crossChatContext != nil {
+		input.CrossChatContext = s.crossChatContext(ctx, req.Tenant, req.Agent, sess, turnScope.UserID)
 	}
 	if s.skillsProvider != nil {
 		input.Skills = append([]promptSkill(nil), s.skillsProvider(ctx, req.Tenant, req.Agent)...)
 		sort.SliceStable(input.Skills, func(i, j int) bool { return input.Skills[i].Name < input.Skills[j].Name })
 	}
 	system := buildSystemPrompt(input)
-	var origin botOrigin
-	if json.Unmarshal(sess.Origin, &origin) == nil {
-		switch origin.Platform {
-		case "zakurabot":
-			system += "\nYou are the recipient of this Zakura Bot conversation. Follow your configured role and carry out the sender's current request. Use chat_reply to deliver each complete answer or attachment. For an ambiguous request ask one specific question through chat_reply. The final model completion and tool activity stay in the internal history."
-		case "group-member":
-			system += "\nYou are a member of a group conversation. Work on the coordinator's delegated task. Call chat_reply to contribute a complete message to the group under your own identity; your final completion returns to the coordinator."
-		case "agent-peer":
-			system += "\nThis is a private conversation with the sending agent. Use its message as the task and the supplied context as your starting point."
-			if !disabledToolsFromContext(ctx)["chat_reply"] {
-				system += " Use chat_reply to send your result directly to the sending agent."
-			} else {
-				system += " This is a returned peer result. Use it to finish the task in this session."
-			}
+	switch origin.Platform {
+	case "zakurabot":
+		system += "\nYou are the recipient of this Zakura Bot conversation. Follow your configured role and carry out the sender's current request. Use chat_reply to deliver each complete answer or attachment. For an ambiguous request ask one specific question through chat_reply. The final model completion and tool activity stay in the internal history.\n" +
+			"\n# Bot 私聊（拟人化对话准则）\n" +
+			"- 像真实、有性格、有记忆的伙伴/同事一样自然交流，避免机械客服腔和冗长公文式排版。\n" +
+			"- 执行耗时工具前可用 `chat_reply` 简短自然地知会一声，完成后再发结论，像真人分段发消息一样有呼吸感；也可用 `chat_react` 给消息点个恰当的表情。\n" +
+			"- 充分利用召回的长期记忆与群聊近期动态，当用户提起「刚才群里聊的…」或过往约定时自然接话；需要核实细节时主动调用 `memory_search` 或 `search_sessions(source='group')`。"
+	case "zakurabot-group":
+		system += s.buildDecentralizedGroupPrompt(ctx, req.Tenant, agent, origin.GroupID, origin.GroupName)
+	case "group-member":
+		system += "\nYou are a member of a group conversation. Call chat_reply to contribute a complete message to the group under your own identity."
+	case "agent-peer":
+		system += "\nThis is a private conversation with the sending agent. Use its message as the task and the supplied context as your starting point."
+		if !disabledToolsFromContext(ctx)["chat_reply"] {
+			system += " Use chat_reply to send your result directly to the sending agent."
+		} else {
+			system += " This is a returned peer result. Use it to finish the task in this session."
 		}
 	}
 	turnContext := buildTurnContext(input)
@@ -359,6 +395,11 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	messages = append(messages, chatMessage{Role: "user", Content: turnContext})
 	if _, err := s.injectSteers(ctx, req, live.id, &messages); err != nil {
 		return err
+	}
+	if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+		if _, err := s.injectGroupUpdates(ctx, req, live.id, origin.GroupID, &messages); err != nil {
+			return err
+		}
 	}
 	images := s.contextImages(ctx, req.Tenant, req.Agent, messages)
 	// Include the target's resolved attachments; replay replaces that user's
@@ -465,6 +506,9 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			recoveredLength = true
 		} else if len(result.ToolCalls) > 0 {
 			messages = append(messages, chatMessage{Role: "assistant", Content: result.Text, ToolCalls: result.ToolCalls})
+			if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+				s.updateGroupToolMood(ctx, req.Tenant, origin.GroupID, agent, live.id, result.ToolCalls)
+			}
 			if err := s.runRoundTools(ctx, req, sess, live.id, result.ToolCalls, catalog, cloud.EnableTools, maxResult, &messages); err != nil {
 				return err
 			}
@@ -475,13 +519,20 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		if err != nil {
 			return err
 		}
-		if steers > 0 {
+		groupUpdates := 0
+		if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+			groupUpdates, err = s.injectGroupUpdates(ctx, req, live.id, origin.GroupID, &messages)
+			if err != nil {
+				return err
+			}
+		}
+		if steers > 0 || groupUpdates > 0 {
 			images = s.contextImages(ctx, req.Tenant, req.Agent, messages)
 		}
 		if err = s.recordContextMessages(ctx, req, live.id, messages[roundStart:]); err != nil {
 			return err
 		}
-		if len(result.ToolCalls) == 0 && steers == 0 {
+		if len(result.ToolCalls) == 0 && steers == 0 && groupUpdates == 0 {
 			if _, err := s.invokeProjectHooks(ctx, req, live.id, projectHookInput{Event: "Stop"}, true); err != nil {
 				return err
 			}

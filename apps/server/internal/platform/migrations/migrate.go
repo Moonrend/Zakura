@@ -126,6 +126,12 @@ var securityHardeningSQL string
 //go:embed sql/0039_security_hardening.postgres.sql
 var securityHardeningPostgresSQL string
 
+//go:embed sql/0040_decentralized_bot_groups.sql
+var decentralizedBotGroupsSQL string
+
+//go:embed sql/0040_decentralized_bot_groups.postgres.sql
+var decentralizedBotGroupsPostgresSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -171,6 +177,7 @@ var ordered = []migration{
 	{37, "workspace_shared_leases", workspaceSharedLeasesSQL, ""},
 	{38, "unified_scoped_plugins", unifiedScopedPluginsSQL, ""},
 	{39, "security_hardening", securityHardeningSQL, securityHardeningPostgresSQL},
+	{40, "decentralized_bot_groups", decentralizedBotGroupsSQL, decentralizedBotGroupsPostgresSQL},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

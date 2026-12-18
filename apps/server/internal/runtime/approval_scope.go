@@ -172,7 +172,7 @@ func publicSpaceApprovalConfig(rawSpaceConfig json.RawMessage, cfg toolApprovalC
 func approvalReadOnlyTool(name string) bool {
 	switch strings.TrimPrefix(name, "re_") {
 	case "fs_read", "fs_list", "web_search", "web_fetch", "tool_search", "list_computers", "list_skills", "read_skill", "memory_search",
-		"list_sessions", "search_sessions", "get_messages", "list_routines", "list_automation_runs",
+		"list_sessions", "search_sessions", "get_messages", "list_routines", "list_automation_runs", "chat_skip", "chat_react",
 		"Read", "Glob", "Grep", "WebSearch", "WebFetch", "fs/read_text_file", "terminal/output", "terminal/wait_for_exit":
 		return true
 	}

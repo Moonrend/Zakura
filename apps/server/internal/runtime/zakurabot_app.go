@@ -30,6 +30,7 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/bots", h.zakuraBotBots)
 	r.Get("/zakurabot/bots/activity", h.streamBotInboxActivity)
 	r.Post("/zakurabot/groups", h.createBotGroup)
+	h.registerBotGroupRoutes(r)
 	r.Get("/zakurabot/spaces", h.zakuraBotSpaces)
 	r.Get("/zakurabot/agents/{id}", h.zakuraBotAgent)
 	r.Get("/zakurabot/agents/{id}/history", h.zakuraBotHistory)
@@ -153,7 +154,18 @@ func (h *handler) zakuraBotSpaces(w http.ResponseWriter, r *http.Request) {
 func (h *handler) zakuraBotAgent(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	actor := h.zakuraActor(r)
-	row, err := h.store.GetAgent(r.Context(), actor.TenantID, chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	if grp, grpErr := h.authorizeBotGroup(r.Context(), actor, id); grpErr == nil {
+		if entries, listErr := h.groupRosterEntries(r.Context(), actor, grp.SpaceID); listErr == nil {
+			for _, entry := range entries {
+				if entry["id"] == grp.ID {
+					httpx.JSON(w, http.StatusOK, map[string]any{"agent": entry})
+					return
+				}
+			}
+		}
+	}
+	row, err := h.store.GetAgent(r.Context(), actor.TenantID, id)
 	if err != nil {
 		statusErr(w, err)
 		return
@@ -164,7 +176,7 @@ func (h *handler) zakuraBotAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, agent := range agents {
-		if agent["id"] == chi.URLParam(r, "id") {
+		if agent["id"] == id {
 			httpx.JSON(w, http.StatusOK, map[string]any{"agent": agent})
 			return
 		}
@@ -174,6 +186,43 @@ func (h *handler) zakuraBotAgent(w http.ResponseWriter, r *http.Request) {
 func (h *handler) zakuraBotHistory(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	agent := chi.URLParam(r, "id")
+	actor := h.zakuraActor(r)
+	if grp, grpErr := h.authorizeBotGroup(r.Context(), actor, agent); grpErr == nil {
+		limit := 100
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			limit, _ = strconv.Atoi(raw)
+		}
+		if limit < 1 || limit > 100 {
+			httpx.Error(w, http.StatusBadRequest, "limit must be between 1 and 100")
+			return
+		}
+		var before int64
+		if raw := r.URL.Query().Get("before"); raw != "" {
+			var parseErr error
+			before, parseErr = strconv.ParseInt(raw, 10, 64)
+			if parseErr != nil || before < 1 {
+				httpx.Error(w, http.StatusBadRequest, "before must be a positive integer")
+				return
+			}
+		}
+		evs, hasMore, listErr := h.store.ListGroupEvents(r.Context(), actor.TenantID, grp.ID, 0, before, limit)
+		if listErr != nil {
+			statusErr(w, listErr)
+			return
+		}
+		out := []map[string]any{}
+		for _, ev := range evs {
+			if frame := groupEventToWSFrame(grp.ID, ev); frame != nil {
+				out = append(out, map[string]any{"seq": ev.Seq, "frame": frame})
+			}
+		}
+		var next any
+		if hasMore && len(evs) > 0 {
+			next = evs[0].Seq
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "nextBefore": next})
+		return
+	}
 	binding, err := h.zakuraAccess(r, agent)
 	if err != nil {
 		statusErr(w, ErrNotFound)
@@ -259,7 +308,22 @@ func safeUploadName(name string) string {
 	}
 	return name
 }
+func (h *handler) forwardGroupParam(r *http.Request) bool {
+	id := chi.URLParam(r, "id")
+	if _, err := h.authorizeBotGroup(r.Context(), h.zakuraActor(r), id); err != nil {
+		return false
+	}
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		rctx.URLParams.Add("groupId", id)
+	}
+	return true
+}
+
 func (h *handler) zakuraBotUpload(w http.ResponseWriter, r *http.Request) {
+	if h.forwardGroupParam(r) {
+		h.uploadBotGroupFileHTTP(w, r)
+		return
+	}
 	zakuraNoStore(w)
 	r.Body = http.MaxBytesReader(w, r.Body, (16<<20)+(64<<10))
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
@@ -309,6 +373,10 @@ func mediaKind(mimeType string) string {
 	return "file"
 }
 func (h *handler) zakuraBotDownload(w http.ResponseWriter, r *http.Request) {
+	if h.forwardGroupParam(r) {
+		h.downloadBotGroupFileHTTP(w, r)
+		return
+	}
 	zakuraNoStore(w)
 	p := h.zakuraActor(r)
 	agent := chi.URLParam(r, "id")
@@ -763,6 +831,10 @@ func validEmoji(value string) bool {
 	return strings.TrimSpace(value) != "" && utf8.RuneCountInString(value) <= 16
 }
 func (h *handler) zakuraBotReactions(w http.ResponseWriter, r *http.Request) {
+	if h.forwardGroupParam(r) {
+		h.listBotGroupReactionsHTTP(w, r)
+		return
+	}
 	zakuraNoStore(w)
 	p := h.zakuraActor(r)
 	agent := chi.URLParam(r, "id")
@@ -783,6 +855,10 @@ func (h *handler) zakuraBotReactions(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"reactions": out})
 }
 func (h *handler) addZakuraBotReaction(w http.ResponseWriter, r *http.Request) {
+	if h.forwardGroupParam(r) {
+		h.addBotGroupReactionHTTP(w, r)
+		return
+	}
 	zakuraNoStore(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var body struct {
@@ -815,6 +891,10 @@ func (h *handler) addZakuraBotReaction(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"reaction": map[string]any{"messageId": chi.URLParam(r, "messageId"), "emoji": body.Emoji, "userId": p.UserID, "createdAt": now.UnixMilli()}})
 }
 func (h *handler) deleteZakuraBotReaction(w http.ResponseWriter, r *http.Request) {
+	if h.forwardGroupParam(r) {
+		h.deleteBotGroupReactionHTTP(w, r)
+		return
+	}
 	zakuraNoStore(w)
 	var body struct {
 		Emoji string `json:"emoji"`
@@ -865,6 +945,16 @@ func (h *handler) zakuraSessionStatus(ctx context.Context, p httpx.Principal, ag
 func (h *handler) getZakuraBotManagedSession(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	agent := chi.URLParam(r, "agentId")
+	actor := h.zakuraActor(r)
+	if grp, grpErr := h.authorizeBotGroup(r.Context(), actor, agent); grpErr == nil {
+		active := groupCoordinator.listActive(grp.ID)
+		status := "started"
+		if len(active) > 0 {
+			status = "running"
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{"session": map[string]any{"agentId": grp.ID, "groupId": grp.ID, "kind": "group", "sessionId": grp.ID, "status": status, "activeMembers": active}})
+		return
+	}
 	rctx := chi.RouteContext(r.Context())
 	rctx.URLParams.Add("id", agent)
 	binding, err := h.zakuraAccess(r, agent)
@@ -872,7 +962,7 @@ func (h *handler) getZakuraBotManagedSession(w http.ResponseWriter, r *http.Requ
 		statusErr(w, ErrNotFound)
 		return
 	}
-	session, err := h.zakuraSessionStatus(r.Context(), h.zakuraActor(r), agent, binding)
+	session, err := h.zakuraSessionStatus(r.Context(), actor, agent, binding)
 	if err != nil {
 		statusErr(w, err)
 		return
@@ -890,6 +980,19 @@ func (h *handler) manageZakuraBotSession(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	agent := chi.URLParam(r, "agentId")
+	p := h.zakuraActor(r)
+	if grp, grpErr := h.authorizeBotGroup(r.Context(), p, agent); grpErr == nil {
+		if body.Action == "stop" {
+			h.interruptBotGroup(r.Context(), p, grp)
+		}
+		active := groupCoordinator.listActive(grp.ID)
+		status := "started"
+		if len(active) > 0 {
+			status = "running"
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{"session": map[string]any{"agentId": grp.ID, "groupId": grp.ID, "kind": "group", "sessionId": grp.ID, "status": status, "activeMembers": active}})
+		return
+	}
 	rctx := chi.RouteContext(r.Context())
 	rctx.URLParams.Add("id", agent)
 	binding, err := h.zakuraAccess(r, agent)
@@ -897,7 +1000,6 @@ func (h *handler) manageZakuraBotSession(w http.ResponseWriter, r *http.Request)
 		statusErr(w, ErrNotFound)
 		return
 	}
-	p := h.zakuraActor(r)
 	if body.Action == "new" {
 		key := "zakurabot:" + p.TenantID + ":" + p.UserID + ":" + binding + ":" + agent
 		_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND binding_id = ? AND external_thread_key = ?", p.TenantID, binding, key).Delete(&models.AgentChannelThread{}).Error

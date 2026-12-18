@@ -61,6 +61,10 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 		return h.readConversationFile(ctx, tenant, agent, session, args)
 	case name == "chat_reply":
 		return h.runChatReply(ctx, tenant, agent, session, toolCallID, args)
+	case name == "chat_react":
+		return h.runChatReact(ctx, tenant, agent, session, args)
+	case name == "chat_skip":
+		return h.runChatSkip(ctx, tenant, agent, session, args)
 	case name == "ask_user":
 		return h.runAskUserTool(ctx, tenant, agent, session, toolCallID, args)
 	case isBuiltinToolName(name):

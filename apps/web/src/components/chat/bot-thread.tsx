@@ -16,11 +16,14 @@ import { AgentCharacter } from "./agent-character";
 import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
 import { BotFile } from "./bot-file";
-import { BotMessageMenu } from "./bot-message-menu";
+import { BotMessageMenu, type BotMessageReaction } from "./bot-message-menu";
+import type { SpaceBotActiveMember, SpaceBotMember } from "./space-bot-inbox";
 import {
   ArrowUp,
+  AtSign,
   Plus,
   ChevronLeft,
+  Users,
   X,
   Paperclip,
   Loader2,
@@ -47,6 +50,12 @@ const SEND_SPRING = {
   mass: 0.55,
 };
 
+export type BotReplyTarget = {
+  messageId: string;
+  senderName: string;
+  text: string;
+};
+
 export function BotThread({
   sessionKey,
   mood,
@@ -66,6 +75,11 @@ export function BotThread({
   openInbox,
   keyboardOpen = false,
   group,
+  groupMembers,
+  initialActiveMembers,
+  initialReactions,
+  replyTarget,
+  onReplyTargetChange,
   name,
   avatar,
   color,
@@ -77,6 +91,11 @@ export function BotThread({
   sessionKey: string;
   mood: Mood;
   group: boolean;
+  groupMembers?: ReadonlyArray<SpaceBotMember>;
+  initialActiveMembers?: ReadonlyArray<SpaceBotActiveMember>;
+  initialReactions?: Readonly<Record<string, BotMessageReaction[]>>;
+  replyTarget?: BotReplyTarget | null;
+  onReplyTargetChange?: (target: BotReplyTarget | null) => void;
   name: string;
   avatar?: string | null;
   color?: string | null;
@@ -111,47 +130,194 @@ export function BotThread({
   const picker = useRef<HTMLInputElement>(null);
   const edge = useRef<{ x: number; y: number } | null>(null);
   const [sendPulse, setSendPulse] = useState(0);
+  const [rosterOpen, setRosterOpen] = useState(false);
+
+  const sortedEvents = useMemo(
+    () => [...events].sort((a, b) => a.seq - b.seq),
+    [events],
+  );
+
+  const effectiveMembers = useMemo<SpaceBotMember[]>(() => {
+    let latest: SpaceBotMember[] | null = null;
+    for (const ev of sortedEvents) {
+      if ((ev.type as string) === "group_updated") {
+        const p = ev.payload as Record<string, unknown>;
+        if (Array.isArray(p.members)) {
+          latest = p.members as SpaceBotMember[];
+        }
+      }
+    }
+    return latest ?? (groupMembers ? [...groupMembers] : []);
+  }, [sortedEvents, groupMembers]);
+
+  const liveActiveBots = useMemo<SpaceBotActiveMember[]>(() => {
+    if (!group) return [];
+    const map = new Map<string, SpaceBotActiveMember>();
+    if (initialActiveMembers) {
+      for (const item of initialActiveMembers) {
+        map.set(item.id, item);
+      }
+    }
+    for (const ev of sortedEvents) {
+      const t = ev.type as string;
+      const p = ev.payload as Record<string, unknown>;
+      if (t === "group_activity") {
+        const sid = typeof p.senderAgentId === "string" ? p.senderAgentId : "";
+        if (!sid) continue;
+        if (p.active === true) {
+          const memberMeta = effectiveMembers.find((m) => m.id === sid);
+          const profile = botProfiles?.get(sid);
+          const rawMood = typeof p.mood === "string" && Object.hasOwn(labels, p.mood)
+            ? (p.mood as Mood)
+            : "thinking";
+          map.set(sid, {
+            id: sid,
+            name:
+              (typeof p.botName === "string" && p.botName) ||
+              memberMeta?.name ||
+              profile?.name ||
+              "Bot",
+            mood: rawMood,
+            avatarColor: memberMeta?.avatarColor ?? profile?.color ?? undefined,
+            avatarShape: memberMeta?.avatarShape ?? profile?.shape ?? undefined,
+            avatarUrl: memberMeta?.avatarUrl,
+          });
+        } else {
+          map.delete(sid);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [group, initialActiveMembers, sortedEvents, effectiveMembers, botProfiles]);
+
+  const reactionsByMessageId = useMemo(() => {
+    const map = new Map<string, BotMessageReaction[]>();
+    if (initialReactions) {
+      for (const [mid, list] of Object.entries(initialReactions)) {
+        map.set(mid, [...list]);
+      }
+    }
+    for (const ev of sortedEvents) {
+      if ((ev.type as string) !== "message_reaction") continue;
+      const p = ev.payload as Record<string, unknown>;
+      const mid = typeof p.messageId === "string" ? p.messageId : "";
+      const emoji = typeof p.emoji === "string" ? p.emoji : "";
+      const uid =
+        typeof p.actorId === "string" && p.actorId
+          ? p.actorId
+          : typeof p.userId === "string"
+            ? p.userId
+            : "";
+      if (!mid || !emoji || !uid) continue;
+      const list = map.get(mid) ? [...map.get(mid)!] : [];
+      if (p.action === "remove") {
+        map.set(
+          mid,
+          list.filter((r) => !(r.userId === uid && r.emoji === emoji)),
+        );
+      } else if (!list.some((r) => r.userId === uid && r.emoji === emoji)) {
+        list.push({
+          userId: uid,
+          emoji,
+          actorKind: typeof p.actorKind === "string" ? p.actorKind : undefined,
+          actorName: typeof p.actorName === "string" ? p.actorName : undefined,
+        });
+        map.set(mid, list);
+      }
+    }
+    return map;
+  }, [initialReactions, sortedEvents]);
+
+  const mentionQuery = useMemo(() => {
+    if (!group || effectiveMembers.length === 0) return null;
+    const match = /(?:^|\s)@([^\s@]{0,24})$/.exec(value);
+    if (!match) return null;
+    return match[1]!.toLocaleLowerCase();
+  }, [group, effectiveMembers.length, value]);
+
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return effectiveMembers.filter(
+      (m) =>
+        !mentionQuery ||
+        m.name.toLocaleLowerCase().includes(mentionQuery) ||
+        (m.slug && m.slug.toLocaleLowerCase().includes(mentionQuery)),
+    );
+  }, [effectiveMembers, mentionQuery]);
+
+  const insertMention = useCallback(
+    (botName: string) => {
+      const next = /(?:^|\s)@([^\s@]{0,24})$/.test(value)
+        ? value.replace(/@([^\s@]{0,24})$/, `@${botName} `)
+        : `${value}${value && !value.endsWith(" ") ? " " : ""}@${botName} `;
+      change(next);
+      editor.current?.focus();
+    },
+    [value, change],
+  );
 
   const messages = useMemo(
     () =>
-      [...events]
-        .sort((a, b) => a.seq - b.seq)
-        .flatMap((event) => {
-          const p = event.payload as Record<string, unknown>;
-          if (
-            event.type !== "user_message" &&
-            !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)
-          )
-            return [];
-          const files = Array.isArray(p.attachments)
-            ? p.attachments.filter(
-                (file) => file && typeof file.id === "string",
-              )
-            : [];
-          const senderId =
-            typeof p.senderAgentId === "string" && p.senderAgentId
-              ? p.senderAgentId
-              : null;
-          const botName =
-            typeof p.botName === "string" && p.botName.trim()
-              ? p.botName
-              : "Bot";
-          return [
-            {
-              files,
-              at: new Date(event.createdAt),
-              name: botName,
-              senderId,
-              sender: senderId ?? botName,
-              id: event.id,
-              runId: event.runId,
-              messageId: String(p.messageId ?? event.id),
-              mine: event.type === "user_message",
-              text: typeof p.content === "string" ? p.content : "",
-            },
-          ];
-        }),
-    [events],
+      sortedEvents.flatMap((event) => {
+        const p = event.payload as Record<string, unknown>;
+        if (
+          event.type !== "user_message" &&
+          !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)
+        )
+          return [];
+        const files = Array.isArray(p.attachments)
+          ? p.attachments.filter(
+              (file) => file && typeof file.id === "string",
+            )
+          : [];
+        const isUserMsg = event.type === "user_message";
+        const msgUserId = typeof p.userId === "string" ? p.userId : "";
+        const mine =
+          isUserMsg && (!group || !viewer || !msgUserId || msgUserId === viewer);
+        const senderId = isUserMsg
+          ? msgUserId || null
+          : typeof p.senderAgentId === "string" && p.senderAgentId
+            ? p.senderAgentId
+            : null;
+        const displayName = isUserMsg
+          ? (typeof p.userName === "string" && p.userName.trim()) || "用户"
+          : (typeof p.botName === "string" && p.botName.trim()) || "Bot";
+        const rawQuote =
+          p.replyTo && typeof p.replyTo === "object" && !Array.isArray(p.replyTo)
+            ? (p.replyTo as Record<string, unknown>)
+            : null;
+        const replyTo =
+          rawQuote && typeof rawQuote.text === "string"
+            ? {
+                senderName:
+                  typeof rawQuote.senderName === "string"
+                    ? rawQuote.senderName
+                    : "",
+                text: rawQuote.text,
+              }
+            : null;
+        return [
+          {
+            files,
+            at: new Date(event.createdAt),
+            name: displayName,
+            senderId,
+            sender: senderId ?? displayName,
+            avatarColor:
+              typeof p.avatarColor === "string" ? p.avatarColor : undefined,
+            avatarShape:
+              typeof p.avatarShape === "string" ? p.avatarShape : undefined,
+            replyTo,
+            id: event.id,
+            runId: event.runId,
+            messageId: String(p.messageId ?? event.id),
+            mine,
+            isUserMsg,
+            text: typeof p.content === "string" ? p.content : "",
+          },
+        ];
+      }),
+    [sortedEvents, group, viewer],
   );
 
   const working = new Set<unknown>();
@@ -161,10 +327,11 @@ export function BotThread({
     if (event.type === "tool_call_start") working.add(p.toolCallId);
     if (event.type === "tool_call_result") working.delete(p.toolCallId);
   }
-  const waiting =
-    Boolean(active || pending) &&
-    (working.size > 0 ||
-      !messages.some((m) => !m.mine && active && m.runId === active));
+  const waiting = group
+    ? liveActiveBots.length > 0 || pending
+    : Boolean(active || pending) &&
+      (working.size > 0 ||
+        !messages.some((m) => !m.mine && active && m.runId === active));
 
   const scrollSnapshotRef = useRef<{
     sessionKey: string;
@@ -476,7 +643,28 @@ export function BotThread({
               transition={HEADER_SPRING}
               className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted px-3 md:min-h-0 md:border-0 md:bg-transparent md:px-0"
             >
-              {avatar && mood === "idle" ? (
+              {group && effectiveMembers.length >= 2 ? (
+                <span className="flex -space-x-1.5">
+                  {effectiveMembers.slice(0, 3).map((m) => {
+                    const activeState = liveActiveBots.find((a) => a.id === m.id);
+                    return (
+                      <span
+                        key={m.id}
+                        className="inline-flex rounded-full ring-2 ring-background"
+                      >
+                        <AgentCharacter
+                          mood={activeState?.mood ?? "idle"}
+                          name={m.name}
+                          color={m.avatarColor}
+                          shape={m.avatarShape}
+                          className="size-6"
+                          svgClassName="size-6"
+                        />
+                      </span>
+                    );
+                  })}
+                </span>
+              ) : avatar && mood === "idle" ? (
                 <BotAvatar
                   name={name}
                   url={avatar}
@@ -495,9 +683,94 @@ export function BotThread({
               <span className="truncate text-base font-medium md:text-sm">
                 {name}
               </span>
+              {group && effectiveMembers.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  ({effectiveMembers.length})
+                </span>
+              )}
             </motion.span>
           </AnimatePresence>
         </div>
+        {group && effectiveMembers.length > 0 && (
+          <div className="pointer-events-auto relative ml-auto">
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              aria-label="群成员"
+              aria-expanded={rosterOpen}
+              title="查看群成员与实时状态"
+              className="bot-round press"
+              onClick={() => setRosterOpen((v) => !v)}
+            >
+              <Users size={18} />
+            </Button>
+            <AnimatePresence>
+              {rosterOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                  transition={{ duration: 0.16 }}
+                  className="absolute right-0 top-11 z-30 w-72 rounded-2xl border border-border/80 bg-popover p-2.5 text-popover-foreground shadow-surface-5"
+                >
+                  <div className="mb-1.5 flex items-center justify-between px-1.5 text-xs font-medium text-muted-foreground">
+                    <span>自治群成员 ({effectiveMembers.length}) · 无主持人</span>
+                    <button
+                      type="button"
+                      aria-label="关闭成员列表"
+                      onClick={() => setRosterOpen(false)}
+                      className="rounded-md p-1 hover:bg-muted"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="max-h-64 space-y-1 overflow-y-auto">
+                    {effectiveMembers.map((m) => {
+                      const activeState = liveActiveBots.find((a) => a.id === m.id);
+                      const mMood = activeState?.mood ?? "idle";
+                      return (
+                        <div
+                          key={m.id}
+                          className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-sm hover:bg-muted/60"
+                        >
+                          <AgentCharacter
+                            mood={mMood}
+                            name={m.name}
+                            color={m.avatarColor}
+                            shape={m.avatarShape}
+                            className="size-7 shrink-0"
+                            svgClassName="size-7"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium">
+                              {m.name}
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              {mMood !== "idle"
+                                ? labels[mMood]
+                                : m.description || "群成员 Bot"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              insertMention(m.name);
+                              setRosterOpen(false);
+                            }}
+                            className="rounded-lg bg-muted px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent hover:text-foreground"
+                          >
+                            @Ta
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
       </header>
 
       <div
@@ -586,10 +859,17 @@ export function BotThread({
             const continuesGroup =
               !nextStartsPeriod &&
               Boolean(next && next.mine === m.mine && next.sender === m.sender);
+            const memberMeta = m.senderId
+              ? effectiveMembers.find((item) => item.id === m.senderId)
+              : undefined;
             const senderProfile =
               (m.senderId ? botProfiles?.get(m.senderId) : undefined) ??
               botProfiles?.get(`name:${m.name}`);
-            const senderName = senderProfile?.name || m.name;
+            const senderName = memberMeta?.name || senderProfile?.name || m.name;
+            const senderColor =
+              memberMeta?.avatarColor ?? senderProfile?.color ?? m.avatarColor;
+            const senderShape =
+              memberMeta?.avatarShape ?? senderProfile?.shape ?? m.avatarShape;
 
             return (
               <div
@@ -621,8 +901,8 @@ export function BotThread({
                         <AgentCharacter
                           mood="idle"
                           name={senderName}
-                          color={senderProfile?.color}
-                          shape={senderProfile?.shape}
+                          color={senderColor}
+                          shape={senderShape}
                           label={senderName}
                           className="size-7"
                           svgClassName="size-7"
@@ -639,6 +919,16 @@ export function BotThread({
                         {senderName}
                       </span>
                     )}
+                    {m.replyTo && m.replyTo.text && (
+                      <div
+                        className={`max-w-full truncate rounded-xl border-l-2 border-foreground/30 bg-muted/55 px-2.5 py-1 text-xs text-muted-foreground ${
+                          m.mine ? "mr-1" : "ml-1"
+                        }`}
+                      >
+                        {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ""}
+                        {m.replyTo.text}
+                      </div>
+                    )}
                     {m.text &&
                       !(
                         m.mine &&
@@ -650,8 +940,18 @@ export function BotThread({
                           mine={m.mine}
                           text={m.text}
                           viewer={viewer}
+                          liveReactions={reactionsByMessageId.get(m.messageId)}
                           path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`}
                           reply={() => {
+                            if (onReplyTargetChange) {
+                              onReplyTargetChange({
+                                messageId: m.messageId,
+                                senderName: m.mine ? "我" : senderName,
+                                text: m.text,
+                              });
+                              editor.current?.focus();
+                              return;
+                            }
                             change(
                               `${m.text
                                 .split("\n")
@@ -677,36 +977,84 @@ export function BotThread({
 
           {waiting && (
             <div data-waiting className="flow-root">
-              <div
-                data-bubble
-                role="status"
-                aria-label={labels[mood]}
-                className={`mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121] ${group ? "ml-9" : ""}`}
-              >
-                {mood !== "thinking" && mood !== "sending" && (
-                  <span className="mr-1 text-xs text-muted-foreground">
-                    {labels[mood]}
-                  </span>
-                )}
-                {[0, 1, 2].map((i) => (
-                  <motion.span
-                    key={i}
-                    aria-hidden
-                    animate={
-                      prefersReducedMotion
-                        ? { opacity: [0.35, 1, 0.35] }
-                        : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
-                    }
-                    transition={{
-                      duration: 0.72,
-                      repeat: Infinity,
-                      delay: i * 0.14,
-                      ease: "easeInOut",
-                    }}
-                    className="size-1.5 rounded-full bg-muted-foreground"
-                  />
-                ))}
-              </div>
+              {group && liveActiveBots.length > 0 ? (
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {liveActiveBots.map((bot) => (
+                    <div key={bot.id} className="flex items-end gap-2">
+                      <AgentCharacter
+                        mood={bot.mood}
+                        name={bot.name}
+                        color={bot.avatarColor}
+                        shape={bot.avatarShape}
+                        className="size-7 shrink-0"
+                        svgClassName="size-7"
+                      />
+                      <div
+                        data-bubble
+                        role="status"
+                        aria-label={`${bot.name} ${labels[bot.mood]}`}
+                        className="flex h-9 w-fit items-center gap-1.5 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]"
+                      >
+                        <span className="text-xs font-medium text-foreground/80">
+                          {bot.name}
+                        </span>
+                        <span className="mr-1 text-xs text-muted-foreground">
+                          {labels[bot.mood]}
+                        </span>
+                        {[0, 1, 2].map((i) => (
+                          <motion.span
+                            key={i}
+                            aria-hidden
+                            animate={
+                              prefersReducedMotion
+                                ? { opacity: [0.35, 1, 0.35] }
+                                : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
+                            }
+                            transition={{
+                              duration: 0.72,
+                              repeat: Infinity,
+                              delay: i * 0.14,
+                              ease: "easeInOut",
+                            }}
+                            className="size-1.5 rounded-full bg-muted-foreground"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  data-bubble
+                  role="status"
+                  aria-label={labels[mood]}
+                  className={`mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121] ${group ? "ml-9" : ""}`}
+                >
+                  {mood !== "thinking" && mood !== "sending" && (
+                    <span className="mr-1 text-xs text-muted-foreground">
+                      {labels[mood]}
+                    </span>
+                  )}
+                  {[0, 1, 2].map((i) => (
+                    <motion.span
+                      key={i}
+                      aria-hidden
+                      animate={
+                        prefersReducedMotion
+                          ? { opacity: [0.35, 1, 0.35] }
+                          : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
+                      }
+                      transition={{
+                        duration: 0.72,
+                        repeat: Infinity,
+                        delay: i * 0.14,
+                        ease: "easeInOut",
+                      }}
+                      className="size-1.5 rounded-full bg-muted-foreground"
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </motion.div>
@@ -765,6 +1113,60 @@ export function BotThread({
           </motion.div>
 
           <div className="min-w-0 flex-1 rounded-[23px] border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
+            <AnimatePresence initial={false}>
+              {replyTarget && (
+                <motion.div
+                  key="reply-target-banner"
+                  initial={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  animate={prefersReducedMotion ? { opacity: 1 } : { height: "auto", opacity: 1 }}
+                  exit={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-xs text-muted-foreground"
+                >
+                  <span className="min-w-0 truncate">
+                    回复 <strong className="font-medium text-foreground">{replyTarget.senderName}</strong>：{replyTarget.text}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="取消引用回复"
+                    onClick={() => onReplyTargetChange?.(null)}
+                    className="rounded-md p-1 hover:bg-background/80 hover:text-foreground"
+                  >
+                    <X size={13} />
+                  </button>
+                </motion.div>
+              )}
+              {group && mentionCandidates.length > 0 && (
+                <motion.div
+                  key="mention-picker-bar"
+                  initial={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  animate={prefersReducedMotion ? { opacity: 1 } : { height: "auto", opacity: 1 }}
+                  exit={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="flex items-center gap-1.5 overflow-x-auto border-b border-border/50 px-3 py-1.5"
+                >
+                  <AtSign size={13} className="shrink-0 text-muted-foreground" />
+                  {mentionCandidates.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => insertMention(m.name)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-xs font-medium hover:bg-accent"
+                    >
+                      <AgentCharacter
+                        mood="idle"
+                        name={m.name}
+                        color={m.avatarColor}
+                        shape={m.avatarShape}
+                        className="size-4"
+                        svgClassName="size-4"
+                      />
+                      {m.name}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
             <AnimatePresence initial={false}>
               {attachments.length > 0 && (
                 <motion.ul
