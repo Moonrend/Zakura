@@ -5,6 +5,7 @@
   "chat_skip": "保持安静",
   "chat_group_send": "发送到群聊",
   "chat_dm": "发送私聊消息",
+  "bot_talk": "与同伴 Bot 私下讨论",
   "chat_read_file": "读取聊天附件",
   "ask_user": "向用户提问",
   "list_sessions": "列出最近会话",

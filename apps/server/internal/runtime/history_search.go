@@ -10,12 +10,13 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
-const searchableEventTypesSQL = "('user_message','assistant_message','bot_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
+const searchableEventTypesSQL = "('user_message','agent_message','assistant_message','bot_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
 
 // Select only fields that form part of the transcript. Envelope IDs and
 // unrelated JSON metadata must never turn into search hits.
 const sqliteHistoryText = `CASE e.type
  WHEN 'user_message' THEN e.payload_json->>'$.content'
+ WHEN 'agent_message' THEN trim(coalesce(e.payload_json->>'$.senderName','') || ': ' || coalesce(e.payload_json->>'$.content',''))
  WHEN 'assistant_message' THEN e.payload_json->>'$.content'
  WHEN 'bot_message' THEN trim(coalesce(e.payload_json->>'$.botName','') || ': ' || coalesce(e.payload_json->>'$.content',''))
  WHEN 'tool_call_start' THEN trim(coalesce(e.payload_json->>'$.name','') || ' ' || coalesce(e.payload_json->>'$.title','') || ' ' || coalesce(e.payload_json->>'$.arguments',''))
@@ -59,7 +60,7 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 	switch kind {
 	case "", "all":
 	case "message":
-		extra = " AND e.type IN ('user_message','assistant_message','bot_message')"
+		extra = " AND e.type IN ('user_message','agent_message','assistant_message','bot_message')"
 	case "tool":
 		extra = " AND e.type IN ('tool_call_start','tool_call_args','tool_call_result')"
 	case "delegate":

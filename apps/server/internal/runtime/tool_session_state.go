@@ -69,6 +69,8 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 		return h.runChatGroupSend(ctx, tenant, agent, session, toolCallID, args)
 	case name == "chat_dm":
 		return h.runChatDM(ctx, tenant, agent, session, toolCallID, args)
+	case name == "bot_talk":
+		return h.runBotTalk(ctx, tenant, agent, session, toolCallID, args)
 	case name == "ask_user":
 		return h.runAskUserTool(ctx, tenant, agent, session, toolCallID, args)
 	case isBuiltinToolName(name):

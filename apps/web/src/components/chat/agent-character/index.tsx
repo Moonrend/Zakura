@@ -9,6 +9,9 @@ import { cn } from "@/lib/utils";
 import type { Character } from "./engine";
 import { labels, type Mood } from "./state";
 
+const toEngineState = (m: Mood): string =>
+  m === "discussing" ? "thinking" : m;
+
 export function AgentCharacter({
   mood,
   name,
@@ -51,7 +54,7 @@ export function AgentCharacter({
     current.current = mood;
     const reduced =
       staticFrame || matchMedia("(prefers-reduced-motion: reduce)").matches;
-    actor.current?.setState(mood, { resetEyes: reduced });
+    actor.current?.setState(toEngineState(mood), { resetEyes: reduced });
     if (reduced) actor.current?._paint(performance.now());
   }, [mood, staticFrame]);
 
@@ -75,7 +78,7 @@ export function AgentCharacter({
       actor.current.destroy();
       actor.current = new Ctor(svg.current, {
         mode: "agent",
-        state: current.current,
+        state: toEngineState(current.current),
         shape: resolvedShape,
         reduceMotion: true,
         inkFlat: colorRef.current,
@@ -101,7 +104,7 @@ export function AgentCharacter({
       actor.current?.destroy();
       actor.current = new Ctor(svg.current, {
         mode: "agent",
-        state: current.current,
+        state: toEngineState(current.current),
         shape: shapeRef.current,
         reduceMotion: reduced,
         inkFlat: colorRef.current,

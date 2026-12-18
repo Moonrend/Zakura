@@ -57,6 +57,16 @@ func sessionSummary(s Session) map[string]any {
 		"createdAt": runtimeTimeString(s.CreatedAt),
 		"updatedAt": runtimeTimeString(s.UpdatedAt),
 	}
+	if strings.HasPrefix(s.ID, "peer-") && len(s.Origin) > 0 {
+		var peerOrigin struct {
+			Platform      string `json:"platform"`
+			SenderAgentID string `json:"senderAgentId"`
+		}
+		if json.Unmarshal(s.Origin, &peerOrigin) == nil && peerOrigin.Platform == "agent-peer" && peerOrigin.SenderAgentID != "" {
+			res["peerAgentId"] = peerOrigin.SenderAgentID
+			res["channel"] = "agent-peer"
+		}
+	}
 	if s.MatchType != "" {
 		res["snippet"] = s.Snippet
 		res["matchType"] = s.MatchType
@@ -189,6 +199,39 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		}
 	}
 	sessionID := strings.TrimSpace(builtinStringArg(parsed, "session_id"))
+	source := strings.TrimSpace(builtinStringArg(parsed, "source"))
+	if peerRef := strings.TrimSpace(builtinStringArg(parsed, "peer_agent")); peerRef != "" {
+		selfAgent, err := h.store.GetAgent(ctx, tenant, agent)
+		if err != nil {
+			return nil, err
+		}
+		peerAgent, err := h.store.resolvePeerBotInSpace(ctx, tenant, selfAgent, peerRef)
+		if err != nil {
+			return nil, err
+		}
+		peerSID, err := h.store.peerInbox(ctx, tenant, peerAgent, selfAgent.ID)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = peerSID
+		source = "agent"
+	}
+	if source == "group" && (sessionID == "" || !strings.HasPrefix(sessionID, "grp_")) {
+		if session != "" {
+			if curSess, err := h.store.GetSession(ctx, tenant, agent, session); err == nil {
+				var origin botOrigin
+				if json.Unmarshal(curSess.Origin, &origin) == nil && origin.GroupID != "" {
+					sessionID = origin.GroupID
+				}
+			}
+			if !strings.HasPrefix(sessionID, "grp_") {
+				runID, _ := ctx.Value(computerRunKey{}).(string)
+				if meta, ok := h.store.readRunPeerMeta(ctx, session, runID); ok && meta.OriginGroupID != "" {
+					sessionID = meta.OriginGroupID
+				}
+			}
+		}
+	}
 	if sessionID == "" {
 		sessionID = session
 	}
@@ -205,7 +248,6 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		Payload   string `gorm:"column:payload_json"`
 		CreatedAt string `gorm:"column:created_at"`
 	}
-	source := strings.TrimSpace(builtinStringArg(parsed, "source"))
 	if source == "group" || strings.HasPrefix(sessionID, "grp_") {
 		return h.runGetGroupMessages(ctx, tenant, agent, sessionID, parsed)
 	}
@@ -238,7 +280,7 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		}
 		return builtinJSON(map[string]any{"events": rows, "sessionId": sessionID})
 	}
-	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','assistant_message','bot_message')`
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','agent_message','assistant_message','bot_message')`
 	params := []any{tenant, scope, sessionID}
 	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
 		field := "json_extract(e.payload_json,'$.content')"
@@ -252,12 +294,27 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 	if err != nil {
 		return nil, err
 	}
+	agentNameCache := map[string]string{}
+	resolveAgentName := func(id string) string {
+		if id == "" {
+			return ""
+		}
+		if n, ok := agentNameCache[id]; ok {
+			return n
+		}
+		if a, aErr := h.store.GetAgent(ctx, tenant, id); aErr == nil && strings.TrimSpace(a.Name) != "" {
+			agentNameCache[id] = a.Name
+			return a.Name
+		}
+		agentNameCache[id] = id
+		return id
+	}
 	messages := make([]map[string]any, 0, len(events))
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := events[i]
 		role := ""
 		switch ev.Type {
-		case "user_message":
+		case "user_message", "agent_message":
 			role = "user"
 		case "assistant_message", "bot_message":
 			role = "assistant"
@@ -265,19 +322,43 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 			continue
 		}
 		var payload struct {
-			Content string `json:"content"`
-			BotName string `json:"botName"`
+			Content          string `json:"content"`
+			BotName          string `json:"botName"`
+			SenderAgentID    string `json:"senderAgentId"`
+			SenderName       string `json:"senderName"`
+			RecipientAgentID string `json:"recipientAgentId"`
+			PeerDirection    string `json:"peerDirection"`
 		}
 		if json.Unmarshal([]byte(ev.Payload), &payload) != nil {
 			continue
 		}
 		entry := map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt}
-		if ev.Type == "bot_message" && payload.BotName != "" {
-			entry["speaker"] = payload.BotName
+		if ev.Type == "agent_message" {
+			speaker := strings.TrimSpace(payload.SenderName)
+			if speaker == "" {
+				speaker = resolveAgentName(payload.SenderAgentID)
+			}
+			if speaker != "" {
+				entry["speaker"] = speaker
+			}
+			if payload.SenderAgentID != "" {
+				entry["senderAgentId"] = payload.SenderAgentID
+			}
+			entry["peerDirection"] = "inbound"
+		} else if ev.Type == "bot_message" {
+			if payload.BotName != "" {
+				entry["speaker"] = payload.BotName
+			}
+			if payload.PeerDirection != "" {
+				entry["peerDirection"] = payload.PeerDirection
+			}
+			if payload.RecipientAgentID != "" {
+				entry["recipientAgentId"] = payload.RecipientAgentID
+			}
 		}
 		messages = append(messages, entry)
 	}
-	return builtinJSON(map[string]any{"messages": messages})
+	return builtinJSON(map[string]any{"sessionId": sessionID, "messages": messages})
 }
 
 func (h *handler) runListRoutines(ctx context.Context, tenant, agent string, _ map[string]any) (json.RawMessage, error) {

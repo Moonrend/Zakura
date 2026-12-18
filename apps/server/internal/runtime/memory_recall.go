@@ -702,11 +702,90 @@ func (h *handler) buildCrossChatDigest(ctx context.Context, tenant, agentID stri
 		}
 	}
 
+	// 4. Surface recent private bot-to-bot discussions (peer-* threads) with Space
+	// teammates so the bot immediately remembers private alignment results without
+	// wasting multiple list_sessions / get_messages rounds.
+	peerLines := h.recentPeerDiscussionsForAgent(ctx, tenant, agent, sess.ID, cutoff, 3, 6)
+	if len(peerLines) > 0 {
+		sections = append(sections, "## 你与同空间其他 Bot 的近期私下讨论记录（可用 `bot_talk` 继续商讨，或 `get_messages(peer_agent=\"同伴名\")` 查阅完整记录）\n"+strings.Join(peerLines, "\n"))
+	}
+
 	if len(sections) == 0 {
 		return ""
 	}
 	_ = db
 	return strings.Join(sections, "\n\n")
+}
+
+func (h *handler) recentPeerDiscussionsForAgent(ctx context.Context, tenant string, self Agent, excludeSessionID, cutoff string, maxPeers, msgsPerPeer int) []string {
+	var peerSessions []struct {
+		ID     string `gorm:"column:id"`
+		Title  string `gorm:"column:title"`
+		Origin string `gorm:"column:origin_json"`
+	}
+	q := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_sessions").
+		Select("id, title, origin_json").
+		Where("tenant_id = ? AND agent_id = ? AND id LIKE 'peer-%' AND updated_at >= ?", tenant, self.ID, cutoff)
+	if excludeSessionID != "" {
+		q = q.Where("id <> ?", excludeSessionID)
+	}
+	if err := q.Order("updated_at DESC").Limit(maxPeers).Scan(&peerSessions).Error; err != nil || len(peerSessions) == 0 {
+		return nil
+	}
+
+	var out []string
+	for _, ps := range peerSessions {
+		var origin struct {
+			SenderAgentID string `json:"senderAgentId"`
+			SpaceID       string `json:"spaceId"`
+		}
+		_ = json.Unmarshal([]byte(ps.Origin), &origin)
+		if origin.SpaceID != "" && origin.SpaceID != self.SpaceID {
+			continue
+		}
+		peerLabel := strings.TrimPrefix(strings.TrimSpace(ps.Title), "From ")
+		if origin.SenderAgentID != "" {
+			if peer, err := h.store.GetAgent(ctx, tenant, origin.SenderAgentID); err == nil && strings.TrimSpace(peer.Name) != "" {
+				peerLabel = peer.Name
+			}
+		}
+		if peerLabel == "" {
+			peerLabel = "同伴 Bot"
+		}
+
+		var evs []struct {
+			Type    string `gorm:"column:type"`
+			Payload string `gorm:"column:payload_json"`
+		}
+		if err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").
+			Select("type, payload_json").
+			Where("session_id = ? AND type IN ('agent_message','bot_message','assistant_message')", ps.ID).
+			Order("seq DESC").Limit(msgsPerPeer).Scan(&evs).Error; err != nil || len(evs) == 0 {
+			continue
+		}
+		var lines []string
+		for i := len(evs) - 1; i >= 0; i-- {
+			var p struct {
+				Content       string `json:"content"`
+				PeerDirection string `json:"peerDirection"`
+			}
+			if json.Unmarshal([]byte(evs[i].Payload), &p) != nil || strings.TrimSpace(p.Content) == "" {
+				continue
+			}
+			snippet := strings.Join(strings.Fields(truncateText(strings.TrimSpace(p.Content), 240)), " ")
+			if evs[i].Type == "agent_message" {
+				lines = append(lines, fmt.Sprintf("  - %s → 你：%s", peerLabel, snippet))
+			} else if evs[i].Type == "bot_message" && p.PeerDirection == "outbound" {
+				lines = append(lines, fmt.Sprintf("  - 你(%s) → %s：%s", self.Name, peerLabel, snippet))
+			} else if evs[i].Type == "assistant_message" {
+				lines = append(lines, fmt.Sprintf("  - 你(%s)小结：%s", self.Name, snippet))
+			}
+		}
+		if len(lines) > 0 {
+			out = append(out, fmt.Sprintf("【与同伴 Bot「%s」的私聊】\n%s", peerLabel, strings.Join(lines, "\n")))
+		}
+	}
+	return out
 }
 
 func (h *handler) recentUserDMExcerpts(ctx context.Context, tenant, agentID, userID, cutoff string, maxMsgs int) []string {

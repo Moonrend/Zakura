@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, appendFileSync, watch } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
@@ -60,33 +60,99 @@ if (!existsSync(agentVersionFile) && existsSync(path.join(agentRoot, "scripts", 
 mkdirSync(path.join(root, "data"), { recursive: true });
 mkdirSync(path.dirname(binPath), { recursive: true });
 
-console.log("[dev] building zakura-server ...");
-const build = spawnSync("go", ["build", "-o", binPath, "./cmd/zakura-server"], {
-  cwd: root,
-  env: process.env,
-  stdio: "inherit",
-  windowsHide: true,
-});
-if (build.status !== 0) {
-  process.exit(build.status ?? 1);
+function buildServer() {
+  console.log("[dev] building zakura-server ...");
+  const build = spawnSync("go", ["build", "-o", binPath, "./cmd/zakura-server"], {
+    cwd: root,
+    env: process.env,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  return build.status === 0;
 }
 
-console.log("[dev] starting zakura-server on", process.env.PUBLIC_BASE_URL);
-const server = spawn(binPath, [], {
-  cwd: root,
-  env: process.env,
-  stdio: "inherit",
-  windowsHide: true,
-});
+if (!buildServer()) {
+  process.exit(1);
+}
 
+let server = null;
 let exiting = false;
+let reloading = false;
+
+function startServer() {
+  console.log("[dev] starting zakura-server on", process.env.PUBLIC_BASE_URL);
+  const child = spawn(binPath, [], {
+    cwd: root,
+    env: process.env,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  server = child;
+  child.on("exit", (code) => {
+    if (reloading) return;
+    if (!exiting) {
+      process.exit(code ?? 0);
+    }
+  });
+}
+
+startServer();
+
+let debounceTimer = null;
+function scheduleReload(changedFile) {
+  if (exiting) return;
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    if (exiting || reloading) return;
+    console.log(`[dev] source changed (${changedFile}), rebuilding zakura-server ...`);
+    if (!buildServer()) {
+      console.error("[dev] build failed; keeping current zakura-server running");
+      return;
+    }
+    if (!server) {
+      startServer();
+      return;
+    }
+    reloading = true;
+    const prev = server;
+    prev.once("exit", () => {
+      reloading = false;
+      if (!exiting) startServer();
+    });
+    prev.kill("SIGTERM");
+  }, 500);
+}
+
+if (process.env.ZAKURA_DEV_NO_WATCH !== "1") {
+  for (const dir of ["cmd", "internal"]) {
+    const target = path.join(root, dir);
+    if (!existsSync(target)) continue;
+    try {
+      watch(target, { recursive: true }, (_event, filename) => {
+        if (!filename) return;
+        const f = String(filename);
+        if (f.endsWith("_test.go")) return;
+        if (f.endsWith(".go") || f.endsWith(".sql") || f.endsWith(".json")) {
+          scheduleReload(path.join(dir, f));
+        }
+      });
+    } catch {
+      // recursive fs.watch unsupported on some platforms; manual restart still works
+    }
+  }
+}
+
 function shutdown(signal) {
   if (exiting) return;
   exiting = true;
-  server.kill(signal);
+  if (debounceTimer) clearTimeout(debounceTimer);
+  if (server) {
+    server.once("exit", () => process.exit(0));
+    server.kill(signal);
+  } else {
+    process.exit(0);
+  }
 }
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
-server.on("exit", (code) => {
-  process.exit(code ?? 0);
-});

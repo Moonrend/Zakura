@@ -419,6 +419,13 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"text":   map[string]any{"type": "string", "description": "Private 1-on-1 message text to send to the user's DM with you."},
 			"userId": map[string]any{"type": "string", "description": "Optional target userId in this group; defaults to the active human speaker."},
 		}, "text"),
+		directBuiltin("bot_talk", "Send a private bot-to-bot message to another Bot in the same Space for private discussion, opinion alignment, or long-term collaboration (recorded in your persistent bilateral peer thread, invisible to users unless summarized). By default wait:true waits for and returns the peer bot's private reply directly so you NEVER need sleep/polling; set wait:false for async background messaging, or conclude:true for a final FYI wrap-up note.", map[string]any{
+			"target":         map[string]any{"type": "string", "description": "Target peer Bot ID, name, or slug in this Space (e.g. '新 Agent')."},
+			"message":        map[string]any{"type": "string", "description": "Private message content to send to the peer Bot."},
+			"wait":           map[string]any{"type": "boolean", "description": "Wait synchronously for the peer Bot's private reply and return it directly (default true from Group/DM/Chat/Routine turns; forced false inside peer inbox turns)."},
+			"conclude":       map[string]any{"type": "boolean", "description": "Set true when sending a final wrap-up/FYI note that does not require another reply bounce from the peer."},
+			"timeoutSeconds": map[string]any{"type": "integer", "description": "Optional wait deadline in seconds when wait:true (default 120, max 240)."},
+		}, "target", "message"),
 		directBuiltin("ask_user", "Ask the user a question and wait for their reply. Use when a decision, confirmation, or missing information blocks progress.", map[string]any{
 			"question": map[string]any{"type": "string", "description": "The question to ask the user."},
 			"title":    map[string]any{"type": "string", "description": "Optional short title for the question."},
@@ -454,8 +461,9 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"session_id": map[string]any{"type": "string", "description": "Return matching records from this session or group ID."},
 			"limit":      map[string]any{"type": "integer", "description": "Max results. Default 20."},
 		}),
-		directBuiltin("get_messages", "Read recent messages from a 1-on-1 session, group chat, or gateway conversation.", map[string]any{
-			"source":     map[string]any{"type": "string", "enum": []string{"agent", "group", "gateway"}, "description": "Default agent. Use group to read a group chat transcript (pass groupId as session_id), or gateway for recorded AI Gateway conversations."},
+		directBuiltin("get_messages", "Read recent messages from a 1-on-1 session, peer bot thread, group chat, or gateway conversation.", map[string]any{
+			"source":     map[string]any{"type": "string", "enum": []string{"agent", "group", "gateway"}, "description": "Default agent. Use group to read a group chat transcript (pass groupId as session_id, or omit session_id when currently in a group turn), or gateway for recorded AI Gateway conversations."},
+			"peer_agent": map[string]any{"type": "string", "description": "Optional peer Bot ID, name, or slug in your Space to directly read your persistent private bot-to-bot conversation history with that peer."},
 			"around_seq": map[string]any{"type": "integer", "minimum": 1, "description": "Read transcript evidence near a sequence number returned by search_sessions. Includes tool activity, errors and summaries in an events array."},
 			"query":      map[string]any{"type": "string", "description": "Optional literal text to find in older messages. Results include sequence numbers for reference."},
 			"session_id": map[string]any{"type": "string", "description": "Session id or group id. Defaults to the current session."},
@@ -502,12 +510,16 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("list_automation_runs", "List recent automation runs.", map[string]any{
 			"limit": map[string]any{"type": "integer", "description": "Max runs. Default 20."},
 		}),
-		directBuiltin("space_bots", "Manage bots and decentralized group chats in the current Space. List bots/groups, create or rename one, send a private agent-to-agent message to a peer bot, or create a decentralized group chat where member bots speak autonomously without a moderator.", map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
-			"target": map[string]any{"type": "string", "description": "Bot id for send or rename"},
-			"name":   map[string]any{"type": "string"}, "message": map[string]any{"type": "string"},
-			"instructions": map[string]any{"type": "string", "description": "For create or group, pass the assigned role, objective and relevant context when known. The new bot cannot see your conversation. Use send for an immediate task."},
-			"members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Two to eight distinct bot ids for a group"},
+		directBuiltin("space_bots", "Manage bots and decentralized group chats in the current Space. List bots/groups, create or rename one, send a private agent-to-agent message to a peer bot (or prefer bot_talk for synchronous/multi-round private discussion), or create a decentralized group chat where member bots speak autonomously without a moderator.", map[string]any{
+			"action":         map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
+			"target":         map[string]any{"type": "string", "description": "Bot id or name for send or rename"},
+			"name":           map[string]any{"type": "string"},
+			"message":        map[string]any{"type": "string"},
+			"wait":           map[string]any{"type": "boolean", "description": "For send: wait synchronously for the peer bot's reply."},
+			"conclude":       map[string]any{"type": "boolean", "description": "For send: mark as final wrap-up FYI note."},
+			"timeoutSeconds": map[string]any{"type": "integer", "description": "For send when wait:true: wait deadline in seconds."},
+			"instructions":   map[string]any{"type": "string", "description": "For create or group, pass the assigned role, objective and relevant context when known. The new bot cannot see your conversation. Use send or bot_talk for an immediate task."},
+			"members":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Two to eight distinct bot ids for a group"},
 		}, "action"),
 		directBuiltin("delegate_agent", "Delegate a task to another agent and wait for its result.", map[string]any{
 			"agent":  map[string]any{"type": "string", "description": "Target agent id, slug or name."},

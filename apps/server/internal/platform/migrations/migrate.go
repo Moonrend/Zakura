@@ -139,6 +139,9 @@ var groupRoomContinuitySQL string
 //go:embed sql/0041_group_room_continuity.postgres.sql
 var groupRoomContinuityPostgresSQL string
 
+//go:embed sql/0042_peer_bot_messaging.postgres.sql
+var peerBotMessagingPostgresSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -186,6 +189,7 @@ var ordered = []migration{
 	{39, "security_hardening", securityHardeningSQL, securityHardeningPostgresSQL},
 	{40, "decentralized_bot_groups", decentralizedBotGroupsSQL, decentralizedBotGroupsPostgresSQL},
 	{41, "group_room_continuity", groupRoomContinuitySQL, groupRoomContinuityPostgresSQL},
+	{42, "peer_bot_messaging", "", peerBotMessagingPostgresSQL},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

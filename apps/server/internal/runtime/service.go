@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 type Service struct {
@@ -129,6 +130,10 @@ func (s *Service) startNext(ctx context.Context, tenant, agent, session string) 
 			_ = s.store.requeueFront(ctx, tenant, agent, session, m)
 			_, _ = s.store.AppendEvent(ctx, tenant, agent, session, "queue.authorization_required", nil, map[string]any{"messageId": m.ID, "error": "ACP queued authorization cannot be verified; remove and resend this message"})
 			return
+		}
+	} else if m.UserID != "" {
+		if _, hasActor := httpx.PrincipalFrom(ctx); !hasActor {
+			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: m.UserID})
 		}
 	}
 	_, _, err = s.startLocked(ctx, TurnRequest{Tenant: tenant, Agent: agent, Session: session, Content: m.Content, Context: m.Context, Attachments: m.Attachments, Options: m.Options, MessageID: m.ID, UserID: m.UserID, UserName: m.UserName})

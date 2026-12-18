@@ -180,22 +180,12 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 		if len(input.Attachments) > 0 {
 			return nil, errors.New("peer replies support text only")
 		}
-		sender, err := h.store.GetAgent(ctx, tenant, agent)
-		if err != nil {
-			return nil, err
-		}
-		recipient, err := h.store.GetAgent(ctx, tenant, origin.SenderAgentID)
-		if err != nil || sender.SpaceID == "" || recipient.SpaceID != sender.SpaceID {
-			return nil, ErrNotFound
-		}
-		sid, err := h.store.peerInbox(ctx, tenant, sender, recipient.ID)
-		if err != nil {
-			return nil, err
-		}
-		_, _, err = h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: recipient.ID, Session: sid, Content: input.Text, MessageID: messageID, Context: &MessageContext{Prefix: "Reply from peer agent " + sender.Name + " (" + sender.ID + ")."}, QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots","chat_reply"]}`)})
-		if err != nil {
-			return nil, err
-		}
+		waitFalse := false
+		return h.deliverPeerBotMessage(ctx, tenant, agent, session, runID, callID, peerSendInput{
+			Target:  origin.SenderAgentID,
+			Message: input.Text,
+			Wait:    &waitFalse,
+		}, false)
 	} else {
 		author := agent
 		if origin.Platform == "group-member" && sess.Kind == "delegate" {
@@ -472,9 +462,17 @@ func (h *handler) runChatSkip(ctx context.Context, tenant, agent, session string
 	sess, err := h.store.GetSession(ctx, tenant, agent, session)
 	if err == nil {
 		var origin botOrigin
-		if json.Unmarshal(sess.Origin, &origin) == nil && origin.Platform == "zakurabot-group" && origin.GroupID != "" {
-			if grp, grpErr := h.store.GetBotGroup(ctx, tenant, origin.GroupID); grpErr == nil {
-				h.advanceMemberSeenSeq(ctx, tenant, grp.ID, agent, grp.LastSeq)
+		if json.Unmarshal(sess.Origin, &origin) == nil {
+			if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
+				if grp, grpErr := h.store.GetBotGroup(ctx, tenant, origin.GroupID); grpErr == nil {
+					h.advanceMemberSeenSeq(ctx, tenant, grp.ID, agent, grp.LastSeq)
+				}
+			} else if origin.Platform == "agent-peer" && strings.HasPrefix(session, "peer-") {
+				if meta, ok := h.store.readRunPeerMeta(ctx, session, runID); ok && meta.SyncWaiterID != "" {
+					if waiter := peerCoordinator.lookup(meta.SyncWaiterID); waiter != nil {
+						waiter.resolve(peerWaitOutcome{Skipped: true, Reason: strings.TrimSpace(input.Reason)})
+					}
+				}
 			}
 		}
 	}
@@ -509,13 +507,26 @@ func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, session
 	if err != nil || strings.TrimSpace(bot.SpaceID) == "" {
 		return nil, errors.New("bot must belong to a Space")
 	}
-	actor, ok := httpx.PrincipalFrom(ctx)
-	if !ok || actor.APIKey || actor.TenantID != tenant || actor.UserID == "" {
-		return nil, errors.New("chat_group_send requires a signed-in user conversation")
+	actor, hasActor := httpx.PrincipalFrom(ctx)
+	if hasActor {
+		if actor.APIKey || (actor.TenantID != "" && actor.TenantID != tenant) {
+			return nil, errors.New("chat_group_send is not available to external API keys")
+		}
+		if actor.UserID != "" {
+			if err := httpx.AuthorizeResource(ctx, h.deps, actor, bot.SpaceID, ""); err != nil {
+				return nil, err
+			}
+		}
 	}
-	if err := httpx.AuthorizeResource(ctx, h.deps, actor, bot.SpaceID, ""); err != nil {
-		return nil, err
+	peerMeta, _ := h.store.readRunPeerMeta(ctx, sessionID, runID)
+	requestedByUserID := actor.UserID
+	if requestedByUserID == "" {
+		requestedByUserID = peerMeta.OriginUserID
 	}
+	if requestedByUserID == "" {
+		requestedByUserID = memoryTurnScopeFromContext(ctx).UserID
+	}
+	dispatchActor := httpx.Principal{TenantID: tenant, UserID: requestedByUserID}
 
 	groups, err := h.store.ListBotGroups(ctx, tenant, bot.SpaceID)
 	if err != nil {
@@ -562,8 +573,17 @@ func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, session
 			chosen = fuzzy[0]
 		}
 	}
-	if chosen == nil && wantID == "" && wantName == "" && len(memberGroups) == 1 {
-		chosen = &memberGroups[0]
+	if chosen == nil && wantID == "" && wantName == "" {
+		if len(memberGroups) == 1 {
+			chosen = &memberGroups[0]
+		} else if peerMeta.OriginGroupID != "" {
+			for i := range memberGroups {
+				if memberGroups[i].ID == peerMeta.OriginGroupID {
+					chosen = &memberGroups[i]
+					break
+				}
+			}
+		}
 	}
 	if chosen == nil {
 		names := make([]string, 0, len(memberGroups))
@@ -590,7 +610,7 @@ func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, session
 		"toolCallId":        callID,
 		"runId":             runID,
 		"via":               "dm_bridge",
-		"requestedByUserId": actor.UserID,
+		"requestedByUserId": requestedByUserID,
 	}
 	if bot.AvatarColor != nil {
 		payload["avatarColor"] = *bot.AvatarColor
@@ -620,7 +640,7 @@ func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, session
 	h.advanceMemberSeenSeq(ctx, tenant, chosen.ID, bot.ID, groupEv.Seq)
 
 	// Allow @mentioned peers in the target group to perceive and respond naturally!
-	go h.dispatchGroupEvent(actor, *chosen, groupEv, 1)
+	go h.dispatchGroupEvent(dispatchActor, *chosen, groupEv, 1)
 
 	return builtinJSON(map[string]any{
 		"sent":      true,

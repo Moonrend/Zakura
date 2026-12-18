@@ -1067,3 +1067,278 @@ func TestReasoningModelImpulseAddressingAndQuoteSuppression(t *testing.T) {
 		t.Fatalf("expected impulse max_tokens >= 1000 for reasoning models, got %v", seenTokens)
 	}
 }
+
+func TestBotToBotPrivateDiscussionAndLongTermMultiHopMessaging(t *testing.T) {
+	var mu sync.Mutex
+	seenSyncReply := ""
+
+	h, store, space, owner, _ := newInMemoryGroupHarness(t, func(reqBody map[string]any) string {
+		sys := extractPromptSystem(reqBody)
+		if _, hasTools := reqBody["tools"]; !hasTools && strings.Contains(sys, "独立 Bot 成员") {
+			return textCompletion(`{"decision":"silent","relevance":0.1}`)
+		}
+		rawMsgs, _ := reqBody["messages"].([]any)
+		var lastRole, lastText string
+		if len(rawMsgs) > 0 {
+			if lastMsg, ok := rawMsgs[len(rawMsgs)-1].(map[string]any); ok {
+				lastRole, _ = lastMsg["role"].(string)
+				lastText, _ = lastMsg["content"].(string)
+			}
+		}
+
+		// 1. Synchronous group private discussion lead (Zakura):
+		// Round 1: calls bot_talk(target="新agent", wait=true)
+		// Round 2: receives 新 Agent's reply directly in tool result, sends a conclude:true note, and posts final consensus via chat_reply!
+		if strings.Contains(sys, "「Zakura」") && strings.Contains(sys, "去中心化群聊") {
+			if lastRole == "tool" {
+				if strings.Contains(lastText, `"replied":true`) && strings.Contains(lastText, "独立执行+L1沙箱") {
+					mu.Lock()
+					seenSyncReply = lastText
+					mu.Unlock()
+					return toolCallCompletion("zk-conclude-1", "bot_talk", map[string]any{
+						"target":   "新 Agent",
+						"message":  "收到你的 L1 沙箱与按副作用审批方案，我这就把合并结论发群里。",
+						"conclude": true,
+					})
+				}
+				if strings.Contains(lastText, `"concluded":true`) {
+					return toolCallCompletion("zk-final-grp", "chat_reply", map[string]any{
+						"text": "我们私下对齐完啦：默认独立执行 + L1 沙箱 + 按能力升级与不可逆副作用审批。",
+					})
+				}
+				return textCompletion("done")
+			}
+			return toolCallCompletion("zk-discuss-1", "bot_talk", map[string]any{
+				"target":  "新agent",
+				"message": "Sun 让我们讨论 bash 工具设计，我建议结构化返回 + 超时杀进程组，你怎么看持久会话与沙箱？",
+				"wait":    true,
+			})
+		}
+
+		// 2. Peer thread turns for both bots (supports BOTH synchronous Round 1 AND 4-hop autonomous async chain!)
+		if strings.Contains(sys, "同伴 Bot 私下协作会话") {
+			if lastRole == "tool" {
+				return textCompletion("peer step done")
+			}
+			// Match against the MOST RECENT user message in rawMsgs so later hops in the same
+			// persistent peer thread dispatch on the newest incoming peer message!
+			latestUser := ""
+			for i := len(rawMsgs) - 1; i >= 0; i-- {
+				m, _ := rawMsgs[i].(map[string]any)
+				if r, _ := m["role"].(string); r == "user" {
+					c, _ := m["content"].(string)
+					if strings.HasPrefix(strings.TrimSpace(c), "[本轮上下文]") {
+						continue
+					}
+					latestUser = c
+					break
+				}
+			}
+			switch {
+			case strings.Contains(latestUser, "你怎么看持久会话与沙箱"):
+				return toolCallCompletion("na-peer-sync-1", "chat_reply", map[string]any{
+					"text": "喵～我建议独立执行+L1沙箱+按副作用审批，不搞长驻隐式 shell！",
+				})
+			case strings.Contains(latestUser, "HOP1_LONG_TERM_PING"):
+				return toolCallCompletion("na-hop-2", "chat_reply", map[string]any{
+					"text": "HOP2_ACK_FROM_NEW_AGENT",
+				})
+			case strings.Contains(latestUser, "HOP2_ACK_FROM_NEW_AGENT"):
+				// Hop 3! Previously chat_reply was DISABLED here ("tool chat_reply is disabled for this run")!
+				return toolCallCompletion("zk-hop-3", "chat_reply", map[string]any{
+					"text": "HOP3_COUNTER_PROPOSAL_FROM_ZAKURA",
+				})
+			case strings.Contains(latestUser, "HOP3_COUNTER_PROPOSAL_FROM_ZAKURA"):
+				// Hop 4! Multi-round continues cleanly, and 新 Agent posts final note to shared group!
+				return toolCallCompletion("na-hop-4-grp", "chat_group_send", map[string]any{
+					"text": "【长期协作同步】已完成 4 轮后台对齐 ✅",
+				})
+			}
+			return toolCallCompletion("peer-skip", "chat_skip", map[string]any{"reason": "aligned"})
+		}
+
+		// 3. Autonomous routine / background session on Zakura (NO signed-in HTTP user principal!)
+		if strings.Contains(sys, "「Zakura」") {
+			if lastRole == "tool" {
+				return textCompletion("routine dispatched")
+			}
+			for i := len(rawMsgs) - 1; i >= 0; i-- {
+				m, _ := rawMsgs[i].(map[string]any)
+				if c, _ := m["content"].(string); strings.Contains(c, "TRIGGER_ROUTINE_PEER_CHAIN") {
+					return toolCallCompletion("zk-hop-1", "bot_talk", map[string]any{
+						"target":  "新 Agent",
+						"message": "HOP1_LONG_TERM_PING",
+						"wait":    false,
+					})
+				}
+			}
+		}
+
+		return textCompletion("ok")
+	})
+
+	ctx := httpx.WithPrincipal(context.Background(), owner)
+	zakuraBot, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Zakura", SpaceID: space.ID, EnableMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBot, err := store.CreateAgent(ctx, "tenant", Agent{Name: "新 Agent", SpaceID: space.ID, Description: "负责喵喵叫", EnableMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bindings, err := h.zakuraSpaceRoster(ctx, owner, space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := h.createDecentralizedBotGroup(ctx, "tenant", space.ID, owner.UserID, "架构讨论群", "", []string{zakuraBot.ID, newBot.ID}, bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// --- PART A: Group "你们俩私下讨论下..." synchronous multi-round private discussion ---
+	if _, _, err := h.sendGroupUserMessage(ctx, owner, group.ID, "u-priv-1", "你们俩私下讨论下，然后把结果给我，对于agent的bash工具设计，怎么做是最好的", "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	var botMsgs []BotGroupEvent
+	sawZakuraDiscussing := false
+	sawNewAgentDiscussing := false
+	for time.Now().Before(deadline) {
+		evs, _, _ := store.ListGroupEvents(ctx, "tenant", group.ID, 0, 0, 100)
+		botMsgs = nil
+		for _, e := range evs {
+			if e.Type == "bot_message" {
+				botMsgs = append(botMsgs, e)
+			}
+			if e.Type == "group_activity" {
+				var p map[string]any
+				_ = json.Unmarshal(e.Payload, &p)
+				if gwStr(p["mood"]) == "discussing" && p["active"] == true {
+					if e.SenderID == zakuraBot.ID {
+						sawZakuraDiscussing = true
+					}
+					if e.SenderID == newBot.ID {
+						sawNewAgentDiscussing = true
+					}
+				}
+			}
+		}
+		if len(botMsgs) >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if len(botMsgs) != 1 || botMsgs[0].SenderID != zakuraBot.ID {
+		t.Fatalf("expected single unified group conclusion after private discussion, got %d messages: %+v", len(botMsgs), botMsgs)
+	}
+	if !sawZakuraDiscussing || !sawNewAgentDiscussing {
+		t.Fatalf("expected BOTH bots to broadcast live 'discussing' activity in group UI (zakura=%v, newAgent=%v)", sawZakuraDiscussing, sawNewAgentDiscussing)
+	}
+	mu.Lock()
+	gotSync := seenSyncReply
+	mu.Unlock()
+	if !strings.Contains(gotSync, "独立执行+L1沙箱") {
+		t.Fatalf("expected bot_talk(wait=true) to return peer reply directly without sleep, got %q", gotSync)
+	}
+
+	// Verify bilateral peer transcripts via get_messages(peer_agent=...) AND search_sessions!
+	zkReadRaw, err := h.runGetMessages(ctx, "tenant", zakuraBot.ID, "", mustJSON(map[string]any{"peer_agent": "新agent"}))
+	if err != nil {
+		t.Fatalf("Zakura get_messages(peer_agent='新agent') failed: %v", err)
+	}
+	if !strings.Contains(string(zkReadRaw), "你怎么看持久会话与沙箱") || !strings.Contains(string(zkReadRaw), "独立执行+L1沙箱") || !strings.Contains(string(zkReadRaw), "收到你的 L1 沙箱") {
+		t.Fatalf("Zakura bilateral peer transcript incomplete: %s", zkReadRaw)
+	}
+
+	naReadRaw, err := h.runGetMessages(ctx, "tenant", newBot.ID, "", mustJSON(map[string]any{"peer_agent": "Zakura"}))
+	if err != nil {
+		t.Fatalf("新 Agent get_messages(peer_agent='Zakura') failed: %v", err)
+	}
+	if !strings.Contains(string(naReadRaw), "你怎么看持久会话与沙箱") || !strings.Contains(string(naReadRaw), "独立执行+L1沙箱") || !strings.Contains(string(naReadRaw), "收到你的 L1 沙箱") {
+		t.Fatalf("新 Agent bilateral peer transcript incomplete: %s", naReadRaw)
+	}
+
+	// Verify get_messages(source="group") without session_id inside a group member session resolves origin.GroupID!
+	zkGrpSess, _, _, err := store.ensureGroupMemberCursor(ctx, "tenant", group, zakuraBot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpMsgsRaw, err := h.runGetMessages(ctx, "tenant", zakuraBot.ID, zkGrpSess, mustJSON(map[string]any{"source": "group", "limit": 10}))
+	if err != nil || !strings.Contains(string(grpMsgsRaw), "我们私下对齐完啦") {
+		t.Fatalf("expected get_messages(source='group') without session_id in grpsess to succeed, got %s err=%v", grpMsgsRaw, err)
+	}
+
+	// Verify search_sessions finds peer agent_message events!
+	searchRaw, err := h.runSearchSessions(ctx, "tenant", newBot.ID, map[string]any{"query": "持久会话与沙箱", "kind": "message"})
+	if err != nil || !strings.Contains(string(searchRaw), "peer-") {
+		t.Fatalf("expected search_sessions(kind='message') to index peer agent_message, got %s err=%v", searchRaw, err)
+	}
+
+	// Verify cross-chat digest surfaces recent private peer discussions!
+	zkSessObj, err := store.GetSession(ctx, "tenant", zakuraBot.ID, zkGrpSess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := h.buildCrossChatDigest(ctx, "tenant", zakuraBot.ID, zkSessObj, owner.UserID)
+	if !strings.Contains(digest, "与同伴 Bot「新 Agent」的私聊") {
+		t.Fatalf("expected cross-chat digest to include recent peer discussion, got:\n%s", digest)
+	}
+
+	// --- PART B: Long-term multi-hop autonomous messaging WITHOUT signed-in HTTP user principal (e.g. Routine/Cron) ---
+	routineSess, err := store.CreateSession(context.Background(), "tenant", "", zakuraBot.ID, Session{Kind: "system", Title: "Automation: schedule"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Notice context.Background() has NO httpx.Principal!
+	if _, _, err := h.service.Start(context.Background(), TurnRequest{
+		Tenant:  "tenant",
+		Agent:   zakuraBot.ID,
+		Session: routineSess.ID,
+		Content: "TRIGGER_ROUTINE_PEER_CHAIN",
+	}); err != nil {
+		t.Fatalf("start autonomous routine turn: %v", err)
+	}
+
+	// Wait for 4-hop chain (Zakura hop1 -> 新 Agent hop2 -> Zakura hop3 -> 新 Agent hop4 -> chat_group_send into group!)
+	deadline = time.Now().Add(8 * time.Second)
+	foundFourHopGroupSync := false
+	for time.Now().Before(deadline) {
+		evs, _, _ := store.ListGroupEvents(ctx, "tenant", group.ID, 0, 0, 120)
+		for _, e := range evs {
+			if e.Type == "bot_message" && strings.Contains(string(e.Payload), "已完成 4 轮后台对齐") {
+				foundFourHopGroupSync = true
+				break
+			}
+		}
+		if foundFourHopGroupSync {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundFourHopGroupSync {
+		naAfter, _ := h.runGetMessages(ctx, "tenant", newBot.ID, "", mustJSON(map[string]any{"peer_agent": "Zakura"}))
+		zkAfter, _ := h.runGetMessages(ctx, "tenant", zakuraBot.ID, "", mustJSON(map[string]any{"peer_agent": "新 Agent"}))
+		t.Fatalf("expected 4-hop autonomous bot-to-bot chain without user principal to complete and post to group!\nnewBot peer msgs: %s\nzakura peer msgs: %s", naAfter, zkAfter)
+	}
+
+	// --- PART C: Simultaneous cross-talk rendezvous cycle detector (zero deadlock!) ---
+	w1, rev1, cyc1 := peerCoordinator.tryRegisterWaiter("w-test-1", "tenant", zakuraBot.ID, newBot.ID)
+	if w1 == nil || rev1 || cyc1 {
+		t.Fatalf("expected first waiter registration to succeed: w=%v rev=%v cyc=%v", w1, rev1, cyc1)
+	}
+	defer peerCoordinator.unregister("w-test-1")
+	w2, rev2, cyc2 := peerCoordinator.tryRegisterWaiter("w-test-2", "tenant", newBot.ID, zakuraBot.ID)
+	if w2 != nil || !rev2 || !cyc2 {
+		t.Fatalf("expected reverse waiter registration to detect simultaneous reverse wait without deadlocking: w=%v rev=%v cyc=%v", w2, rev2, cyc2)
+	}
+}
+
+func mustJSON(v any) json.RawMessage {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}

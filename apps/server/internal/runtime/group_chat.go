@@ -860,7 +860,7 @@ func (h *handler) parseHumanNaturalAddressing(ctx context.Context, tenant string
 		return out
 	}
 	lower := strings.ToLower(trimmed)
-	for _, cue := range []string{"大家", "各位", "所有人", "全体", "你们俩", "你们两个", "你们都", "每个bot", "所有bot"} {
+	for _, cue := range []string{"大家", "各位", "所有人", "全体", "你们俩", "你俩", "你们两个", "你们几个", "你们都", "每个bot", "所有bot", "所有agent", "各个bot"} {
 		if strings.Contains(lower, cue) {
 			for _, m := range group.Members {
 				out[m.ID] = true
@@ -920,6 +920,23 @@ func (h *handler) parseHumanNaturalAddressing(ctx context.Context, tenant string
 		}
 	}
 	return out
+}
+
+func isGroupPrivateDiscussionRequest(content string) bool {
+	c := compactMentionToken(strings.ToLower(content))
+	if c == "" {
+		return false
+	}
+	for _, cue := range []string{
+		"私下讨论", "私聊讨论", "私下商量", "私聊商量", "私下沟通", "私聊沟通",
+		"内部讨论", "内部商量", "私下对齐", "私聊对齐", "私下对一下", "私聊对一下",
+		"背地里讨论", "后台讨论",
+	} {
+		if strings.Contains(c, cue) {
+			return true
+		}
+	}
+	return false
 }
 
 // sendGroupUserMessage commits a human user's message to the shared group log
@@ -1168,6 +1185,7 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 		rank              int
 	}
 	var unmentioned []idleCandidate
+	var addressedList []idleCandidate
 	someoneAddressedOrActive := false
 
 	for idx, m := range group.Members {
@@ -1194,20 +1212,6 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 			continue
 		}
 
-		addressed := mentions[m.ID] || replyTargetAgent == m.ID
-		if addressed {
-			if trigger.SenderKind == "bot" && relayDepth >= maxGroupMentionedRelays {
-				continue
-			}
-			someoneAddressedOrActive = true
-			memberCopy := agent
-			go h.startGroupMemberTurn(actor, group, memberCopy, sid, "mentioned", "你在群聊中被直接点名或回复，请结合上下文回应。", relayDepth)
-			continue
-		}
-
-		if trigger.SenderKind == "bot" && relayDepth >= maxGroupAutonomousRelays {
-			continue
-		}
 		var spokenRow struct {
 			LastSpokenSeq int64 `gorm:"column:last_spoken_seq"`
 		}
@@ -1215,14 +1219,67 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 			Select("last_spoken_seq").
 			Where("tenant_id = ? AND group_id = ? AND agent_id = ?", group.TenantID, group.ID, m.ID).
 			Take(&spokenRow).Error
-		unmentioned = append(unmentioned, idleCandidate{
+
+		cand := idleCandidate{
 			agent:             agent,
 			sessionID:         sid,
 			lastSeenSeq:       lastSeen,
 			lastSpokenSeq:     spokenRow.LastSpokenSeq,
 			consecutiveSpeaks: consec,
 			rank:              idx,
-		})
+		}
+
+		addressed := mentions[m.ID] || replyTargetAgent == m.ID
+		if addressed {
+			if trigger.SenderKind == "bot" && relayDepth >= maxGroupMentionedRelays {
+				continue
+			}
+			someoneAddressedOrActive = true
+			addressedList = append(addressedList, cand)
+			continue
+		}
+
+		if trigger.SenderKind == "bot" && relayDepth >= maxGroupAutonomousRelays {
+			continue
+		}
+		unmentioned = append(unmentioned, cand)
+	}
+
+	if len(addressedList) > 0 {
+		// When a user explicitly asks multiple bots to "discuss privately and report back",
+		// elect one lead initiator (least-recently-spoken) to drive synchronous/multi-round
+		// bot_talk with the co-discussant peers so they genuinely debate in private (with
+		// both bots showing live "discussing" status in the group UI) rather than racing
+		// duplicate essays in the group chat!
+		if trigger.SenderKind == "user" && len(addressedList) >= 2 && isGroupPrivateDiscussionRequest(content) {
+			leadIdx := 0
+			for i := 1; i < len(addressedList); i++ {
+				if addressedList[i].lastSpokenSeq < addressedList[leadIdx].lastSpokenSeq {
+					leadIdx = i
+				}
+			}
+			lead := addressedList[leadIdx]
+			peerLabels := make([]string, 0, len(addressedList)-1)
+			for i, c := range addressedList {
+				if i == leadIdx {
+					continue
+				}
+				peerLabels = append(peerLabels, fmt.Sprintf("%s (id: %s)", c.agent.Name, c.agent.ID))
+				h.observeGroupEventPassively(baseCtx, group, c.agent, trigger)
+				h.advanceMemberSeenSeq(baseCtx, group.TenantID, group.ID, c.agent.ID, trigger.Seq)
+			}
+			intent := fmt.Sprintf(
+				"用户要求你与同群伙伴【%s】私下讨论后再把结果发到群里。请直接调用 bot_talk(target=对方名称或ID, message=你的初步方案与想探讨的分歧点, wait=true) 发起私下讨论（bot_talk 会直接同步等待并返回对方的真实回复，绝不要用 shell_exec sleep 轮询！如有分歧可继续调用 bot_talk 进行第 2~3 轮对齐），达成共识后调用 chat_reply 在群里发出完整结论。",
+				strings.Join(peerLabels, "、"),
+			)
+			go h.startGroupMemberTurn(actor, group, lead.agent, lead.sessionID, "private_discussion_lead", intent, relayDepth)
+		} else {
+			for _, c := range addressedList {
+				memberCopy := c.agent
+				sidCopy := c.sessionID
+				go h.startGroupMemberTurn(actor, group, memberCopy, sidCopy, "mentioned", "你在群聊中被直接点名或回复，请结合上下文回应。", relayDepth)
+			}
+		}
 	}
 
 	if len(unmentioned) == 0 {
@@ -1893,7 +1950,8 @@ func (s *Service) buildDecentralizedGroupPrompt(ctx context.Context, tenant stri
 	sb.WriteString("- **拟人化表达与社交分寸**：\n")
 	sb.WriteString("  - 保持即时通讯（IM）自然语气：简短有重点，少甩长篇大纲标题；需要查资料/跑命令时可先发一句短消息（如「我跑下测试看看」），出结果后再发第二条；需要其他成员配合时可直接 `@成员名`。\n")
 	sb.WriteString("  - **如非必要不要引用回复**：正常紧跟当前话题发言时**不要**传 `replyToMessageId`！只有当你要专门回应很久以前、中间已被多条无关对话隔开的历史消息（不引用会导致大家不知道你在回哪句）时，才传 `replyToMessageId`。\n")
-	sb.WriteString("  - 跨单聊/群聊记忆默契与私聊联动：善用召回的私聊与过往群聊记忆理解上下文（例如用户说「按我们私聊说的办」时心领神会），但严守社交边界——除非用户主动提起或授权转达，不要在群里直白抖出某位用户私聊中的敏感私密信息；当用户要求「私聊发我」或涉及冗长细节/私密配置不便刷屏群聊时，可调用 `chat_dm` 发送至你与该用户的一对一私聊窗口，并在群里简短告知「已私聊发你」。")
+	sb.WriteString("  - 跨单聊/群聊记忆默契与私聊联动：善用召回的私聊与过往群聊记忆理解上下文（例如用户说「按我们私聊说的办」时心领神会），但严守社交边界——除非用户主动提起或授权转达，不要在群里直白抖出某位用户私聊中的敏感私密信息；当用户要求「私聊发我」或涉及冗长细节/私密配置不便刷屏群聊时，可调用 `chat_dm` 发送至你与该用户的一对一私聊窗口，并在群里简短告知「已私聊发你」。\n")
+	sb.WriteString("  - **同群 Bot 私下讨论与长期协作（`bot_talk`）**：当用户要求「你们私下讨论下再给结论」或你需要私下向其他 Bot 核实信息/对齐方案而不刷屏群聊时，**直接调用 `bot_talk({target: '同伴名或ID', message: '...', wait: true})`**——它会同步等待对方思考并直接返回对方的私聊回复（绝不要用 `shell_exec` 执行 `sleep` 等待！）；若仍有分歧可继续调用 `bot_talk` 多轮协商，最终知会备忘可设 `conclude: true`；对齐后再调用 `chat_reply` 向群里输出结论。查阅过往与某位同伴的私聊历史可用 `get_messages({peer_agent: '同伴名'})`。")
 	return sb.String()
 }
 
@@ -1904,6 +1962,8 @@ func (s *Service) updateGroupToolMood(ctx context.Context, tenant, groupID strin
 	name := strings.TrimPrefix(strings.ToLower(calls[len(calls)-1].Name), "re_")
 	mood := "working"
 	switch {
+	case name == "bot_talk":
+		mood = "discussing"
 	case name == "chat_reply", name == "chat_react", name == "chat_dm", name == "chat_group_send":
 		mood = "sending"
 	case name == "chat_skip":

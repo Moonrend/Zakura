@@ -237,6 +237,7 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		if json.Unmarshal(sess.Origin, &endOrigin) == nil && endOrigin.Platform == "zakurabot-group" && endOrigin.GroupID != "" && s.onGroupRunEnd != nil {
 			go s.onGroupRunEnd(req.Tenant, endOrigin.GroupID, req.Agent, req.Session, live.id, status)
 		}
+		s.settlePeerRunEnd(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText)
 		s.startNext(settle, req.Tenant, req.Agent, req.Session)
 	}()
 	if err := s.store.guardRunWorkspace(ctx, req.Tenant, req.Agent, req.Session, live.id); err != nil {
@@ -344,18 +345,14 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			"\n# Bot 私聊（拟人化对话与跨群聊协同准则）\n" +
 			"- 像真实、有性格、有记忆的伙伴/同事一样自然交流，避免机械客服腔和冗长公文式排版。\n" +
 			"- 执行耗时工具前可用 `chat_reply` 简短自然地知会一声，完成后再发结论，像真人分段发消息一样有呼吸感；也可用 `chat_react` 给消息点个恰当的表情。\n" +
-			"- **群聊 ↔ 私聊无缝关联**：充分利用召回的长期记忆、你在群聊中旁听或参与过的讨论动态以及共同群聊列表；当用户提起「刚才群里聊的…」时自然接话，需查阅更早群消息可调 `search_sessions(source='group')` 或 `get_messages(source='group', session_id=groupId)`；当用户希望你把结论同步/发送到某个共同群聊（或去群里 `@同伴` 推进协作）时，直接调用 `chat_group_send` 发往目标群聊，再用 `chat_reply` 向用户确认。"
+			"- **群聊 ↔ 私聊无缝关联**：充分利用召回的长期记忆、你在群聊中旁听或参与过的讨论动态以及共同群聊列表；当用户提起「刚才群里聊的…」时自然接话，需查阅更早群消息可调 `search_sessions(source='group')` 或 `get_messages(source='group', session_id=groupId)`；当用户希望你把结论同步/发送到某个共同群聊（或去群里 `@同伴` 推进协作）时，直接调用 `chat_group_send` 发往目标群聊，再用 `chat_reply` 向用户确认。\n" +
+			"- **与同空间其他 Bot 私下长期协作**：需要私下找其他 Bot 商量、核对观点或长期协作时，直接调用 `bot_talk(target='同伴名或ID', message='...', wait=true)`——它会直接等待并返回对方的私聊回复（绝不要用 `shell_exec` 跑 `sleep` 轮询！）；异步后台通知可设 `wait: false`，最终知会收尾可设 `conclude: true`；查阅过往同伴私聊记录可用 `get_messages(peer_agent='同伴名')`。"
 	case "zakurabot-group":
 		system += s.buildDecentralizedGroupPrompt(ctx, req.Tenant, agent, origin.GroupID, origin.GroupName)
 	case "group-member":
 		system += "\nYou are a member of a group conversation. Call chat_reply to contribute a complete message to the group under your own identity."
 	case "agent-peer":
-		system += "\nThis is a private conversation with the sending agent. Use its message as the task and the supplied context as your starting point."
-		if !disabledToolsFromContext(ctx)["chat_reply"] {
-			system += " Use chat_reply to send your result directly to the sending agent."
-		} else {
-			system += " This is a returned peer result. Use it to finish the task in this session."
-		}
+		system += s.buildAgentPeerPrompt(ctx, req.Tenant, agent, sess, origin)
 	}
 	turnContext := buildTurnContext(input)
 	if s.projectContext != nil {

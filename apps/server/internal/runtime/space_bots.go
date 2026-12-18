@@ -19,13 +19,21 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 	var input struct {
 		Action, Target, Name, Message, Instructions string
 		Members                                     []string
+		Wait                                        *bool `json:"wait,omitempty"`
+		Conclude                                    bool  `json:"conclude,omitempty"`
+		TimeoutSeconds                              int   `json:"timeoutSeconds,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, err
 	}
-	actor, ok := httpx.PrincipalFrom(ctx)
-	if !ok || actor.APIKey || actor.TenantID != tenant || actor.UserID == "" || session == "" {
-		return nil, errors.New("space_bots requires a signed-in chat")
+	if session == "" {
+		return nil, errors.New("space_bots requires an active session")
+	}
+	actor, hasActor := httpx.PrincipalFrom(ctx)
+	if hasActor {
+		if actor.APIKey || (actor.TenantID != "" && actor.TenantID != tenant) {
+			return nil, errors.New("space_bots requires a signed-in chat")
+		}
 	}
 	if err := h.service.checkToolApprovalAccess(ctx, tenant); err != nil {
 		return nil, err
@@ -37,38 +45,38 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 	if strings.TrimSpace(source.SpaceID) == "" {
 		return nil, errors.New("bot must belong to a Space")
 	}
-	if err := httpx.AuthorizeResource(ctx, h.deps, actor, source.SpaceID, id); err != nil {
-		return nil, err
-	}
-	roster, bindings, err := h.zakuraSpaceRoster(ctx, actor, source.SpaceID)
-	if err != nil {
-		return nil, err
+	if hasActor && actor.UserID != "" {
+		if err := httpx.AuthorizeResource(ctx, h.deps, actor, source.SpaceID, id); err != nil {
+			return nil, err
+		}
 	}
 	switch input.Action {
 	case "list":
-		return builtinJSON(roster)
+		if hasActor && actor.UserID != "" {
+			roster, _, err := h.zakuraSpaceRoster(ctx, actor, source.SpaceID)
+			if err != nil {
+				return nil, err
+			}
+			return builtinJSON(roster)
+		}
+		return h.listSpacePeersWithoutUserActor(ctx, tenant, source.SpaceID)
 	case "send":
-		if bindings[input.Target] == "" || input.Target == id {
-			return nil, errors.New("select another bot in this Space")
-		}
-		targetAgent, err := h.store.GetAgent(ctx, tenant, input.Target)
-		if err != nil || targetAgent.SpaceID != source.SpaceID {
-			return nil, errors.New("select another bot in this Space")
-		}
-		text := strings.TrimSpace(input.Message)
-		if text == "" || len([]rune(text)) > 4000 {
-			return nil, errors.New("provide 1–4000 characters")
-		}
-		sid, err := h.store.peerInbox(ctx, tenant, source, input.Target)
-		if err != nil {
-			return nil, err
-		}
-		run, queued, err := h.service.Start(ctx, TurnRequest{Tenant: tenant, Agent: input.Target, Session: sid, Content: text, Context: &MessageContext{Prefix: "Message from peer agent " + source.Name + " (" + source.ID + ")."}, MessageID: h.store.id(), QueueOnConflict: true, FollowUpMode: queueModeQueue, Options: json.RawMessage(`{"disabledTools":["space_bots"]}`)})
-		if err != nil {
-			return nil, err
-		}
-		return builtinJSON(map[string]any{"sessionId": sid, "runId": run.ID, "queued": queued != nil})
+		runID, _ := ctx.Value(computerRunKey{}).(string)
+		return h.deliverPeerBotMessage(ctx, tenant, id, session, runID, "", peerSendInput{
+			Target:         input.Target,
+			Message:        input.Message,
+			Wait:           input.Wait,
+			Conclude:       input.Conclude,
+			TimeoutSeconds: input.TimeoutSeconds,
+		}, false)
 	case "create", "group", "rename":
+		if !hasActor || actor.UserID == "" || actor.APIKey {
+			return nil, errors.New("bot management requires a Space administrator")
+		}
+		_, bindings, err := h.zakuraSpaceRoster(ctx, actor, source.SpaceID)
+		if err != nil {
+			return nil, err
+		}
 		var allowed int
 		err = h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM tenant_memberships WHERE tenant_id=? AND user_id=? AND status='active' AND role IN ('admin','owner')`), tenant, actor.UserID).Scan(&allowed)
 		if err != nil || actor.AgentID != "" {
@@ -185,4 +193,44 @@ func (s *Store) peerInbox(ctx context.Context, tenant string, sender Agent, reci
 		return tx.Exec(computers.InitializeSessionDefaultSQL, sid, tenant).Error
 	})
 	return sid, err
+}
+
+func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, spaceID string) (json.RawMessage, error) {
+	var rows []agentColumns
+	if err := h.deps.Gorm.WithContext(ctx).Table("agents").
+		Select(agentColumnsList).
+		Where("tenant_id = ? AND space_id = ?", tenant, spaceID).
+		Order("created_at ASC, id ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		a := r.agent()
+		if strings.TrimSpace(a.Description) == "Bot group" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"id":          a.ID,
+			"name":        a.Name,
+			"slug":        a.Slug,
+			"kind":        "bot",
+			"description": a.Description,
+			"spaceId":     a.SpaceID,
+		})
+	}
+	if groups, err := h.store.ListBotGroups(ctx, tenant, spaceID); err == nil {
+		for _, g := range groups {
+			out = append(out, map[string]any{
+				"id":          g.ID,
+				"name":        g.Name,
+				"kind":        "group",
+				"isGroup":     true,
+				"description": g.Description,
+				"spaceId":     g.SpaceID,
+				"members":     g.Members,
+			})
+		}
+	}
+	return builtinJSON(out)
 }
