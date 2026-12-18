@@ -156,12 +156,25 @@ export function BotThread({
   const [draftMemberIds, setDraftMemberIds] = useState<string[]>([]);
   const [savingGroup, setSavingGroup] = useState(false);
   const [sharedGroupsOpen, setSharedGroupsOpen] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingJumpRef = useRef<{ messageId: string; attempts: number } | null>(null);
 
   useEffect(() => {
     setRosterOpen(false);
     setEditingGroup(false);
     setSharedGroupsOpen(false);
+    setHighlightedMessageId(null);
+    pendingJumpRef.current = null;
   }, [sessionKey]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const sortedEvents = useMemo(
     () => [...events].sort((a, b) => a.seq - b.seq),
@@ -317,9 +330,14 @@ export function BotThread({
           p.replyTo && typeof p.replyTo === "object" && !Array.isArray(p.replyTo)
             ? (p.replyTo as Record<string, unknown>)
             : null;
+        const quoteMessageId =
+          (rawQuote && typeof rawQuote.messageId === "string" && rawQuote.messageId) ||
+          (typeof p.replyToMessageId === "string" && p.replyToMessageId) ||
+          "";
         const replyTo =
           rawQuote && typeof rawQuote.text === "string"
             ? {
+                messageId: quoteMessageId,
                 senderName:
                   typeof rawQuote.senderName === "string"
                     ? rawQuote.senderName
@@ -393,6 +411,102 @@ export function BotThread({
     }
     onLoadOlder();
   }, [hasMore, loadingOlder, onLoadOlder]);
+
+  const scrollAndHighlightMessage = useCallback(
+    (targetMessageId: string): boolean => {
+      const container = content.current;
+      if (!container || !targetMessageId) return false;
+      const targetRow = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-message-id]"),
+      ).find((el) => el.dataset.messageId === targetMessageId);
+      if (!targetRow) return false;
+      following.current = false;
+      targetRow.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
+      setHighlightedMessageId(targetMessageId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMessageId((cur) => (cur === targetMessageId ? null : cur));
+        highlightTimerRef.current = null;
+      }, 1800);
+      return true;
+    },
+    [prefersReducedMotion],
+  );
+
+  const jumpToQuotedMessage = useCallback(
+    (targetMessageId: string) => {
+      if (!targetMessageId) return;
+      if (scrollAndHighlightMessage(targetMessageId)) {
+        pendingJumpRef.current = null;
+        return;
+      }
+      if (hasMore && onLoadOlder) {
+        pendingJumpRef.current = { messageId: targetMessageId, attempts: 1 };
+        requestOlderHistory();
+      }
+    },
+    [scrollAndHighlightMessage, hasMore, onLoadOlder, requestOlderHistory],
+  );
+
+  useEffect(() => {
+    const pendingJump = pendingJumpRef.current;
+    if (!pendingJump || loadingOlder) return;
+    if (scrollAndHighlightMessage(pendingJump.messageId)) {
+      pendingJumpRef.current = null;
+      return;
+    }
+    if (hasMore && pendingJump.attempts < 6) {
+      pendingJumpRef.current = {
+        messageId: pendingJump.messageId,
+        attempts: pendingJump.attempts + 1,
+      };
+      requestOlderHistory();
+    } else {
+      pendingJumpRef.current = null;
+    }
+  }, [messages, loadingOlder, hasMore, scrollAndHighlightMessage, requestOlderHistory]);
+
+  const mergedGroupThinkingStatus = useMemo(() => {
+    if (!group || liveActiveBots.length === 0) return null;
+    if (liveActiveBots.length === 1) {
+      const only = liveActiveBots[0]!;
+      return {
+        names: only.name,
+        status: labels[only.mood],
+        aria: `${only.name} ${labels[only.mood]}`,
+      };
+    }
+    const firstMood = liveActiveBots[0]!.mood;
+    const sameMood = liveActiveBots.every((b) => b.mood === firstMood);
+    const displayNames =
+      liveActiveBots.length <= 3
+        ? liveActiveBots.map((b) => b.name).join("、")
+        : `${liveActiveBots
+            .slice(0, 2)
+            .map((b) => b.name)
+            .join("、")} 等 ${liveActiveBots.length} 人`;
+    if (sameMood) {
+      return {
+        names: displayNames,
+        status: labels[firstMood],
+        aria: `${displayNames} ${labels[firstMood]}`,
+      };
+    }
+    const mixed = liveActiveBots
+      .slice(0, 3)
+      .map((b) => `${b.name} ${labels[b.mood]}`)
+      .join(" · ");
+    return {
+      names: mixed,
+      status: "",
+      aria: mixed,
+    };
+  }, [group, liveActiveBots]);
 
   const triggerSend = useCallback(() => {
     if (pending || (!value.trim() && !attachments.length)) return;
@@ -1116,12 +1230,28 @@ export function BotThread({
               memberMeta?.avatarColor ?? senderProfile?.color ?? m.avatarColor;
             const senderShape =
               memberMeta?.avatarShape ?? senderProfile?.shape ?? m.avatarShape;
+            const quotedIdx =
+              m.replyTo?.messageId
+                ? messages.findIndex((item) => item.messageId === m.replyTo!.messageId)
+                : -1;
+            const isRedundantBotQuote =
+              !m.isUserMsg &&
+              quotedIdx >= 0 &&
+              quotedIdx < i &&
+              i - quotedIdx <= 2 &&
+              m.at.getTime() - messages[quotedIdx]!.at.getTime() < 5 * 60_000;
+            const showReplyQuote = Boolean(m.replyTo && m.replyTo.text && !isRedundantBotQuote);
+            const isHighlighted = highlightedMessageId === m.messageId;
 
             return (
               <div
                 key={m.id}
                 data-message-index={i}
-                className="flow-root w-full min-w-0"
+                data-message-id={m.messageId}
+                className={cn(
+                  "flow-root w-full min-w-0 rounded-2xl transition-colors duration-500",
+                  isHighlighted && "bg-amber-500/12 ring-1 ring-amber-500/35 dark:bg-amber-400/12",
+                )}
               >
                 {startsPeriod && (
                   <time
@@ -1188,15 +1318,29 @@ export function BotThread({
                         ) : null}
                       </span>
                     )}
-                    {m.replyTo && m.replyTo.text && (
-                      <div
-                        className={`max-w-full truncate rounded-xl border-l-2 border-foreground/30 bg-muted/55 px-2.5 py-1 text-xs text-muted-foreground ${
-                          m.mine ? "mr-1" : "ml-1"
-                        }`}
-                      >
-                        {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ""}
-                        {m.replyTo.text}
-                      </div>
+                    {showReplyQuote && m.replyTo && (
+                      m.replyTo.messageId ? (
+                        <button
+                          type="button"
+                          title="点击跳转到被引用消息"
+                          onClick={() => jumpToQuotedMessage(m.replyTo!.messageId)}
+                          className={`max-w-full cursor-pointer truncate rounded-xl border-l-2 border-foreground/35 bg-muted/55 px-2.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-muted hover:text-foreground ${
+                            m.mine ? "mr-1" : "ml-1"
+                          }`}
+                        >
+                          {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ""}
+                          {m.replyTo.text}
+                        </button>
+                      ) : (
+                        <div
+                          className={`max-w-full truncate rounded-xl border-l-2 border-foreground/30 bg-muted/55 px-2.5 py-1 text-xs text-muted-foreground ${
+                            m.mine ? "mr-1" : "ml-1"
+                          }`}
+                        >
+                          {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ""}
+                          {m.replyTo.text}
+                        </div>
+                      )
                     )}
                     {m.text &&
                       !(
@@ -1246,51 +1390,61 @@ export function BotThread({
 
           {waiting && (
             <div data-waiting className="flow-root">
-              {group && liveActiveBots.length > 0 ? (
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {liveActiveBots.map((bot) => (
-                    <div key={bot.id} className="flex items-end gap-2">
-                      <AgentCharacter
-                        mood={bot.mood}
-                        name={bot.name}
-                        color={bot.avatarColor}
-                        shape={bot.avatarShape}
-                        className="size-7 shrink-0"
-                        svgClassName="size-7"
-                      />
-                      <div
-                        data-bubble
-                        role="status"
-                        aria-label={`${bot.name} ${labels[bot.mood]}`}
-                        className="flex h-9 w-fit items-center gap-1.5 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]"
+              {group && liveActiveBots.length > 0 && mergedGroupThinkingStatus ? (
+                <div className="mt-2 flex items-end gap-2">
+                  <div className="flex shrink-0 items-center -space-x-2">
+                    {liveActiveBots.slice(0, 4).map((bot) => (
+                      <span
+                        key={bot.id}
+                        title={`${bot.name} ${labels[bot.mood]}`}
+                        className="inline-flex rounded-full ring-2 ring-background dark:ring-[#181818]"
                       >
-                        <span className="text-xs font-medium text-foreground/80">
-                          {bot.name}
-                        </span>
-                        <span className="mr-1 text-xs text-muted-foreground">
-                          {labels[bot.mood]}
-                        </span>
-                        {[0, 1, 2].map((i) => (
-                          <motion.span
-                            key={i}
-                            aria-hidden
-                            animate={
-                              prefersReducedMotion
-                                ? { opacity: [0.35, 1, 0.35] }
-                                : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
-                            }
-                            transition={{
-                              duration: 0.72,
-                              repeat: Infinity,
-                              delay: i * 0.14,
-                              ease: "easeInOut",
-                            }}
-                            className="size-1.5 rounded-full bg-muted-foreground"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                        <AgentCharacter
+                          mood={bot.mood}
+                          name={bot.name}
+                          color={bot.avatarColor}
+                          shape={bot.avatarShape}
+                          className="size-7 shrink-0"
+                          svgClassName="size-7"
+                        />
+                      </span>
+                    ))}
+                  </div>
+                  <div
+                    data-bubble
+                    role="status"
+                    aria-label={mergedGroupThinkingStatus.aria}
+                    className="flex h-9 w-fit max-w-full items-center gap-1.5 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]"
+                  >
+                    <span className="truncate text-xs font-medium text-foreground/85">
+                      {mergedGroupThinkingStatus.names}
+                    </span>
+                    {mergedGroupThinkingStatus.status ? (
+                      <span className="mr-0.5 shrink-0 text-xs text-muted-foreground">
+                        {mergedGroupThinkingStatus.status}
+                      </span>
+                    ) : null}
+                    <span className="ml-0.5 flex shrink-0 items-center gap-1">
+                      {[0, 1, 2].map((i) => (
+                        <motion.span
+                          key={i}
+                          aria-hidden
+                          animate={
+                            prefersReducedMotion
+                              ? { opacity: [0.35, 1, 0.35] }
+                              : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
+                          }
+                          transition={{
+                            duration: 0.72,
+                            repeat: Infinity,
+                            delay: i * 0.14,
+                            ease: "easeInOut",
+                          }}
+                          className="size-1.5 rounded-full bg-muted-foreground"
+                        />
+                      ))}
+                    </span>
+                  </div>
                 </div>
               ) : (
                 <div

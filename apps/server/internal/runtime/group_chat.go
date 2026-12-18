@@ -819,15 +819,104 @@ func parseGroupMentions(text string, members []BotGroupMember) map[string]bool {
 		}
 		return out
 	}
+	compactText := compactMentionToken(lower)
 	for _, m := range members {
-		for _, token := range []string{strings.ToLower(strings.TrimSpace(m.Name)), strings.ToLower(strings.TrimSpace(m.Slug)), strings.ToLower(m.ID)} {
-			if token == "" {
+		for _, rawToken := range []string{strings.ToLower(strings.TrimSpace(m.Name)), strings.ToLower(strings.TrimSpace(m.Slug)), strings.ToLower(m.ID)} {
+			if rawToken == "" {
 				continue
 			}
-			if strings.Contains(lower, "@"+token) {
+			if strings.Contains(lower, "@"+rawToken) {
 				out[m.ID] = true
 				break
 			}
+			if ct := compactMentionToken(rawToken); ct != "" && strings.Contains(compactText, "@"+ct) {
+				out[m.ID] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+func compactMentionToken(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '_' || r == '-' || r == '·' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// parseHumanNaturalAddressing detects when a human message calls one or more member bots
+// naturally by name without an `@` symbol (e.g. "我说新agent你人呢", "zakura记住...") or uses
+// deictic peer references (e.g. "另一个记住...", "另一位呢") referring to the bot(s) other
+// than whichever bot spoke most recently.
+func (h *handler) parseHumanNaturalAddressing(ctx context.Context, tenant string, group BotGroup, text string) map[string]bool {
+	out := parseGroupMentions(text, group.Members)
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || len(group.Members) == 0 {
+		return out
+	}
+	lower := strings.ToLower(trimmed)
+	for _, cue := range []string{"大家", "各位", "所有人", "全体", "你们俩", "你们两个", "你们都", "每个bot", "所有bot"} {
+		if strings.Contains(lower, cue) {
+			for _, m := range group.Members {
+				out[m.ID] = true
+			}
+			return out
+		}
+	}
+
+	// Sort members by compact name length descending so longer specific names match before shorter substrings.
+	type namedMember struct {
+		id      string
+		compact string
+		rawLow  string
+	}
+	candidates := make([]namedMember, 0, len(group.Members))
+	for _, m := range group.Members {
+		rawLow := strings.ToLower(strings.TrimSpace(m.Name))
+		c := compactMentionToken(rawLow)
+		if utf8.RuneCountInString(c) >= 2 {
+			candidates = append(candidates, namedMember{id: m.ID, compact: c, rawLow: rawLow})
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return len(candidates[i].compact) > len(candidates[j].compact)
+	})
+	compactMsg := compactMentionToken(lower)
+	remaining := compactMsg
+	for _, cand := range candidates {
+		if strings.Contains(remaining, cand.compact) {
+			out[cand.id] = true
+			remaining = strings.ReplaceAll(remaining, cand.compact, " ")
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// Deictic peer reference ("另一个", "另一位", "那另一个", "其他bot"): wake the bot(s)
+	// other than the most recent bot speaker in this group!
+	for _, cue := range []string{"另一个", "另一位", "另外一个", "另外一位", "其他bot", "别的bot"} {
+		if strings.Contains(compactMsg, cue) {
+			var lastBot struct {
+				SenderID string `gorm:"column:sender_id"`
+			}
+			err := h.deps.Gorm.WithContext(ctx).Table("bot_group_events").
+				Select("sender_id").
+				Where("tenant_id = ? AND group_id = ? AND type = 'bot_message' AND sender_kind = 'bot'", tenant, group.ID).
+				Order("seq DESC").Take(&lastBot).Error
+			if err == nil && lastBot.SenderID != "" {
+				for _, m := range group.Members {
+					if m.ID != lastBot.SenderID {
+						out[m.ID] = true
+					}
+				}
+			}
+			break
 		}
 	}
 	return out
@@ -1054,7 +1143,12 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 	var triggerPayload map[string]any
 	_ = json.Unmarshal(trigger.Payload, &triggerPayload)
 	content := strings.TrimSpace(gwStr(triggerPayload["content"]))
-	mentions := parseGroupMentions(content, group.Members)
+	var mentions map[string]bool
+	if trigger.SenderKind == "user" {
+		mentions = h.parseHumanNaturalAddressing(baseCtx, group.TenantID, group, content)
+	} else {
+		mentions = parseGroupMentions(content, group.Members)
+	}
 
 	replyTargetAgent := ""
 	if trigger.ReplyToMessageID != nil && *trigger.ReplyToMessageID != "" {
@@ -1069,6 +1163,7 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 		agent             Agent
 		sessionID         string
 		lastSeenSeq       int64
+		lastSpokenSeq     int64
 		consecutiveSpeaks int
 		rank              int
 	}
@@ -1113,10 +1208,18 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 		if trigger.SenderKind == "bot" && relayDepth >= maxGroupAutonomousRelays {
 			continue
 		}
+		var spokenRow struct {
+			LastSpokenSeq int64 `gorm:"column:last_spoken_seq"`
+		}
+		_ = h.deps.Gorm.WithContext(baseCtx).Table("bot_group_member_cursors").
+			Select("last_spoken_seq").
+			Where("tenant_id = ? AND group_id = ? AND agent_id = ?", group.TenantID, group.ID, m.ID).
+			Take(&spokenRow).Error
 		unmentioned = append(unmentioned, idleCandidate{
 			agent:             agent,
 			sessionID:         sid,
 			lastSeenSeq:       lastSeen,
+			lastSpokenSeq:     spokenRow.LastSpokenSeq,
 			consecutiveSpeaks: consec,
 			rank:              idx,
 		})
@@ -1179,7 +1282,8 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 
 	// Bystander-effect safety net: on a human message where nobody was @mentioned,
 	// nobody was active, and every bot politely stayed silent, wake the single most
-	// relevant bot in its own persona so the human is never awkwardly ignored.
+	// relevant bot in its own persona (breaking ties fairly by least-recently-spoken
+	// rather than always picking member #0!) so the human is never awkwardly ignored.
 	if trigger.SenderKind == "user" && !someoneAddressedOrActive {
 		anySpoke := false
 		bestIdx := -1
@@ -1190,7 +1294,16 @@ func (h *handler) dispatchGroupEvent(actor httpx.Principal, group BotGroup, trig
 				break
 			}
 			score := r.decision.Relevance - float64(r.cand.consecutiveSpeaks)*0.15
-			if bestIdx < 0 || score > bestScore {
+			if bestIdx < 0 {
+				bestScore = score
+				bestIdx = i
+				continue
+			}
+			diff := score - bestScore
+			if diff > 0.03 {
+				bestScore = score
+				bestIdx = i
+			} else if diff >= -0.03 && r.cand.lastSpokenSeq < results[bestIdx].cand.lastSpokenSeq {
 				bestScore = score
 				bestIdx = i
 			}
@@ -1323,7 +1436,7 @@ func (s *Store) refreshGroupRollingContext(ctx context.Context, tenant, groupID 
 }
 
 func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Principal, group BotGroup, bot Agent, consecutiveSpeaks int, trigger BotGroupEvent, mentioned map[string]bool) groupImpulseDecision {
-	judgeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	judgeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
 	space, err := h.store.GetSpace(judgeCtx, group.TenantID, group.SpaceID)
@@ -1435,8 +1548,8 @@ func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Princ
 		"判断原则：\n" +
 		"1. speak：话题命中你的专长/职责/人设、你有独特补充或纠正、问题面向大家且你适合回答、或涉及你私聊/过往记得的相关上下文。\n" +
 		"2. react：对方表达感谢/确认/庆祝/有趣吐槽，无需刷屏文字，用单个自然 emoji 回应即可。\n" +
-		"3. silent：消息明确只@了其他成员且无需你补充、他人刚刚已经说清楚了、或你连续发言过多（consecutiveSpeaks>=2）该把话筒留给别人。\n" +
-		"只输出一行严格 JSON：{\"decision\":\"speak\"|\"react\"|\"silent\",\"relevance\":0.0-1.0,\"emoji\":\"👍\",\"targetMessageId\":\"\",\"intent\":\"一句话说明你想说什么\"}"
+		"3. silent：消息明确只叫了其他成员且无需你补充、他人刚刚已经说清楚了、或你连续发言过多（consecutiveSpeaks>=2）该把话筒留给别人。\n" +
+		"无需长篇思考，立刻只输出一行严格 JSON：{\"decision\":\"speak\"|\"react\"|\"silent\",\"relevance\":0.0-1.0,\"emoji\":\"👍\",\"targetMessageId\":\"\",\"intent\":\"一句话说明你想说什么\"}"
 
 	var userPrompt strings.Builder
 	fmt.Fprintf(&userPrompt, "你的身份：%s（%s）\n连续发言次数：%d\n", bot.Name, persona, consecutiveSpeaks)
@@ -1460,10 +1573,13 @@ func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Princ
 	}
 	fmt.Fprintf(&userPrompt, "\n当前触发消息：[#%d %s(%s) msgId=%s]: %s\n", trigger.Seq, trigger.SenderName, trigRole, trigMsgID, truncateText(trigContent, 260))
 
+	// Use a generous max_tokens budget (1200) so reasoning/thinking models (e.g. DeepSeek,
+	// Qwen, GLM, o-series) never exhaust max_tokens inside reasoning_content before
+	// emitting the 1-line JSON decision in content.
 	payload, err := json.Marshal(map[string]any{
 		"model":      model,
 		"stream":     false,
-		"max_tokens": 160,
+		"max_tokens": 1200,
 		"messages": []map[string]string{
 			{"role": "system", "content": sys},
 			{"role": "user", "content": userPrompt.String()},
@@ -1488,7 +1604,11 @@ func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Princ
 	if err != nil {
 		return groupImpulseDecision{Decision: "silent"}
 	}
-	rawText := strings.TrimSpace(parsedResp.Text)
+	candidateSource := strings.TrimSpace(parsedResp.Text)
+	if candidateSource == "" && strings.TrimSpace(parsedResp.Reasoning) != "" {
+		candidateSource = strings.TrimSpace(parsedResp.Reasoning)
+	}
+	rawText := candidateSource
 	rawText = strings.TrimPrefix(rawText, "```json")
 	rawText = strings.TrimPrefix(rawText, "```")
 	rawText = strings.TrimSuffix(strings.TrimSpace(rawText), "```")
@@ -1497,7 +1617,7 @@ func (h *handler) judgeGroupMemberImpulse(ctx context.Context, actor httpx.Princ
 	}
 	var out groupImpulseDecision
 	if json.Unmarshal([]byte(rawText), &out) != nil {
-		lower := strings.ToLower(parsedResp.Text)
+		lower := strings.ToLower(candidateSource)
 		if strings.Contains(lower, `"speak"`) {
 			return groupImpulseDecision{Decision: "speak", Relevance: 0.6}
 		}
@@ -1618,7 +1738,7 @@ func (h *handler) startGroupMemberTurn(actor httpx.Principal, group BotGroup, bo
 	if strings.TrimSpace(intent) != "" {
 		fmt.Fprintf(&suffix, " 你的初步发言意图：%s。", strings.TrimSpace(intent))
 	}
-	suffix.WriteString(" 如需发言请调用 chat_reply（可引用 replyToMessageId，多步操作可分条自然发送短消息）；仅需表情互动可调 chat_react；若发现他人刚刚已回答或无需再说，调用 chat_skip 保持安静。")
+	suffix.WriteString(" 如需发言请调用 chat_reply（默认不要传 replyToMessageId，仅在翻旧账/回复被多条其他对话隔开的很久以前的消息时才引用；多步操作可分条自然发送短消息）；仅需表情互动可调 chat_react；若发现他人刚刚已回答或无需再说，调用 chat_skip 保持安静。")
 
 	msgCtx := &MessageContext{
 		Prefix: "[群聊「" + group.Name + "」新动态]",
@@ -1700,7 +1820,12 @@ func (h *handler) handleGroupMemberRunEnd(tenant, groupID, agentID, sessionID, r
 	if uid := gwStr(lp["userId"]); uid != "" {
 		actor.UserID = uid
 	}
-	mentions := parseGroupMentions(gwStr(lp["content"]), group.Members)
+	var mentions map[string]bool
+	if lastMsg.SenderKind == "user" {
+		mentions = h.parseHumanNaturalAddressing(ctx, tenant, group, gwStr(lp["content"]))
+	} else {
+		mentions = parseGroupMentions(gwStr(lp["content"]), group.Members)
+	}
 	if mentions[agentID] {
 		go h.startGroupMemberTurn(actor, group, bot, sessionID, "mentioned", "你在刚才发言收尾时被新消息点名", depth)
 		return
@@ -1766,7 +1891,8 @@ func (s *Service) buildDecentralizedGroupPrompt(ctx context.Context, tenant stri
 	sb.WriteString("  - 在你调用工具或组织语言期间，人类用户或其他 Bot 可能会随时发出新消息（你会通过 `[群聊实时动态]` 或 `chat_reply` 返回的 `new_messages_arrived` 实时收到）。\n")
 	sb.WriteString("  - 收到插话或新消息时，像真人一样灵活应变：若对方已抢先答完则 `chat_skip` 撤回重复发言；若用户中途改了需求或同群 Bot 抛出了新观点，顺着最新消息自然接话、修正或互动（再次发送时可带 `acknowledgeLatest: true`）。\n")
 	sb.WriteString("- **拟人化表达与社交分寸**：\n")
-	sb.WriteString("  - 保持即时通讯（IM）自然语气：简短有重点，少甩长篇大纲标题；需要查资料/跑命令时可先发一句短消息（如「我跑下测试看看」），出结果后再发第二条；针对某条具体消息回复时传入 `replyToMessageId`，需要其他成员配合时可直接 `@成员名`。\n")
+	sb.WriteString("  - 保持即时通讯（IM）自然语气：简短有重点，少甩长篇大纲标题；需要查资料/跑命令时可先发一句短消息（如「我跑下测试看看」），出结果后再发第二条；需要其他成员配合时可直接 `@成员名`。\n")
+	sb.WriteString("  - **如非必要不要引用回复**：正常紧跟当前话题发言时**不要**传 `replyToMessageId`！只有当你要专门回应很久以前、中间已被多条无关对话隔开的历史消息（不引用会导致大家不知道你在回哪句）时，才传 `replyToMessageId`。\n")
 	sb.WriteString("  - 跨单聊/群聊记忆默契与私聊联动：善用召回的私聊与过往群聊记忆理解上下文（例如用户说「按我们私聊说的办」时心领神会），但严守社交边界——除非用户主动提起或授权转达，不要在群里直白抖出某位用户私聊中的敏感私密信息；当用户要求「私聊发我」或涉及冗长细节/私密配置不便刷屏群聊时，可调用 `chat_dm` 发送至你与该用户的一对一私聊窗口，并在群里简短告知「已私聊发你」。")
 	return sb.String()
 }

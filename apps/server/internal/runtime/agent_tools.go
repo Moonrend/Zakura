@@ -390,7 +390,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		}, "fileId"),
 		directBuiltin("chat_reply", "Deliver a chat message bubble and/or files under your own identity. In group chats, if new messages arrived while you were drafting, chat_reply notifies you before sending so you can adapt or skip; pass acknowledgeLatest:true after incorporating them.", map[string]any{
 			"text":              map[string]any{"type": "string", "description": "Conversational message text."},
-			"replyToMessageId":  map[string]any{"type": "string", "description": "Optional messageId to quote/reply to in a multi-message stream."},
+			"replyToMessageId":  map[string]any{"type": "string", "description": "Leave empty for normal replies to recent messages! ONLY set when replying to an old message buried several turns earlier to avoid ambiguity."},
 			"acknowledgeLatest": map[string]any{"type": "boolean", "description": "Set true when resending after reviewing newly arrived group messages."},
 			"attachments": map[string]any{
 				"type": "array", "maxItems": 10,

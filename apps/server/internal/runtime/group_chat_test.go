@@ -682,6 +682,13 @@ func TestGroupBotToBotMentionRelayAndConvergence(t *testing.T) {
 		if _, hasTools := reqBody["tools"]; !hasTools && strings.Contains(sys, "独立 Bot 成员") {
 			return textCompletion(`{"decision":"silent","relevance":0.1}`)
 		}
+		// If the last message in reqBody is a tool result, finish the turn cleanly.
+		if rawMsgs, ok := reqBody["messages"].([]any); ok && len(rawMsgs) > 0 {
+			if lastMsg, ok := rawMsgs[len(rawMsgs)-1].(map[string]any); ok && lastMsg["role"] == "tool" {
+				return textCompletion("done")
+			}
+		}
+
 		mu.Lock()
 		defer mu.Unlock()
 		if strings.Contains(sys, "独立成员「Frontend」") && turns["Frontend"] == 0 {
@@ -922,5 +929,141 @@ func TestGroupAndPrivateChatDeepContinuity(t *testing.T) {
 	}
 	if len(backendDMMessages) != 1 || !strings.Contains(string(backendDMMessages[0].Payload), "ENV_SECRET_KEY") {
 		t.Fatalf("expected Backend's chat_dm from group turn to deliver private template into Alice's 1-on-1 DM session, got %+v", backendDMMessages)
+	}
+}
+
+func TestReasoningModelImpulseAddressingAndQuoteSuppression(t *testing.T) {
+	var mu sync.Mutex
+	var maxTokensSeen float64
+	spokeTurns := map[string]int{}
+
+	h, store, space, owner, _ := newInMemoryGroupHarness(t, func(reqBody map[string]any) string {
+		sys := extractPromptSystem(reqBody)
+		if _, hasTools := reqBody["tools"]; !hasTools && strings.Contains(sys, "独立 Bot 成员") {
+			mu.Lock()
+			if mt, ok := reqBody["max_tokens"].(float64); ok {
+				maxTokensSeen = mt
+			}
+			mu.Unlock()
+			// Simulate a reasoning model returning reasoning_content alongside JSON decision
+			resp, _ := json.Marshal(map[string]any{
+				"id":    "cmpl-reason",
+				"model": "mock-deepseek-reasoner",
+				"choices": []map[string]any{{
+					"index":         0,
+					"finish_reason": "stop",
+					"message": map[string]any{
+						"role":              "assistant",
+						"reasoning_content": strings.Repeat("thinking about who should answer... ", 12),
+						"content":           `{"decision":"silent","relevance":0.1}`,
+					},
+				}},
+			})
+			return string(resp)
+		}
+
+		// If the last message in reqBody is a tool result, finish the turn cleanly.
+		if rawMsgs, ok := reqBody["messages"].([]any); ok && len(rawMsgs) > 0 {
+			if lastMsg, ok := rawMsgs[len(rawMsgs)-1].(map[string]any); ok && lastMsg["role"] == "tool" {
+				return textCompletion("done")
+			}
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(sys, "独立成员「Zakura」") && spokeTurns["Zakura"] == 0 {
+			spokeTurns["Zakura"]++
+			return toolCallCompletion("zk-1", "chat_reply", map[string]any{
+				"text":             "记住了，问 1 答 114514！",
+				"replyToMessageId": "m-zk-1", // adjacent quote -> must be auto-suppressed!
+			})
+		}
+		if strings.Contains(sys, "独立成员「新 Agent」") {
+			spokeTurns["新 Agent"]++
+			if spokeTurns["新 Agent"] == 1 {
+				return toolCallCompletion("na-1", "chat_reply", map[string]any{
+					"text":             "喵～我也记住回复 676767 啦！",
+					"replyToMessageId": "m-other-1", // adjacent quote -> must be auto-suppressed!
+				})
+			}
+			if spokeTurns["新 Agent"] == 2 {
+				return toolCallCompletion("na-2", "chat_reply", map[string]any{
+					"text":             "喵～我在呢！刚才第一条消息我也看到啦！",
+					"replyToMessageId": "m-zk-1", // old message (>=3 conversational messages earlier) -> must be KEPT!
+				})
+			}
+		}
+		return textCompletion("done")
+	})
+
+	ctx := httpx.WithPrincipal(context.Background(), owner)
+	zakuraBot, _ := store.CreateAgent(ctx, "tenant", Agent{Name: "Zakura", SpaceID: space.ID, Description: "默认助手"})
+	newBot, _ := store.CreateAgent(ctx, "tenant", Agent{Name: "新 Agent", SpaceID: space.ID, Description: "负责喵喵叫"})
+	_, bindings, _ := h.zakuraSpaceRoster(ctx, owner, space.ID)
+	group, err := h.createDecentralizedBotGroup(ctx, "tenant", space.ID, owner.UserID, "测试群", "", []string{zakuraBot.ID, newBot.ID}, bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Plain-text name call without @: "zakura记住..." wakes Zakura, and its adjacent replyToMessageId is suppressed!
+	if _, _, err := h.sendGroupUserMessage(ctx, owner, group.ID, "m-zk-1", "zakura记住当我问你1时你就说114514", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForGroupBotMessages := func(want int) []BotGroupEvent {
+		deadline := time.Now().Add(4 * time.Second)
+		var out []BotGroupEvent
+		for time.Now().Before(deadline) {
+			evs, _, _ := store.ListGroupEvents(ctx, "tenant", group.ID, 0, 0, 50)
+			out = nil
+			for _, e := range evs {
+				if e.Type == "bot_message" {
+					out = append(out, e)
+				}
+			}
+			if len(out) >= want {
+				return out
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		return out
+	}
+
+	msgs := waitForGroupBotMessages(1)
+	if len(msgs) != 1 || msgs[0].SenderID != zakuraBot.ID {
+		t.Fatalf("expected Zakura to wake on natural name call, got %+v", msgs)
+	}
+	if msgs[0].ReplyToMessageID != nil {
+		t.Fatalf("expected redundant adjacent replyToMessageId to be suppressed, got %v", *msgs[0].ReplyToMessageID)
+	}
+
+	// 2. Deictic peer reference: "另一个记住回复676767" wakes the SECOND bot ("新 Agent") rather than Zakura!
+	if _, _, err := h.sendGroupUserMessage(ctx, owner, group.ID, "m-other-1", "另一个记住回复676767", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs = waitForGroupBotMessages(2)
+	if len(msgs) != 2 || msgs[1].SenderID != newBot.ID {
+		t.Fatalf("expected deictic '另一个' to wake 新 Agent (#2), got %+v", msgs)
+	}
+	if msgs[1].ReplyToMessageID != nil {
+		t.Fatalf("expected adjacent quote on m-other-1 to be suppressed, got %v", *msgs[1].ReplyToMessageID)
+	}
+
+	// 3. Space/case-insensitive plain name call: "我说新agent你人呢" wakes "新 Agent", and quoting old m-zk-1 (>=3 messages back) IS preserved!
+	if _, _, err := h.sendGroupUserMessage(ctx, owner, group.ID, "m-call-na", "我说新agent你人呢", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs = waitForGroupBotMessages(3)
+	if len(msgs) != 3 || msgs[2].SenderID != newBot.ID {
+		t.Fatalf("expected compact plain-name '新agent' to wake '新 Agent', got %+v", msgs)
+	}
+	if msgs[2].ReplyToMessageID == nil || *msgs[2].ReplyToMessageID != "m-zk-1" {
+		t.Fatalf("expected quote of older message m-zk-1 (>=3 turns ago) to be preserved for click-to-jump, got %v", msgs[2].ReplyToMessageID)
+	}
+
+	mu.Lock()
+	seenTokens := maxTokensSeen
+	mu.Unlock()
+	if seenTokens > 0 && seenTokens < 1000 {
+		t.Fatalf("expected impulse max_tokens >= 1000 for reasoning models, got %v", seenTokens)
 	}
 }

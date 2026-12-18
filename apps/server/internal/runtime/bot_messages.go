@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
@@ -320,6 +321,9 @@ func (h *handler) runGroupChatReply(ctx context.Context, tenant, agentID, sessio
 		return nil, err
 	}
 	replyToID := strings.TrimSpace(input.ReplyToMessageID)
+	if replyToID != "" && !h.shouldKeepBotGroupQuote(ctx, tenant, groupID, replyToID) {
+		replyToID = ""
+	}
 	payload := map[string]any{
 		"messageId":     messageID,
 		"content":       input.Text,
@@ -374,6 +378,39 @@ func (h *handler) runGroupChatReply(ctx context.Context, tenant, agentID, sessio
 	go h.dispatchGroupEvent(actor, group, groupEv, depth)
 
 	return builtinJSON(map[string]any{"messageId": messageID, "seq": groupEv.Seq, "sent": true})
+}
+
+// shouldKeepBotGroupQuote suppresses redundant bot quote-replies on immediately adjacent
+// messages (within the last 2 conversational turns and < 5 minutes old), keeping quotes
+// only when referencing an older message separated by intervening chatter or significant time.
+func (h *handler) shouldKeepBotGroupQuote(ctx context.Context, tenant, groupID, replyToMessageID string) bool {
+	if replyToMessageID == "" {
+		return false
+	}
+	var target struct {
+		Seq       int64  `gorm:"column:seq"`
+		CreatedAt string `gorm:"column:created_at"`
+	}
+	err := h.deps.Gorm.WithContext(ctx).Table("bot_group_events").
+		Select("seq,created_at").
+		Where("tenant_id = ? AND group_id = ? AND message_id = ? AND type IN ('user_message','bot_message')", tenant, groupID, replyToMessageID).
+		Order("seq DESC").Take(&target).Error
+	if err != nil {
+		return false
+	}
+	var newerMessages int64
+	if err := h.deps.Gorm.WithContext(ctx).Table("bot_group_events").
+		Where("tenant_id = ? AND group_id = ? AND seq > ? AND type IN ('user_message','bot_message')", tenant, groupID, target.Seq).
+		Count(&newerMessages).Error; err == nil {
+		if newerMessages >= 3 {
+			return true
+		}
+	}
+	createdAt := parseTime(target.CreatedAt)
+	if !createdAt.IsZero() && h.store.now().Sub(createdAt) >= 5*time.Minute {
+		return true
+	}
+	return false
 }
 
 func (h *handler) runChatReact(ctx context.Context, tenant, agent, session string, args json.RawMessage) (json.RawMessage, error) {
@@ -538,6 +575,9 @@ func (h *handler) runChatGroupSend(ctx context.Context, tenant, agentID, session
 
 	text := strings.TrimSpace(input.Text)
 	replyToID := strings.TrimSpace(input.ReplyToMessageID)
+	if replyToID != "" && !h.shouldKeepBotGroupQuote(ctx, tenant, chosen.ID, replyToID) {
+		replyToID = ""
+	}
 	messageID := "bot:" + runID + ":" + callID
 	payload := map[string]any{
 		"messageId":         messageID,
