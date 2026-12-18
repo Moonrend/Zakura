@@ -28,7 +28,7 @@ function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
     <SheetPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] supports-backdrop-filter:bg-black/28 transition-opacity duration-[260ms] ease-fluid data-ending-style:opacity-0 data-ending-style:duration-[190ms] data-starting-style:opacity-0",
+        "fixed inset-0 z-50 bg-black/45 transition-opacity duration-[260ms] ease-fluid data-ending-style:opacity-0 data-ending-style:duration-[190ms] data-starting-style:opacity-0",
         className
       )}
       {...props}

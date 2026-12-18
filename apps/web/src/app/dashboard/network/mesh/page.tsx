@@ -264,7 +264,7 @@ export default function NetworkMeshPage() {
         />
 
         {data.platform?.lastError ? (
-          <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-destructive">
             {data.platform.lastError}
           </pre>
         ) : null}
@@ -388,7 +388,7 @@ export default function NetworkMeshPage() {
         </div>
 
         {data.oauth?.lastError ? (
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-destructive">
             {data.oauth.lastError}
           </pre>
         ) : null}

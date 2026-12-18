@@ -139,7 +139,7 @@ export function McpInstallDialog({
       <DialogContent
         showOverlay={showChrome}
         className={cn(
-          "max-w-lg shadow-lg",
+          "sm:max-w-lg",
           !showChrome &&
             "pointer-events-none fixed left-[-9999px] top-0 opacity-0",
         )}
@@ -187,17 +187,17 @@ export function McpInstallDialog({
                             : "bg-card ring-foreground/10 hover:bg-muted/50",
                         )}
                       >
-                        <div className="flex items-center gap-2">
-                          <Badge variant="secondary" className="text-[10px]">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-medium text-foreground">
                             {opt.label}
-                          </Badge>
+                          </span>
                           {opt.kind === "stdio-oci" ? (
-                            <span className="text-[10px] text-muted-foreground">
-                              Docker 运行
+                            <span className="text-[11px] text-muted-foreground">
+                              · Docker 运行
                             </span>
                           ) : null}
                           {opt.id === firstStdioId ? (
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge variant="secondary" className="text-[10px]">
                               推荐
                             </Badge>
                           ) : null}

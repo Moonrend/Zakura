@@ -166,7 +166,7 @@ export default function AdminUserDetailPage() {
       />
 
       {user.suspended ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-xs">
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
           <div className="font-medium text-destructive">
             该账号已于 {formatAbsolute(user.suspendedAt)} 被封禁
           </div>

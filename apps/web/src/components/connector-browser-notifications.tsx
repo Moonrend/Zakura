@@ -119,7 +119,7 @@ export function ConnectorBrowserNotifications() {
 
   return showPrompt ? (
     <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">
-      <div className="pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border border-border bg-background p-3 shadow-lg">
+      <div className="pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border border-border/75 bg-popover p-3 text-popover-foreground shadow-surface-5">
         <Bell className="mt-0.5 size-4 shrink-0 text-foreground" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">开启浏览器通知</p>

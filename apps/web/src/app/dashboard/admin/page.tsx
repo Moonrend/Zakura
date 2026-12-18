@@ -54,7 +54,7 @@ function StatCard({
   );
 
   const className =
-    "surface-interactive rounded-lg bg-card shadow-surface-2 p-3.5 transition-colors hover:border-ring/40";
+    "surface-interactive rounded-2xl bg-card p-4 shadow-surface-2 transition-colors";
 
   return href ? (
     <Link href={href} className={className}>

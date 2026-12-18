@@ -757,7 +757,7 @@ function renderRunItems(
       blocks.push(
         <div
           key={`e-${it.id}`}
-          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+          className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2 text-sm text-destructive"
         >
           <span className="min-w-0 break-words">{it.message}</span>
           {opts.canAct && (

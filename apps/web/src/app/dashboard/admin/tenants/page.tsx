@@ -202,7 +202,7 @@ export default function AdminTenantsPage() {
       </ListToolbar>
 
       {list.error ? (
-        <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+        <p className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
           {list.error}
         </p>
       ) : null}

@@ -244,66 +244,68 @@ export function WorkspaceImageUpgradeDialog() {
                           </Badge>
                         ) : null}
                       </div>
-                      {entries.map((entry) => {
-                        const key = entryKey(node.nodeId, entry.image);
-                        const isUpgrading = upgrading[key];
-                        const result = results[key];
-                        return (
-                          <div
-                            key={entry.image}
-                            className="flex items-center justify-between gap-2 rounded border border-border/50 px-2.5 py-1.5"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <code className="text-[11px] text-muted-foreground break-all">
-                                {entry.image}
-                              </code>
-                              <div className="mt-0.5 flex items-center gap-1.5">
-                                {entry.runningStale ? (
-                                  <Badge variant="danger" className="text-[10px]">
-                                    运行容器落后
-                                  </Badge>
-                                ) : (
-                                  <Badge variant="warn" className="text-[10px]">
-                                    有更新
-                                  </Badge>
-                                )}
+                      <div className="divide-y divide-border/60 border-y border-border/60">
+                        {entries.map((entry) => {
+                          const key = entryKey(node.nodeId, entry.image);
+                          const isUpgrading = upgrading[key];
+                          const result = results[key];
+                          return (
+                            <div
+                              key={entry.image}
+                              className="flex items-center justify-between gap-2 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <code className="text-[11px] text-muted-foreground break-all">
+                                  {entry.image}
+                                </code>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                  {entry.runningStale ? (
+                                    <Badge variant="danger" className="text-[10px]">
+                                      运行容器落后
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="warn" className="text-[10px]">
+                                      有更新
+                                    </Badge>
+                                  )}
+                                </div>
                               </div>
+                              {result?.ok ? (
+                                <span className="flex shrink-0 items-center gap-1 text-[11px] text-success">
+                                  <CheckCircle2 className="size-3.5" />
+                                  已升级
+                                </span>
+                              ) : result ? (
+                                <Tooltip>
+                                  <TooltipTrigger render={
+                                    <span
+                                      className="shrink-0 text-[10px] text-destructive"
+                                    >
+                                      失败
+                                    </span>
+                                  } />
+                                  <TooltipContent>{result.message}</TooltipContent>
+                                </Tooltip>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 shrink-0 text-xs"
+                                  disabled={isUpgrading || node.access === "shared"}
+                                  onClick={() => void handleUpgrade(node, entry)}
+                                >
+                                  {isUpgrading ? (
+                                    <Loader2 className="size-3 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="size-3" />
+                                  )}
+                                  升级
+                                </Button>
+                              )}
                             </div>
-                            {result?.ok ? (
-                              <span className="flex shrink-0 items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-                                <CheckCircle2 className="size-3.5" />
-                                已升级
-                              </span>
-                            ) : result ? (
-                              <Tooltip>
-                                <TooltipTrigger render={
-                                  <span
-                                    className="shrink-0 text-[10px] text-destructive"
-                                  >
-                                    失败
-                                  </span>
-                                } />
-                                <TooltipContent>{result.message}</TooltipContent>
-                              </Tooltip>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 shrink-0 text-xs"
-                                disabled={isUpgrading || node.access === "shared"}
-                                onClick={() => void handleUpgrade(node, entry)}
-                              >
-                                {isUpgrading ? (
-                                  <Loader2 className="size-3 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="size-3" />
-                                )}
-                                升级
-                              </Button>
-                            )}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   );
                 })}

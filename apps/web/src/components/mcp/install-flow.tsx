@@ -1054,12 +1054,12 @@ export function McpInstallFlow({
 
         {/* Human-Readable Error Card */}
         {diagnosis ? (
-          <div className="space-y-1.5 rounded-xl border border-destructive/25 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+          <div className="space-y-1.5 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
             <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="font-medium">{diagnosis.title}</p>
-                <p className="text-[11px] leading-4 text-destructive/90">
+                <p className="font-medium text-destructive">{diagnosis.title}</p>
+                <p className="text-[11px] leading-4 text-muted-foreground">
                   {diagnosis.suggestion}
                 </p>
                 <div className="flex flex-wrap items-center gap-3 pt-0.5">
@@ -1098,7 +1098,7 @@ export function McpInstallFlow({
           targetScope ? (
             targetScope.kind === "tenant" ? (
               isStdio ? (
-                <div className="rounded-xl bg-destructive/10 px-3 py-2.5 text-xs text-destructive">
+                <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
                   Stdio 本地容器服务需切换至具体 Space 或 Agent 安装，无法安装到团队全局。
                 </div>
               ) : (

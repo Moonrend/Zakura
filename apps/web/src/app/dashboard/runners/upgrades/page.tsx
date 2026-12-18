@@ -365,7 +365,7 @@ function NodeCard({
   return (
     <SettingsSection
       title={
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           <Link
             href={`/dashboard/runners/${node.id}`}
             className="hover:underline"
@@ -375,14 +375,10 @@ function NodeCard({
           <Badge variant={statusVariant(node.status)} className="text-[10px]">
             {statusLabel(node.status)}
           </Badge>
-          <Badge variant="outline" className="text-[10px]">
+          <span className="text-xs font-normal text-muted-foreground">
             {kindLabel(node.kind)}
-          </Badge>
-          {isShared ? (
-            <Badge variant="secondary" className="text-[10px]">
-              共享
-            </Badge>
-          ) : null}
+            {isShared ? " · 共享" : ""}
+          </span>
         </span>
       }
       action={
@@ -408,7 +404,7 @@ function NodeCard({
       }
     >
       {img?.error ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2">
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-surface-2/60 px-3 py-2">
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
           <div className="text-xs text-destructive">
             检查失败：{img.error}
@@ -423,7 +419,7 @@ function NodeCard({
           无镜像检查结果。
         </p>
       ) : (
-        <div className="space-y-1.5">
+        <div className="divide-y divide-border/60">
           {img.entries.map((entry) => (
             <EntryRow
               key={entry.image}
@@ -488,16 +484,14 @@ function EntryRow({
   );
 
   return (
-    <div className="flex items-center justify-between gap-2 rounded border border-border/50 px-3 py-1.5">
+    <div className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1">
         <code className="block text-[11px] text-muted-foreground break-all">
           {entry.image}
         </code>
-        <div className="mt-0.5 flex items-center gap-1.5">
+        <div className="mt-1 flex items-center gap-2">
           {runnerImage ? (
-            <Badge variant="outline" className="text-[10px]">
-              代理
-            </Badge>
+            <span className="text-[11px] text-muted-foreground">代理</span>
           ) : null}
           {entry.runningStale ? (
             <Badge variant="danger" className="text-[10px]">
@@ -512,14 +506,14 @@ function EntryRow({
               {entry.error}
             </span>
           ) : (
-            <CheckCircle2 className="size-3.5 text-emerald-500" />
+            <CheckCircle2 className="size-3.5 text-success" />
           )}
         </div>
         {progress ? <p role="status" className="mt-1 text-[11px] text-muted-foreground">{progress}</p> : null}
       </div>
       {actionable ? (
         upgraded ? (
-          <span className="flex shrink-0 items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+          <span className="flex shrink-0 items-center gap-1 text-[11px] text-success">
             <CheckCircle2 className="size-3.5" />
             已升级
           </span>

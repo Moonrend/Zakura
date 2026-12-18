@@ -21,7 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Empty, EmptyDescription, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyTitle } from "@/components/ui/empty";
 import { FluidList } from "@/components/ui/fluid-hover";
 import { NoSearchResult, SearchField } from "@/components/ui/search-field";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
@@ -246,19 +246,18 @@ function SpaceDetailPageContent() {
       />
 
       {agents.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-24">
-          <div className="mb-5 flex size-12 items-center justify-center rounded-xl bg-muted">
-            <Plus className="size-5 text-muted-foreground" strokeWidth={1.5} />
-          </div>
-          <p className="text-base font-medium">还没有 Agent</p>
-          <p className="mx-auto mt-1.5 max-w-xs text-center text-sm text-muted-foreground">
+        <Empty className="py-16">
+          <EmptyTitle>还没有 Agent</EmptyTitle>
+          <EmptyDescription>
             创建第一个 Agent，共享本空间的工具、技能与工作区。
-          </p>
-          <Button size="sm" className="mt-6" onClick={() => setCreateOpen(true)}>
-            <Plus />
-            添加 Agent
-          </Button>
-        </div>
+          </EmptyDescription>
+          <EmptyContent>
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus />
+              添加 Agent
+            </Button>
+          </EmptyContent>
+        </Empty>
       ) : (
         <div className="space-y-5">
           {agents.length > 4 ? (

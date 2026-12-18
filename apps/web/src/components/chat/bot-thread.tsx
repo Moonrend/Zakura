@@ -491,7 +491,7 @@ export function BotThread({
                   : { opacity: 0, y: -8, scale: 0.94 }
               }
               transition={HEADER_SPRING}
-              className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted/95 px-3 backdrop-blur-lg md:min-h-0 md:border-0 md:bg-transparent md:px-0"
+              className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted px-3 md:min-h-0 md:border-0 md:bg-transparent md:px-0"
             >
               {avatar && mood === "idle" ? (
                 <BotAvatar
@@ -742,7 +742,7 @@ export function BotThread({
           }
           animate={{ scale: 1, y: 0 }}
           transition={SEND_SPRING}
-          className="pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background/95 md:p-2 md:shadow-md md:backdrop-blur-xl"
+          className="pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background md:p-2 md:shadow-surface-3"
           onSubmit={(e) => {
             e.preventDefault();
             triggerSend();

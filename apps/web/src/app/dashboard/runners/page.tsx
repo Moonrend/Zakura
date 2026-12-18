@@ -192,26 +192,20 @@ export default function RunnersPage() {
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-2xl bg-card p-4 shadow-surface-2">
-          <div className="text-xs text-muted-foreground">节点总数</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums tracking-tight">{rows.length}</div>
-        </div>
-        <div className="rounded-2xl bg-card p-4 shadow-surface-2">
-          <div className="text-xs text-muted-foreground">在线</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-success">
-            {onlineCount}
-          </div>
-        </div>
-        <div className="rounded-2xl bg-card p-4 shadow-surface-2">
-          <div className="text-xs text-muted-foreground">电脑 / 服务器</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums tracking-tight">
-            {rows.filter((r) => r.kind === "computer").length}
-            {" / "}
+      {rows.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          <span>
+            共 <strong className="font-medium text-foreground">{rows.length}</strong> 个节点
+          </span>
+          <span>
+            在线 <strong className="font-medium text-success">{onlineCount}</strong>
+          </span>
+          <span>
+            电脑 {rows.filter((r) => r.kind === "computer").length} · 服务器{" "}
             {rows.filter((r) => r.kind === "server").length}
-          </div>
+          </span>
         </div>
-      </div>
+      ) : null}
 
       {loading ? (
         <PageLoading />
@@ -257,22 +251,18 @@ export default function RunnersPage() {
                     >
                       {r.name}
                     </Link>
-                    <div className="text-[11px] text-muted-foreground font-mono">
-                      {r.id}
+                    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span className="font-mono">{r.id}</span>
+                      {r.access === "shared" || r.isShared ? <span>· 共享</span> : null}
                     </div>
-                    {r.access === "shared" || r.isShared ? (
-                      <Badge variant="secondary" className="mt-1">
-                        共享
-                      </Badge>
-                    ) : null}
                     {r.needsReinstall ? (
                       <Badge variant="destructive" className="mt-1">
                         需重装
                       </Badge>
                     ) : null}
                   </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{kindLabel(r.kind)}</Badge>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {kindLabel(r.kind)}
                   </TableCell>
                   <TableCell>
                     <Badge variant={statusVariant(r.status)}>
@@ -472,13 +462,13 @@ export default function RunnersPage() {
 
               {/* 仅在选定「无公网」后才加载组网状态与配置，避免打开弹窗就打慢接口 */}
               {accessMode === "public" && platformMode ? (
-                <div className="rounded-lg border border-border/60 px-3 py-2.5 text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   平台托管组网下请改选「无公网 / NAT」
-                </div>
+                </p>
               ) : null}
 
               {accessMode === "tailscale" ? (
-                <div className="space-y-2 rounded-lg border border-border/60 p-3">
+                <div className="space-y-2 border-t border-border/60 pt-3">
                   <div className="text-xs font-medium">组网配置</div>
                   <TailscaleMeshPanel
                     key="runner-register-mesh"
@@ -489,7 +479,10 @@ export default function RunnersPage() {
               ) : null}
 
               <DialogFooter>
-                <Button type="submit" className="w-full" disabled={busy || !canSubmit}>
+                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                  取消
+                </Button>
+                <Button type="submit" disabled={busy || !canSubmit}>
                   {busy ? <Loader2 className="animate-spin" /> : <Plus />}
                   创建 Runner
                 </Button>

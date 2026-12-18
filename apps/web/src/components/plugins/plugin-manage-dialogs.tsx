@@ -978,7 +978,7 @@ export function McpManageDialog({
         </DialogHeader>
 
         {/* ── Unified Master Enable & View Switcher Bar ── */}
-        <div className="shrink-0 border-b border-border/60 bg-surface-2/50 px-5 py-2.5 dark:bg-surface-3/40">
+        <div className="shrink-0 border-b border-border/60 px-5 py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5">
               <Switch
@@ -1047,12 +1047,12 @@ export function McpManageDialog({
           <div className="space-y-4 px-5 py-4">
             {/* Human-Friendly Error Diagnosis Banner */}
             {diagnosis ? (
-              <div className="space-y-1.5 rounded-xl border border-destructive/25 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+              <div className="space-y-1.5 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <p className="font-medium">{diagnosis.title}</p>
-                    <p className="text-[11px] leading-4 text-destructive/90">
+                    <p className="font-medium text-destructive">{diagnosis.title}</p>
+                    <p className="text-[11px] leading-4 text-muted-foreground">
                       {diagnosis.suggestion}
                     </p>
                     <div className="flex flex-wrap items-center gap-3 pt-0.5">
@@ -1098,7 +1098,7 @@ export function McpManageDialog({
             {tab === "settings" ? (
               <div className="space-y-4">
                 {/* ── Section 1: Connection & Human-Friendly Auth ── */}
-                <section className="space-y-3.5 rounded-xl bg-surface-2/55 p-3.5 ring-1 ring-border/55 dark:bg-surface-3/45">
+                <section className="space-y-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold text-foreground">
                       {isRemote ? "连接与鉴权" : "启动命令与环境"}
@@ -1189,7 +1189,7 @@ export function McpManageDialog({
                                     href={providerHint.keyPortalUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563eb] hover:underline dark:text-[#6b97ff]"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-primary underline-offset-4 hover:underline"
                                   >
                                     {providerHint.keyPortalLabel || "获取密钥"}
                                     <ExternalLink className="size-3" />
@@ -1644,7 +1644,7 @@ export function McpManageDialog({
                 </section>
 
                 {/* ── Section 2: Tool Discovery, Exposure & Description Settings ── */}
-                <section className="space-y-3 rounded-xl bg-surface-2/55 p-3.5 ring-1 ring-border/55 dark:bg-surface-3/45">
+                <section className="space-y-3 border-t border-border/60 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-xs font-semibold text-foreground">
@@ -1708,7 +1708,7 @@ export function McpManageDialog({
                 </div>
 
                 {tools.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-border/75 py-10 text-center text-xs text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border/75 py-10 text-center text-xs text-muted-foreground">
                     {loadingDetail
                       ? "正在拉取工具列表…"
                       : runtimeActive
@@ -1716,7 +1716,7 @@ export function McpManageDialog({
                         : "请先完成鉴权配置并启用服务"}
                   </div>
                 ) : (
-                  <div className="divide-y divide-border/60 rounded-xl bg-surface-2/50 ring-1 ring-border/55 dark:bg-surface-3/40">
+                  <div className="divide-y divide-border/60 border-y border-border/60">
                     {tools.map((tool) => {
                       const localName = tool.localName ?? tool.qualifiedName;
                       const permitted = isToolPermitted(tool);
@@ -1773,7 +1773,7 @@ export function McpManageDialog({
                     <h3 className="text-xs font-medium text-muted-foreground">
                       Resources · {resources.length}
                     </h3>
-                    <div className="divide-y divide-border/60 rounded-xl bg-surface-2/50 ring-1 ring-border/55 dark:bg-surface-3/40">
+                    <div className="divide-y divide-border/60 border-y border-border/60">
                       {resources.map((r) => (
                         <div key={r.uri} className="px-3.5 py-2">
                           <div className="text-xs font-medium">
@@ -1793,7 +1793,7 @@ export function McpManageDialog({
                     <h3 className="text-xs font-medium text-muted-foreground">
                       Prompts · {prompts.length}
                     </h3>
-                    <div className="divide-y divide-border/60 rounded-xl bg-surface-2/50 ring-1 ring-border/55 dark:bg-surface-3/40">
+                    <div className="divide-y divide-border/60 border-y border-border/60">
                       {prompts.map((p) => (
                         <div key={p.name} className="px-3.5 py-2">
                           <code className="text-xs font-medium">{p.name}</code>
@@ -1813,7 +1813,7 @@ export function McpManageDialog({
         </ScrollArea>
 
         {/* ── Footer ── */}
-        <DialogFooter className="shrink-0 items-center border-t border-border/60 bg-surface-2/40 px-5 py-3 sm:justify-between">
+        <DialogFooter className="shrink-0 items-center border-t border-border/60 px-5 py-3 sm:justify-between">
           {ownedByCurrentScope ? (
             <Button
               size="sm"
@@ -2180,7 +2180,7 @@ export function SkillManageDialog({
           </div>
         </DialogHeader>
 
-        <div className="shrink-0 space-y-2 border-b border-border/60 bg-surface-2/50 px-5 py-3 dark:bg-surface-3/40">
+        <div className="shrink-0 space-y-2 border-b border-border/60 px-5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <Switch
@@ -2230,7 +2230,7 @@ export function SkillManageDialog({
         <ScrollArea className="min-h-0 flex-auto">
           <div className="px-5 py-4">
             {current.description ? (
-              <p className="mb-3 rounded-xl bg-surface-2/70 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground dark:bg-surface-3/60">
+              <p className="mb-4 border-b border-border/60 pb-3 text-xs leading-5 text-muted-foreground">
                 {current.description}
               </p>
             ) : null}
@@ -2250,7 +2250,7 @@ export function SkillManageDialog({
           </div>
         </ScrollArea>
 
-        <DialogFooter className="shrink-0 items-center border-t border-border/60 bg-surface-2/40 px-5 py-3 sm:justify-between">
+        <DialogFooter className="shrink-0 items-center border-t border-border/60 px-5 py-3 sm:justify-between">
           {canRemoveInCurrentScope ? (
             <Button
               size="sm"

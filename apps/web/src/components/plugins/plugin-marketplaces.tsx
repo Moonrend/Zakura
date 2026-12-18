@@ -966,9 +966,9 @@ export function AgentMemoryCapabilityPanel({
       </div>
 
       {resolvedSpaceId && !spaceMemoryEnabled ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs text-warning-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs text-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="size-3.5 shrink-0" />
+            <AlertTriangle className="size-3.5 shrink-0 text-warning" />
             <span>
               所属空间「{spaceName}」当前已关闭长期记忆，需在空间级别开启后该 Agent 才能读写记忆。
             </span>

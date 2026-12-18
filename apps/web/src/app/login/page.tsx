@@ -442,7 +442,7 @@ export default function LoginPage() {
   return (
     <AuthScreen showBrand={false} title={heading.title} description={heading.description} footer={footer}>
       {suspendNotice ? (
-        <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+        <div className="mb-4 rounded-lg border border-border bg-card px-3 py-2 text-sm text-destructive">
           {suspendNotice}
         </div>
       ) : null}

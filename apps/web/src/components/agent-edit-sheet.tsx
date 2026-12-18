@@ -346,7 +346,7 @@ export function AgentEditSheet({
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent className="flex w-full flex-col gap-0 border-l border-border/70 bg-popover p-0 shadow-surface-6 sm:max-w-md">
-        <SheetHeader className="sticky top-0 z-10 border-b border-border/60 bg-popover/95 px-5 py-3.5 pr-12 backdrop-blur-sm">
+        <SheetHeader className="sticky top-0 z-10 border-b border-border/60 bg-popover px-5 py-3.5 pr-12">
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-foreground/90 dark:bg-muted/70">
@@ -415,7 +415,7 @@ export function AgentEditSheet({
                   : (matchedPreset?.label ?? state.avatarColor);
 
                 return (
-                  <div className="space-y-3 rounded-2xl border border-border/60 bg-surface-2/45 p-3.5 dark:bg-muted/25">
+                  <div className="space-y-3 border-b border-border/60 pb-4">
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
@@ -426,7 +426,7 @@ export function AgentEditSheet({
                         }
                         title="点击切换表情预览"
                         aria-label="点击切换 Bot 表情预览"
-                        className="press group relative flex size-14 shrink-0 items-center justify-center rounded-2xl bg-background shadow-surface-2 ring-1 ring-border/60 transition-shadow hover:shadow-surface-3"
+                        className="press group relative flex size-14 shrink-0 items-center justify-center rounded-xl bg-background shadow-surface-2 ring-1 ring-border/60 transition-shadow hover:shadow-surface-3"
                       >
                         <AgentCharacter
                           mood={previewMood}

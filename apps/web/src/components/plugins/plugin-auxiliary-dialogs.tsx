@@ -793,11 +793,11 @@ export function PluginsSettingsDialog({
             </div>
 
             {repos.length > 0 ? (
-              <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl bg-surface-2/70 p-2 dark:bg-surface-3/60">
+              <div className="max-h-40 divide-y divide-border/60 overflow-y-auto border-y border-border/60">
                 {repos.map((r) => (
                   <div
                     key={r.repoKey}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <span className="font-medium text-foreground">{r.name}</span>
@@ -825,7 +825,7 @@ export function PluginsSettingsDialog({
               </div>
             ) : null}
 
-            <div className="space-y-1.5 rounded-xl bg-surface-2/70 p-3 dark:bg-surface-3/60">
+            <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium">GitHub 访问令牌（提升拉取限额）</span>
                 {token ? (

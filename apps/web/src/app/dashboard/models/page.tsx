@@ -982,7 +982,7 @@ function ModelRoutesPageInner() {
               刷新模型目录元数据时未能匹配的模型名称及原因
             </DialogDescription>
           </DialogHeader>
-          <ul className="max-h-[60vh] divide-y divide-border/70 overflow-y-auto rounded-xl bg-surface-2/60 px-3.5 ring-1 ring-border/65">
+          <ul className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto border-y border-border/60">
             {(metadataRefresh?.unmatchedModels ?? []).map((model) => (
               <li
                 key={model.id}

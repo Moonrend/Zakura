@@ -399,16 +399,12 @@ export default function RunnerDetailPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
         <Badge variant={statusVariant(node.status)}>{statusLabel(node.status)}</Badge>
-        <Badge variant="outline">{kindLabel(node.kind)}</Badge>
-        {isSharedAccess || node.isShared ? (
-          <Badge variant="secondary">共享</Badge>
-        ) : null}
-        {node.agentVersion ? (
-          <Badge variant="secondary">v{node.agentVersion}</Badge>
-        ) : null}
-        <span className="text-xs text-muted-foreground font-mono">{node.id}</span>
+        <span>{kindLabel(node.kind)}</span>
+        {isSharedAccess || node.isShared ? <span>· 共享</span> : null}
+        {node.agentVersion ? <span className="font-mono">· v{node.agentVersion}</span> : null}
+        <span className="font-mono">· {node.id}</span>
       </div>
 
       {/* Offline / never-seen: install first */}
@@ -427,8 +423,8 @@ export default function RunnerDetailPage() {
           </div>
           <div className="space-y-1.5">
             <Label>状态</Label>
-            <div className="pt-2">
-              <Badge variant={statusVariant(node.status)}>{statusLabel(node.status)}</Badge>
+            <div className="pt-2 text-sm text-foreground">
+              {statusLabel(node.status)}
             </div>
           </div>
         </div>
@@ -488,7 +484,7 @@ export default function RunnerDetailPage() {
             <SettingsRow label="Runner 版本">
               <div className="flex items-center gap-2">
                 {node.agentVersion ? (
-                  <Badge variant="secondary">v{node.agentVersion}</Badge>
+                  <span className="font-mono text-xs text-foreground">v{node.agentVersion}</span>
                 ) : (
                   <span className="text-xs text-muted-foreground">未上报</span>
                 )}
@@ -517,9 +513,9 @@ export default function RunnerDetailPage() {
           {imageUpdates && imageUpdates.length > 0 ? (
             <div className="mt-3 space-y-2">
               {imageUpdates.some((e) => e.updateAvailable) ? (
-                <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2">
-                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
-                  <div className="text-xs text-warning-foreground">
+                <div className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning" />
+                  <div className="text-xs text-muted-foreground">
                     检测到更新。一键更新代理会替换 zakura-agent 并短暂重连；
                     刷新容器会拉取镜像并重建本机上带 zakura 标签的工作区 / MCP / ACP 容器。
                   </div>
@@ -527,18 +523,16 @@ export default function RunnerDetailPage() {
               ) : imageUpdates.some((entry) => entry.error) ? (
                 <p className="text-xs text-muted-foreground">部分更新状态未知，请查看下方错误。</p>
               ) : (
-                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2">
-                  <CheckCircle2 className="size-4 shrink-0 text-success" />
-                  <span className="text-xs text-success">
-                    已检查的项目均为最新版本
-                  </span>
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <CheckCircle2 className="size-3.5 shrink-0 text-success" />
+                  <span>已检查的项目均为最新版本</span>
                 </div>
               )}
-              <div className="space-y-1">
+              <div className="divide-y divide-border/60 border-y border-border/60">
                 {imageUpdates.map((entry) => (
                   <div
                     key={entry.image}
-                    className="flex items-center justify-between gap-2 rounded border border-border/50 px-3 py-1.5"
+                    className="flex items-center justify-between gap-2 py-2"
                   >
                     <code className="text-[11px] text-muted-foreground break-all">
                       {entry.image}
@@ -556,7 +550,7 @@ export default function RunnerDetailPage() {
                         {entry.error}
                       </span>
                     ) : (
-                      <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+                      <CheckCircle2 className="size-3.5 shrink-0 text-success" />
                     )}
                   </div>
                 ))}

@@ -3202,7 +3202,7 @@ export function ChatApp() {
         className={cn(
           "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40",
           "md:transition-[width] md:duration-200",
-          "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-xl max-md:transition-transform max-md:duration-200",
+          "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-surface-6 max-md:transition-transform max-md:duration-200",
           botTab && "max-md:w-full md:dark:bg-[#141414]",
           sidebarOpen
             ? "w-[264px] max-md:translate-x-0"
@@ -3834,7 +3834,7 @@ export function ChatApp() {
                   variant="outline"
                   size="sm"
                   onClick={() => scrollToBottom("smooth")}
-                  className="h-auto gap-1 rounded-full border-border/60 bg-background/95 px-3 py-1.5 text-xs font-normal text-muted-foreground shadow-surface-3 backdrop-blur-sm hover:text-foreground"
+                  className="h-auto gap-1 rounded-full border-border/60 bg-popover px-3 py-1.5 text-xs font-normal text-muted-foreground shadow-surface-3 hover:text-foreground"
                 >
                   <ArrowDown className="size-3.5" />
                   回到底部

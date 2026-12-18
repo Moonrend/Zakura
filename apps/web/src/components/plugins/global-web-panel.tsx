@@ -643,7 +643,7 @@ export function GlobalWebPanel({
             </DialogTitle>
             <DialogDescription>选择一项以继续</DialogDescription>
           </DialogHeader>
-          <div className="max-h-[60vh] space-y-1.5 overflow-y-auto pr-1">
+          <div className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
             {pickerCatalog.map((item) => {
               if (item.type === "zakura-auto") {
                 const multiAuto =
@@ -653,16 +653,11 @@ export function GlobalWebPanel({
                     key={`zakura-auto:${item.platform.key}`}
                     type="button"
                     onClick={() => onPickItem(item)}
-                    className={cn(
-                      "flex w-full items-center gap-3 rounded-xl bg-surface-2/60 px-3 py-2.5 text-left ring-1 ring-border/65",
-                      "transition-colors hover:bg-surface-2",
-                    )}
+                    className="flex w-full items-center justify-between gap-3 px-2 py-2.5 text-left transition-colors hover:bg-hover"
                   >
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                      <Cloud className="size-4" />
-                    </span>
                     <span className="min-w-0">
-                      <span className="block text-sm font-medium">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+                        <Cloud className="size-3.5 shrink-0 text-muted-foreground" />
                         {multiAuto && !multiTenant
                           ? `Zakura 自动 · ${item.platform.name}`
                           : "Zakura 自动"}
@@ -679,10 +674,7 @@ export function GlobalWebPanel({
                   key={item.meta.id}
                   type="button"
                   onClick={() => onPickItem(item)}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-xl bg-surface-2/60 px-3 py-2.5 text-left ring-1 ring-border/65",
-                    "transition-colors hover:bg-surface-2",
-                  )}
+                  className="flex w-full items-center justify-between gap-2 px-2 py-2.5 text-left transition-colors hover:bg-hover"
                 >
                   <span className="min-w-0">
                     <span className="block text-sm font-medium">{item.meta.name}</span>

@@ -1464,7 +1464,6 @@ function CompactionStepRow({
             }
             indeterminate={step.progress == null}
             className="h-0.5 opacity-60"
-            barClassName={step.progress != null ? "motion-safe:animate-pulse" : undefined}
           />
         </div>
       ) : null}
