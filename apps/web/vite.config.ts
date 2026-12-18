@@ -43,6 +43,11 @@ export default defineConfig({
     port: Number(process.env.PORT || 3001),
     host: process.env.HOSTNAME || "0.0.0.0",
   },
+  optimizeDeps: {
+    esbuildOptions: {
+      target: "es2022",
+    },
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,
