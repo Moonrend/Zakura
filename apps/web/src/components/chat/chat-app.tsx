@@ -14,28 +14,21 @@ import { toast } from "sonner";
 import {
   ArrowDown,
   ArrowLeft,
-  ArrowRightLeft,
   Bot,
   Check,
-  Cpu,
   AlarmClock,
   Ellipsis,
   FileClock,
   FolderKanban,
   FolderOpen,
-  GitBranch,
   LayoutDashboard,
   ListFilter,
-  MessageSquare,
   PanelLeft,
-  RotateCcw,
   Search,
   Settings2,
   SquarePen,
   Square,
-  Terminal,
   Loader2,
-  X,
 } from "lucide-react";
 import type {
   CloudAgentEvent,
@@ -58,8 +51,11 @@ import { notifyAcpStartFailed } from "@/components/workspace-image-upgrade-dialo
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -74,7 +70,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -3338,8 +3333,8 @@ export function ChatApp() {
               </kbd>
             </button>
             {!isGatewaySession && (
-              <Popover>
-                <PopoverTrigger
+              <DropdownMenu>
+                <DropdownMenuTrigger
                   render={
                     <button
                       type="button"
@@ -3365,139 +3360,84 @@ export function ChatApp() {
                       className="absolute top-1 right-1 size-1.5 rounded-full bg-foreground"
                     />
                   ) : null}
-                </PopoverTrigger>
-                <PopoverContent align="end" side="bottom" sideOffset={6} className="w-64 rounded-2xl p-1.5">
-                  <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-1.5">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      显示对话类型
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {!isAllVisibleKinds(visibleKinds) ? (
-                        <button
-                          type="button"
-                          onClick={() => setVisibleKinds([...ALL_SESSION_KINDS])}
-                          className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="w-44">
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>显示对话类型</DropdownMenuLabel>
+                    {KIND_FILTER_ITEMS.filter((item) => item.group === "primary").map((item) => {
+                      const checked = visibleKinds.includes(item.value);
+                      const isLastChecked = checked && visibleKinds.length === 1;
+                      return (
+                        <DropdownMenuCheckboxItem
+                          key={item.value}
+                          checked={checked}
+                          disabled={isLastChecked}
+                          title={item.description}
+                          onCheckedChange={() =>
+                            setVisibleKinds((prev) => toggleVisibleKind(prev, item.value))
+                          }
                         >
-                          全部
-                        </button>
+                          {item.label}
+                        </DropdownMenuCheckboxItem>
+                      );
+                    })}
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    {KIND_FILTER_ITEMS.filter((item) => item.group === "secondary").map((item) => {
+                      const checked = visibleKinds.includes(item.value);
+                      const isLastChecked = checked && visibleKinds.length === 1;
+                      return (
+                        <DropdownMenuCheckboxItem
+                          key={item.value}
+                          checked={checked}
+                          disabled={isLastChecked}
+                          title={item.description}
+                          onCheckedChange={() =>
+                            setVisibleKinds((prev) => toggleVisibleKind(prev, item.value))
+                          }
+                        >
+                          {item.label}
+                        </DropdownMenuCheckboxItem>
+                      );
+                    })}
+                  </DropdownMenuGroup>
+                  {!isAllVisibleKinds(visibleKinds) || !isDefaultVisibleKinds(visibleKinds) ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      {!isAllVisibleKinds(visibleKinds) ? (
+                        <DropdownMenuItem
+                          onClick={() => setVisibleKinds([...ALL_SESSION_KINDS])}
+                        >
+                          显示全部
+                        </DropdownMenuItem>
                       ) : null}
                       {!isDefaultVisibleKinds(visibleKinds) ? (
-                        <button
-                          type="button"
+                        <DropdownMenuItem
                           onClick={() => setVisibleKinds([...DEFAULT_VISIBLE_KINDS])}
-                          className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
                         >
-                          <RotateCcw className="size-2.5" />
-                          默认
-                        </button>
+                          恢复默认
+                        </DropdownMenuItem>
                       ) : null}
-                    </div>
-                  </div>
-                  {(["primary", "secondary"] as const).map((group, groupIdx) => {
-                    const groupItems = KIND_FILTER_ITEMS.filter((item) => item.group === group);
-                    return (
-                      <div key={group}>
-                        {groupIdx > 0 ? (
-                          <div className="mx-2 my-1 border-t border-border/60" />
-                        ) : null}
-                        <div className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-medium text-muted-foreground/75">
-                          {group === "primary" ? "常用对话" : "协作与系统"}
-                        </div>
-                        <div className="space-y-0.5">
-                          {groupItems.map((item) => {
-                            const checked = visibleKinds.includes(item.value);
-                            const isLastChecked = checked && visibleKinds.length === 1;
-                            const Icon =
-                              item.value === "chat"
-                                ? MessageSquare
-                                : item.value === "acp"
-                                  ? Terminal
-                                  : item.value === "delegate"
-                                    ? ArrowRightLeft
-                                    : item.value === "subagent"
-                                      ? GitBranch
-                                      : Cpu;
-                            return (
-                              <button
-                                key={item.value}
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={checked}
-                                disabled={isLastChecked}
-                                onClick={() =>
-                                  setVisibleKinds((prev) => toggleVisibleKind(prev, item.value))
-                                }
-                                className={cn(
-                                  "flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors duration-150 ease-fluid",
-                                  checked
-                                    ? "bg-selected/35 text-foreground"
-                                    : "text-foreground/80 hover:bg-hover hover:text-foreground",
-                                  isLastChecked && "cursor-default",
-                                )}
-                              >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                                    <Icon className="size-3.5" />
-                                  </span>
-                                  <span className="min-w-0">
-                                    <span className="block truncate text-xs font-medium leading-tight">
-                                      {item.label}
-                                    </span>
-                                    <span className="mt-0.5 block truncate text-[10px] leading-tight text-muted-foreground">
-                                      {item.description}
-                                    </span>
-                                  </span>
-                                </span>
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    "flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors",
-                                    checked
-                                      ? "border-foreground bg-foreground text-background"
-                                      : "border-border/80 bg-transparent",
-                                  )}
-                                >
-                                  {checked ? <Check className="size-2.5 stroke-[2.75]" /> : null}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </PopoverContent>
-              </Popover>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </div>
           {!isGatewaySession && !isDefaultVisibleKinds(visibleKinds) ? (
-            <div className="flex flex-wrap items-center gap-1 px-1 pt-0.5">
-              {visibleKinds.map((kind) => {
-                const canRemove = visibleKinds.length > 1;
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    disabled={!canRemove}
-                    onClick={() => setVisibleKinds((prev) => toggleVisibleKind(prev, kind))}
-                    title={canRemove ? `隐藏${SESSION_KIND_LABELS[kind]}` : "至少保留一种类型"}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/65 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85 transition-colors",
-                      canRemove && "hover:bg-muted hover:text-foreground",
-                    )}
-                  >
-                    <span>{SESSION_KIND_LABELS[kind]}</span>
-                    {canRemove ? <X className="size-2.5 text-muted-foreground" /> : null}
-                  </button>
-                );
-              })}
+            <div className="flex items-center justify-between gap-2 px-2 pt-0.5 text-xs text-muted-foreground">
+              <span className="min-w-0 truncate">
+                {isAllVisibleKinds(visibleKinds)
+                  ? "已显示全部类型"
+                  : visibleKinds.map((k) => SESSION_KIND_LABELS[k]).join(" · ")}
+              </span>
               <button
                 type="button"
                 onClick={() => setVisibleKinds([...DEFAULT_VISIBLE_KINDS])}
-                className="ml-auto inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                className="shrink-0 underline-offset-4 hover:text-foreground hover:underline"
               >
-                <RotateCcw className="size-2.5" />
-                默认
+                重置
               </button>
             </div>
           ) : null}
