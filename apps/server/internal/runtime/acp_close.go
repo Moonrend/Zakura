@@ -165,7 +165,7 @@ func (h *handler) claimACPClose(ctx context.Context, p httpx.Principal, rt *acpL
 			return nil, "", false, errors.New("ACP close target changed; reconcile original profile authentication")
 		}
 		token := h.store.id()
-		claimErr = h.acquireACPAuthLock(ctx, tenant, rt.spaceID, rt.profileID, "protocol", token, workspaceLeaseDuration, exec)
+		claimErr = h.acquireACPTransientAuthLock(ctx, tenant, rt.spaceID, rt.profileID, "protocol", token, workspaceLeaseDuration, exec)
 		if claimErr == nil {
 			if err = lease.bindSharedProfile(ctx, rt.profileID); err != nil {
 				_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), tenant, rt.spaceID, rt.profileID, token)

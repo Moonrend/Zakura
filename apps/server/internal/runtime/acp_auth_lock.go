@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -12,6 +13,128 @@ import (
 
 var errACPAuthBusy = errors.New("another profile authentication is active")
 var errACPAuthLockLost = errors.New("profile authentication lock expired or was replaced")
+
+func (h *handler) acquireACPTransientAuthLock(ctx context.Context, tenant, space, profile, kind, token string, ttl time.Duration, targets ...*resolvedExecution) error {
+	const retryInterval = 150 * time.Millisecond
+	const defaultMaxWait = 15 * time.Second
+	const inFlightStartMaxWait = 2 * time.Minute
+	started := time.Now()
+	settledDevice := false
+	for {
+		err := h.acquireACPAuthLock(ctx, tenant, space, profile, kind, token, ttl, targets...)
+		if err == nil || !errors.Is(err, errACPAuthBusy) {
+			return err
+		}
+		if !settledDevice {
+			settledDevice = true
+			if h.settlePendingACPDeviceAttempt(ctx, tenant, space, profile, targets...) {
+				continue
+			}
+		}
+		transient, inFlightStart := h.acpAuthLockTransient(ctx, tenant, space, profile)
+		if !transient {
+			return err
+		}
+		maxWait := defaultMaxWait
+		if inFlightStart {
+			maxWait = inFlightStartMaxWait
+		}
+		remaining := maxWait - time.Since(started)
+		if remaining <= 0 {
+			return err
+		}
+		wait := retryInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (h *handler) acpAuthLockTransient(ctx context.Context, tenant, space, profile string) (bool, bool) {
+	now := h.store.now().UnixMilli()
+	var lock struct {
+		Kind      string `gorm:"column:kind"`
+		ExpiresAt int64  `gorm:"column:expires_at"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("kind,expires_at").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Take(&lock).Error; err != nil {
+		return errors.Is(err, gorm.ErrRecordNotFound), false
+	}
+	if lock.Kind != "protocol" || lock.ExpiresAt <= now {
+		return false, false
+	}
+	var quarantined int64
+	if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"unknown", "persisting"}).Count(&quarantined).Error; err != nil || quarantined != 0 {
+		return false, false
+	}
+	var sharedRows []struct {
+		Operation  string `gorm:"column:operation"`
+		IntentJSON string `gorm:"column:intent_json"`
+		ExpiresAt  int64  `gorm:"column:expires_at"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("operation,intent_json,expires_at").Where("tenant_id=? AND space_id=?", tenant, space).Find(&sharedRows).Error; err != nil {
+		return false, false
+	}
+	hasActiveShared := false
+	for _, row := range sharedRows {
+		var intent workspaceIntent
+		if json.Unmarshal([]byte(row.IntentJSON), &intent) != nil || intent.SharedProfile != profile {
+			continue
+		}
+		if intent.Uncertain {
+			return false, false
+		}
+		if row.Operation == "configuring" && row.ExpiresAt > now {
+			hasActiveShared = true
+		}
+	}
+	inFlightStart := h.acp != nil && h.acp.hasInFlightProfileStart(tenant, space, profile)
+	if hasActiveShared || inFlightStart {
+		return true, inFlightStart
+	}
+	return false, false
+}
+
+func (h *handler) settlePendingACPDeviceAttempt(ctx context.Context, tenant, space, profile string, targets ...*resolvedExecution) bool {
+	if profile != "codex" {
+		return false
+	}
+	instance := ""
+	var generation int64
+	if len(targets) > 0 && targets[0] != nil && targets[0].workspace != nil {
+		instance, generation = targets[0].workspace.Target.InstanceID, targets[0].workspace.Target.Generation
+	}
+	var lock struct {
+		Token               string `gorm:"column:token"`
+		Kind                string `gorm:"column:kind"`
+		WorkspaceInstanceID string `gorm:"column:workspace_instance_id"`
+		WorkspaceGeneration int64  `gorm:"column:workspace_generation"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("token,kind,workspace_instance_id,workspace_generation").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Take(&lock).Error; err != nil {
+		return false
+	}
+	if lock.Kind != "device" || lock.Token == "" || lock.WorkspaceInstanceID != instance || lock.WorkspaceGeneration != generation {
+		return false
+	}
+	var attempt acpDeviceAttempt
+	if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("id=? AND tenant_id=? AND space_id=? AND profile_id=?", lock.Token, tenant, space, profile).Take(&attempt).Error; err != nil {
+		return false
+	}
+	if !acpDeviceActive(attempt.Status) || attempt.PrincipalID == "" {
+		return false
+	}
+	settled, err := h.pollACPDeviceAttempt(ctx, attempt.PrincipalID, tenant, space, profile, attempt.ID)
+	if err != nil {
+		return false
+	}
+	return settled.Status != "pending" && settled.Status != "unknown"
+}
 
 func (h *handler) acquireACPAuthLock(ctx context.Context, tenant, space, profile, kind, token string, ttl time.Duration, targets ...*resolvedExecution) error {
 	if tenant == "" || space == "" || profile == "" || kind == "" || token == "" || ttl <= 0 || ttl > time.Hour {

@@ -94,6 +94,7 @@ import { BotThread, type BotProfileMeta } from "./bot-thread";
 import { SpaceBotInbox } from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
+import { CodexDevicePanel } from "@/components/space-acp-panel";
 import {
   buildConversationTurns,
   buildGatewayConversationTurns,
@@ -3848,35 +3849,46 @@ export function ChatApp() {
           )}
           {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID
             && (acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail) && (
-            <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="text-muted-foreground" role="status">{acpAuthDetail || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : acpRuntime?.error || "Agent 需要认证")}</span>
-              {(acpRuntime?.authMethods ?? [])
-                .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
-                .map((method) => (
-                  <Button key={method.id} type="button" variant="ghost" size="sm"
-                    className="h-7 px-2 text-xs" title={method.description}
-                    disabled={acpAuthPending || runActive || sending}
-                    onClick={() => void handleAcpAuthentication(method)}>
-                    {method.name}{method.type === "terminal" ? " · 终端" : ""}
-                  </Button>
-                ))}
-              <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                disabled={acpAuthPending}
-                onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>
-                {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}刷新状态
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                disabled={acpAuthPending || Boolean(activeRunId) || sending}
-                title="关闭旧进程，以当前身份重载会话；不会自动重发队列消息"
-                onClick={() => void handleAcpReconnect()}>
-                重新连接
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"}
-                title="仅关闭当前 Agent 进程，保留对话、凭据和队列；不会重新启动"
-                onClick={() => void handleAcpClose()}>
-                关闭进程
-              </Button>
+            <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="text-muted-foreground" role="status">{acpAuthDetail || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : acpRuntime?.error || "Agent 需要认证")}</span>
+                {(acpRuntime?.authMethods ?? [])
+                  .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
+                  .map((method) => (
+                    <Button key={method.id} type="button" variant="ghost" size="sm"
+                      className="h-7 px-2 text-xs" title={method.description}
+                      disabled={acpAuthPending || runActive || sending}
+                      onClick={() => void handleAcpAuthentication(method)}>
+                      {method.name}{method.type === "terminal" ? " · 终端" : ""}
+                    </Button>
+                  ))}
+                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                  disabled={acpAuthPending}
+                  onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>
+                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}刷新状态
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                  disabled={acpAuthPending || Boolean(activeRunId) || sending}
+                  title="关闭旧进程，以当前身份重载会话；不会自动重发队列消息"
+                  onClick={() => void handleAcpReconnect()}>
+                  重新连接
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                  disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"}
+                  title="仅关闭当前 Agent 进程，保留对话、凭据和队列；不会重新启动"
+                  onClick={() => void handleAcpClose()}>
+                  关闭进程
+                </Button>
+              </div>
+              {draftRuntimeId === "codex"
+                && (acpRuntime?.authRequired
+                  || acpRuntime?.state === "auth_required"
+                  || (acpRuntime?.state === "error" && acpRuntime?.error?.includes("another profile authentication is active"))) ? (
+                <CodexDevicePanel
+                  agentId={agentId}
+                  onCompleted={() => void handleAcpReconnect()}
+                />
+              ) : null}
             </div>
           )}
           {acpAuthTerminal && (

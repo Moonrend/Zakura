@@ -46,3 +46,80 @@ func TestACPAuthLockFencesProfileWriters(t *testing.T) {
 		t.Fatalf("unrelated Space blocked: %v", err)
 	}
 }
+
+func TestACPTransientAuthLockWaitsForActiveProtocolAndFailsFastOnUncertain(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	h := &handler{deps: d, store: NewStore(d)}
+	ctx := context.Background()
+	space, err := h.store.CreateSpace(ctx, "tenant", Space{Name: "S", WorkspaceKind: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lease, err := h.acquireSpaceInfrastructure(ctx, "tenant", space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.acquireACPAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "owner-1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.bindSharedProfile(ctx, "codex"); err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		time.Sleep(180 * time.Millisecond)
+		_ = h.releaseACPAuthLock(ctx, "tenant", space.ID, "codex", "owner-1")
+		lease.release()
+	}()
+
+	if err := h.acquireACPTransientAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "owner-2", time.Minute); err != nil {
+		t.Fatalf("expected transient protocol lock to wait and succeed, got %v", err)
+	}
+	if err := h.releaseACPAuthLock(ctx, "tenant", space.ID, "codex", "owner-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Uncertain quarantined protocol lock must fail fast without waiting 15s.
+	quarantineLease, err := h.acquireSpaceInfrastructure(ctx, "tenant", space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.acquireACPAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "quarantined", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := quarantineLease.bindSharedProfile(ctx, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	_ = quarantineLease.uncertain(errors.New("remote write unconfirmed"))
+	quarantineLease.release()
+
+	start := time.Now()
+	if err := h.acquireACPTransientAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "blocked", time.Minute); !errors.Is(err, errACPAuthBusy) {
+		t.Fatalf("expected quarantined protocol lock to return errACPAuthBusy, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("quarantined protocol lock should fail fast, took %v", time.Since(start))
+	}
+}
+
+func TestNormalizeACPAuthMethodsFiltersHeadlessCodexContainerMethods(t *testing.T) {
+	raw := []any{
+		map[string]any{"id": "chatgpt", "name": "Log in with ChatGPT"},
+		map[string]any{"id": "openai-api-key", "name": "Use OPENAI_API_KEY", "type": "agent"},
+		map[string]any{"id": "tty", "name": "Device Login", "type": "terminal"},
+	}
+	filtered := normalizeACPAuthMethods("codex", "ghcr.io/moonrend/acp-registry/codex-acp:1.10.0", raw)
+	if len(filtered) != 1 || filtered[0].(map[string]any)["id"] != "tty" {
+		t.Fatalf("expected only terminal method for containerized codex, got %#v", filtered)
+	}
+	unfilteredHost := normalizeACPAuthMethods("codex", "", raw)
+	if len(unfilteredHost) != 3 {
+		t.Fatalf("expected custom host adapter methods to remain intact, got %#v", unfilteredHost)
+	}
+	unfilteredClaude := normalizeACPAuthMethods("claude-code", "ghcr.io/moonrend/acp-registry/claude-code:1.0.0", raw)
+	if len(unfilteredClaude) != 3 {
+		t.Fatalf("expected non-codex methods to remain intact, got %#v", unfilteredClaude)
+	}
+}

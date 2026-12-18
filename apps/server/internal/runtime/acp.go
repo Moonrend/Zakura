@@ -53,6 +53,7 @@ func (h *handler) registerACP(r chi.Router) {
 	r.Post("/agents/{id}/sessions/{sid}/acp/authenticate", h.acpAuthenticate)
 	r.Post("/agents/{id}/sessions/{sid}/acp/terminal-ticket", h.acpTerminalAuthTicket)
 	r.Post("/agents/{id}/sessions/{sid}/acp/logout", h.acpLogout)
+	r.Get("/agents/{id}/acp/agents/{profileId}/oauth/device", h.codexDeviceCurrent)
 	r.Post("/agents/{id}/acp/agents/{profileId}/oauth/device/start", h.codexDeviceStart)
 	r.Post("/agents/{id}/acp/agents/{profileId}/oauth/device/poll", h.codexDevicePoll)
 	r.Post("/agents/{id}/acp/agents/{profileId}/oauth/device/cancel", h.codexDeviceCancel)
@@ -841,8 +842,12 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	if live.profileID == "codex" && live.adapterImage != "" {
+		httpx.Error(w, http.StatusConflict, "Codex container authentication requires device code login")
+		return
+	}
 	token := h.store.id()
-	if err = h.acquireACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
+	if err = h.acquireACPTransientAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -928,7 +933,7 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := h.store.id()
-	if err = h.acquireACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, time.Minute, exec); err != nil {
+	if err = h.acquireACPTransientAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, time.Minute, exec); err != nil {
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return
 	}

@@ -43,6 +43,7 @@ import {
 import {
   fetchAcpConfig,
   saveAcpConfig,
+  fetchAcpDeviceLogin,
   startAcpDeviceLogin,
   pollAcpDeviceLogin,
   cancelAcpDeviceLogin,
@@ -843,9 +844,13 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         </Button>
                       </div>
                     ) : null}
-                    {selectedProfile.id === "claude-code" || selectedProfile.id === "codex" ? (
+                    {selectedProfile.id === "claude-code" ? (
                       <p className="text-xs text-muted-foreground">
                         也可在对话中通过 ACP 协议完成登录。
+                      </p>
+                    ) : selectedProfile.id === "codex" ? (
+                      <p className="text-xs text-muted-foreground">
+                        也可在对话界面直接通过设备码完成登录。
                       </p>
                     ) : null}
                   </div>
@@ -1272,32 +1277,62 @@ function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
   );
 }
 
-function CodexDevicePanel({ agentId }: { agentId: AcpSettingsTarget }) {
+export function CodexDevicePanel({
+  agentId,
+  onCompleted,
+}: {
+  agentId: AcpSettingsTarget;
+  onCompleted?: () => void;
+}) {
   // Parent settings renders a fresh target object on every render. Key by its
   // identity so polling is stable, and switching Spaces unmounts all old work.
   const targetKey = typeof agentId === "string" ? `agent:${agentId}` : `space:${agentId.spaceId}`;
-  return <CodexDeviceAttemptPanel key={targetKey} targetKey={targetKey} />;
+  return <CodexDeviceAttemptPanel key={targetKey} targetKey={targetKey} onCompleted={onCompleted} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey }: { targetKey: string }) {
+function CodexDeviceAttemptPanel({
+  targetKey,
+  onCompleted,
+}: {
+  targetKey: string;
+  onCompleted?: () => void;
+}) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"start" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"load" | "start" | "cancel" | null>(null);
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
+  const onCompletedRef = useRef(onCompleted);
+  onCompletedRef.current = onCompleted;
   const target = useCallback((): AcpSettingsTarget => targetKey.startsWith("space:")
     ? { spaceId: targetKey.slice(6) }
     : targetKey.slice(6), [targetKey]);
 
   useEffect(() => {
     mounted.current = true;
+    const current = ++generation.current;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("load");
+    void fetchAcpDeviceLogin(target(), "codex", controller.signal)
+      .then((existing) => {
+        if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
+        if (existing) setSnap(existing);
+      })
+      .catch(() => {
+        // Ignore initial probe failures (e.g. non-OAuth setup mode).
+      })
+      .finally(() => {
+        if (request.current === controller) request.current = null;
+        if (mounted.current && generation.current === current) setBusy(null);
+      });
     return () => {
       mounted.current = false;
       generation.current += 1;
       request.current?.abort();
     };
-  }, []);
+  }, [target]);
 
   useEffect(() => {
     if (!snap || snap.status !== "pending" || error || busy) return;
@@ -1316,6 +1351,9 @@ function CodexDeviceAttemptPanel({ targetKey }: { targetKey: string }) {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
           if (next.attemptId !== attemptId) throw new Error("设备登录尝试不匹配，请重试查询");
           setSnap((previous) => previous?.attemptId === attemptId ? next : previous);
+          if (next.status === "complete") {
+            onCompletedRef.current?.();
+          }
         })
         .catch((err) => {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
@@ -1345,7 +1383,14 @@ function CodexDeviceAttemptPanel({ targetKey }: { targetKey: string }) {
       setSnap(next);
     } catch (err) {
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
-        setError(err instanceof Error ? err.message : String(err));
+        const existing = await fetchAcpDeviceLogin(target(), "codex", controller.signal).catch(() => null);
+        if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
+        if (existing && (existing.status === "pending" || existing.status === "unknown")) {
+          setSnap(existing);
+          setError(null);
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -1419,7 +1464,7 @@ function CodexDeviceAttemptPanel({ targetKey }: { targetKey: string }) {
           </Button>
         </> : !unknown ? (
           <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => void start()}>
-            {busy === "start" ? "正在获取设备码…" : snap ? "重新开始设备登录" : "开始设备码登录"}
+            {busy === "start" ? "正在获取设备码…" : busy === "load" ? "正在检查登录状态…" : snap ? "重新开始设备登录" : "开始设备码登录"}
           </Button>
         ) : null}
       </div>

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -144,12 +145,37 @@ func (rt *acpLiveRuntime) revokeMCPGrant() {
 	m.mu.Unlock()
 }
 
+func (h *handler) acpConfiguredMCPCount(ctx context.Context, tenantID, spaceID, agentID string) (int, error) {
+	var count int
+	err := h.deps.DB.QueryRowContext(
+		ctx,
+		h.deps.Rebind(`SELECT COUNT(*) FROM component_instances i WHERE i.tenant_id=? AND i.component_type='mcp' AND i.status IN ('ready','running') AND ((? <> '' AND (i.owner_agent_id=? OR i.agent_id=?)) OR ((i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND EXISTS (SELECT 1 FROM agent_bindings b WHERE b.tenant_id=i.tenant_id AND b.instance_id=i.id AND b.space_id=? AND b.agent_id IS NULL)))`),
+		tenantID, agentID, agentID, agentID, spaceID,
+	).Scan(&count)
+	return count, err
+}
+
+func acpMCPGatewayURL(publicURL string, containerized bool) (string, error) {
+	base, err := url.Parse(strings.TrimSpace(publicURL))
+	if err != nil || !base.IsAbs() || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return "", errors.New("ACP MCP requires a configured runner-reachable PublicURL")
+	}
+	if containerized && isACPLoopbackHost(base.Hostname()) {
+		if port := base.Port(); port != "" {
+			base.Host = net.JoinHostPort("host.docker.internal", port)
+		} else {
+			base.Host = "host.docker.internal"
+		}
+	}
+	return strings.TrimRight(base.String(), "/") + "/mcp", nil
+}
+
 func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) {
 	h := rt.manager.h
 	rt.revokeMCPGrant()
 	// Preserve no-MCP adapters and tests, without requiring an invented actor.
-	var count int
-	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT COUNT(*) FROM component_instances i JOIN agent_bindings b ON b.tenant_id=i.tenant_id AND b.instance_id=i.id WHERE i.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND i.component_type='mcp' AND i.status IN ('ready','running')`), rt.tenantID, rt.spaceID).Scan(&count); err != nil {
+	count, err := h.acpConfiguredMCPCount(ctx, rt.tenantID, rt.spaceID, rt.agentID)
+	if err != nil {
 		return nil, err
 	}
 	if count == 0 {
@@ -185,12 +211,9 @@ func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) 
 	if len(instances) == 0 {
 		return []any{}, nil
 	}
-	if !rt.mcpHTTP {
-		return nil, errors.New("ACP adapter lacks HTTP MCP capability; configured Space MCP cannot be attached")
-	}
-	base, err := url.Parse(h.deps.PublicURL)
-	if err != nil || !base.IsAbs() || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && base.Scheme != "http") {
-		return nil, errors.New("ACP MCP requires a configured runner-reachable PublicURL")
+	gateway, err := acpMCPGatewayURL(h.deps.PublicURL, rt.isContainerized())
+	if err != nil {
+		return nil, err
 	}
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
@@ -221,8 +244,14 @@ func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) 
 	}
 	m.mcpGrants[hash], rt.mcpGrantHash = grant, hash
 	m.mu.Unlock()
-	gateway := strings.TrimRight(h.deps.PublicURL, "/") + "/mcp"
-	return []any{map[string]any{"type": "http", "name": "zakura", "url": gateway, "headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + raw}}}}, nil
+	// Zakura aggregates all Space/Agent MCPs into a single "/mcp" server ("zakura").
+	// Use direct HTTP MCP when the ACP adapter advertises mcpCapabilities.http (or
+	// forceHttpMcp); otherwise attach the exact same aggregated "/mcp" server over
+	// ACP's mandatory baseline stdio transport via an in-environment stdio-to-HTTP relay.
+	if rt.mcpHTTP {
+		return []any{map[string]any{"type": "http", "name": "zakura", "url": gateway, "headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + raw}}}}, nil
+	}
+	return []any{rt.acpMCPStdioDescriptor(ctx, gateway, raw)}, nil
 }
 
 func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {

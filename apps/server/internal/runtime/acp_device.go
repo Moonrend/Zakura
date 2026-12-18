@@ -245,7 +245,7 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 	}); err != nil {
 		return empty, err
 	}
-	if err = h.acquireACPAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
+	if err = h.acquireACPTransientAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
 		return empty, err
 	}
 	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
@@ -442,7 +442,7 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 	// saving. Remove only fingerprint-matching generated API-key configuration;
 	// never replace an existing unowned OAuth login with this device attempt.
 	if _, err = h.prepareACPFiles(writeCtx, target.runner, target.exec, profile, target.setup, ""); err == nil {
-		err = h.requireEmptyACPDeviceAuth(writeCtx, target.runner, target.exec, profile)
+		err = h.requireWritableACPDeviceAuth(writeCtx, target.runner, target.exec, a)
 	}
 	if err != nil {
 		_ = h.acpDeviceUnknown(context.WithoutCancel(ctx), &a)
@@ -526,6 +526,89 @@ func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
 	}
 	httpx.Error(w, 400, sanitized.Error())
 }
+func (h *handler) currentACPDeviceAttempt(ctx context.Context, principal, tenant, space, profile string) (*acpDevicePublic, error) {
+	if principal == "" {
+		return nil, ErrNotFound
+	}
+	if profile != "codex" {
+		return nil, errors.New("device authentication is supported only for Codex")
+	}
+	var attempt acpDeviceAttempt
+	err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).
+		Where("principal_id=? AND tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", principal, tenant, space, profile, []string{"starting", "pending", "polling", "persisting", "unknown"}).
+		Order("created_at DESC").
+		Take(&attempt).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if acpDeviceActive(attempt.Status) {
+		settled, pollErr := h.pollACPDeviceAttempt(ctx, principal, tenant, space, profile, attempt.ID)
+		if pollErr == nil {
+			return &settled, nil
+		}
+	}
+	pub := attempt.public()
+	return &pub, nil
+}
+
+func (h *handler) backgroundPollACPDeviceAttempt(principal, tenant, space, profile, id string, interval int) {
+	runCtx := h.deps.RunContext()
+	if runCtx == nil {
+		return
+	}
+	step := time.Duration(interval) * time.Second
+	if step < 2*time.Second {
+		step = 5 * time.Second
+	}
+	deadline := time.Now().Add(codexDeviceTTL + time.Minute)
+	timer := time.NewTimer(step)
+	defer timer.Stop()
+	for time.Now().Before(deadline) {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-timer.C:
+		}
+		pollCtx, cancel := context.WithTimeout(runCtx, 25*time.Second)
+		next, err := h.pollACPDeviceAttempt(pollCtx, principal, tenant, space, profile, id)
+		cancel()
+		if err != nil {
+			if errors.Is(err, errACPDeviceConflict) {
+				stored, loadErr := h.acpDeviceLoad(runCtx, principal, tenant, space, profile, id)
+				if loadErr == nil && acpDeviceActive(stored.Status) {
+					timer.Reset(step)
+					continue
+				}
+			}
+			return
+		}
+		if next.Status != "pending" {
+			return
+		}
+		if next.Interval > 0 {
+			step = time.Duration(next.Interval) * time.Second
+		}
+		timer.Reset(step)
+	}
+}
+
+func (h *handler) codexDeviceCurrent(w http.ResponseWriter, r *http.Request) {
+	space, profile, user, err := h.codexDeviceRequest(r)
+	if err != nil {
+		h.codexDeviceError(w, err)
+		return
+	}
+	attempt, err := h.currentACPDeviceAttempt(r.Context(), user, space.TenantID, space.ID, profile)
+	if err != nil {
+		h.codexDeviceError(w, err)
+		return
+	}
+	httpx.JSON(w, 200, map[string]any{"device": attempt})
+}
+
 func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
@@ -536,6 +619,9 @@ func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return
+	}
+	if attempt.Status == "pending" && attempt.AttemptID != "" {
+		go h.backgroundPollACPDeviceAttempt(user, space.TenantID, space.ID, profile, attempt.AttemptID, attempt.Interval)
 	}
 	httpx.JSON(w, 200, map[string]any{"device": attempt})
 }

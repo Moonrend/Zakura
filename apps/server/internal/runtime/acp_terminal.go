@@ -173,7 +173,7 @@ func (h *handler) issueACPLoginTicket(ctx context.Context, target *acpLoginTarge
 	mac := hmac.New(sha256.New, h.deps.Secret)
 	_, _ = mac.Write([]byte("acp-terminal:" + body))
 	token := body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if err = h.acquireACPAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, target.exec); err != nil {
+	if err = h.acquireACPTransientAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, target.exec); err != nil {
 		return "", err
 	}
 	_, err = h.deps.DB.ExecContext(ctx, h.deps.Rebind(`INSERT INTO runtime_connection_tickets(token_hash,principal_id,tenant_id,space_id,profile_id,node_id,computer_id,config_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`), acpLoginDigest([]byte(token)), ticket.Principal, ticket.Tenant, ticket.Space, ticket.Profile, ticket.Node, ticket.Computer, ticket.ConfigHash, ticket.Expires)

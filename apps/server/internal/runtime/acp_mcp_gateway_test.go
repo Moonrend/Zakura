@@ -2,11 +2,16 @@
 package runtime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -284,9 +289,18 @@ func TestACPMCPGatewayRevalidationRevocationExpiryAndScope(t *testing.T) {
 func TestACPMCPGatewayCapabilityAndReliableActor(t *testing.T) {
 	h, rt, _ := acpMCPFixture(t)
 	rt.mcpHTTP = false
-	if _, err := rt.mcpSessionServers(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP MCP") {
-		t.Fatalf("missing capability %v", err)
+	stdioServers, err := rt.mcpSessionServers(context.Background())
+	if err != nil || len(stdioServers) != 1 {
+		t.Fatalf("expected single aggregated stdio MCP descriptor when HTTP capability absent, got %#v %v", stdioServers, err)
 	}
+	stdioDesc, _ := stdioServers[0].(map[string]any)
+	if _, hasType := stdioDesc["type"]; hasType || stdioDesc["name"] != "zakura" || stdioDesc["command"] == "" {
+		t.Fatalf("unexpected stdio MCP descriptor shape: %#v", stdioDesc)
+	}
+	if rt.mcpGrantHash == "" {
+		t.Fatal("stdio MCP descriptor did not mint session-scoped acpm_ grant")
+	}
+	rt.revokeMCPGrant()
 	rt.mcpHTTP = true
 	rt.mcpActor = &httpx.Principal{TenantID: "tenant", UserID: "invalid"}
 	if _, err := rt.mcpSessionServers(context.Background()); err == nil {
@@ -315,4 +329,289 @@ func TestACPMCPGatewayCapabilityAndReliableActor(t *testing.T) {
 	if err != nil || len(servers) != 0 {
 		t.Fatalf("unconfigured old adapter affected %#v %v", servers, err)
 	}
+}
+
+func TestACPMCPGatewayAggregatesIntoSingleStdioBridgeWhenAdapterLacksHTTPCapability(t *testing.T) {
+	if got, err := acpMCPGatewayURL("http://localhost:8787", true); err != nil || got != "http://host.docker.internal:8787/mcp" {
+		t.Fatalf("containerized loopback PublicURL should rewrite to host.docker.internal, got %q (%v)", got, err)
+	}
+	if got, err := acpMCPGatewayURL("http://localhost:8787", false); err != nil || got != "http://localhost:8787/mcp" {
+		t.Fatalf("host loopback PublicURL should stay unchanged, got %q (%v)", got, err)
+	}
+
+	fake := &fakeACPAdapter{}
+	manager, agent, session := acpAuthHarness(t, fake)
+	h := manager.h
+	h.acp = manager
+	h.mcpSessions = map[string]spaceMCPSession{}
+	h.service.acpQueueAdmission = h.admitACPQueue
+	h.service.acpQueueRequired = h.requiresACPQueueReceipt
+	actor := acpMCPUser(t, h)
+
+	var demoCalls, docsCalls atomic.Int64
+	upstreamDemo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcEnvelope
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		result := any(map[string]any{})
+		switch req.Method {
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{"name": "echo", "description": "Echo demo"}}}
+		case "tools/call":
+			demoCalls.Add(1)
+			result = map[string]any{"content": []map[string]any{{"type": "text", "text": "demo-ok"}}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(upstreamDemo.Close)
+
+	upstreamDocs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcEnvelope
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		result := any(map[string]any{})
+		switch req.Method {
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{{"name": "search", "description": "Search docs"}}}
+		case "tools/call":
+			docsCalls.Add(1)
+			result = map[string]any{"content": []map[string]any{{"type": "text", "text": "docs-ok"}}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(upstreamDocs.Close)
+
+	// Configure two separate Space MCP servers; Zakura must aggregate them into ONE "zakura" MCP entry.
+	insertMCPInstance(t, h.deps, "acp-stdio-inst-1", "tenant", nil, "demo", "Demo", map[string]any{"url": upstreamDemo.URL})
+	insertMCPBinding(t, h.deps, "acp-stdio-bind-1", "tenant", agent.SpaceID, "acp-stdio-inst-1")
+	insertMCPInstance(t, h.deps, "acp-stdio-inst-2", "tenant", nil, "docs", "Docs", map[string]any{"url": upstreamDocs.URL})
+	insertMCPBinding(t, h.deps, "acp-stdio-bind-2", "tenant", agent.SpaceID, "acp-stdio-inst-2")
+
+	router := chi.NewRouter()
+	router.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
+	gatewayServer := httptest.NewServer(router)
+	t.Cleanup(gatewayServer.Close)
+	h.deps.PublicURL = gatewayServer.URL
+
+	var receivedServers []any
+	fake.onRPC = func(_ string, rpc map[string]any, send func(any)) bool {
+		if rpc["method"] == "initialize" {
+			// Adapter omits mcpCapabilities.http (stdio-only ACP adapter).
+			send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "result": map[string]any{"agentCapabilities": map[string]any{"loadSession": true}}})
+			return true
+		}
+		if rpc["method"] == "session/new" {
+			params, _ := rpc["params"].(map[string]any)
+			receivedServers, _ = params["mcpServers"].([]any)
+		}
+		return false
+	}
+
+	ctx := httpx.WithPrincipal(context.Background(), actor)
+	rt, err := manager.ensure(ctx, "tenant", agent.ID, session.ID)
+	if err != nil {
+		t.Fatalf("expected session to attach aggregated stdio MCP when HTTP capability absent, got %v", err)
+	}
+	t.Cleanup(func() { _ = rt.close(nil) })
+
+	snap := rt.snapshot()
+	if snap["state"] != "idle" || snap["mcpAttached"] != true || snap["mcpTransport"] != "stdio" {
+		t.Fatalf("unexpected snapshot state: %#v", snap)
+	}
+	if len(receivedServers) != 1 || rt.mcpGrantHash == "" {
+		t.Fatalf("expected 1 aggregated stdio MCP server and active grant, got servers=%#v hash=%q", receivedServers, rt.mcpGrantHash)
+	}
+
+	desc, _ := receivedServers[0].(map[string]any)
+	if _, hasType := desc["type"]; hasType || desc["name"] != "zakura" {
+		t.Fatalf("expected untagged ACP McpServerStdio named zakura, got %#v", desc)
+	}
+	cmdName, _ := desc["command"].(string)
+	rawArgs, _ := desc["args"].([]any)
+	cmdArgs := make([]string, 0, len(rawArgs))
+	for _, a := range rawArgs {
+		s, _ := a.(string)
+		cmdArgs = append(cmdArgs, s)
+	}
+	rawEnv, _ := desc["env"].([]any)
+	bridgeEnv := append([]string(nil), os.Environ()...)
+	var envMap = map[string]string{}
+	for _, item := range rawEnv {
+		kv, _ := item.(map[string]any)
+		k, _ := kv["name"].(string)
+		v, _ := kv["value"].(string)
+		if k != "" {
+			bridgeEnv = append(bridgeEnv, k+"="+v)
+			envMap[k] = v
+		}
+	}
+	if !strings.HasPrefix(envMap["ZAKURA_MCP_TOKEN"], "acpm_") {
+		t.Fatalf("expected acpm_ token in stdio env, got %q", envMap["ZAKURA_MCP_TOKEN"])
+	}
+
+	// Queue caller fencing must remain enforced for stdio-bridged MCP grants.
+	if _, err := h.store.StartRunWith(context.Background(), "tenant", agent.ID, session.ID, runStartSpec{Content: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	_, queued, err := h.service.Start(ctx, TurnRequest{Tenant: "tenant", Agent: agent.ID, Session: session.ID, Content: "followup", QueueOnConflict: true})
+	if err != nil || queued == nil {
+		t.Fatalf("expected queue admission for original actor to succeed, got %v %#v", err, queued)
+	}
+	if _, err := h.service.acpQueuedContext(context.Background(), "tenant", agent.ID, session.ID, *queued); err != nil {
+		t.Fatalf("expected queued context to revalidate stdio MCP grant, got %v", err)
+	}
+
+	// Verify no secret leaks into persisted snapshots or events.
+	if err := rt.persistSnapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var origin string
+	if err := h.deps.DB.QueryRow(`SELECT origin_json FROM cloud_agent_sessions WHERE id=?`, rt.sid).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(origin, "acpm_") || strings.Contains(origin, "ZAKURA_MCP_TOKEN") {
+		t.Fatalf("grant leaked into origin_json: %s", origin)
+	}
+
+	// Exercise the actual stdio <-> Streamable HTTP bridge subprocess end-to-end!
+	exerciseBridge := func(t *testing.T, bin string, args []string) {
+		t.Helper()
+		bridgeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		proc := exec.CommandContext(bridgeCtx, bin, args...)
+		proc.Env = bridgeEnv
+		stdin, err := proc.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := proc.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		proc.Stderr = &stderr
+		if err := proc.Start(); err != nil {
+			t.Fatalf("start bridge %s: %v", bin, err)
+		}
+		reader := bufio.NewReader(stdout)
+		rpcCall := func(payload map[string]any, expectReply bool) map[string]any {
+			t.Helper()
+			line, _ := json.Marshal(payload)
+			if _, err := stdin.Write(append(line, '\n')); err != nil {
+				t.Fatalf("write stdin (%s): %v stderr=%s", bin, err, stderr.String())
+			}
+			if !expectReply {
+				return nil
+			}
+			rawReply, err := reader.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read stdout (%s): %v stderr=%s", bin, err, stderr.String())
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(rawReply), &decoded); err != nil {
+				t.Fatalf("invalid JSON-RPC line (%s): %q (%v)", bin, string(rawReply), err)
+			}
+			return decoded
+		}
+
+		initResp := rpcCall(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params":  map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "codex-acp", "version": "1.0"}},
+		}, true)
+		resObj, _ := initResp["result"].(map[string]any)
+		srvInfo, _ := resObj["serverInfo"].(map[string]any)
+		if srvInfo["name"] != "zakura" {
+			t.Fatalf("expected aggregated zakura serverInfo (%s), got %#v", bin, initResp)
+		}
+
+		rpcCall(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{}}, false)
+
+		beforeDemo := demoCalls.Load()
+		beforeDocs := docsCalls.Load()
+		callDemo := rpcCall(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "demo__echo", "arguments": map[string]any{}},
+		}, true)
+		if callDemo["error"] != nil || demoCalls.Load() != beforeDemo+1 {
+			t.Fatalf("demo__echo failed via %s bridge: %#v", bin, callDemo)
+		}
+		callDocs := rpcCall(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "docs__search", "arguments": map[string]any{}},
+		}, true)
+		if callDocs["error"] != nil || docsCalls.Load() != beforeDocs+1 {
+			t.Fatalf("docs__search failed via %s bridge: %#v", bin, callDocs)
+		}
+
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, reader)
+		if err := proc.Wait(); err != nil {
+			t.Fatalf("bridge %s did not exit cleanly: %v stderr=%s", bin, err, stderr.String())
+		}
+	}
+
+	// 1. Default descriptor command (/bin/sh launcher -> prefers node -> python3 -> curl).
+	exerciseBridge(t, cmdName, cmdArgs)
+
+	// 2. Explicitly exercise Python 3 bridge tier when python3 is installed.
+	if pyBin, err := exec.LookPath("python3"); err == nil {
+		exerciseBridge(t, pyBin, []string{"-u", "-c", acpMCPStdioBridgePY})
+	}
+
+	// 3. Explicitly exercise pure POSIX sh + curl fallback tier (no node or python3 in PATH).
+	if curlBin, err := exec.LookPath("curl"); err == nil {
+		minBinDir := t.TempDir()
+		for _, tool := range []string{"curl", "mktemp", "awk", "grep", "sed", "head", "tr", "rm"} {
+			src := curlBin
+			if tool != "curl" {
+				src, err = exec.LookPath(tool)
+				if err != nil {
+					minBinDir = ""
+					break
+				}
+			}
+			_ = os.Symlink(src, filepath.Join(minBinDir, tool))
+		}
+		if minBinDir != "" {
+			origEnv := bridgeEnv
+			curlOnlyEnv := make([]string, 0, len(origEnv)+1)
+			for _, kv := range origEnv {
+				if !strings.HasPrefix(kv, "PATH=") {
+					curlOnlyEnv = append(curlOnlyEnv, kv)
+				}
+			}
+			curlOnlyEnv = append(curlOnlyEnv, "PATH="+minBinDir)
+			bridgeEnv = curlOnlyEnv
+			exerciseBridge(t, cmdName, cmdArgs)
+			bridgeEnv = origEnv
+		}
+	}
+
+	// 4. Revoking the grant returns a structured JSON-RPC error instead of hanging stdio.
+	rt.revokeMCPGrant()
+	bridgeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	proc := exec.CommandContext(bridgeCtx, cmdName, cmdArgs...)
+	proc.Env = bridgeEnv
+	stdin, _ := proc.StdinPipe()
+	stdout, _ := proc.StdoutPipe()
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reqLine, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "codex-acp", "version": "1.0"}}})
+	_, _ = stdin.Write(append(reqLine, '\n'))
+	rawErrLine, err := bufio.NewReader(stdout).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("expected structured JSON-RPC error on revoked grant, got read error: %v", err)
+	}
+	var errEnvelope map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(rawErrLine), &errEnvelope); err != nil || errEnvelope["error"] == nil {
+		t.Fatalf("expected JSON-RPC error envelope on 401 revoked grant, got %q (%v)", string(rawErrLine), err)
+	}
+	_ = stdin.Close()
+	_ = proc.Wait()
 }

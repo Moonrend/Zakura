@@ -129,7 +129,7 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 	if strings.TrimSpace(launch.Command) == "" {
 		return nil, errors.New("ACP profile command required")
 	}
-	out := map[string]any{"id": id, "command": launch.Command, "args": launch.Args, "env": launch.Env, "displayName": profile.DisplayName, "setup": setup}
+	out := map[string]any{"id": id, "command": launch.Command, "args": launch.Args, "env": launch.Env, "displayName": profile.DisplayName, "forceHttpMcp": profile.ForceHTTPMcp, "setup": setup}
 	if setup.Command == "" {
 		out["image"] = acpAdapterImage(id, setup.PinnedVersion)
 	}
@@ -390,6 +390,7 @@ func (h *handler) registerSpaceACP(r chi.Router) {
 	r.Post("/spaces/{spaceId}/acp/adapters/{registryId}/adopt", h.adoptACPAdapter)
 	r.Delete("/spaces/{spaceId}/acp/adapters/{registryId}", h.deleteACPAdapter)
 	r.Post("/spaces/{spaceId}/acp/adapters/gc", h.gcACPAdapters)
+	r.Get("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device", h.codexDeviceCurrent)
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device/start", h.codexDeviceStart)
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device/poll", h.codexDevicePoll)
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device/cancel", h.codexDeviceCancel)

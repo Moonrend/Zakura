@@ -82,7 +82,7 @@ func (h *handler) reconnectACP(ctx context.Context, p httpx.Principal, agent, si
 			return nil, errors.New("ACP reconnection target changed; reconcile profile authentication")
 		}
 		token := h.store.id()
-		if err = h.acquireACPAuthLock(ctx, p.TenantID, a.SpaceID, current.profileID, "protocol", token, workspaceLeaseDuration, exec); err != nil {
+		if err = h.acquireACPTransientAuthLock(ctx, p.TenantID, a.SpaceID, current.profileID, "protocol", token, workspaceLeaseDuration, exec); err != nil {
 			return nil, err
 		}
 		if err = lease.bindSharedProfile(ctx, current.profileID); err != nil {

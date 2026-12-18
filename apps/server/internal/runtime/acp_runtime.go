@@ -35,6 +35,10 @@ type acpRuntimeStart struct {
 	err       error
 	cancel    context.CancelFunc
 	preEffect atomic.Bool
+	deleted   atomic.Bool
+	tenantID  string
+	spaceID   string
+	profileID string
 }
 
 type acpRPCReply struct {
@@ -96,6 +100,7 @@ type acpLiveRuntime struct {
 	callbackSlots            chan struct{}
 	snapshotMu               sync.Mutex
 	mcpHTTP                  bool
+	mcpSkipped               bool
 	mcpActor                 *httpx.Principal
 	mcpGrantHash             string
 }
@@ -286,9 +291,17 @@ func (m *acpRuntimeManager) snapshot(ctx context.Context, tenantID, agentID, sid
 }
 
 func (m *acpRuntimeManager) finishStart(key string, inFlight *acpRuntimeStart, rt *acpLiveRuntime, err error) (*acpLiveRuntime, error) {
+	var closeDeleted *acpLiveRuntime
 	m.mu.Lock()
 	if m.starting[key] == inFlight {
 		delete(m.starting, key)
+		if inFlight.deleted.Load() && rt != nil {
+			closeDeleted = rt
+			rt = nil
+			if err == nil {
+				err = errors.New("ACP session deleted")
+			}
+		}
 		inFlight.rt, inFlight.err = rt, err
 		if rt != nil {
 			m.runtimes[key] = rt
@@ -296,7 +309,23 @@ func (m *acpRuntimeManager) finishStart(key string, inFlight *acpRuntimeStart, r
 		close(inFlight.done)
 	}
 	m.mu.Unlock()
+	if closeDeleted != nil {
+		go func() {
+			_ = closeDeleted.close(errors.New("ACP adapter closed"))
+		}()
+	}
 	return rt, err
+}
+
+func (m *acpRuntimeManager) hasInFlightProfileStart(tenantID, spaceID, profileID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, inFlight := range m.starting {
+		if inFlight.tenantID == tenantID && inFlight.spaceID == spaceID && inFlight.profileID == profileID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *acpRuntimeManager) closeTenant(tenantID string) {
@@ -356,8 +385,11 @@ func (m *acpRuntimeManager) cancelDeletedSession(tenantID, sid string) {
 	var cancel context.CancelFunc
 	var rt *acpLiveRuntime
 	m.mu.Lock()
-	if inFlight := m.starting[key]; inFlight != nil && inFlight.preEffect.Load() {
-		cancel = inFlight.cancel
+	if inFlight := m.starting[key]; inFlight != nil {
+		inFlight.deleted.Store(true)
+		if inFlight.preEffect.Load() {
+			cancel = inFlight.cancel
+		}
 	}
 	if current := m.runtimes[key]; current != nil {
 		delete(m.runtimes, key)
@@ -425,6 +457,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if err != nil {
 		return nil, err
 	}
+	if inFlight != nil {
+		m.mu.Lock()
+		inFlight.tenantID, inFlight.spaceID, inFlight.profileID = tenantID, agent.SpaceID, profileID
+		m.mu.Unlock()
+	}
 	lease, err := m.acquireACPStartLease(ctx, tenantID, agent.SpaceID)
 	if err != nil {
 		return nil, err
@@ -469,7 +506,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		}
 	}
 	authToken := m.h.store.id()
-	if err = m.h.acquireACPAuthLock(ctx, tenantID, exec.spaceID, profileID, "protocol", authToken, workspaceLeaseDuration, exec); err != nil {
+	if err = m.h.acquireACPTransientAuthLock(ctx, tenantID, exec.spaceID, profileID, "protocol", authToken, workspaceLeaseDuration, exec); err != nil {
 		return nil, err
 	}
 	if err = lease.bindSharedProfile(ctx, profileID); err != nil {
@@ -613,15 +650,27 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	_ = rt.notify(initCtx, "notifications/initialized", map[string]any{})
 	rt.mu.Lock()
-	rt.state["authMethods"] = initialized["authMethods"]
-	if rt.state["authMethods"] == nil {
-		rt.state["authMethods"] = []any{}
-	}
+	rt.state["authMethods"] = normalizeACPAuthMethods(profileID, rt.adapterImage, initialized["authMethods"])
 	rt.state["authRequired"], rt.state["authenticated"] = false, false
+	forceHTTPMCP, _ := profile["forceHttpMcp"].(bool)
+	if !forceHTTPMCP {
+		if builtin, ok := acpBuiltinProfile(profileID); ok && builtin.ForceHTTPMcp {
+			forceHTTPMCP = true
+		}
+	}
+	rt.mcpHTTP = forceHTTPMCP
 	if caps, _ := initialized["agentCapabilities"].(map[string]any); caps != nil {
 		rt.loadSupported, _ = caps["loadSession"].(bool)
+		if !rt.loadSupported {
+			rt.loadSupported, _ = caps["load_session"].(bool)
+		}
 		mcpCaps, _ := caps["mcpCapabilities"].(map[string]any)
-		rt.mcpHTTP, _ = mcpCaps["http"].(bool)
+		if mcpCaps == nil {
+			mcpCaps, _ = caps["mcp_capabilities"].(map[string]any)
+		}
+		if httpCap, _ := mcpCaps["http"].(bool); httpCap {
+			rt.mcpHTTP = true
+		}
 		rt.state["promptCapabilities"] = caps["promptCapabilities"]
 		auth, _ := caps["auth"].(map[string]any)
 		_, logoutSupported := auth["logout"].(map[string]any)
@@ -644,6 +693,27 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		return rt, err
 	}
 	return rt, nil
+}
+
+func normalizeACPAuthMethods(profileID, adapterImage string, raw any) []any {
+	methods, ok := raw.([]any)
+	if !ok || methods == nil {
+		return []any{}
+	}
+	if profileID != "codex" || adapterImage == "" {
+		return methods
+	}
+	// Containerized codex-acp runs headless (NO_BROWSER=1) without reachable
+	// localhost OAuth callback ports; non-terminal authenticate RPCs always fail
+	// or hang and quarantine the profile auth lock. Use device-code or terminal auth.
+	filtered := make([]any, 0, len(methods))
+	for _, item := range methods {
+		method, _ := item.(map[string]any)
+		if method != nil && method["type"] == "terminal" {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
@@ -674,7 +744,7 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 			if acpAuthRequired(err) {
 				return &acpRPCError{Code: -32000, Message: "ACP authentication required"}
 			}
-			// An adapter error may echo request headers. Never persist a grant
+			// An adapter error may echo request headers or env. Never persist a grant
 			// through lifecycle snapshots/events or return it to the dashboard.
 			return errors.New("ACP session initialization with MCP failed; reopen the session")
 		}
@@ -692,8 +762,19 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 	default:
 	}
 	rt.acpSessionID = id
+	rt.mcpSkipped = len(servers) == 0
 	rt.applySessionState(opened)
 	rt.state["state"], rt.state["acpSessionId"] = "idle", id
+	rt.state["mcpAttached"] = len(servers) > 0
+	if len(servers) > 0 {
+		if rt.mcpHTTP {
+			rt.state["mcpTransport"] = "http"
+		} else {
+			rt.state["mcpTransport"] = "stdio"
+		}
+	} else {
+		delete(rt.state, "mcpTransport")
+	}
 	rt.state["authRequired"] = false
 	delete(rt.state, "error")
 	return nil
@@ -761,6 +842,7 @@ func (rt *acpLiveRuntime) logout(ctx context.Context) error {
 	}
 	rt.mu.Lock()
 	rt.acpSessionID = ""
+	rt.mcpSkipped = false
 	rt.state["acpSessionId"] = ""
 	rt.state["authenticated"], rt.state["authRequired"], rt.state["state"] = false, true, "auth_required"
 	rt.mu.Unlock()

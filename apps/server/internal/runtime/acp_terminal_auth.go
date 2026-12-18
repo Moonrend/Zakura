@@ -234,7 +234,7 @@ func (h *handler) issueACPTerminalAuth(ctx context.Context, attempt *acpTerminal
 		delete(acpTerminalAuthPending.items, ticket.Nonce)
 		acpTerminalAuthPending.Unlock()
 	}
-	if err := h.acquireACPAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, attempt.target.exec); err != nil {
+	if err := h.acquireACPTransientAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, attempt.target.exec); err != nil {
 		remove()
 		return "", err
 	}

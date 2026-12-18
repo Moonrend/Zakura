@@ -42,17 +42,29 @@ func (h *handler) requiresACPQueueReceipt(ctx context.Context, tenant, agent, se
 		h.acp.mu.Lock()
 		rt := h.acp.runtimes[tenant+"\x00"+session]
 		attached := rt != nil && rt.mcpGrantHash != ""
+		var liveSkipped bool
+		if rt != nil && !attached {
+			select {
+			case <-rt.done:
+			default:
+				rt.mu.Lock()
+				liveSkipped = rt.mcpSkipped && rt.acpSessionID != ""
+				rt.mu.Unlock()
+			}
+		}
 		h.acp.mu.Unlock()
 		if attached {
 			return true, nil
+		}
+		if liveSkipped {
+			return false, nil
 		}
 	}
 	a, err := h.store.GetAgent(ctx, tenant, agent)
 	if err != nil {
 		return false, err
 	}
-	var count int
-	err = h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT COUNT(*) FROM component_instances i JOIN agent_bindings b ON b.tenant_id=i.tenant_id AND b.instance_id=i.id WHERE i.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND i.component_type='mcp' AND i.status IN ('ready','running')`), tenant, a.SpaceID).Scan(&count)
+	count, err := h.acpConfiguredMCPCount(ctx, tenant, a.SpaceID, agent)
 	return count != 0, err
 }
 func (h *handler) admitACPQueue(ctx context.Context, tenant, agent, session string) (*acpQueueReceipt, error) {
@@ -68,10 +80,16 @@ func (h *handler) admitACPQueue(ctx context.Context, tenant, agent, session stri
 	if err != nil {
 		return nil, err
 	}
+	rt.mu.Lock()
+	skipped := rt.mcpSkipped && rt.acpSessionID != ""
+	rt.mu.Unlock()
 	rt.manager.mu.Lock()
 	grant := rt.manager.mcpGrants[rt.mcpGrantHash]
 	generation := rt.mcpGrantHash
 	rt.manager.mu.Unlock()
+	if grant == nil && skipped {
+		return nil, nil
+	}
 	if grant == nil || !sameACPMCPActor(actor, grant.actor) {
 		return nil, errors.New("ACP queued actor has no matching MCP grant; reopen and resend")
 	}

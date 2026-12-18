@@ -118,6 +118,18 @@ export type AcpDeviceAttempt = {
   error?: string;
 };
 
+export async function fetchAcpDeviceLogin(
+  agentId: AcpSettingsTarget,
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<AcpDeviceAttempt | null> {
+  const result = await api<{ device: AcpDeviceAttempt | null }>(
+    `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device`,
+    { cacheTtlMs: false, signal },
+  );
+  return result.device ?? null;
+}
+
 export async function startAcpDeviceLogin(
   agentId: AcpSettingsTarget,
   profileId: string,
