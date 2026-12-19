@@ -63,6 +63,7 @@ type Props = {
   syncKey?: number;
   /** onboarding 只需选择对话模型；manage 可管理全部能力。 */
   variant?: "onboarding" | "manage";
+  confirmLabel?: string;
   onReady?: (model: UpstreamModelItem) => void;
 };
 
@@ -112,6 +113,7 @@ export function UpstreamModelSetup({
   autoSync = false,
   syncKey = 0,
   variant = "manage",
+  confirmLabel = "使用所选模型",
   onReady,
 }: Props) {
   const { confirm } = useConfirmDialog();
@@ -510,7 +512,7 @@ export function UpstreamModelSetup({
       {variant === "onboarding" && visibleModels.length > 0 ? (
         <Button className="w-full" disabled={!selectedId || saving} onClick={() => void chooseDefault()}>
           {saving ? <Loader2 className="animate-spin" /> : null}
-          {saving ? "正在保存…" : "使用所选模型"}
+          {saving ? "正在保存…" : confirmLabel}
         </Button>
       ) : null}
 

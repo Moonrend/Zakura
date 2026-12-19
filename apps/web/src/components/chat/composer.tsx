@@ -13,7 +13,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import Link from "next/link";
 import {
+  ArrowRight,
   ArrowUp,
   File as FileIcon,
   Play,
@@ -773,6 +775,31 @@ export function Composer({
                   <kbd className="ml-1.5 rounded border border-border/70 bg-muted/50 px-1 font-sans text-[10px] text-muted-foreground/80">
                     Esc
                   </kbd>
+                </Button>
+              </div>
+            </motion.div>
+          ) : !routeReady ? (
+            <motion.div
+              key="composer-no-route-banner"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+                <span className="text-xs text-muted-foreground">
+                  尚未配置对话模型
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  nativeButton={false}
+                  render={<Link href="/dashboard/models/upstreams" />}
+                  className="h-7 gap-1 px-2 text-xs text-foreground"
+                >
+                  去连接模型
+                  <ArrowRight className="size-3" />
                 </Button>
               </div>
             </motion.div>

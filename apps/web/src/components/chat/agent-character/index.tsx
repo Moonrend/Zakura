@@ -19,6 +19,9 @@ export function AgentCharacter({
   shape,
   label,
   staticFrame = false,
+  followPointer = false,
+  characterMode = "agent",
+  hopKey = 0,
   ariaHidden,
   className,
   svgClassName,
@@ -29,6 +32,9 @@ export function AgentCharacter({
   shape?: string | null;
   label?: string;
   staticFrame?: boolean;
+  followPointer?: boolean;
+  characterMode?: "agent" | "onboarding";
+  hopKey?: number;
   ariaHidden?: boolean;
   className?: string;
   svgClassName?: string;
@@ -45,18 +51,37 @@ export function AgentCharacter({
   const colorRef = useRef(resolvedColor);
   const eyeColorRef = useRef(resolvedEyeColor);
   const shapeRef = useRef(resolvedShape);
+  const followRef = useRef(followPointer);
+  const modeRef = useRef(characterMode);
 
   colorRef.current = resolvedColor;
   eyeColorRef.current = resolvedEyeColor;
   shapeRef.current = resolvedShape;
+  followRef.current = followPointer;
+  modeRef.current = characterMode;
 
   useEffect(() => {
     current.current = mood;
     const reduced =
       staticFrame || matchMedia("(prefers-reduced-motion: reduce)").matches;
-    actor.current?.setState(toEngineState(mood), { resetEyes: reduced });
+    if (characterMode === "onboarding" && mood === "idle" && !reduced) {
+      actor.current?.setMode("onboarding");
+    } else {
+      actor.current?.setMode("agent");
+      actor.current?.setState(toEngineState(mood), { resetEyes: reduced });
+    }
     if (reduced) actor.current?._paint(performance.now());
-  }, [mood, staticFrame]);
+  }, [mood, characterMode, staticFrame]);
+
+  useEffect(() => {
+    actor.current?.setFollowPointer(followPointer);
+  }, [followPointer]);
+
+  useEffect(() => {
+    if (hopKey > 0) {
+      actor.current?.bounceOnce?.();
+    }
+  }, [hopKey]);
 
   useEffect(() => {
     actor.current?.setInk(resolvedColor);
@@ -103,10 +128,14 @@ export function AgentCharacter({
       const reduced = staticFrame || preference.matches;
       actor.current?.destroy();
       actor.current = new Ctor(svg.current, {
-        mode: "agent",
+        mode:
+          modeRef.current === "onboarding" && current.current === "idle" && !reduced
+            ? "onboarding"
+            : "agent",
         state: toEngineState(current.current),
         shape: shapeRef.current,
         reduceMotion: reduced,
+        followPointer: !reduced && followRef.current,
         inkFlat: colorRef.current,
         eyeColor: eyeColorRef.current,
       });

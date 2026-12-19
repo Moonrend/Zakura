@@ -1,27 +1,43 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { StepReady } from "@/components/onboarding/step-ready";
-import { StepAiProvider } from "@/components/onboarding/step-ai-provider";
+import {
+  OnboardingHeader,
+  type OnboardingStepId,
+  type OnboardingStepperItem,
+} from "@/components/onboarding/onboarding-stepper";
+import {
+  StepAiProvider,
+  type OnboardingUpstream,
+  type ProviderProtocolOption,
+} from "@/components/onboarding/step-ai-provider";
+import {
+  StepCreateAgent,
+  type AssistantAgentDraft,
+} from "@/components/onboarding/step-create-agent";
 import { StepMcpSetup } from "@/components/onboarding/step-mcp-setup";
-import { StepAgentConnect } from "@/components/onboarding/step-agent-connect";
-import { StepProfileName } from "@/components/onboarding/step-profile-name";
 import { Button } from "@/components/ui/button";
-import { api, setSession } from "@/lib/api";
+import { fetchAgent } from "@/lib/agents";
+import { api, invalidateApiCache, setSession } from "@/lib/api";
+import { getCloudConfig, saveCloudConfig } from "@/lib/cloud-agent";
+import { chatAgentHref } from "@/lib/nav";
 import { fetchSpaceProviders, saveSpaceProviders } from "@/lib/spaces";
 import { cn } from "@/lib/utils";
-import { BrandMark } from "@/components/brand-mark";
 
 const START_PROMPT = "请简要介绍你能为我做什么，以及现在已经具备哪些能力。";
+const LEGACY_BOOTSTRAP_DESC = "引导自动创建的默认 Agent";
+const DEFAULT_ASSISTANT_DESC = "日常智能助手，协助对话、检索与调用工具";
 
 type OnboardingSteps = {
   aiProviderConfigured?: boolean;
+  aiSkipped?: boolean;
   mcpConnected?: boolean;
+  mcpVisited?: boolean;
   connectReady?: boolean;
+  agentCreated?: boolean;
   agentTried?: boolean;
   profileNamed?: boolean;
 };
@@ -44,60 +60,99 @@ type BootstrapSpace = {
 type BootstrapResult = {
   agent: BootstrapAgent;
   spaces: BootstrapSpace[];
+  steps?: OnboardingSteps;
   completed: boolean;
 };
 
-type ProtocolMeta = {
-  protocol: string;
-  name: string;
+type ModelRouteRow = {
+  model?: string;
+  displayName?: string;
+  upstream?: OnboardingUpstream | null;
 };
 
-type ModelUpstream = {
-  id: string;
-  name: string;
-  protocol: string;
-  config?: Record<string, unknown>;
-  resolvedConfig?: { baseUrl?: string };
-  meta?: { name?: string };
+const STEP_ORDER: Record<OnboardingStepId, number> = {
+  ai: 0,
+  mcp: 1,
+  agent: 2,
 };
-
-type OnboardingStep = "choose" | "mcp" | "connect" | "provider" | "name";
 
 export default function TenantOnboardingPage() {
   const router = useRouter();
   const bootstrapOnce = useRef(false);
+
   const [agent, setAgent] = useState<BootstrapAgent | null>(null);
   const [space, setSpace] = useState<BootstrapSpace | null>(null);
-  const [protocols, setProtocols] = useState<ProtocolMeta[]>([]);
-  const [configuredUpstream, setConfiguredUpstream] = useState<ModelUpstream | null>(null);
+  const [protocols, setProtocols] = useState<ProviderProtocolOption[]>([]);
+  const [upstreams, setUpstreams] = useState<OnboardingUpstream[]>([]);
+  const [configuredUpstream, setConfiguredUpstream] =
+    useState<OnboardingUpstream | null>(null);
+  const [defaultModelLabel, setDefaultModelLabel] = useState<string | null>(
+    null,
+  );
   const [hasChatModel, setHasChatModel] = useState(false);
-  const [step, setStep] = useState<OnboardingStep>("choose");
-  const [aiBackStep, setAiBackStep] = useState<"choose" | "connect">("choose");
-  const [stepDirection, setStepDirection] = useState<"forward" | "back">("forward");
+  const [aiSkipped, setAiSkipped] = useState(false);
+  const [mcpVisited, setMcpVisited] = useState(false);
+  const [mcpNames, setMcpNames] = useState<string[]>([]);
+
+  const [draft, setDraft] = useState<AssistantAgentDraft>({
+    name: "Zakura",
+    description: DEFAULT_ASSISTANT_DESC,
+    systemPrompt: "",
+    enableMemory: true,
+    avatarColor: null,
+    avatarShape: null,
+    model: "",
+    modelRouteId: null,
+    userNickname: "",
+  });
+
+  const [step, setStep] = useState<OnboardingStepId>("ai");
+  const [stepDirection, setStepDirection] = useState<"forward" | "back">(
+    "forward",
+  );
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [completionSaved, setCompletionSaved] = useState(false);
 
+  const updateDraft = useCallback((patch: Partial<AssistantAgentDraft>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleUpstreamChange = useCallback((saved: OnboardingUpstream) => {
+    setConfiguredUpstream(saved);
+    setUpstreams((prev) => {
+      const idx = prev.findIndex((u) => u.id === saved.id);
+      if (idx === -1) return [...prev, saved];
+      const next = [...prev];
+      next[idx] = saved;
+      return next;
+    });
+  }, []);
+
   const runBootstrap = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [boot, upstreams, routes] = await Promise.all([
+      const [boot, upstreamRes, routesRes, instancesRes] = await Promise.all([
         api<BootstrapResult>("/api/tenant/onboarding/bootstrap", {
           method: "POST",
         }),
-        api<{ upstreams: ModelUpstream[]; protocols?: ProtocolMeta[] }>(
-          "/api/model-upstreams",
-        ).catch(() => ({
-          upstreams: [] as ModelUpstream[],
-          protocols: [] as ProtocolMeta[],
+        api<{
+          upstreams: OnboardingUpstream[];
+          protocols?: ProviderProtocolOption[];
+        }>("/api/model-upstreams").catch(() => ({
+          upstreams: [] as OnboardingUpstream[],
+          protocols: [] as ProviderProtocolOption[],
         })),
-        api<{ routes: Array<{ upstream?: ModelUpstream | null }> }>(
+        api<{ routes: ModelRouteRow[] }>(
           "/api/model-routes?capability=chat",
         ).catch(() => ({
-          routes: [] as Array<{ upstream?: ModelUpstream | null }>,
+          routes: [] as ModelRouteRow[],
         })),
+        api<Array<{ id: string; name: string }>>("/api/instances").catch(
+          () => [] as Array<{ id: string; name: string }>,
+        ),
       ]);
 
       if (boot.completed) {
@@ -107,13 +162,74 @@ export default function TenantOnboardingPage() {
 
       setAgent(boot.agent);
       setSpace(boot.spaces?.[0] ?? null);
-      setProtocols(upstreams.protocols ?? []);
-      const chatRoute = routes.routes[0];
-      setHasChatModel(Boolean(chatRoute));
-      setConfiguredUpstream(chatRoute?.upstream ?? null);
+      setProtocols(upstreamRes.protocols ?? []);
+      setUpstreams(upstreamRes.upstreams ?? []);
+      setMcpNames(instancesRes.map((r) => r.name));
+
+      const chatRoute = routesRes.routes[0];
+      const routeReady = Boolean(chatRoute);
+      setHasChatModel(routeReady);
+      setConfiguredUpstream(
+        chatRoute?.upstream ?? upstreamRes.upstreams[0] ?? null,
+      );
+      setDefaultModelLabel(
+        chatRoute?.displayName || chatRoute?.model || null,
+      );
+
+      // Hydrate existing agent details & cloud config if present
+      const [agentDetail, cloudRes] = await Promise.all([
+        fetchAgent(boot.agent.id).catch(() => null),
+        getCloudConfig(boot.agent.id).catch(() => null),
+      ]);
+
+      const rawDesc = agentDetail?.description?.trim() ?? "";
+      const cleanDesc =
+        !rawDesc || rawDesc === LEGACY_BOOTSTRAP_DESC
+          ? DEFAULT_ASSISTANT_DESC
+          : rawDesc;
+
+      setDraft({
+        name: agentDetail?.name || boot.agent.name || "Zakura",
+        description: cleanDesc,
+        systemPrompt: cloudRes?.cloud.systemPrompt ?? "",
+        // 记忆默认开启
+        enableMemory: agentDetail ? Boolean(agentDetail.enableMemory ?? true) : true,
+        avatarColor:
+          agentDetail?.avatarColor ||
+          (typeof agentDetail?.config?.avatarColor === "string"
+            ? agentDetail.config.avatarColor
+            : null),
+        avatarShape:
+          agentDetail?.avatarShape ||
+          (typeof agentDetail?.config?.avatarShape === "string"
+            ? agentDetail.config.avatarShape
+            : null),
+        model: cloudRes?.cloud.model ?? "",
+        modelRouteId: cloudRes?.cloud.modelRouteId ?? null,
+        userNickname: "",
+      });
+
+      const savedSteps = boot.steps ?? {};
+      const skippedAi = Boolean(savedSteps.aiSkipped && !routeReady);
+      const visitedMcp = Boolean(
+        savedSteps.mcpVisited || savedSteps.mcpConnected,
+      );
+      setAiSkipped(skippedAi);
+      setMcpVisited(visitedMcp);
+
+      if (visitedMcp) {
+        setStep("agent");
+      } else if (savedSteps.aiProviderConfigured || skippedAi) {
+        setStep("mcp");
+      } else {
+        setStep("ai");
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (message.toLowerCase().includes("unauthorized") || message.includes("401")) {
+      if (
+        message.toLowerCase().includes("unauthorized") ||
+        message.includes("401")
+      ) {
         setSession(null);
         router.replace("/login");
         return;
@@ -134,24 +250,43 @@ export default function TenantOnboardingPage() {
     router.prefetch("/chat");
   }, [router]);
 
-  function moveTo(next: OnboardingStep, direction: "forward" | "back" = "forward") {
-    setStepDirection(direction);
-    setStep(next);
-  }
+  const moveTo = useCallback(
+    (next: OnboardingStepId) => {
+      setStep((current) => {
+        if (current === next) return current;
+        setStepDirection(
+          STEP_ORDER[next] >= STEP_ORDER[current] ? "forward" : "back",
+        );
+        return next;
+      });
+    },
+    [],
+  );
+
+  const markProgress = useCallback(async (stepsPatch: OnboardingSteps) => {
+    try {
+      await api("/api/tenant/onboarding", {
+        method: "PATCH",
+        json: { steps: stepsPatch },
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const finishOnboarding = useCallback(
-    async (steps: OnboardingSteps, destination?: string) => {
+    async (stepsPatch: OnboardingSteps, destination: string) => {
       setBusy(true);
       try {
         if (!completionSaved) {
           await api("/api/tenant/onboarding", {
             method: "PATCH",
-            json: { steps, complete: true },
+            json: { steps: stepsPatch, complete: true },
           });
           setCompletionSaved(true);
         }
         sessionStorage.setItem("zakura_skip_onboarding", "1");
-        if (destination) router.push(destination);
+        router.push(destination);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -161,42 +296,156 @@ export default function TenantOnboardingPage() {
     [completionSaved, router],
   );
 
-  const markProgress = useCallback(async (steps: OnboardingSteps) => {
+  const handleCreateAssistant = useCallback(async () => {
+    if (!agent) return;
+    const trimmedName = draft.name.trim();
+    if (!trimmedName) {
+      toast.error("请填写助手名称");
+      return;
+    }
+
+    setBusy(true);
     try {
-      await api("/api/tenant/onboarding", {
+      await api(`/api/agents/${encodeURIComponent(agent.id)}`, {
         method: "PATCH",
-        json: { steps },
+        json: {
+          name: trimmedName,
+          description: draft.description.trim(),
+          enableMemory: draft.enableMemory,
+          avatarColor: draft.avatarColor || null,
+          avatarShape:
+            draft.avatarShape && draft.avatarShape !== "blob"
+              ? draft.avatarShape
+              : null,
+        },
       });
+      invalidateApiCache(`/api/agents/${agent.id}`);
+      invalidateApiCache("/api/agents");
+
+      await saveCloudConfig(agent.id, {
+        systemPrompt: draft.systemPrompt,
+        model: draft.model || null,
+        modelRouteId: draft.model ? draft.modelRouteId : null,
+      });
+
+      const nickname = draft.userNickname.trim();
+      let destination = chatAgentHref(agent.id);
+      if (hasChatModel && nickname) {
+        const query = new URLSearchParams({
+          agent: agent.id,
+          prompt: `你好，我叫${nickname}，${START_PROMPT}`,
+        });
+        destination = `/chat?${query.toString()}`;
+      }
+
+      await finishOnboarding(
+        {
+          aiProviderConfigured: hasChatModel,
+          aiSkipped: !hasChatModel,
+          mcpConnected: mcpNames.length > 0,
+          agentCreated: true,
+          ...(nickname ? { profileNamed: true } : {}),
+          ...(hasChatModel && nickname ? { agentTried: true } : {}),
+        },
+        destination,
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+      setBusy(false);
     }
-  }, []);
+  }, [agent, draft, finishOnboarding, hasChatModel, mcpNames.length]);
+
+  const providerLabel =
+    configuredUpstream?.meta?.name ?? configuredUpstream?.name ?? null;
+
+  const stepperItems = useMemo<OnboardingStepperItem[]>(() => {
+    const aiDetail = hasChatModel
+      ? (providerLabel ?? "已连接")
+      : aiSkipped
+        ? "稍后"
+        : null;
+
+    const mcpDetail = mcpNames.length > 0 ? `${mcpNames.length} 项` : null;
+
+    return [
+      {
+        id: "ai",
+        label: "接入 AI",
+        state:
+          step === "ai"
+            ? "active"
+            : hasChatModel
+              ? "done"
+              : aiSkipped
+                ? "skipped"
+                : "pending",
+        detail: aiDetail,
+        canNavigate: true,
+      },
+      {
+        id: "mcp",
+        label: "MCP 工具",
+        state:
+          step === "mcp"
+            ? "active"
+            : mcpNames.length > 0
+              ? "done"
+              : step === "agent" || mcpVisited
+                ? "skipped"
+                : "pending",
+        detail: mcpDetail,
+        canNavigate: hasChatModel || aiSkipped || step !== "ai",
+      },
+      {
+        id: "agent",
+        label: "创建助手",
+        state: step === "agent" ? "active" : "pending",
+        detail: null,
+        canNavigate: mcpVisited || step === "mcp" || step === "agent",
+      },
+    ];
+  }, [
+    aiSkipped,
+    hasChatModel,
+    mcpNames.length,
+    mcpVisited,
+    providerLabel,
+    step,
+  ]);
 
   return (
     <div className="min-h-svh bg-background">
-      <header className="mx-auto flex h-10 w-full max-w-5xl items-center justify-between px-5 sm:px-8">
-        <BrandMark iconClassName="size-6" />
-        <ThemeToggle />
-      </header>
+      <OnboardingHeader
+        steps={!loading && !error && agent ? stepperItems : undefined}
+        busy={busy}
+        onSelectStep={moveTo}
+        onSkipAll={
+          !loading && !error && agent
+            ? () => {
+                void finishOnboarding(
+                  {},
+                  agent ? chatAgentHref(agent.id) : "/chat",
+                );
+              }
+            : undefined
+        }
+      />
 
-      <main
-        className={cn(
-          "px-5 pb-6 pt-2 sm:px-8 sm:pt-3",
-          !loading && !error && agent && (step === "choose" || step === "name") &&
-            "flex min-h-[calc(100svh-2.5rem)] items-center",
-        )}
-      >
+      <main className="px-5 pb-10 pt-6 sm:px-8 sm:pt-8">
         {loading ? (
-          <div className="mx-auto flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <div
+            className="mx-auto flex min-h-[55svh] items-center justify-center gap-2 text-sm text-muted-foreground"
+            role="status"
+          >
             <Loader2 className="size-4 animate-spin" />
-            正在准备你的 Agent…
+            正在初始化空间与助手环境…
           </div>
         ) : error || !agent ? (
-          <div className="mx-auto max-w-sm space-y-4 text-center">
+          <div className="mx-auto flex min-h-[55svh] max-w-sm flex-col items-center justify-center space-y-4 text-center">
             <div>
               <p className="text-sm font-medium">环境准备失败</p>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {error ?? "未能获取 Agent 信息"}
+                {error ?? "未能获取空间与助手信息"}
               </p>
             </div>
             <Button
@@ -210,117 +459,87 @@ export default function TenantOnboardingPage() {
             </Button>
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-2xl">
-            <div
-              key={step}
-              className={cn(
-                "onboarding-step-enter",
-                stepDirection === "back"
-                  ? "onboarding-step-enter-back"
-                  : "onboarding-step-enter-forward",
-              )}
-            >
-              {step === "choose" ? (
-                <StepReady
-                  agent={agent}
-                  hasChatModel={hasChatModel}
-                  busy={busy}
-                  onAddMcp={() => moveTo("mcp")}
-                  onUseCloudAgent={() => {
-                    setAiBackStep("choose");
-                    moveTo(hasChatModel ? "name" : "provider");
-                  }}
-                  onSkip={() => {
-                    void finishOnboarding({}, "/chat");
-                  }}
-                />
-              ) : step === "mcp" ? (
-                <StepMcpSetup
-                  busy={busy}
-                  onBack={() => moveTo("choose", "back")}
-                  onContinue={() => moveTo("connect")}
-                  onInstalled={async (instanceIds) => {
-                    if (space) {
-                      const options = await fetchSpaceProviders(space.id);
-                      const selected = options.mcp.instances
-                        .filter((instance) => instance.bound)
-                        .map((instance) => instance.id);
-                      await saveSpaceProviders(space.id, {
-                        mcp: {
-                          mode: "selected",
-                          instanceIds: [...new Set([...selected, ...instanceIds])],
-                        },
-                      });
-                    }
-                    await markProgress({ mcpConnected: true });
-                  }}
-                />
-              ) : step === "connect" ? (
-                space ? (
-                  <StepAgentConnect
-                    space={space}
-                    busy={busy}
-                    onBack={() => moveTo("mcp", "back")}
-                    onConfigured={() => {
-                      void markProgress({ connectReady: true });
-                    }}
-                    nextLabel={hasChatModel ? "下一步：开始对话" : "下一步：配置 AI"}
-                    onContinue={() => {
-                      void markProgress({ connectReady: true });
-                      setAiBackStep("connect");
-                      moveTo(hasChatModel ? "name" : "provider");
-                    }}
-                  />
-                ) : (
-                  <div className="mx-auto max-w-sm space-y-4 py-10 text-center">
-                    <div>
-                      <p className="text-sm font-medium">暂无可接入的空间</p>
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        初始化没有返回空间信息，可以稍后在空间设置里配置接入。
-                      </p>
-                    </div>
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        setAiBackStep("connect");
-                        moveTo(hasChatModel ? "name" : "provider");
-                      }}
-                    >
-                      {hasChatModel ? "下一步：开始对话" : "下一步：配置 AI"}
-                    </Button>
-                  </div>
-                )
-              ) : step === "provider" ? (
-                <StepAiProvider
-                  protocols={protocols}
-                  alreadyConfigured={hasChatModel}
-                  initialUpstream={configuredUpstream}
-                  busy={busy}
-                  onBack={() => moveTo(aiBackStep, "back")}
-                  onUpstreamChange={setConfiguredUpstream}
-                  onConfigured={() => {
-                    setHasChatModel(true);
-                    void markProgress({ aiProviderConfigured: true });
-                    moveTo("name");
-                  }}
-                />
-              ) : (
-                <StepProfileName
-                  busy={busy}
-                  onBack={() => moveTo("provider", "back")}
-                  onContinue={(name) => {
-                    const query = new URLSearchParams({
-                      agent: agent.id,
-                      prompt: `我叫${name}，${START_PROMPT}`,
+          <div
+            key={step}
+            className={cn(
+              "onboarding-step-enter",
+              stepDirection === "back"
+                ? "onboarding-step-enter-back"
+                : "onboarding-step-enter-forward",
+            )}
+          >
+            {step === "ai" ? (
+              <StepAiProvider
+                protocols={protocols}
+                upstreams={upstreams}
+                alreadyConfigured={hasChatModel}
+                initialUpstream={configuredUpstream}
+                initialModelLabel={defaultModelLabel}
+                busy={busy}
+                onUpstreamChange={handleUpstreamChange}
+                onConfigured={({ upstream, modelLabel }) => {
+                  if (upstream) handleUpstreamChange(upstream);
+                  if (modelLabel) setDefaultModelLabel(modelLabel);
+                  setHasChatModel(true);
+                  setAiSkipped(false);
+                  void markProgress({
+                    aiProviderConfigured: true,
+                    aiSkipped: false,
+                  });
+                  moveTo("mcp");
+                }}
+                onSkipProvider={() => {
+                  setAiSkipped(true);
+                  void markProgress({ aiSkipped: true });
+                  moveTo("mcp");
+                }}
+              />
+            ) : step === "mcp" ? (
+              <StepMcpSetup
+                space={space}
+                highlightGateway={aiSkipped && !hasChatModel}
+                busy={busy}
+                onBack={() => moveTo("ai")}
+                onSummaryChange={setMcpNames}
+                onGatewayConfigured={() => {
+                  void markProgress({ connectReady: true });
+                }}
+                onInstalled={async (instanceIds) => {
+                  if (space) {
+                    const options = await fetchSpaceProviders(space.id);
+                    const selected = options.mcp.instances
+                      .filter((instance) => instance.bound)
+                      .map((instance) => instance.id);
+                    await saveSpaceProviders(space.id, {
+                      mcp: {
+                        mode: "selected",
+                        instanceIds: [...new Set([...selected, ...instanceIds])],
+                      },
                     });
-                    return finishOnboarding(
-                      { profileNamed: true, agentTried: true },
-                      `/chat?${query.toString()}`,
-                    );
-                  }}
-                />
-              )}
-            </div>
+                  }
+                  await markProgress({ mcpConnected: true });
+                }}
+                onContinue={() => {
+                  setMcpVisited(true);
+                  void markProgress({ mcpVisited: true });
+                  moveTo("agent");
+                }}
+              />
+            ) : (
+              <StepCreateAgent
+                draft={draft}
+                spaceName={space?.name}
+                hasChatModel={hasChatModel}
+                providerLabel={providerLabel}
+                defaultModelLabel={defaultModelLabel}
+                mcpNames={mcpNames}
+                busy={busy}
+                onDraftChange={updateDraft}
+                onBack={() => moveTo("mcp")}
+                onConfigureAi={() => moveTo("ai")}
+                onSubmit={handleCreateAssistant}
+              />
+            )}
           </div>
         )}
       </main>

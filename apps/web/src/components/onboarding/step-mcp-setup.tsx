@@ -1,13 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  Loader2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { McpImportPanel } from "@/components/mcp/import-panel";
 import { McpInstallDialog } from "@/components/mcp/install-dialog";
 import type { McpInstallPhase } from "@/components/mcp/install-flow";
 import { McpServerCard } from "@/components/mcp/server-card";
 import { SettingsHeader } from "@/components/settings-shell";
+import { SpaceConnectPanel } from "@/components/space-connect-panel";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
@@ -16,6 +22,7 @@ import {
   oauthTierBadge,
   type UnifiedMcpConfig,
 } from "@/lib/mcp-config";
+import { cn } from "@/lib/utils";
 
 type InstalledRow = {
   id: string;
@@ -24,14 +31,32 @@ type InstalledRow = {
   endpointUrl?: string | null;
 };
 
+type OnboardingSpace = {
+  id: string;
+  name: string;
+  slug: string;
+  mcpUrl: string;
+};
+
 type Props = {
+  space: OnboardingSpace | null;
+  highlightGateway?: boolean;
   busy?: boolean;
   onBack: () => void;
   onContinue: () => void;
   onInstalled: (instanceIds: string[]) => Promise<void> | void;
+  onGatewayConfigured?: () => void;
+  onSummaryChange?: (names: string[]) => void;
 };
 
-const FEATURED_IDS = new Set(["context7", "notion", "linear", "github", "figma", "cloudflare"]);
+const FEATURED_IDS = new Set([
+  "context7",
+  "github",
+  "notion",
+  "linear",
+  "figma",
+  "cloudflare",
+]);
 
 function isInstalled(mcp: UnifiedMcpConfig, list: InstalledRow[]) {
   const url = mcp.mcpUrl?.replace(/\/$/, "").toLowerCase();
@@ -44,18 +69,31 @@ function isInstalled(mcp: UnifiedMcpConfig, list: InstalledRow[]) {
   });
 }
 
-export function StepMcpSetup({ busy, onBack, onContinue, onInstalled }: Props) {
+export function StepMcpSetup({
+  space,
+  highlightGateway = false,
+  busy,
+  onBack,
+  onContinue,
+  onInstalled,
+  onGatewayConfigured,
+  onSummaryChange,
+}: Props) {
   const [installed, setInstalled] = useState<InstalledRow[]>([]);
   const [binding, setBinding] = useState(false);
-  const [addedCount, setAddedCount] = useState(0);
+  const [gatewayOpen, setGatewayOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      setInstalled(await api<InstalledRow[]>("/api/instances"));
+      const rows = await api<InstalledRow[]>("/api/instances", {
+        cacheTtlMs: false,
+      });
+      setInstalled(rows);
+      onSummaryChange?.(rows.map((r) => r.name));
     } catch {
       /* 页面仍可展示目录 */
     }
-  }, []);
+  }, [onSummaryChange]);
 
   useEffect(() => {
     void refresh();
@@ -66,37 +104,38 @@ export function StepMcpSetup({ busy, onBack, onContinue, onInstalled }: Props) {
     try {
       await onInstalled(instanceIds);
       await refresh();
-      setAddedCount((count) => count + instanceIds.length);
-      toast.success("MCP 已添加到 Agent");
+      toast.success("MCP 工具已添加到空间");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBinding(false);
     }
   }
 
   const featured = CURATED_OAUTH_MCPS.filter((mcp) => FEATURED_IDS.has(mcp.id));
+  const equippedCount = installed.length;
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-4">
-      <Button
-        variant="ghost"
-        size="sm"
-        className="-ml-2 text-muted-foreground"
-        disabled={binding || busy}
-        onClick={onBack}
-      >
-        <ArrowLeft />
-        返回选择
-      </Button>
-      <SettingsHeader title="添加 MCP 能力" />
+    <div className="mx-auto w-full max-w-2xl space-y-6">
+      <SettingsHeader
+        title="装配 MCP 工具"
+        description="连接文档检索、代码仓库或协作服务，安装后自动授权给默认空间。"
+      />
 
-      <Tabs defaultValue="featured">
-        <TabsList variant="line" className="grid w-full max-w-sm grid-cols-2">
-          <TabsTrigger value="featured">精选 MCP</TabsTrigger>
-          <TabsTrigger value="upstream">添加上游 MCP</TabsTrigger>
-        </TabsList>
+      <Tabs defaultValue="featured" className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="featured">精选服务</TabsTrigger>
+            <TabsTrigger value="upstream">导入配置</TabsTrigger>
+          </TabsList>
 
-        <TabsContent value="featured" className="mt-4">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {equippedCount > 0 ? `已添加 ${equippedCount} 项` : "可选步骤"}
+          </span>
+        </div>
+
+        <TabsContent value="featured" className="mt-0">
+          <div className="grid gap-2.5 sm:grid-cols-2">
             {featured.map((mcp) => (
               <FeaturedMcpCard
                 key={mcp.id}
@@ -109,27 +148,75 @@ export function StepMcpSetup({ busy, onBack, onContinue, onInstalled }: Props) {
           </div>
         </TabsContent>
 
-        <TabsContent value="upstream" className="mt-4">
-          <div>
-            <div className="mb-4">
-              <p className="text-sm font-medium">添加上游 MCP</p>
-            </div>
+        <TabsContent value="upstream" className="mt-0">
+          <section className="rounded-2xl bg-card p-4 shadow-surface-2 sm:p-5">
             <McpImportPanel
               embedded
               onComplete={({ instanceIds }) => void complete(instanceIds)}
             />
-          </div>
+          </section>
         </TabsContent>
       </Tabs>
 
-      <div className="flex items-center justify-between gap-3 border-t border-border/80 pt-4">
-        <p className="text-xs text-muted-foreground">
-          {addedCount > 0 ? `已添加 ${addedCount} 个 MCP 能力` : "MCP 是可选的，可直接继续"}
-        </p>
-        <Button disabled={binding || busy} onClick={onContinue}>
+      {space ? (
+        <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
+          <button
+            type="button"
+            aria-expanded={gatewayOpen}
+            onClick={() => setGatewayOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-hover sm:px-5"
+          >
+            <span className="min-w-0 truncate text-xs text-muted-foreground sm:text-[13px]">
+              <span className="font-medium text-foreground">
+                将 {space.name} 暴露为标准 MCP 网关
+              </span>
+              {highlightGateway ? " · 无需配置模型即可接入 Cursor / Claude" : " · 供外部客户端调用"}
+            </span>
+            <ChevronDown
+              className={cn(
+                "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-fluid",
+                gatewayOpen && "rotate-180",
+              )}
+            />
+          </button>
+
+          <div className="disclosure" data-open={gatewayOpen ? "" : undefined}>
+            <div className="disclosure-inner">
+              <div className="border-t border-border/60 p-4 sm:p-5">
+                <SpaceConnectPanel
+                  spaceId={space.id}
+                  spaceSlug={space.slug}
+                  spaceName={space.name}
+                  mcpUrl={space.mcpUrl}
+                  compact
+                  disabled={binding || busy}
+                  onConfigured={onGatewayConfigured}
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={binding || busy}
+          onClick={onBack}
+        >
+          <ArrowLeft className="size-4" />
+          上一步
+        </Button>
+
+        <Button
+          type="button"
+          disabled={binding || busy}
+          onClick={onContinue}
+        >
           {binding ? <Loader2 className="animate-spin" /> : null}
-          接入代理工具
-          {!binding ? <ArrowRight /> : null}
+          {equippedCount > 0 ? "下一步：创建助手" : "跳过，创建助手"}
+          {!binding ? <ArrowRight className="size-4" /> : null}
         </Button>
       </div>
     </div>
