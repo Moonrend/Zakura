@@ -79,11 +79,17 @@ func (h *handler) createComputer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var node struct {
-			Kind string `gorm:"column:kind"`
+			Kind     string `gorm:"column:kind"`
+			IsShared bool   `gorm:"column:is_shared"`
+			TenantID string `gorm:"column:tenant_id"`
 		}
-		err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("kind").Where("(tenant_id=? OR is_shared=TRUE) AND id=?", p.TenantID, c.RuntimeNodeID).Take(&node).Error
+		err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("kind,is_shared,tenant_id").Where("(tenant_id=? OR is_shared=TRUE) AND id=?", p.TenantID, c.RuntimeNodeID).Take(&node).Error
 		if err != nil {
 			httpx.Error(w, 400, "runtime node is unavailable")
+			return
+		}
+		if c.Provider == computers.RemoteAgent && (node.IsShared || node.TenantID != p.TenantID) {
+			httpx.Error(w, 403, "shared platform nodes only support container-isolated computers")
 			return
 		}
 		if c.Provider == computers.Temporary && node.Kind != "server" && node.Kind != "computer" {
@@ -93,6 +99,12 @@ func (h *handler) createComputer(w http.ResponseWriter, r *http.Request) {
 	} else if c.RuntimeNodeID != "" {
 		httpx.Error(w, 400, "provider does not accept a runtime node")
 		return
+	}
+	if c.Provider == computers.SSH {
+		if err := validateSSHHostForSaaS(h.deps, in.Config["host"]); err != nil {
+			statusErr(w, err)
+			return
+		}
 	}
 	// Provider configuration is write-only and sealed per card. No live runtime is
 	// created here; capabilities stay empty until verified by provisioning.

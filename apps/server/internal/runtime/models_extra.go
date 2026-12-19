@@ -37,12 +37,18 @@ func (h *handler) patchUpstream(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	effectiveProtocol := currentUpstream.Protocol
 	if value, exists := m["protocol"]; exists {
 		protocol, ok := value.(string)
 		if !ok || ((protocol == "typesafe") != (currentUpstream.Protocol == "typesafe")) {
 			httpx.Error(w, 400, "Jev provider protocol cannot be changed")
 			return
 		}
+		effectiveProtocol = protocol
+	}
+	if err := validateUpstreamForSaaS(h.deps, effectiveProtocol, nil); err != nil {
+		statusErr(w, err)
+		return
 	}
 	sets := []string{}
 	args := []any{}
@@ -83,6 +89,11 @@ func (h *handler) patchUpstream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cfg = curCfg
+		mergedRaw, _ := json.Marshal(cfg)
+		if err := validateUpstreamForSaaS(h.deps, effectiveProtocol, mergedRaw); err != nil {
+			statusErr(w, err)
+			return
+		}
 		if e := protectModelConfig(h.deps.Secret, principal(r).TenantID, chi.URLParam(r, "id"), cfg, oldEnvelope); e != nil {
 			statusErr(w, e)
 			return

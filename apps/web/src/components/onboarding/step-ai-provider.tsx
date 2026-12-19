@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { validateSaaSEndpointUrl } from "@/lib/saas-policy";
 import { cn } from "@/lib/utils";
 
 export type ProviderProtocolOption = {
@@ -75,6 +76,7 @@ type Props = {
   alreadyConfigured: boolean;
   initialUpstream?: OnboardingUpstream | null;
   initialModelLabel?: string | null;
+  isSaaS?: boolean;
   busy?: boolean;
   onUpstreamChange?: (upstream: OnboardingUpstream) => void;
   onConfigured: (info: {
@@ -195,9 +197,12 @@ function defaultBaseUrlFor(protocol: string, region = "cn"): string {
   return MODEL_UPSTREAM_DEFAULT_BASE_URLS[protocol as ModelUpstreamProtocol] ?? "";
 }
 
-function initialTabFor(upstream?: OnboardingUpstream | null): AiTab {
+function initialTabFor(
+  upstream?: OnboardingUpstream | null,
+  isSaaS = false,
+): AiTab {
   if (!upstream) return "cloud";
-  if (upstream.protocol === "ollama") return "local";
+  if (upstream.protocol === "ollama") return isSaaS ? "cloud" : "local";
   if (isAgentSubscriptionProtocol(upstream.protocol)) return "subscription";
   return "cloud";
 }
@@ -219,6 +224,7 @@ export function StepAiProvider({
   alreadyConfigured,
   initialUpstream,
   initialModelLabel,
+  isSaaS = false,
   busy,
   onUpstreamChange,
   onConfigured,
@@ -265,7 +271,9 @@ export function StepAiProvider({
     [normalizedProtocols],
   );
 
-  const [tab, setTab] = useState<AiTab>(() => initialTabFor(initialUpstream));
+  const [tab, setTab] = useState<AiTab>(() =>
+    initialTabFor(initialUpstream, isSaaS),
+  );
   const [upstream, setUpstream] = useState<OnboardingUpstream | null>(
     initialUpstream ?? null,
   );
@@ -372,7 +380,17 @@ export function StepAiProvider({
     }
   }, [selectedSubProtocol, subUpstream?.protocol, upstreams]);
 
+  useEffect(() => {
+    if (isSaaS && tab === "local") {
+      setTab("cloud");
+    }
+  }, [isSaaS, tab]);
+
   async function saveCloudOrLocal(mode: "cloud" | "local") {
+    if (isSaaS && mode === "local") {
+      toast.error("SaaS 模式不支持接入本地模型");
+      return;
+    }
     const targetProtocol = mode === "local" ? "ollama" : protocol;
     const targetUrl = (mode === "local" ? localUrl : baseUrl).trim();
     const targetKey = (mode === "local" ? localApiKey : apiKey).trim();
@@ -383,6 +401,11 @@ export function StepAiProvider({
 
     if (!targetUrl) {
       toast.error("请填写服务接口地址");
+      return;
+    }
+    const saasUrlError = validateSaaSEndpointUrl(targetUrl, isSaaS);
+    if (saasUrlError) {
+      toast.error(saasUrlError);
       return;
     }
     const keyOptional =
@@ -527,7 +550,11 @@ export function StepAiProvider({
     <div className="mx-auto w-full max-w-2xl space-y-6">
       <SettingsHeader
         title="连接模型"
-        description="接入常用 API、本地 Ollama 或订阅账号；暂不接入也可直接下一步。"
+        description={
+          isSaaS
+            ? "接入常用云端 API 或订阅账号；暂不接入也可直接下一步。"
+            : "接入常用 API、本地 Ollama 或订阅账号；暂不接入也可直接下一步。"
+        }
       />
 
       {configured && upstream && !editing ? (
@@ -552,7 +579,7 @@ export function StepAiProvider({
               size="sm"
               disabled={busy}
               onClick={() => {
-                setTab(initialTabFor(upstream));
+                setTab(initialTabFor(upstream, isSaaS));
                 setEditing(true);
               }}
             >
@@ -601,7 +628,9 @@ export function StepAiProvider({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <TabsList>
               <TabsTrigger value="cloud">云端 API</TabsTrigger>
-              <TabsTrigger value="local">本地模型</TabsTrigger>
+              {!isSaaS ? (
+                <TabsTrigger value="local">本地模型</TabsTrigger>
+              ) : null}
               <TabsTrigger value="subscription">订阅账号</TabsTrigger>
             </TabsList>
 

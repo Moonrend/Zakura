@@ -78,6 +78,9 @@ func (h *handler) workspaceForSpace(ctx context.Context, tenant, space string) (
 	if exec.workspace != nil {
 		return workspaceFS{}, errors.New("managed workspace disk requires its runtime node")
 	}
+	if h.disallowLocalHostAccess() {
+		return workspaceFS{}, errSaaSWorkspaceNodeRequired
+	}
 	base := os.Getenv("ZAKURA_WORKSPACE_ROOT")
 	if base == "" {
 		base = filepath.Join("data", "workspaces")

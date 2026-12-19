@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, setSession } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 import { isSafeInternalPath } from "@/lib/safe-url";
 import { AuthScreen } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,11 @@ function Inner() {
           json: { ticket },
         });
         setSession(res.session);
-        router.replace(res.next && isSafeInternalPath(res.next) ? res.next : "/chat");
+        router.replace(
+          res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
+            ? res.next
+            : defaultChatHref(),
+        );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }

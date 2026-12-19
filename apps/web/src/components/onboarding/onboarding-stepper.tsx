@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { cn } from "@/lib/utils";
 
-export type OnboardingStepId = "ai" | "mcp" | "agent";
+export type OnboardingStepId = "ai" | "mcp" | "computer" | "agent";
 
 export type StepState = "pending" | "active" | "done" | "skipped";
 

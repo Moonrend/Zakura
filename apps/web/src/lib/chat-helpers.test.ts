@@ -114,6 +114,30 @@ test("resolveInitialBotMode stays in agent mode for agent deep links, prompts, a
     }),
     false,
   );
+
+  // Explicit remembered defaultMode takes precedence over transient savedMode on bare /chat
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: null,
+      urlSession: null,
+      hasPendingPrompt: false,
+      defaultMode: "bot",
+      savedMode: "agent",
+    }),
+    true,
+  );
+  assert.equal(
+    resolveInitialBotMode({
+      urlMode: null,
+      urlAgent: null,
+      urlSession: null,
+      hasPendingPrompt: false,
+      defaultMode: "agent",
+      savedMode: "bot",
+    }),
+    false,
+  );
 });
 
 test("default visible conversation kinds include both chat and acp", () => {

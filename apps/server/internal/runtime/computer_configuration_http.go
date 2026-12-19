@@ -129,9 +129,14 @@ func (h *handler) updateComputer(w http.ResponseWriter, r *http.Request) {
 			statusErr(w, err)
 			return
 		}
-		var kind string
-		if err = h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT kind FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE)`), c.RuntimeNodeID, c.TenantID).Scan(&kind); err != nil {
+		var kind, nodeTenant string
+		var isShared bool
+		if err = h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT kind,is_shared,tenant_id FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE)`), c.RuntimeNodeID, c.TenantID).Scan(&kind, &isShared, &nodeTenant); err != nil {
 			httpx.Error(w, 400, "runtime node is unavailable")
+			return
+		}
+		if c.Provider == computers.RemoteAgent && (isShared || nodeTenant != c.TenantID) {
+			httpx.Error(w, 403, "shared platform nodes only support container-isolated computers")
 			return
 		}
 		if c.Provider == computers.Temporary && kind != "server" && kind != "computer" {
@@ -148,6 +153,12 @@ func (h *handler) updateComputer(w http.ResponseWriter, r *http.Request) {
 			routeChanged = true
 		}
 		config[key] = value
+	}
+	if c.Provider == computers.SSH {
+		if err := validateSSHHostForSaaS(h.deps, config["host"]); err != nil {
+			statusErr(w, err)
+			return
+		}
 	}
 	if err = c.Validate(); err != nil {
 		httpx.Error(w, 400, err.Error())

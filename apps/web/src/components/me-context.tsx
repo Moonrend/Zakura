@@ -9,6 +9,7 @@ export type MeInfo = {
     id?: string;
     name: string;
     onboardingCompleted?: boolean;
+    onboardingSteps?: Record<string, unknown> | string;
   };
   isPlatformAdmin?: boolean;
   multiTenant?: boolean;

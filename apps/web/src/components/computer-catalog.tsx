@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useMe } from "@/components/me-context";
+import { isSaaSEdition, validateSaaSSSHHost } from "@/lib/saas-policy";
 import {
   kindLabel,
   listRuntimeNodes,
@@ -302,10 +304,12 @@ function AddComputerDialog({
     return () => { cancelled = true; };
   }, [open, computer?.id, base]);
 
+  const me = useMe();
+  const isSaaS = isSaaSEdition(me);
   const local = provider === "temporary" || provider === "remote_agent";
   const available = nodes.filter((n) =>
     provider === "remote_agent"
-      ? true
+      ? !n.isShared && n.access !== "shared"
       : n.kind === "server" || n.kind === "computer" || n.kind === "local",
   );
 
@@ -324,6 +328,13 @@ function AddComputerDialog({
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
+    if (provider === "ssh") {
+      const sshHostErr = validateSaaSSSHHost(config.host ?? "", isSaaS);
+      if (sshHostErr) {
+        toast.error(sshHostErr);
+        return;
+      }
+    }
     setBusy(true);
     try {
       const payload = Object.fromEntries(
@@ -425,7 +436,7 @@ function AddComputerDialog({
                     disabled={busy}
                     value={config.host ?? ""}
                     onChange={(e) => setField("host", e.target.value)}
-                    placeholder="10.0.0.5 或 host.example.com"
+                    placeholder={isSaaS ? "host.example.com" : "10.0.0.5 或 host.example.com"}
                   />
                 </div>
                 <div className="space-y-1.5">

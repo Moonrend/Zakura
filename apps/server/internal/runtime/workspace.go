@@ -38,6 +38,9 @@ func (h *handler) workspaceFor(ctx context.Context, tenant, agent string) (works
 	if e != nil {
 		return workspaceFS{}, e
 	}
+	if h.disallowLocalHostAccess() {
+		return workspaceFS{}, errSaaSWorkspaceNodeRequired
+	}
 	space := m.SpaceID
 	base := os.Getenv("ZAKURA_WORKSPACE_ROOT")
 	if base == "" {
@@ -867,6 +870,7 @@ func (h *handler) listRuntimeNodes(w http.ResponseWriter, r *http.Request) {
 	for _, m := range ms {
 		x := runtimeNodeFromModel(m)
 		h.projectRuntimeNode(x)
+		h.redactRuntimeNode(p, x)
 		if m.IsShared {
 			x["access"] = "shared"
 		} else {
@@ -908,6 +912,7 @@ func (h *handler) getRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	}
 	node := runtimeNodeFromModel(m)
 	h.projectRuntimeNode(node)
+	h.redactRuntimeNode(principal(r), node)
 	httpx.JSON(w, 200, map[string]any{"node": node})
 }
 func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {

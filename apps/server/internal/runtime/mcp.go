@@ -678,6 +678,10 @@ func (h *handler) probeMCP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "url required")
 		return
 	}
+	if _, err := h.providerURL(b.URL, ""); err != nil {
+		statusErr(w, err)
+		return
+	}
 	headers, err := sanitizeMCPProbeHeaders(b.Headers)
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())

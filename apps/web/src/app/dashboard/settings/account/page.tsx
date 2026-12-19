@@ -5,6 +5,12 @@ import Link from "next/link";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl } from "@/lib/api";
+import {
+  DEFAULT_CHAT_MODE_KEY,
+  readDefaultChatMode,
+  writeDefaultChatMode,
+  type DefaultChatMode,
+} from "@/lib/default-chat-mode";
 import { describeUserAgent, formatWhen } from "@/lib/device-from-ua";
 import { EmailMfaDisableDialog, EmailMfaEnrollDialog, MfaDisableConfirmDialog } from "@/components/account/mfa-email-dialogs";
 import { PasskeyManagerDialog } from "@/components/account/passkey-manager";
@@ -40,6 +46,9 @@ type Me = {
     totpEnabled?: boolean;
     hasPassword?: boolean;
     avatarRev?: number;
+  };
+  tenant?: {
+    onboardingSteps?: Record<string, unknown> | string;
   };
 };
 
@@ -107,6 +116,7 @@ export default function AccountSettingsPage() {
   const [emailDisableOpen, setEmailDisableOpen] = useState(false);
   const [mfaDisableOpen, setMfaDisableOpen] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [defaultChatMode, setDefaultChatMode] = useState<DefaultChatMode>("agent");
 
   const load = useCallback(async () => {
     const [meRes, mfaRes, sessRes, identitiesRes] = await Promise.all([
@@ -116,6 +126,7 @@ export default function AccountSettingsPage() {
       api<{ identities: OAuthIdentity[] }>("/api/me/oauth-identities"),
     ]);
     setMe(meRes);
+    setDefaultChatMode(readDefaultChatMode(meRes.tenant?.onboardingSteps));
     setName(meRes.user.name ?? "");
     setTitle(meRes.user.title ?? "");
     setBio(meRes.user.bio ?? "");
@@ -297,6 +308,35 @@ export default function AccountSettingsPage() {
                 </Button>
               </div>
             </div>
+          </SettingsSection>
+
+          <SettingsSection title="偏好设置">
+            <SettingsRow
+              label="默认对话模式"
+              description="打开应用或从侧栏进入聊天时默认跳转的界面。"
+            >
+              <Tabs
+                value={defaultChatMode}
+                onValueChange={(value) => {
+                  const next: DefaultChatMode = value === "bot" ? "bot" : "agent";
+                  setDefaultChatMode(next);
+                  writeDefaultChatMode(next);
+                  window.dispatchEvent(new Event(DEFAULT_CHAT_MODE_KEY));
+                  void api("/api/tenant/onboarding", {
+                    method: "PATCH",
+                    json: { steps: { defaultChatMode: next } },
+                  }).catch(() => undefined);
+                  toast.success(
+                    next === "bot" ? "已设为默认打开 Bot 模式" : "已设为默认打开 Agent 模式",
+                  );
+                }}
+              >
+                <TabsList>
+                  <TabsTrigger value="agent">Agent</TabsTrigger>
+                  <TabsTrigger value="bot">Bot</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </SettingsRow>
           </SettingsSection>
 
           <SettingsSection title="邮箱">

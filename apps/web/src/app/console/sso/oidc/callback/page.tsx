@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, setSession } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 import { AuthScreen } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
@@ -22,12 +23,22 @@ function Inner() {
         return;
       }
       try {
-        const res = await api<{ session: string; tenant?: { onboardingCompleted?: boolean } }>(
+        const res = await api<{
+          session: string;
+          tenant?: {
+            onboardingCompleted?: boolean;
+            onboardingSteps?: Record<string, unknown> | string;
+          };
+        }>(
           "/api/auth/sso/oidc/callback",
           { method: "POST", json: { code, state } },
         );
         setSession(res.session);
-        router.replace(res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat");
+        router.replace(
+          res.tenant?.onboardingCompleted === false
+            ? "/onboarding"
+            : defaultChatHref(res.tenant?.onboardingSteps),
+        );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }

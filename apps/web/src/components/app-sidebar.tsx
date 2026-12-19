@@ -27,6 +27,10 @@ import {
   Users,
 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
+import {
+  DEFAULT_CHAT_MODE_KEY,
+  defaultChatHref,
+} from "@/lib/default-chat-mode";
 import { SPACE_SUBNAV } from "@/lib/space-subnav";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -669,6 +673,23 @@ function PlatformSidebar({
   isPlatformAdmin: boolean;
   pathname: string;
 }) {
+  const me = useMeOptional();
+  const [modeTick, setModeTick] = useState(0);
+  useEffect(() => {
+    const sync = () => setModeTick((n) => n + 1);
+    window.addEventListener("storage", sync);
+    window.addEventListener(DEFAULT_CHAT_MODE_KEY, sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener(DEFAULT_CHAT_MODE_KEY, sync);
+    };
+  }, []);
+  const chatHref = useMemo(
+    () => defaultChatHref(me?.tenant?.onboardingSteps),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [me?.tenant?.onboardingSteps, modeTick],
+  );
+
   const platformNav = useMemo<NavEntry[]>(() => {
     const nav: NavEntry[] = [
       {
@@ -681,7 +702,7 @@ function PlatformSidebar({
       },
       {
         id: "chat",
-        href: "/chat",
+        href: chatHref,
         label: "聊天",
         icon: MessageSquare,
         isActive: (path) => path === "/chat" || path.startsWith("/chat/"),
@@ -739,7 +760,7 @@ function PlatformSidebar({
     }
 
     return nav;
-  }, [multiTenant, isPlatformAdmin]);
+  }, [multiTenant, isPlatformAdmin, chatHref]);
 
   return (
     <>

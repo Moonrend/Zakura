@@ -203,6 +203,7 @@ export function resolveInitialBotMode(input: {
   urlGroup?: string | null;
   urlSession: string | null;
   hasPendingPrompt: boolean;
+  defaultMode?: string | null;
   savedMode: string | null;
   isBotGroup?: boolean;
 }): boolean {
@@ -212,6 +213,8 @@ export function resolveInitialBotMode(input: {
   if (input.urlMode === "agent") return false;
   if (input.isBotGroup) return true;
   if (input.urlAgent || input.urlSession) return false;
+  if (input.defaultMode === "bot") return true;
+  if (input.defaultMode === "agent") return false;
   return input.savedMode === "bot";
 }
 

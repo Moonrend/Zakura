@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,7 +50,10 @@ export default function InviteAcceptPage() {
     try {
       const res = await api<{
         session: string;
-        tenant: { onboardingCompleted?: boolean };
+        tenant: {
+          onboardingCompleted?: boolean;
+          onboardingSteps?: Record<string, unknown> | string;
+        };
       }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
         method: "POST",
         json: meEmail
@@ -59,7 +63,9 @@ export default function InviteAcceptPage() {
       setSession(res.session);
       toast.success("已加入团队");
       router.push(
-        res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat",
+        res.tenant?.onboardingCompleted === false
+          ? "/onboarding"
+          : defaultChatHref(res.tenant?.onboardingSteps),
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));

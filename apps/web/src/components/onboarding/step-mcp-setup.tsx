@@ -41,6 +41,7 @@ type OnboardingSpace = {
 type Props = {
   space: OnboardingSpace | null;
   highlightGateway?: boolean;
+  isSaaS?: boolean;
   busy?: boolean;
   onBack: () => void;
   onContinue: () => void;
@@ -72,6 +73,7 @@ function isInstalled(mcp: UnifiedMcpConfig, list: InstalledRow[]) {
 export function StepMcpSetup({
   space,
   highlightGateway = false,
+  isSaaS = false,
   busy,
   onBack,
   onContinue,
@@ -152,6 +154,7 @@ export function StepMcpSetup({
           <section className="rounded-2xl bg-card p-4 shadow-surface-2 sm:p-5">
             <McpImportPanel
               embedded
+              isSaaS={isSaaS}
               onComplete={({ instanceIds }) => void complete(instanceIds)}
             />
           </section>
@@ -215,7 +218,7 @@ export function StepMcpSetup({
           onClick={onContinue}
         >
           {binding ? <Loader2 className="animate-spin" /> : null}
-          {equippedCount > 0 ? "下一步：创建助手" : "跳过，创建助手"}
+          {equippedCount > 0 ? "下一步：电脑环境" : "跳过，配置电脑"}
           {!binding ? <ArrowRight className="size-4" /> : null}
         </Button>
       </div>

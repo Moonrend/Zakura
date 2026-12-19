@@ -18,12 +18,22 @@ import {
   StepCreateAgent,
   type AssistantAgentDraft,
 } from "@/components/onboarding/step-create-agent";
+import {
+  StepComputerSetup,
+  type ComputerSetupSummary,
+} from "@/components/onboarding/step-computer-setup";
 import { StepMcpSetup } from "@/components/onboarding/step-mcp-setup";
 import { Button } from "@/components/ui/button";
 import { fetchAgent } from "@/lib/agents";
 import { api, invalidateApiCache, setSession } from "@/lib/api";
 import { getCloudConfig, saveCloudConfig } from "@/lib/cloud-agent";
-import { chatAgentHref } from "@/lib/nav";
+import {
+  defaultChatHref,
+  readDefaultChatMode,
+  writeDefaultChatMode,
+  type DefaultChatMode,
+} from "@/lib/default-chat-mode";
+import { isSaaSEdition } from "@/lib/saas-policy";
 import { fetchSpaceProviders, saveSpaceProviders } from "@/lib/spaces";
 import { cn } from "@/lib/utils";
 
@@ -36,10 +46,13 @@ type OnboardingSteps = {
   aiSkipped?: boolean;
   mcpConnected?: boolean;
   mcpVisited?: boolean;
+  computerConfigured?: boolean;
+  computerVisited?: boolean;
   connectReady?: boolean;
   agentCreated?: boolean;
   agentTried?: boolean;
   profileNamed?: boolean;
+  defaultChatMode?: DefaultChatMode;
 };
 
 type BootstrapAgent = {
@@ -58,6 +71,7 @@ type BootstrapSpace = {
 };
 
 type BootstrapResult = {
+  edition?: "oss" | "saas" | string;
   agent: BootstrapAgent;
   spaces: BootstrapSpace[];
   steps?: OnboardingSteps;
@@ -73,7 +87,8 @@ type ModelRouteRow = {
 const STEP_ORDER: Record<OnboardingStepId, number> = {
   ai: 0,
   mcp: 1,
-  agent: 2,
+  computer: 2,
+  agent: 3,
 };
 
 export default function TenantOnboardingPage() {
@@ -90,9 +105,13 @@ export default function TenantOnboardingPage() {
     null,
   );
   const [hasChatModel, setHasChatModel] = useState(false);
+  const [isSaaS, setIsSaaS] = useState(false);
   const [aiSkipped, setAiSkipped] = useState(false);
   const [mcpVisited, setMcpVisited] = useState(false);
   const [mcpNames, setMcpNames] = useState<string[]>([]);
+  const [computerVisited, setComputerVisited] = useState(false);
+  const [computerSummary, setComputerSummary] =
+    useState<ComputerSetupSummary>({ configured: false, label: null });
 
   const [draft, setDraft] = useState<AssistantAgentDraft>({
     name: "Zakura",
@@ -104,6 +123,7 @@ export default function TenantOnboardingPage() {
     model: "",
     modelRouteId: null,
     userNickname: "",
+    defaultChatMode: "agent",
   });
 
   const [step, setStep] = useState<OnboardingStepId>("ai");
@@ -134,34 +154,45 @@ export default function TenantOnboardingPage() {
     setLoading(true);
     setError(null);
     try {
-      const [boot, upstreamRes, routesRes, instancesRes] = await Promise.all([
-        api<BootstrapResult>("/api/tenant/onboarding/bootstrap", {
-          method: "POST",
-        }),
-        api<{
-          upstreams: OnboardingUpstream[];
-          protocols?: ProviderProtocolOption[];
-        }>("/api/model-upstreams").catch(() => ({
-          upstreams: [] as OnboardingUpstream[],
-          protocols: [] as ProviderProtocolOption[],
-        })),
-        api<{ routes: ModelRouteRow[] }>(
-          "/api/model-routes?capability=chat",
-        ).catch(() => ({
-          routes: [] as ModelRouteRow[],
-        })),
-        api<Array<{ id: string; name: string }>>("/api/instances").catch(
-          () => [] as Array<{ id: string; name: string }>,
-        ),
-      ]);
+      const [boot, platformRes, upstreamRes, routesRes, instancesRes] =
+        await Promise.all([
+          api<BootstrapResult>("/api/tenant/onboarding/bootstrap", {
+            method: "POST",
+          }),
+          api<{ edition?: string; multiTenant?: boolean }>("/api/platform").catch(
+            () => ({ edition: undefined, multiTenant: undefined }),
+          ),
+          api<{
+            upstreams: OnboardingUpstream[];
+            protocols?: ProviderProtocolOption[];
+          }>("/api/model-upstreams").catch(() => ({
+            upstreams: [] as OnboardingUpstream[],
+            protocols: [] as ProviderProtocolOption[],
+          })),
+          api<{ routes: ModelRouteRow[] }>(
+            "/api/model-routes?capability=chat",
+          ).catch(() => ({
+            routes: [] as ModelRouteRow[],
+          })),
+          api<Array<{ id: string; name: string }>>("/api/instances").catch(
+            () => [] as Array<{ id: string; name: string }>,
+          ),
+        ]);
 
       if (boot.completed) {
-        router.replace("/chat");
+        router.replace(defaultChatHref(boot.steps));
         return;
       }
 
+      const detectedSaaS = isSaaSEdition({
+        edition: boot.edition ?? platformRes.edition,
+        multiTenant: platformRes.multiTenant,
+      });
+      setIsSaaS(detectedSaaS);
+
+      const primarySpace = boot.spaces?.[0] ?? null;
       setAgent(boot.agent);
-      setSpace(boot.spaces?.[0] ?? null);
+      setSpace(primarySpace);
       setProtocols(upstreamRes.protocols ?? []);
       setUpstreams(upstreamRes.upstreams ?? []);
       setMcpNames(instancesRes.map((r) => r.name));
@@ -176,17 +207,51 @@ export default function TenantOnboardingPage() {
         chatRoute?.displayName || chatRoute?.model || null,
       );
 
-      // Hydrate existing agent details & cloud config if present
-      const [agentDetail, cloudRes] = await Promise.all([
-        fetchAgent(boot.agent.id).catch(() => null),
-        getCloudConfig(boot.agent.id).catch(() => null),
-      ]);
+      // Hydrate existing agent details, cloud config & computer state if present
+      const [agentDetail, cloudRes, spaceCompRes, attachedCompRes] =
+        await Promise.all([
+          fetchAgent(boot.agent.id).catch(() => null),
+          getCloudConfig(boot.agent.id).catch(() => null),
+          primarySpace
+            ? api<{ space?: { runtimeNodeId?: string | null } }>(
+                `/api/spaces/${encodeURIComponent(primarySpace.id)}/computer`,
+                { cacheTtlMs: false },
+              ).catch(() => null)
+            : Promise.resolve(null),
+          primarySpace
+            ? api<
+                Array<{ id: string; name: string; role?: string; provider?: string }>
+              >(`/api/spaces/${encodeURIComponent(primarySpace.id)}/computers`, {
+                cacheTtlMs: false,
+              }).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+
+      const attachedOnly = attachedCompRes.filter(
+        (c) => c.role !== "server" && c.provider !== "server",
+      );
+      const hasBoundWorkspace = Boolean(spaceCompRes?.space?.runtimeNodeId);
+      const initialComputerReady =
+        hasBoundWorkspace ||
+        attachedOnly.length > 0 ||
+        Boolean(boot.agent.enableComputer && hasBoundWorkspace);
+      setComputerSummary({
+        configured: initialComputerReady,
+        label: hasBoundWorkspace
+          ? "隔离工作区已就绪"
+          : attachedOnly.length > 0
+            ? attachedOnly[0]?.name ?? "已配置"
+            : null,
+      });
 
       const rawDesc = agentDetail?.description?.trim() ?? "";
       const cleanDesc =
         !rawDesc || rawDesc === LEGACY_BOOTSTRAP_DESC
           ? DEFAULT_ASSISTANT_DESC
           : rawDesc;
+
+      const savedSteps = boot.steps ?? {};
+      const preferredMode = readDefaultChatMode(savedSteps);
 
       setDraft({
         name: agentDetail?.name || boot.agent.name || "Zakura",
@@ -207,18 +272,26 @@ export default function TenantOnboardingPage() {
         model: cloudRes?.cloud.model ?? "",
         modelRouteId: cloudRes?.cloud.modelRouteId ?? null,
         userNickname: "",
+        defaultChatMode: preferredMode,
       });
 
-      const savedSteps = boot.steps ?? {};
       const skippedAi = Boolean(savedSteps.aiSkipped && !routeReady);
       const visitedMcp = Boolean(
         savedSteps.mcpVisited || savedSteps.mcpConnected,
       );
+      const visitedComputer = Boolean(
+        savedSteps.computerVisited ||
+          savedSteps.computerConfigured ||
+          initialComputerReady,
+      );
       setAiSkipped(skippedAi);
       setMcpVisited(visitedMcp);
+      setComputerVisited(visitedComputer);
 
-      if (visitedMcp) {
+      if (visitedComputer && visitedMcp) {
         setStep("agent");
+      } else if (visitedMcp) {
+        setStep("computer");
       } else if (savedSteps.aiProviderConfigured || skippedAi) {
         setStep("mcp");
       } else {
@@ -274,6 +347,20 @@ export default function TenantOnboardingPage() {
     }
   }, []);
 
+  const handleDraftChange = useCallback(
+    (patch: Partial<AssistantAgentDraft>) => {
+      updateDraft(patch);
+      if (patch.defaultChatMode) {
+        writeDefaultChatMode(patch.defaultChatMode, {
+          spaceId: space?.id,
+          agentId: agent?.id,
+        });
+        void markProgress({ defaultChatMode: patch.defaultChatMode });
+      }
+    },
+    [agent?.id, markProgress, space?.id, updateDraft],
+  );
+
   const finishOnboarding = useCallback(
     async (stepsPatch: OnboardingSteps, destination: string) => {
       setBusy(true);
@@ -328,24 +415,36 @@ export default function TenantOnboardingPage() {
         modelRouteId: draft.model ? draft.modelRouteId : null,
       });
 
+      writeDefaultChatMode(draft.defaultChatMode, {
+        spaceId: space?.id,
+        agentId: agent.id,
+      });
+
       const nickname = draft.userNickname.trim();
-      let destination = chatAgentHref(agent.id);
-      if (hasChatModel && nickname) {
-        const query = new URLSearchParams({
-          agent: agent.id,
-          prompt: `你好，我叫${nickname}，${START_PROMPT}`,
-        });
-        destination = `/chat?${query.toString()}`;
-      }
+      const shouldSendGreeting =
+        draft.defaultChatMode === "agent" && hasChatModel && Boolean(nickname);
+      const destination = defaultChatHref(
+        { defaultChatMode: draft.defaultChatMode },
+        {
+          mode: draft.defaultChatMode,
+          spaceId: space?.id,
+          agentId: agent.id,
+          prompt: shouldSendGreeting
+            ? `你好，我叫${nickname}，${START_PROMPT}`
+            : null,
+        },
+      );
 
       await finishOnboarding(
         {
           aiProviderConfigured: hasChatModel,
           aiSkipped: !hasChatModel,
           mcpConnected: mcpNames.length > 0,
+          computerConfigured: computerSummary.configured,
           agentCreated: true,
+          defaultChatMode: draft.defaultChatMode,
           ...(nickname ? { profileNamed: true } : {}),
-          ...(hasChatModel && nickname ? { agentTried: true } : {}),
+          ...(shouldSendGreeting ? { agentTried: true } : {}),
         },
         destination,
       );
@@ -353,7 +452,15 @@ export default function TenantOnboardingPage() {
       toast.error(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
-  }, [agent, draft, finishOnboarding, hasChatModel, mcpNames.length]);
+  }, [
+    agent,
+    computerSummary.configured,
+    draft,
+    finishOnboarding,
+    hasChatModel,
+    mcpNames.length,
+    space?.id,
+  ]);
 
   const providerLabel =
     configuredUpstream?.meta?.name ?? configuredUpstream?.name ?? null;
@@ -366,6 +473,11 @@ export default function TenantOnboardingPage() {
         : null;
 
     const mcpDetail = mcpNames.length > 0 ? `${mcpNames.length} 项` : null;
+    const computerDetail = computerSummary.configured
+      ? "已就绪"
+      : computerVisited && step === "agent"
+        ? "稍后"
+        : null;
 
     return [
       {
@@ -390,22 +502,43 @@ export default function TenantOnboardingPage() {
             ? "active"
             : mcpNames.length > 0
               ? "done"
-              : step === "agent" || mcpVisited
+              : step === "computer" || step === "agent" || mcpVisited
                 ? "skipped"
                 : "pending",
         detail: mcpDetail,
         canNavigate: hasChatModel || aiSkipped || step !== "ai",
       },
       {
+        id: "computer",
+        label: "电脑环境",
+        state:
+          step === "computer"
+            ? "active"
+            : computerSummary.configured
+              ? "done"
+              : step === "agent" || computerVisited
+                ? "skipped"
+                : "pending",
+        detail: computerDetail,
+        canNavigate:
+          mcpVisited ||
+          step === "mcp" ||
+          step === "computer" ||
+          step === "agent",
+      },
+      {
         id: "agent",
         label: "创建助手",
         state: step === "agent" ? "active" : "pending",
         detail: null,
-        canNavigate: mcpVisited || step === "mcp" || step === "agent",
+        canNavigate:
+          computerVisited || step === "computer" || step === "agent",
       },
     ];
   }, [
     aiSkipped,
+    computerSummary.configured,
+    computerVisited,
     hasChatModel,
     mcpNames.length,
     mcpVisited,
@@ -422,9 +555,20 @@ export default function TenantOnboardingPage() {
         onSkipAll={
           !loading && !error && agent
             ? () => {
+                writeDefaultChatMode(draft.defaultChatMode, {
+                  spaceId: space?.id,
+                  agentId: agent.id,
+                });
                 void finishOnboarding(
-                  {},
-                  agent ? chatAgentHref(agent.id) : "/chat",
+                  { defaultChatMode: draft.defaultChatMode },
+                  defaultChatHref(
+                    { defaultChatMode: draft.defaultChatMode },
+                    {
+                      mode: draft.defaultChatMode,
+                      spaceId: space?.id,
+                      agentId: agent.id,
+                    },
+                  ),
                 );
               }
             : undefined
@@ -475,6 +619,7 @@ export default function TenantOnboardingPage() {
                 alreadyConfigured={hasChatModel}
                 initialUpstream={configuredUpstream}
                 initialModelLabel={defaultModelLabel}
+                isSaaS={isSaaS}
                 busy={busy}
                 onUpstreamChange={handleUpstreamChange}
                 onConfigured={({ upstream, modelLabel }) => {
@@ -498,6 +643,7 @@ export default function TenantOnboardingPage() {
               <StepMcpSetup
                 space={space}
                 highlightGateway={aiSkipped && !hasChatModel}
+                isSaaS={isSaaS}
                 busy={busy}
                 onBack={() => moveTo("ai")}
                 onSummaryChange={setMcpNames}
@@ -522,6 +668,31 @@ export default function TenantOnboardingPage() {
                 onContinue={() => {
                   setMcpVisited(true);
                   void markProgress({ mcpVisited: true });
+                  moveTo("computer");
+                }}
+              />
+            ) : step === "computer" ? (
+              <StepComputerSetup
+                space={space}
+                isSaaS={isSaaS}
+                busy={busy}
+                onBack={() => moveTo("mcp")}
+                onSummaryChange={setComputerSummary}
+                onConfigured={() => {
+                  setComputerVisited(true);
+                  void markProgress({
+                    computerConfigured: true,
+                    computerVisited: true,
+                  });
+                }}
+                onContinue={() => {
+                  setComputerVisited(true);
+                  void markProgress({
+                    computerVisited: true,
+                    ...(computerSummary.configured
+                      ? { computerConfigured: true }
+                      : {}),
+                  });
                   moveTo("agent");
                 }}
               />
@@ -533,10 +704,12 @@ export default function TenantOnboardingPage() {
                 providerLabel={providerLabel}
                 defaultModelLabel={defaultModelLabel}
                 mcpNames={mcpNames}
+                computerSummary={computerSummary.label}
                 busy={busy}
-                onDraftChange={updateDraft}
-                onBack={() => moveTo("mcp")}
+                onDraftChange={handleDraftChange}
+                onBack={() => moveTo("computer")}
                 onConfigureAi={() => moveTo("ai")}
+                onConfigureComputer={() => moveTo("computer")}
                 onSubmit={handleCreateAssistant}
               />
             )}

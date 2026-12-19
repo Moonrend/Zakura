@@ -378,7 +378,8 @@ func (h *handler) authorizeRuntimeNodeUpdate(ctx context.Context, actor httpx.Pr
 }
 
 func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
-	node, err := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE (tenant_id=? OR is_shared=true) AND id=? AND kind<>'local'`, principal(r).TenantID, chi.URLParam(r, "id")).Row())
+	p := principal(r)
+	node, err := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE (tenant_id=? OR is_shared=true) AND id=? AND kind<>'local'`, p.TenantID, chi.URLParam(r, "id")).Row())
 	if err == nil {
 		if shared, _ := node["isShared"].(bool); shared {
 			node["access"] = "shared"
@@ -386,6 +387,7 @@ func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 			node["access"] = "owned"
 		}
 		h.projectRuntimeNode(node)
+		h.redactRuntimeNode(p, node)
 	}
 	return node, err
 }

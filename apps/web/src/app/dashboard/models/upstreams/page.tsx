@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { HeartPulse, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useMe } from "@/components/me-context";
+import { isSaaSEdition, validateSaaSEndpointUrl } from "@/lib/saas-policy";
 import { SettingsHeader, TableActions } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -112,6 +114,8 @@ function toggleId(set: Set<string>, id: string, on: boolean): Set<string> {
 }
 
 export default function ModelUpstreamsPage() {
+  const me = useMe();
+  const isSaaS = isSaaSEdition(me);
   const { confirm } = useConfirmDialog();
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
   const [protocols, setProtocols] = useState<ProtocolMeta[]>(FALLBACK_PROTOCOLS);
@@ -133,7 +137,10 @@ export default function ModelUpstreamsPage() {
   const [region, setRegion] = useState("cn");
 
   const protocolItems = useMemo(() => {
-    const items = protocols.map((p) => ({
+    const filtered = isSaaS
+      ? protocols.filter((p) => p.protocol !== "ollama")
+      : protocols;
+    const items = filtered.map((p) => ({
       value: p.protocol,
       label: p.protocol === "typesafe" ? "Jev" : p.group === "agent" ? `订阅 · ${p.name}` : p.name,
       keywords: [...(p.keywords ?? []), ...(p.group === "agent" ? ["agent", "订阅"] : [])],
@@ -143,7 +150,7 @@ export default function ModelUpstreamsPage() {
       ...items.filter((item) => item.group !== "agent"),
       ...items.filter((item) => item.group === "agent"),
     ];
-  }, [protocols]);
+  }, [isSaaS, protocols]);
 
   const visibleFields = useMemo(
     () => new Set(fieldsFor(protocol, protocols)),
@@ -257,9 +264,26 @@ export default function ModelUpstreamsPage() {
       toast.error("请填写 API Key");
       return;
     }
-    if (!baseUrl.trim() && !defaultBaseUrlFor(protocol, region)) {
+    if (isSaaS && protocol === "ollama") {
+      toast.error("SaaS 模式不支持接入本地 Ollama 模型");
+      return;
+    }
+    const resolvedBaseUrl = baseUrl.trim() || defaultBaseUrlFor(protocol, region);
+    if (!resolvedBaseUrl) {
       toast.error("请填写 API 地址");
       return;
+    }
+    const saasBaseErr = validateSaaSEndpointUrl(resolvedBaseUrl, isSaaS);
+    if (saasBaseErr) {
+      toast.error(saasBaseErr);
+      return;
+    }
+    if (rerankBaseUrl.trim()) {
+      const saasRerankErr = validateSaaSEndpointUrl(rerankBaseUrl.trim(), isSaaS);
+      if (saasRerankErr) {
+        toast.error(saasRerankErr);
+        return;
+      }
     }
     setBusy(true);
     try {

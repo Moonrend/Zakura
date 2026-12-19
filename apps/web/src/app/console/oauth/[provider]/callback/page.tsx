@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import { api, setSession } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 import { isSafeInternalPath } from "@/lib/safe-url";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
@@ -31,7 +32,10 @@ function CallbackInner() {
         const res = await api<{
           session?: string;
           next?: string;
-          tenant?: { onboardingCompleted?: boolean };
+          tenant?: {
+            onboardingCompleted?: boolean;
+            onboardingSteps?: Record<string, unknown> | string;
+          };
           mfaRequired?: boolean;
           mfaTicket?: string;
           methods?: string[];
@@ -55,8 +59,13 @@ function CallbackInner() {
         }
         setSession(res.session);
         const fallback =
-          res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat";
-        const next = res.next && isSafeInternalPath(res.next) ? res.next : fallback;
+          res.tenant?.onboardingCompleted === false
+            ? "/onboarding"
+            : defaultChatHref(res.tenant?.onboardingSteps);
+        const next =
+          res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
+            ? res.next
+            : fallback;
         router.replace(next);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));

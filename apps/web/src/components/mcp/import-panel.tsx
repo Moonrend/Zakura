@@ -5,6 +5,8 @@ import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useMe } from "@/components/me-context";
+import { isSaaSEdition, validateSaaSEndpointUrl } from "@/lib/saas-policy";
 import { fromStdioPackage } from "@/lib/mcp-config";
 import {
   listenMcpOauthCallback,
@@ -74,10 +76,17 @@ function guessNameFromUrl(url: string): string {
 type McpImportPanelProps = {
   /** 嵌入 onboarding 时不跳出当前流程。 */
   embedded?: boolean;
+  isSaaS?: boolean;
   onComplete?: (result: { instanceIds: string[] }) => void;
 };
 
-export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelProps = {}) {
+export function McpImportPanel({
+  embedded = false,
+  isSaaS: isSaaSProp,
+  onComplete,
+}: McpImportPanelProps = {}) {
+  const me = useMe();
+  const isSaaS = isSaaSProp ?? isSaaSEdition(me);
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("url");
   const [busy, setBusy] = useState(false);
@@ -119,6 +128,11 @@ export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelP
   async function importUrl() {
     if (!mcpUrl.trim()) {
       toast.error("请填写 MCP URL");
+      return;
+    }
+    const saasErr = validateSaaSEndpointUrl(mcpUrl.trim(), isSaaS);
+    if (saasErr) {
+      toast.error(saasErr);
       return;
     }
     setBusy(true);
@@ -217,6 +231,20 @@ export function McpImportPanel({ embedded = false, onComplete }: McpImportPanelP
     if (!keys.length) {
       toast.error("请至少选择一个服务器");
       return;
+    }
+    if (isSaaS) {
+      const unsafeEntry = parsed.find(
+        (entry) =>
+          keys.includes(entry.key) &&
+          entry.mcpUrl &&
+          validateSaaSEndpointUrl(entry.mcpUrl, true),
+      );
+      if (unsafeEntry) {
+        toast.error(
+          `${unsafeEntry.name}：SaaS 模式禁止连接本地或内网地址`,
+        );
+        return;
+      }
     }
     setBusy(true);
     try {

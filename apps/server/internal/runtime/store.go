@@ -172,6 +172,9 @@ func (s *Store) CreateSpace(ctx context.Context, tenant string, in Space) (Space
 	if in.WorkspaceKind == "" {
 		in.WorkspaceKind = "container"
 	}
+	if s.disallowLocalHostAccess() && (in.WorkspaceKind == "host" || in.WorkspaceKind == "local") {
+		return Space{}, fmt.Errorf("%w: SaaS 模式仅支持容器化工作区", errSaaSLocalAccessForbidden)
+	}
 	if in.WorkspaceStatus == "" {
 		in.WorkspaceStatus = "ready"
 	}
@@ -1348,6 +1351,9 @@ func (s *Store) CreateUpstream(ctx context.Context, tenant string, in Upstream) 
 	}
 	if len(in.Config) == 0 {
 		in.Config = json.RawMessage(`{}`)
+	}
+	if err := validateUpstreamForSaaS(s.deps, in.Protocol, in.Config); err != nil {
+		return Upstream{}, err
 	}
 	now := s.now()
 	in.ID = s.id()

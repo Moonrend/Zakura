@@ -240,6 +240,10 @@ func statusErr(w http.ResponseWriter, e error) {
 	switch {
 	case errors.As(e, &admission):
 		httpx.Error(w, http.StatusConflict, admission.Error())
+	case errors.Is(e, errSaaSWorkspaceNodeRequired):
+		httpx.Error(w, http.StatusConflict, e.Error())
+	case errors.Is(e, errSaaSLocalAccessForbidden):
+		httpx.Error(w, http.StatusBadRequest, e.Error())
 	case errors.Is(e, errLocalRunnerForbidden), errors.Is(e, errStdioOCIPlatformAdminRequired):
 		httpx.Error(w, 403, e.Error())
 	case errors.Is(e, ErrNotFound):
@@ -263,13 +267,17 @@ func (h *handler) spaceDTO(ctx context.Context, tenant string, x Space) map[stri
 	var count int64
 	_ = h.deps.Gorm.WithContext(ctx).Model(&models.Agent{}).Where("tenant_id=? AND space_id=?", tenant, x.ID).Count(&count).Error
 	out["agentCount"] = count
-	root := os.Getenv("ZAKURA_WORKSPACE_ROOT")
-	if root == "" {
-		root = filepath.Join("data", "workspaces")
-	}
 	out["workspaceRevision"] = nil
 	out["lastMigrationId"] = nil
-	out["workspaceHostPath"] = filepath.Join(root, tenant, x.ID)
+	if h.disallowLocalHostAccess() {
+		out["workspaceHostPath"] = ""
+	} else {
+		root := os.Getenv("ZAKURA_WORKSPACE_ROOT")
+		if root == "" {
+			root = filepath.Join("data", "workspaces")
+		}
+		out["workspaceHostPath"] = filepath.Join(root, tenant, x.ID)
+	}
 	out["isDefault"] = x.Slug == "default"
 	out["mcpUrl"] = strings.TrimRight(h.deps.PublicURL, "/") + "/mcp"
 	return out
@@ -278,10 +286,6 @@ func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[stri
 	out := object(a)
 	space, e := h.store.GetSpace(ctx, tenant, a.SpaceID)
 	if e == nil {
-		root := os.Getenv("ZAKURA_WORKSPACE_ROOT")
-		if root == "" {
-			root = filepath.Join("data", "workspaces")
-		}
 		needs := space.EnableComputer && space.WorkspaceKind == "container"
 		status := space.WorkspaceStatus
 		if status == "" {
@@ -307,7 +311,15 @@ func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[stri
 		out["workspaceStatus"] = space.WorkspaceStatus
 		out["workspaceRevision"] = nil
 		out["lastMigrationId"] = nil
-		out["workspaceHostPath"] = filepath.Join(root, tenant, space.ID)
+		if h.disallowLocalHostAccess() {
+			out["workspaceHostPath"] = ""
+		} else {
+			root := os.Getenv("ZAKURA_WORKSPACE_ROOT")
+			if root == "" {
+				root = filepath.Join("data", "workspaces")
+			}
+			out["workspaceHostPath"] = filepath.Join(root, tenant, space.ID)
+		}
 		out["needsContainer"] = needs
 		if space.EnableComputer {
 			out["stackMode"] = "display"
@@ -1307,7 +1319,7 @@ func (h *handler) healthUpstream(w http.ResponseWriter, r *http.Request) {
 	}
 	list, e := h.fetchUpstreamModelList(r.Context(), principal(r).TenantID, u)
 	if e != nil {
-		httpx.JSON(w, 200, map[string]any{"status": "unhealthy", "message": e.Error()})
+		httpx.JSON(w, 200, map[string]any{"status": "unhealthy", "message": sanitizeOutboundErrorForSaaS(h.deps, e)})
 		return
 	}
 	if len(list) == 0 {

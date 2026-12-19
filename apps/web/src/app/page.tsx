@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type PlatformInfo, setSession } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 
 export default function HomePage() {
   const router = useRouter();
@@ -23,11 +24,14 @@ export default function HomePage() {
         }
           try {
           await api("/api/me");
-          const current = await api<{ onboardingCompleted?: boolean }>("/api/tenant/current");
+          const current = await api<{
+            onboardingCompleted?: boolean;
+            onboardingSteps?: Record<string, unknown> | string;
+          }>("/api/tenant/current");
           if (current.onboardingCompleted === false) {
             router.replace("/onboarding");
           } else {
-            router.replace("/chat");
+            router.replace(defaultChatHref(current.onboardingSteps));
           }
         } catch {
           setSession(null);

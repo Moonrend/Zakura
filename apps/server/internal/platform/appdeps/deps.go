@@ -53,8 +53,25 @@ type Dependencies struct {
 	TrustedProxyCIDRs      []netip.Prefix
 }
 
+func (d *Dependencies) IsSaaS() bool {
+	return d != nil && strings.EqualFold(strings.TrimSpace(d.Edition), "saas")
+}
+
+func (d *Dependencies) DisallowLocalTenantAccess() bool {
+	return d != nil && (d.IsSaaS() || d.MultiTenant)
+}
+
 func (d *Dependencies) AllowPrivateProviders() bool {
-	return d != nil && (d.AllowPrivateUpstreams || d.ProviderTestPrivate)
+	if d == nil {
+		return false
+	}
+	if d.ProviderTestPrivate {
+		return true
+	}
+	if d.DisallowLocalTenantAccess() {
+		return false
+	}
+	return d.AllowPrivateUpstreams
 }
 
 type UsageRecord struct {

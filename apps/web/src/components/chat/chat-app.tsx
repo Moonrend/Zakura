@@ -1,6 +1,7 @@
 "use client";
 
 import { characterMood } from "./agent-character/state";
+import { resolveStoredDefaultChatMode } from "@/lib/default-chat-mode";
 import { SpaceAgentSwitcher } from "./space-agent-switcher";
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1080,7 +1081,11 @@ export function ChatApp() {
       try {
                     const me = await api<{
                       user: { id: string; name?: string | null; email: string; avatarRev?: number };
+                      tenant?: { onboardingSteps?: Record<string, unknown> | string };
                     }>("/api/me");
+                    const preferredDefaultMode = resolveStoredDefaultChatMode(
+                      me.tenant?.onboardingSteps ?? null,
+                    );
                     setMeUser({
                       id: me.user.id,
                       name: me.user.name?.trim() || me.user.email,
@@ -1125,6 +1130,7 @@ export function ChatApp() {
           urlGroup: fromUrlGroup,
           urlSession: fromUrlSession,
           hasPendingPrompt,
+          defaultMode: preferredDefaultMode,
           savedMode,
         });
         const initialGroupTarget =
@@ -1163,6 +1169,7 @@ export function ChatApp() {
           urlGroup: matchedGroup?.id ?? fromUrlGroup,
           urlSession: fromUrlSession,
           hasPendingPrompt,
+          defaultMode: preferredDefaultMode,
           savedMode,
           isBotGroup: Boolean(matchedGroup),
         });

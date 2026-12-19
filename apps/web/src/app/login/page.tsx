@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Building2, ChevronLeft, Eye, EyeOff, Fingerprint, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, setSession, type PlatformInfo, ApiError } from "@/lib/api";
+import { defaultChatHref } from "@/lib/default-chat-mode";
 import { isSafeExternalHttpUrl, isSafeInternalPath } from "@/lib/safe-url";
 import { AuthField, AuthFooter, AuthScreen } from "@/components/auth-screen";
 import { OauthProviderIcon } from "@/components/oauth-provider-icon";
@@ -136,8 +137,15 @@ export default function LoginPage() {
       router.push(nextPath.current);
       return;
     }
-    const current = await api<{ onboardingCompleted?: boolean }>("/api/tenant/current");
-    router.push(current.onboardingCompleted === false ? "/onboarding" : "/chat");
+    const current = await api<{
+      onboardingCompleted?: boolean;
+      onboardingSteps?: Record<string, unknown> | string;
+    }>("/api/tenant/current");
+    router.push(
+      current.onboardingCompleted === false
+        ? "/onboarding"
+        : defaultChatHref(current.onboardingSteps),
+    );
   }
 
   async function startSso(hint: SsoHint) {
@@ -292,12 +300,26 @@ export default function LoginPage() {
       });
       const json = (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
       const assertion = await startAuthentication({ optionsJSON: json } as never);
-      const res = await api<{ session: string; tenant?: { onboardingCompleted?: boolean } }>(
+      const res = await api<{
+        session: string;
+        tenant?: {
+          onboardingCompleted?: boolean;
+          onboardingSteps?: Record<string, unknown> | string;
+        };
+      }>(
         "/api/auth/webauthn/login",
         { method: "POST", json: { email: addr, assertion } },
       );
       setSession(res.session);
-      router.push(res.tenant?.onboardingCompleted === false ? "/onboarding" : "/chat");
+      if (nextPath.current) {
+        router.push(nextPath.current);
+        return;
+      }
+      router.push(
+        res.tenant?.onboardingCompleted === false
+          ? "/onboarding"
+          : defaultChatHref(res.tenant?.onboardingSteps),
+      );
     } catch (err) {
       const name = err instanceof Error ? err.name : "";
       if (name !== "NotAllowedError") {
