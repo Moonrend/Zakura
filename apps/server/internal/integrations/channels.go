@@ -26,6 +26,7 @@ func (h *handler) registerChannels(r chi.Router) {
 	r.Post("/api/remote-channels", h.createRemoteChannel)
 	r.Patch("/api/remote-channels/{id}", h.patchRemoteChannel)
 	r.Delete("/api/remote-channels/{id}", h.deleteRemoteChannel)
+	r.Post("/api/remote-channels/{id}/webhook/sync", h.syncRemoteChannelWebhookEndpoint)
 	r.Post("/api/remote-channels/{id}/access/approve", h.approveRemoteChannel)
 	r.Post("/api/remote-channels/{id}/access/deny", h.denyRemoteChannel)
 	r.Get("/api/email-connectors", h.listEmailConnectors)
@@ -69,7 +70,16 @@ func (h *handler) bindingView(tenant string, row remoteChannelRow) map[string]an
 		if raw, de := decrypt(h.deps.Secret, tenant+":"+row.ID, row.ConfigEnc); de == nil {
 			var cfg map[string]any
 			if json.Unmarshal(raw, &cfg) == nil {
+				autoSet := map[string]bool{}
+				for _, v := range asAnySlice(cfg["__autoFields"]) {
+					if s, ok := v.(string); ok {
+						autoSet[s] = true
+					}
+				}
 				for k, v := range cfg {
+					if strings.HasPrefix(k, "__") || autoSet[k] {
+						continue
+					}
 					if v != nil && v != "" {
 						fields = append(fields, k)
 					}
@@ -77,12 +87,25 @@ func (h *handler) bindingView(tenant string, row remoteChannelRow) map[string]an
 			}
 		}
 	}
-	return map[string]any{
+	base := strings.TrimRight(h.deps.PublicURL, "/")
+	webhookURL := ""
+	if row.Platform != "zakurabot" && base != "" {
+		webhookURL = base + "/api/remote-channels/" + tenant + "/" + row.ID + "/webhook"
+	}
+	view := map[string]any{
 		"id": row.ID, "spaceId": row.SpaceID, "agentId": row.AgentID, "platform": row.Platform, "profileKey": row.ProfileKey, "label": row.Label,
 		"enabled": row.Enabled, "settings": settingsObj,
 		"credentialsEnabled": row.ConfigEnc != "", "configuredFields": fields,
-		"createdAt": row.CreatedAt, "updatedAt": row.UpdatedAt,
+		"autoWebhook": isAutoWebhookPlatform(row.Platform),
+		"webhookUrl":  webhookURL,
+		"createdAt":   row.CreatedAt, "updatedAt": row.UpdatedAt,
 	}
+	for _, metaKey := range []string{"webhookStatus", "webhookError", "webhookSyncedAt", "botUsername", "botName"} {
+		if v, ok := settingsObj[metaKey].(string); ok && v != "" {
+			view[metaKey] = v
+		}
+	}
+	return view
 }
 
 func bindingRow(b models.AgentChannelBinding) remoteChannelRow {
@@ -440,13 +463,31 @@ func (h *handler) createRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		profileKey = "remote-" + b.Platform
 	}
 	configEnc := ""
+	var generatedSecrets map[string]string
 	if !emptyCredentials(b.Credentials) && (b.CredentialsEnabled == nil || *b.CredentialsEnabled) {
-		enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, b.Credentials)
-		if e != nil {
-			writeErr(w, e)
+		var incoming map[string]any
+		if json.Unmarshal(b.Credentials, &incoming) != nil {
+			httpx.Error(w, 400, "invalid credentials JSON")
 			return
 		}
-		configEnc = enc
+		merged, gen, prepErr := prepareChannelCredentials(b.Platform, nil, incoming, false)
+		if prepErr != nil {
+			httpx.Error(w, 400, prepErr.Error())
+			return
+		}
+		generatedSecrets = gen
+		if len(merged) > 0 {
+			mergedRaw, _ := json.Marshal(merged)
+			enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, mergedRaw)
+			if e != nil {
+				writeErr(w, e)
+				return
+			}
+			configEnc = enc
+		}
+	} else if b.Enabled && b.Platform == "telegram" {
+		httpx.Error(w, 400, "Telegram Bot Token 必填")
+		return
 	}
 	now := h.now().Format(time.RFC3339Nano)
 	create := map[string]any{"id": id, "tenant_id": p.TenantID, "space_id": space, "agent_id": nil, "platform": b.Platform, "profile_key": profileKey, "label": b.Label, "enabled": b.Enabled, "settings_json": rawOr(b.Settings, "{}"), "config_enc": configEnc, "created_at": now, "updated_at": now}
@@ -462,7 +503,18 @@ func (h *handler) createRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e)
 		return
 	}
-	httpx.JSON(w, 201, map[string]any{"binding": h.bindingView(p.TenantID, row)})
+	if syncRow, authErr := h.syncChannelWebhookLifecycle(r.Context(), p.TenantID, row, ""); authErr != nil {
+		_ = h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", p.TenantID, id).Delete(&models.AgentChannelBinding{}).Error
+		httpx.Error(w, 400, authErr.Error())
+		return
+	} else {
+		row = syncRow
+	}
+	resp := map[string]any{"binding": h.bindingView(p.TenantID, row)}
+	if len(generatedSecrets) > 0 {
+		resp["generatedSecrets"] = generatedSecrets
+	}
+	httpx.JSON(w, 201, resp)
 }
 func rawOr(raw json.RawMessage, fallback string) string {
 	if len(raw) > 0 && json.Valid(raw) {
@@ -528,17 +580,29 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	oldCfg := h.decryptChannelConfig(p.TenantID, existing)
+	oldBotToken := strings.TrimSpace(strVal(oldCfg["botToken"]))
+
 	for k, col := range map[string]string{"label": "label", "enabled": "enabled", "profileKey": "profile_key", "settings": "settings_json"} {
 		if v, ok := m[k]; ok {
 			if k == "settings" {
-				raw, _ := json.Marshal(v)
+				mergedSettings := preserveChannelStatusMeta(existing.SettingsJSON, v)
+				raw, _ := json.Marshal(mergedSettings)
 				v = string(raw)
 			}
 			updates[col] = v
 		}
 	}
+	var generatedSecrets map[string]string
 	if v, ok := m["config"]; ok {
-		raw, _ := json.Marshal(v)
+		incoming, _ := v.(map[string]any)
+		merged, gen, prepErr := prepareChannelCredentials(existing.Platform, oldCfg, incoming, true)
+		if prepErr != nil {
+			httpx.Error(w, 400, prepErr.Error())
+			return
+		}
+		generatedSecrets = gen
+		raw, _ := json.Marshal(merged)
 		enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, raw)
 		if e != nil {
 			writeErr(w, e)
@@ -557,12 +621,26 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		if !enabled {
 			updates["config_enc"] = ""
 		} else if !emptyCredentials(creds) {
-			enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, creds)
-			if e != nil {
-				writeErr(w, e)
+			var incoming map[string]any
+			if json.Unmarshal(creds, &incoming) != nil {
+				httpx.Error(w, 400, "invalid credentials JSON")
 				return
 			}
-			updates["config_enc"] = enc
+			merged, gen, prepErr := prepareChannelCredentials(existing.Platform, oldCfg, incoming, true)
+			if prepErr != nil {
+				httpx.Error(w, 400, prepErr.Error())
+				return
+			}
+			generatedSecrets = gen
+			if len(merged) > 0 {
+				mergedRaw, _ := json.Marshal(merged)
+				enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, mergedRaw)
+				if e != nil {
+					writeErr(w, e)
+					return
+				}
+				updates["config_enc"] = enc
+			}
 		}
 	} else if v, ok := m["credentialsEnabled"]; ok {
 		if bv, ok := v.(bool); ok && !bv {
@@ -572,6 +650,21 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 	if len(updates) == 0 {
 		httpx.Error(w, 400, "no supported fields")
 		return
+	}
+	if existing.Platform == "telegram" {
+		if nextEnc, ok := updates["config_enc"].(string); ok && nextEnc != "" {
+			if rawNext, de := decrypt(h.deps.Secret, p.TenantID+":"+id, nextEnc); de == nil {
+				var nextCfg map[string]any
+				_ = json.Unmarshal(rawNext, &nextCfg)
+				nextToken := strings.TrimSpace(strVal(nextCfg["botToken"]))
+				if nextToken != "" && nextToken != oldBotToken {
+					if _, _, authErr := h.verifyTelegramBotToken(r.Context(), nextToken); authErr != nil {
+						httpx.Error(w, 400, authErr.Error())
+						return
+					}
+				}
+			}
+		}
 	}
 	updates["updated_at"] = h.now().Format(time.RFC3339Nano)
 	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.AgentChannelBinding{}).Where("tenant_id = ? AND id = ?", p.TenantID, id).Updates(updates)
@@ -588,7 +681,12 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"binding": h.bindingView(p.TenantID, row)})
+	row, _ = h.syncChannelWebhookLifecycle(r.Context(), p.TenantID, row, oldBotToken)
+	resp := map[string]any{"binding": h.bindingView(p.TenantID, row)}
+	if len(generatedSecrets) > 0 {
+		resp["generatedSecrets"] = generatedSecrets
+	}
+	httpx.JSON(w, 200, resp)
 }
 func mustJSON(v any) json.RawMessage {
 	if v == nil {
@@ -609,7 +707,8 @@ func decodeObject(r *http.Request) (map[string]any, error) {
 	return m, e
 }
 func (h *handler) deleteRemoteChannel(w http.ResponseWriter, r *http.Request) {
-	row, e := h.loadRemoteChannelRow(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
+	tenant := principal(r).TenantID
+	row, e := h.loadRemoteChannelRow(r.Context(), tenant, chi.URLParam(r, "id"))
 	if e != nil {
 		writeErr(w, e)
 		return
@@ -618,7 +717,8 @@ func (h *handler) deleteRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e)
 		return
 	}
-	res := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", principal(r).TenantID, chi.URLParam(r, "id")).Delete(&models.AgentChannelBinding{})
+	h.teardownChannelWebhook(r.Context(), tenant, row)
+	res := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", tenant, chi.URLParam(r, "id")).Delete(&models.AgentChannelBinding{})
 	if res.Error != nil {
 		writeErr(w, res.Error)
 		return
@@ -692,14 +792,26 @@ func (h *handler) updateRemoteChannelAccess(w http.ResponseWriter, r *http.Reque
 }
 func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 	tenant, bindingID := chi.URLParam(r, "tenantId"), chi.URLParam(r, "bindingId")
+	if r.Method == http.MethodGet {
+		h.remoteWebhookVerifyGet(w, r, tenant, bindingID)
+		return
+	}
+	if r.Method != http.MethodPost {
+		httpx.Error(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
 	if e != nil {
 		httpx.Error(w, 413, "payload too large")
 		return
 	}
 	external := ""
-	var duplicate, pending bool
+	var duplicate, pending, ignored, handled bool
 	var responseErr string
+	var challengeResp map[string]any
+	var notifyPending *pendingNotifyTask
+	var slashTask *slashCommandTask
+
 	e = h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		var binding models.AgentChannelBinding
 		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant, bindingID).First(&binding).Error; e != nil || !binding.Enabled || binding.AgentID == "" {
@@ -719,16 +831,25 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 			responseErr = "configuration"
 			return errors.New("invalid channel configuration")
 		}
-		if !verifyWebhook(binding.Platform, cfg, r.Header, raw, h.now()) {
+		if !verifyRemoteWebhook(binding.Platform, cfg, r, raw, h.now(), h.deps.PublicURL) {
 			responseErr = "signature"
 			return errors.New("invalid signature")
 		}
-		external = webhookDedupID(binding.Platform, r.Header, raw)
-		payload, e := webhookObject(raw)
+		payload, e := parseRemoteWebhookPayload(binding.Platform, r.Header.Get("Content-Type"), raw)
 		if e != nil {
 			responseErr = "json"
 			return e
 		}
+		if challenge, ok := remoteWebhookChallengeResponse(binding.Platform, payload); ok {
+			challengeResp = challenge
+			handled = true
+			return nil
+		}
+		if shouldIgnoreRemoteWebhookEvent(binding.Platform, payload) {
+			ignored = true
+			return nil
+		}
+		external = webhookDedupID(binding.Platform, r.Header, raw)
 		settings := map[string]any{}
 		if json.Unmarshal([]byte(binding.SettingsJSON), &settings) != nil || settings == nil {
 			responseErr = "policy"
@@ -739,9 +860,9 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 			responseErr = "policy"
 			return e
 		}
+		sender, hasSender := remoteWebhookSender(binding.Platform, payload)
 		if !allowed {
-			sender, ok := remoteWebhookSender(binding.Platform, payload)
-			if !ok {
+			if !hasSender {
 				responseErr = "sender"
 				return errors.New("webhook sender missing")
 			}
@@ -761,6 +882,11 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 					if e = tx.Model(&models.AgentChannelBinding{}).Where("tenant_id = ? AND id = ?", tenant, bindingID).Updates(map[string]any{"settings_json": string(settingsRaw), "updated_at": h.now().Format(time.RFC3339Nano)}).Error; e != nil {
 						return e
 					}
+					if binding.Platform == "telegram" {
+						if threadKey := extractRemoteThreadKey(binding.Platform, payload); threadKey != "" {
+							notifyPending = &pendingNotifyTask{cfg: cfg, threadKey: threadKey, userKey: sender.UserKey}
+						}
+					}
 				}
 				pending = true
 				return nil
@@ -774,7 +900,18 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 			duplicate = true
 			return nil
 		}
+		if binding.Platform == "telegram" {
+			if cbID := identityValue(objectValue(payload, "callback_query")["id"]); cbID != "" {
+				go h.answerTelegramCallbackQuery(cfg, cbID)
+			}
+		}
+		if task, consumed := h.planRemoteSlashCommand(tx, tenant, binding, cfg, payload, sender); consumed {
+			slashTask = task
+			handled = true
+			return nil
+		}
 		payload["agentId"] = binding.AgentID
+		payload["bindingId"] = bindingID
 		payloadRaw, _ := json.Marshal(payload)
 		event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: binding.Platform, ExternalID: bindingID + ":" + external, PayloadJSON: string(payloadRaw), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
@@ -798,6 +935,20 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if challengeResp != nil {
+		httpx.JSON(w, 200, challengeResp)
+		return
+	}
+	if notifyPending != nil {
+		go h.sendTelegramPendingAccessNotice(*notifyPending)
+	}
+	if slashTask != nil {
+		go h.executeRemoteSlashCommand(*slashTask)
+	}
+	if ignored {
+		httpx.JSON(w, 202, map[string]any{"accepted": true, "ignored": true})
+		return
+	}
 	if duplicate {
 		httpx.JSON(w, 202, map[string]any{"accepted": true, "duplicate": true})
 		return
@@ -806,6 +957,11 @@ func (h *handler) remoteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 202, map[string]any{"accepted": true, "pending": true})
 		return
 	}
+	if handled {
+		httpx.JSON(w, 202, map[string]any{"accepted": true, "handled": true})
+		return
+	}
+	h.wakeDeliverer()
 	httpx.JSON(w, 202, map[string]any{"accepted": true, "externalId": external})
 }
 
@@ -847,6 +1003,7 @@ func (h *handler) createEmailConnector(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e)
 		return
 	}
+	h.wakeEmailPoller()
 	httpx.JSON(w, 201, map[string]any{"connector": map[string]any{"id": id, "name": b.Name, "product": b.Product, "enabled": b.Enabled}})
 }
 func (h *handler) patchEmailConnector(w http.ResponseWriter, r *http.Request) {
@@ -889,6 +1046,7 @@ func (h *handler) patchEmailConnector(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "Not found")
 		return
 	}
+	h.wakeEmailPoller()
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) deleteEmailConnector(w http.ResponseWriter, r *http.Request) {
@@ -1032,5 +1190,6 @@ func (h *handler) emailInbound(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 202, map[string]any{"accepted": true, "ignored": true})
 		return
 	}
+	h.wakeDeliverer()
 	httpx.JSON(w, 202, map[string]any{"accepted": true, "externalId": eventID})
 }

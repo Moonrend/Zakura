@@ -24,6 +24,9 @@ type MCPInstanceLifecycle interface {
 type mcpInstanceLifecycle struct{ h *handler }
 
 func (h *handler) MCPInstanceLifecycle() MCPInstanceLifecycle { return mcpInstanceLifecycle{h} }
+func (s mcpInstanceLifecycle) AgentRuntime() (*Store, *Service) {
+	return s.h.store, s.h.service
+}
 func (s mcpInstanceLifecycle) Start(ctx context.Context, tenant, id string) error {
 	return s.h.startMCPInstance(ctx, tenant, id)
 }

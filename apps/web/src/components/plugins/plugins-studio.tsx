@@ -442,6 +442,10 @@ export function PluginsStudio({
   /* ── Dialog States ── */
   const [customAddOpen, setCustomAddOpen] = useState(defaultAddOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pendingChannelTarget, setPendingChannelTarget] = useState<{
+    platform?: string;
+    bindingId?: string;
+  } | null>(null);
   const [skillInstallSource, setSkillInstallSource] = useState<string | null>(
     null,
   );
@@ -1186,13 +1190,17 @@ export function PluginsStudio({
           provenance: `已接入 · ${platLabel}`,
           provenanceTone: "muted",
           statusSuffix: binding.enabled ? null : " · 已停用",
+          brandId: binding.platform,
           homepage: MESSAGING_PLATFORM_HOMEPAGES[binding.platform],
           fallbackIcon: Plug,
           railIcon: Plug,
           checked: binding.enabled,
           switchDisabled: busyToggleKey === `ch:${binding.id}`,
           onToggle: (next) => void handleToggleChannel(binding, next),
-          onOpen: () => selectCategory("connectors"),
+          onOpen: () => {
+            setPendingChannelTarget({ bindingId: binding.id });
+            selectCategory("connectors");
+          },
         });
       }
     } else {
@@ -1257,13 +1265,17 @@ export function PluginsStudio({
           provenance: "已接入 · 专属渠道",
           provenanceTone: "muted",
           statusSuffix: binding.enabled ? null : " · 已停用",
+          brandId: binding.platform,
           homepage: MESSAGING_PLATFORM_HOMEPAGES[binding.platform],
           fallbackIcon: Plug,
           railIcon: Plug,
           checked: binding.enabled,
           switchDisabled: busyToggleKey === `ch:${binding.id}`,
           onToggle: (next) => void handleToggleChannel(binding, next),
-          onOpen: () => selectCategory("connectors"),
+          onOpen: () => {
+            setPendingChannelTarget({ bindingId: binding.id });
+            selectCategory("connectors");
+          },
         });
       }
     }
@@ -1921,9 +1933,13 @@ export function PluginsStudio({
                     title={plat.name}
                     description={plat.description}
                     installed={boundChannelPlatforms.has(plat.id.toLowerCase())}
+                    brandId={plat.id}
                     homepage={plat.homepage}
                     fallbackIcon={Plug}
-                    onClick={() => selectCategory("connectors")}
+                    onClick={() => {
+                      setPendingChannelTarget({ platform: plat.id });
+                      selectCategory("connectors");
+                    }}
                   />
                 ))}
             </div>
@@ -1990,6 +2006,10 @@ export function PluginsStudio({
                     currentAgent?.name ?? resolvedAgent?.name ?? "当前 Agent",
                 },
               ]}
+              initialPlatform={pendingChannelTarget?.platform}
+              initialBindingId={pendingChannelTarget?.bindingId}
+              onInitialHandled={() => setPendingChannelTarget(null)}
+              onChanged={() => void loadScopeState(true)}
             />
           ) : scope.kind === "space" && scope.spaceId ? (
             <AgentPlatformsPanel
@@ -1999,6 +2019,10 @@ export function PluginsStudio({
                 id: a.id,
                 name: a.name,
               }))}
+              initialPlatform={pendingChannelTarget?.platform}
+              initialBindingId={pendingChannelTarget?.bindingId}
+              onInitialHandled={() => setPendingChannelTarget(null)}
+              onChanged={() => void loadScopeState(true)}
             />
           ) : !spacesLoaded ? (
             <PluginRowSkeleton count={4} />

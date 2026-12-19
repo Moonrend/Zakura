@@ -41,6 +41,8 @@ type handler struct {
 	client         *http.Client
 	runtimeStore   *internalruntime.Store
 	runtimeService *internalruntime.Service
+	deliverWake    chan struct{}
+	emailPollWake  chan struct{}
 }
 
 func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies, lifecycle ...MCPInstanceLifecycle) {
@@ -48,12 +50,27 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies, lifecycle ...MCPIn
 }
 
 func registerRoutesWithClient(r chi.Router, deps *appdeps.Dependencies, client *http.Client, lifecycle ...MCPInstanceLifecycle) {
-	h := &handler{deps: deps, client: client}
+	h := &handler{
+		deps:          deps,
+		client:        client,
+		deliverWake:   make(chan struct{}, 1),
+		emailPollWake: make(chan struct{}, 1),
+	}
 	if len(lifecycle) > 0 {
 		h.lifecycle = lifecycle[0]
 	}
-	h.runtimeStore = internalruntime.NewStore(deps)
-	h.runtimeService = internalruntime.NewService(h.runtimeStore)
+	if rt, ok := h.lifecycle.(interface {
+		AgentRuntime() (*internalruntime.Store, *internalruntime.Service)
+	}); ok {
+		h.runtimeStore, h.runtimeService = rt.AgentRuntime()
+	}
+	if h.runtimeStore == nil {
+		h.runtimeStore = internalruntime.NewStore(deps)
+	}
+	if h.runtimeService == nil {
+		h.runtimeService = internalruntime.NewService(h.runtimeStore)
+	}
+	h.runtimeService.SetRemoteChannelHooks(h.onRemoteRunStart, h.onRemoteRunEnd, h.deliverRemoteChannelReply)
 	r.Post("/api/connectors/{ref}/events", h.webhook)
 	r.Handle("/api/remote-channels/{tenantId}/{bindingId}/webhook", http.HandlerFunc(h.remoteWebhook))
 	r.Post("/api/email/inbound/{tenantId}", h.emailInbound)
@@ -67,6 +84,7 @@ func registerRoutesWithClient(r chi.Router, deps *appdeps.Dependencies, client *
 	})
 	h.startDeliverer(deps.RunContext())
 	h.startEmailPoller(deps.RunContext())
+	go h.syncAllEnabledWebhooks(deps.RunContext())
 	if err := h.seedEmailPackages(deps.RunContext()); err != nil {
 		slog.Error("email package catalogue initialization failed", "error", err)
 	}

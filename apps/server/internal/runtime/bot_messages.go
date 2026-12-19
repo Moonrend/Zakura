@@ -15,16 +15,32 @@ import (
 )
 
 type botOrigin struct {
-	ParentAgent   string `json:"parentAgentId,omitempty"`
-	ParentSession string `json:"parentSessionId,omitempty"`
-	ParentRun     string `json:"parentRunId,omitempty"`
-	SenderAgentID string `json:"senderAgentId,omitempty"`
-	GroupID       string `json:"groupId,omitempty"`
-	GroupName     string `json:"groupName,omitempty"`
-	SpaceID       string `json:"spaceId,omitempty"`
-	Platform      string `json:"platform"`
-	BindingID     string `json:"bindingId"`
-	UserID        string `json:"userId"`
+	Source            string `json:"source,omitempty"`
+	ParentAgent       string `json:"parentAgentId,omitempty"`
+	ParentSession     string `json:"parentSessionId,omitempty"`
+	ParentRun         string `json:"parentRunId,omitempty"`
+	SenderAgentID     string `json:"senderAgentId,omitempty"`
+	GroupID           string `json:"groupId,omitempty"`
+	GroupName         string `json:"groupName,omitempty"`
+	SpaceID           string `json:"spaceId,omitempty"`
+	Platform          string `json:"platform"`
+	BindingID         string `json:"bindingId"`
+	ExternalThreadKey string `json:"externalThreadKey,omitempty"`
+	UserID            string `json:"userId"`
+}
+
+func isRemoteSessionOrigin(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var o botOrigin
+	if json.Unmarshal(raw, &o) != nil {
+		return false
+	}
+	if o.Platform == "zakurabot" || o.Platform == "zakurabot-group" || o.Platform == "group-member" || o.Platform == "agent-peer" {
+		return false
+	}
+	return o.Source == "remote" || (o.BindingID != "" && o.Platform != "")
 }
 
 func botOriginTx(tx *gorm.DB, session string) (botOrigin, error) {
@@ -186,6 +202,26 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 			Message: input.Text,
 			Wait:    &waitFalse,
 		}, false)
+	} else if isRemoteSessionOrigin(sess.Origin) {
+		if strings.TrimSpace(input.Text) == "" {
+			return nil, errors.New("external channel chat_reply requires non-empty text")
+		}
+		_, _, deliver := h.service.remoteChannelHooks()
+		if deliver == nil {
+			return nil, errors.New("external channel delivery is unavailable")
+		}
+		if err := deliver(ctx, tenant, origin.BindingID, origin.ExternalThreadKey, input.Text); err != nil {
+			return nil, err
+		}
+		if _, err := h.store.AppendEvent(ctx, tenant, agent, session, "bot_message", &runID, map[string]any{
+			"messageId":     messageID,
+			"content":       input.Text,
+			"platform":      origin.Platform,
+			"toolCallId":    callID,
+			"senderAgentId": agent,
+		}); err != nil {
+			return nil, err
+		}
 	} else {
 		author := agent
 		if origin.Platform == "group-member" && sess.Kind == "delegate" {

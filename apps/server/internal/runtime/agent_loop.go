@@ -237,12 +237,22 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		if json.Unmarshal(sess.Origin, &endOrigin) == nil && endOrigin.Platform == "zakurabot-group" && endOrigin.GroupID != "" && s.onGroupRunEnd != nil {
 			go s.onGroupRunEnd(req.Tenant, endOrigin.GroupID, req.Agent, req.Session, live.id, status)
 		}
+		if isRemoteSessionOrigin(sess.Origin) {
+			if _, onEnd, _ := s.remoteChannelHooks(); onEnd != nil {
+				go onEnd(req.Tenant, req.Agent, req.Session, live.id, status, errText, sess.Origin)
+			}
+		}
 		s.settlePeerRunEnd(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText)
 		s.startNext(settle, req.Tenant, req.Agent, req.Session)
 	}()
 	if err := s.store.guardRunWorkspace(ctx, req.Tenant, req.Agent, req.Session, live.id); err != nil {
 		turnErr = err
 		return
+	}
+	if isRemoteSessionOrigin(sess.Origin) {
+		if onStart, _, _ := s.remoteChannelHooks(); onStart != nil {
+			go onStart(ctx, req.Tenant, req.Agent, req.Session, live.id, sess.Origin, live.done)
+		}
 	}
 	if sess.Kind == "acp" {
 		if s.acpRunner == nil {
@@ -353,6 +363,10 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		system += "\nYou are a member of a group conversation. Call chat_reply to contribute a complete message to the group under your own identity."
 	case "agent-peer":
 		system += s.buildAgentPeerPrompt(ctx, req.Tenant, agent, sess, origin)
+	default:
+		if isRemoteSessionOrigin(sess.Origin) && origin.Platform != "" {
+			system += "\nYou are replying in an external messaging channel (" + origin.Platform + "). Keep replies natural, clear, and concise for instant messaging. Your final response is delivered automatically to the user (or you may call chat_reply to send immediate progress messages during multi-step tool work)."
+		}
 	}
 	turnContext := buildTurnContext(input)
 	if s.projectContext != nil {

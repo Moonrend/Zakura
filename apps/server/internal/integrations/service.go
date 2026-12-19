@@ -288,15 +288,47 @@ func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e)
 		return
 	}
+	h.wakeDeliverer()
 	httpx.JSON(w, 202, map[string]any{"accepted": true, "externalId": external})
 }
 
 func webhookDedupID(ref string, head http.Header, raw []byte) string {
-	if ref == "slack" {
+	switch ref {
+	case "slack":
+		var body struct {
+			EventID string `json:"event_id"`
+		}
+		if json.Unmarshal(raw, &body) == nil && strings.TrimSpace(body.EventID) != "" {
+			return "slack:" + strings.TrimSpace(body.EventID)
+		}
 		ts := strings.TrimSpace(head.Get("X-Slack-Request-Timestamp"))
 		sig := strings.TrimSpace(head.Get("X-Slack-Signature"))
 		if ts != "" && sig != "" {
 			return ts + ":" + sig
+		}
+	case "telegram":
+		var upd struct {
+			UpdateID json.Number `json:"update_id"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if dec.Decode(&upd) == nil && strings.TrimSpace(upd.UpdateID.String()) != "" {
+			return "tg:" + strings.TrimSpace(upd.UpdateID.String())
+		}
+	case "github":
+		if delivery := strings.TrimSpace(head.Get("X-GitHub-Delivery")); delivery != "" {
+			return "gh:" + delivery
+		}
+	case "discord":
+		var inter struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &inter) == nil && strings.TrimSpace(inter.ID) != "" {
+			return "discord:" + strings.TrimSpace(inter.ID)
+		}
+	case "resend":
+		if svixID := strings.TrimSpace(head.Get("svix-id")); svixID != "" {
+			return "svix:" + svixID
 		}
 	}
 	sum := sha256.Sum256(raw)
@@ -348,26 +380,65 @@ func verifyWebhook(ref string, cfg map[string]any, head http.Header, body []byte
 	expected := hex.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(strings.ToLower(given)), []byte(expected))
 }
+func (h *handler) wakeDeliverer() {
+	if h.deliverWake == nil {
+		return
+	}
+	select {
+	case h.deliverWake <- struct{}{}:
+	default:
+	}
+}
+
 func (h *handler) startDeliverer(ctx context.Context) {
 	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
+		var retryTimer *time.Timer
+		stopTimer := func() {
+			if retryTimer != nil {
+				if !retryTimer.Stop() {
+					select {
+					case <-retryTimer.C:
+					default:
+					}
+				}
+				retryTimer = nil
+			}
+		}
+		defer stopTimer()
+
 		for {
+			needsRetry := h.deliverPending(ctx)
+			stopTimer()
+			if needsRetry {
+				retryTimer = time.NewTimer(2 * time.Second)
+			}
+			var timerCh <-chan time.Time
+			if retryTimer != nil {
+				timerCh = retryTimer.C
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				h.deliverPending(ctx)
+			case <-h.deliverWake:
+			case <-timerCh:
 			}
 		}
 	}()
 }
-func (h *handler) deliverPending(ctx context.Context) {
+
+func (h *handler) deliverPending(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	var all []models.ChannelEvent
 	if e := h.deps.Gorm.WithContext(ctx).Where("delivery_status IN ? AND attempts < ?", []string{"pending", "retry"}, 8).Order("created_at").Limit(25).Find(&all).Error; e != nil {
-		return
+		return false
 	}
+	needsMore := len(all) == 25
 	for _, x := range all {
+		if ctx.Err() != nil {
+			return false
+		}
 		res := h.deps.Gorm.WithContext(ctx).Model(&models.ChannelEvent{}).
 			Where("id = ? AND delivery_status IN ?", *x.ID, []string{"pending", "retry"}).
 			Updates(map[string]any{"delivery_status": "processing", "attempts": gorm.Expr("attempts + 1")})
@@ -375,24 +446,40 @@ func (h *handler) deliverPending(ctx context.Context) {
 			continue
 		}
 		if e := h.processChannel(ctx, x.TenantID, x.Provider, []byte(x.PayloadJSON)); e != nil {
+			if x.Attempts+1 < 8 {
+				needsMore = true
+			}
 			h.deps.Gorm.WithContext(ctx).Model(&models.ChannelEvent{}).Where("id = ?", *x.ID).Updates(map[string]any{"delivery_status": "retry", "last_error": e.Error()})
 		} else {
 			h.deps.Gorm.WithContext(ctx).Model(&models.ChannelEvent{}).Where("id = ?", *x.ID).Updates(map[string]any{"delivery_status": "processed", "processed_at": h.now().Format(time.RFC3339Nano), "last_error": nil})
 		}
 	}
+	return needsMore
 }
+
 func (h *handler) processChannel(ctx context.Context, tenant, ref string, raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	var p map[string]any
-	if e := json.Unmarshal(raw, &p); e != nil {
+	if e := decoder.Decode(&p); e != nil {
 		return e
 	}
 	agent, _ := p["agentId"].(string)
 	if agent == "" {
 		return errors.New("missing agentId")
 	}
+	bindingID, _ := p["bindingId"].(string)
 	content := extractInboundText(ref, p)
+	if strings.TrimSpace(content) == "" && ref == "webex" && bindingID != "" {
+		if dataID := identityValue(objectValue(p, "data")["id"]); dataID != "" {
+			content = h.fetchWebexMessageText(ctx, tenant, bindingID, dataID)
+		}
+	}
 	if strings.TrimSpace(content) == "" {
 		return errors.New("event contains no message text")
+	}
+	if bindingID != "" {
+		return h.processRemoteBindingEvent(ctx, tenant, bindingID, agent, ref, content, p)
 	}
 	origin, _ := json.Marshal(map[string]any{"channel": ref, "external": p})
 	session, e := h.runtimeStore.CreateSession(ctx, tenant, "", agent, internalruntime.Session{Title: "Inbound from " + ref, Kind: "chat", Origin: origin})
@@ -402,20 +489,162 @@ func (h *handler) processChannel(ctx context.Context, tenant, ref string, raw []
 	_, _, e = h.runtimeService.StartTurn(ctx, tenant, agent, session.ID, content, nil, nil, true)
 	return e
 }
+
 func extractInboundText(ref string, p map[string]any) string {
-	for _, key := range []string{"text", "content", "message", "body", "subject", "title"} {
-		if v, ok := p[key].(string); ok && v != "" {
-			return v
+	switch ref {
+	case "telegram":
+		for _, key := range []string{"message", "edited_message", "channel_post", "edited_channel_post"} {
+			msg := objectValue(p, key)
+			if msg == nil {
+				continue
+			}
+			for _, field := range []string{"text", "caption"} {
+				if v, ok := msg[field].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+		if cb := objectValue(p, "callback_query"); cb != nil {
+			if v, ok := cb["data"].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	case "whatsapp":
+		entry := firstObject(p["entry"])
+		change := firstObject(entry["changes"])
+		value := objectValue(change, "value")
+		msg := firstObject(value["messages"])
+		if msg != nil {
+			if txt := objectValue(msg, "text"); txt != nil {
+				if body, ok := txt["body"].(string); ok && strings.TrimSpace(body) != "" {
+					return strings.TrimSpace(body)
+				}
+			}
+			for _, mediaKey := range []string{"image", "document", "video"} {
+				if media := objectValue(msg, mediaKey); media != nil {
+					if capText, ok := media["caption"].(string); ok && strings.TrimSpace(capText) != "" {
+						return strings.TrimSpace(capText)
+					}
+				}
+			}
+			if inter := objectValue(msg, "interactive"); inter != nil {
+				for _, replyKey := range []string{"button_reply", "list_reply"} {
+					if rep := objectValue(inter, replyKey); rep != nil {
+						if title, ok := rep["title"].(string); ok && strings.TrimSpace(title) != "" {
+							return strings.TrimSpace(title)
+						}
+					}
+				}
+			}
+		}
+	case "messenger":
+		entry := firstObject(p["entry"])
+		messaging := firstObject(entry["messaging"])
+		if messaging != nil {
+			if msg := objectValue(messaging, "message"); msg != nil {
+				if txt, ok := msg["text"].(string); ok && strings.TrimSpace(txt) != "" {
+					return strings.TrimSpace(txt)
+				}
+			}
+			if pb := objectValue(messaging, "postback"); pb != nil {
+				for _, k := range []string{"title", "payload"} {
+					if txt, ok := pb[k].(string); ok && strings.TrimSpace(txt) != "" {
+						return strings.TrimSpace(txt)
+					}
+				}
+			}
+		}
+	case "gchat":
+		if msg := objectValue(p, "message"); msg != nil {
+			for _, k := range []string{"argumentText", "text"} {
+				if txt, ok := msg[k].(string); ok && strings.TrimSpace(txt) != "" {
+					return strings.TrimSpace(txt)
+				}
+			}
+		}
+	case "discord":
+		if v, ok := p["content"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if data := objectValue(p, "data"); data != nil {
+			if opts, ok := data["options"].([]any); ok && len(opts) > 0 {
+				parts := make([]string, 0, len(opts))
+				if name, _ := data["name"].(string); name != "" {
+					parts = append(parts, "/"+name)
+				}
+				for _, rawOpt := range opts {
+					if opt, ok := rawOpt.(map[string]any); ok {
+						if val := identityValue(opt["value"]); val != "" {
+							parts = append(parts, val)
+						}
+					}
+				}
+				if len(parts) > 0 {
+					return strings.Join(parts, " ")
+				}
+			}
+			if name, ok := data["name"].(string); ok && strings.TrimSpace(name) != "" {
+				return "/" + strings.TrimSpace(name)
+			}
+		}
+	case "twilio":
+		for _, key := range []string{"Body", "body", "text"} {
+			if v, ok := p[key].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	case "resend":
+		if data := objectValue(p, "data"); data != nil {
+			for _, k := range []string{"text", "html", "subject"} {
+				if v, ok := data[k].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	case "webex":
+		if data := objectValue(p, "data"); data != nil {
+			for _, k := range []string{"text", "markdown"} {
+				if v, ok := data[k].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	case "linear":
+		if data := objectValue(p, "data"); data != nil {
+			for _, k := range []string{"body", "description", "title"} {
+				if v, ok := data[k].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	case "mattermost":
+		if post := objectValue(p, "post"); post != nil {
+			if v, ok := post["message"].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
 		}
 	}
 	if event, ok := p["event"].(map[string]any); ok {
-		if v, ok := event["text"].(string); ok {
-			return v
+		if v, ok := event["text"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
 	}
 	if comment, ok := p["comment"].(map[string]any); ok {
-		if v, ok := comment["body"].(string); ok {
-			return v
+		if v, ok := comment["body"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if issue := objectValue(p, "issue"); issue != nil {
+		if v, ok := issue["body"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if v, ok := issue["title"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	for _, key := range []string{"text", "content", "message", "body", "subject", "title"} {
+		if v, ok := p[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
 	}
 	return ""

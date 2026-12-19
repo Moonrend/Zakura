@@ -44,28 +44,58 @@ type bettermailMail struct {
 	HTML       string `json:"html"`
 }
 
+func (h *handler) wakeEmailPoller() {
+	if h.emailPollWake == nil {
+		return
+	}
+	select {
+	case h.emailPollWake <- struct{}{}:
+	default:
+	}
+}
+
 func (h *handler) startEmailPoller(ctx context.Context) {
 	state := &emailPollerState{lastPoll: map[string]int64{}}
 	go func() {
-		ticker := time.NewTicker(emailPollTick)
-		defer ticker.Stop()
-		h.pollEmail(ctx, state)
+		var timer *time.Timer
+		stopTimer := func() {
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer = nil
+			}
+		}
+		defer stopTimer()
+
 		for {
+			hasActive := h.pollEmail(ctx, state)
+			stopTimer()
+			if hasActive {
+				timer = time.NewTimer(emailPollTick)
+			}
+			var timerCh <-chan time.Time
+			if timer != nil {
+				timerCh = timer.C
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				h.pollEmail(ctx, state)
+			case <-h.emailPollWake:
+			case <-timerCh:
 			}
 		}
 	}()
 }
 
-func (h *handler) pollEmail(ctx context.Context, state *emailPollerState) {
+func (h *handler) pollEmail(ctx context.Context, state *emailPollerState) bool {
 	state.mu.Lock()
 	if state.running {
 		state.mu.Unlock()
-		return
+		return false
 	}
 	state.running = true
 	state.mu.Unlock()
@@ -77,41 +107,52 @@ func (h *handler) pollEmail(ctx context.Context, state *emailPollerState) {
 
 	var rows []models.EmailConnectorInstance
 	if e := h.deps.Gorm.WithContext(ctx).Where("product = ? AND enabled = ?", "bettermail", true).Find(&rows).Error; e != nil {
-		return
+		return false
 	}
+	activePoller := false
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return
+			return activePoller
 		}
-		h.pollEmailConnector(ctx, state, row)
+		if h.pollEmailConnector(ctx, state, row) {
+			activePoller = true
+		}
 	}
+	return activePoller
 }
 
-func (h *handler) pollEmailConnector(ctx context.Context, state *emailPollerState, row models.EmailConnectorInstance) {
+func (h *handler) pollEmailConnector(ctx context.Context, state *emailPollerState, row models.EmailConnectorInstance) bool {
 	if row.ID == nil {
-		return
+		return false
 	}
 	raw, e := decrypt(h.deps.Secret, row.TenantID+":email:"+*row.ID, row.ConfigEnc)
 	if e != nil {
-		return
+		return false
 	}
 	var cfg map[string]any
 	if json.Unmarshal(raw, &cfg) != nil {
-		return
+		return false
 	}
 	if !emailBoolValue(cfg, "inboundEnabled") {
-		return
+		return false
+	}
+	// Prefer push webhook over polling whenever inboundSecret/webhookSecret is set
+	// and no explicit pollIntervalSeconds override was requested.
+	hasWebhookSecret := emailStringValue(cfg, "inboundSecret") != "" || emailStringValue(cfg, "webhookSecret") != ""
+	rawInterval := emailStringValue(cfg, "pollIntervalSeconds")
+	if rawInterval == "0" || (hasWebhookSecret && cfg["pollIntervalSeconds"] == nil) || (hasWebhookSecret && rawInterval == "") {
+		return false
 	}
 	agentID := emailStringValue(cfg, "inboundAgentId")
 	mailbox := emailStringValue(cfg, "mailbox")
 	allowlist := emailListValue(cfg["allowedEmails"])
 	if agentID == "" || mailbox == "" || len(allowlist) == 0 {
-		return
+		return false
 	}
 	baseURL := strings.TrimRight(emailStringValue(cfg, "baseUrl"), "/")
 	u, e := url.Parse(baseURL)
 	if baseURL == "" || e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return
+		return false
 	}
 
 	interval := emailPollInterval(cfg["pollIntervalSeconds"])
@@ -121,18 +162,19 @@ func (h *handler) pollEmailConnector(ctx context.Context, state *emailPollerStat
 	last := state.lastPoll[key]
 	if last != 0 && now-last < int64(interval)*1000 {
 		state.mu.Unlock()
-		return
+		return true
 	}
 	state.lastPoll[key] = now
 	state.mu.Unlock()
 
 	mails, e := h.fetchBettermail(ctx, baseURL, emailStringValue(cfg, "apiToken"), mailbox)
 	if e != nil {
-		return
+		return true
 	}
 	for _, mail := range mails {
 		h.deliverEmailPoll(ctx, row.TenantID, agentID, allowlist, mail)
 	}
+	return true
 }
 
 func (h *handler) fetchBettermail(ctx context.Context, baseURL, token, mailbox string) ([]bettermailMail, error) {
@@ -201,7 +243,9 @@ func (h *handler) deliverEmailPoll(ctx context.Context, tenant, agentID string, 
 		"subject": mail.Subject,
 	})
 	event := models.ChannelEvent{ID: strPtr(h.id()), TenantID: tenant, Provider: "email", ExternalID: externalID, PayloadJSON: string(payload), DeliveryStatus: "pending", Attempts: 0, CreatedAt: h.now().Format(time.RFC3339Nano)}
-	_ = h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error
+	if h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "provider"}, {Name: "external_id"}}, DoNothing: true}).Create(&event).Error == nil {
+		h.wakeDeliverer()
+	}
 }
 
 func emailMailContent(mail bettermailMail) string {

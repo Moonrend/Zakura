@@ -33,9 +33,12 @@ type Service struct {
 	// Optional collaborators wired by RegisterRoutes; tests leave them nil.
 	memoryRecall     func(ctx context.Context, tenant, agent, query string) []promptMemory
 	memoryWriter     func(ctx context.Context, tenant, agent string, m Memory) (Memory, error)
-	crossChatContext func(ctx context.Context, tenant, agent string, sess Session, userID string) string
-	onGroupRunEnd    func(tenant, groupID, agentID, sessionID, runID, status string)
-	skillsProvider   func(ctx context.Context, tenant, agent string) []promptSkill
+	crossChatContext   func(ctx context.Context, tenant, agent string, sess Session, userID string) string
+	onGroupRunEnd      func(tenant, groupID, agentID, sessionID, runID, status string)
+	onRemoteRunStart   func(ctx context.Context, tenant, agentID, sessionID, runID string, origin json.RawMessage, done <-chan struct{})
+	onRemoteRunEnd     func(tenant, agentID, sessionID, runID, status string, errText *string, origin json.RawMessage)
+	deliverRemoteReply func(ctx context.Context, tenant, bindingID, threadKey, text string) error
+	skillsProvider     func(ctx context.Context, tenant, agent string) []promptSkill
 	projectContext   func(ctx context.Context, tenant, space, agent, project string, requested []string, available []promptSkill) (*agentProjectContext, error)
 	attachmentReader func(ctx context.Context, tenant, agent, path string, max int64) ([]byte, error)
 	// postRun enables the model calls made after a run completes (session
@@ -57,6 +60,28 @@ type liveRun struct {
 
 func NewService(store *Store) *Service {
 	return &Service{store: store, gateway: NewGateway(store), runs: map[string]*liveRun{}, sessionLocks: map[string]*sync.Mutex{}, retryBackoff: 1500 * time.Millisecond, cancelGrace: 5 * time.Second}
+}
+
+func (s *Service) SetRemoteChannelHooks(
+	onStart func(ctx context.Context, tenant, agentID, sessionID, runID string, origin json.RawMessage, done <-chan struct{}),
+	onEnd func(tenant, agentID, sessionID, runID, status string, errText *string, origin json.RawMessage),
+	deliver func(ctx context.Context, tenant, bindingID, threadKey, text string) error,
+) {
+	s.mu.Lock()
+	s.onRemoteRunStart = onStart
+	s.onRemoteRunEnd = onEnd
+	s.deliverRemoteReply = deliver
+	s.mu.Unlock()
+}
+
+func (s *Service) remoteChannelHooks() (
+	func(ctx context.Context, tenant, agentID, sessionID, runID string, origin json.RawMessage, done <-chan struct{}),
+	func(tenant, agentID, sessionID, runID, status string, errText *string, origin json.RawMessage),
+	func(ctx context.Context, tenant, bindingID, threadKey, text string) error,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onRemoteRunStart, s.onRemoteRunEnd, s.deliverRemoteReply
 }
 
 func (s *Service) StartTurn(ctx context.Context, tenant, agent, session, content string, attachments, options json.RawMessage, queueOnConflict bool) (Run, *QueueMessage, error) {
