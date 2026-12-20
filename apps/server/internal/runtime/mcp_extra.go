@@ -1661,7 +1661,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		if pms.Name == "tool_search" || pms.Name == "tool_execute" {
 			definition := toolExecuteDefinition()
 			if pms.Name == "tool_search" {
-				definition = directBuiltin("tool_search", TOOL_SEARCH_DESCRIPTION, toolDiscoveryProperties())
+				definition = toolSearchDefinition()
 			}
 			if err := validateToolArguments(definition, pms.Arguments); err != nil {
 				reply(nil, map[string]any{"code": -32602, "message": err.Error()})
@@ -1700,6 +1700,9 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 				reply(nil, map[string]any{"code": -32602, "message": "tool_execute requires a discovered tool name and arguments"})
 				return
 			}
+			if len(call.Arguments) == 0 {
+				call.Arguments = json.RawMessage(`{}`)
+			}
 			pms.Name, pms.Arguments = call.Name, call.Arguments
 		}
 		if native := strings.TrimPrefix(pms.Name, "re_"); mcpSpaceBuiltin(native) || mcpAgentBuiltin(native) {
@@ -1708,7 +1711,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 				reply(map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}, nil)
 				return
 			}
-			reply(mcpStructuredResult(json.RawMessage(result)), nil)
+			reply(mcpBuiltinCallResult(result), nil)
 			return
 		}
 		exposed, e := h.exposedMCPTools(r, p, "", spaceID)

@@ -38,6 +38,172 @@ func TestToolArgumentSchemaValidation(t *testing.T) {
 	}
 }
 
+func assertCompleteSchemaTree(t *testing.T, toolName, path string, schema map[string]any) {
+	t.Helper()
+	if len(schema) == 0 {
+		t.Fatalf("%s (%s): empty schema node", toolName, path)
+	}
+	hasValidType := false
+	switch typ := schema["type"].(type) {
+	case string:
+		hasValidType = strings.TrimSpace(typ) != ""
+	case []string:
+		hasValidType = len(typ) > 0
+	case []any:
+		hasValidType = len(typ) > 0
+	}
+	if !hasValidType {
+		t.Errorf("%s (%s): missing type in %#v", toolName, path, schema)
+	}
+	if path != "input" && path != "output" && !strings.HasSuffix(path, "[]") {
+		desc, _ := schema["description"].(string)
+		if strings.TrimSpace(desc) == "" {
+			t.Errorf("%s (%s): missing description", toolName, path)
+		}
+	}
+	props, hasProps := schema["properties"].(map[string]any)
+	var reqNames []string
+	switch req := schema["required"].(type) {
+	case []string:
+		reqNames = req
+	case []any:
+		for _, item := range req {
+			if s, ok := item.(string); ok {
+				reqNames = append(reqNames, s)
+			}
+		}
+	}
+	for _, r := range reqNames {
+		if !hasProps || props[r] == nil {
+			t.Errorf("%s (%s): required key %q missing from properties", toolName, path, r)
+		}
+	}
+	for key, rawProp := range props {
+		prop, ok := rawProp.(map[string]any)
+		if !ok || prop == nil {
+			t.Errorf("%s (%s.%s): property schema is not an object: %#v", toolName, path, key, rawProp)
+			continue
+		}
+		assertCompleteSchemaTree(t, toolName, path+"."+key, prop)
+	}
+	isArray := schema["type"] == "array"
+	if types, ok := schema["type"].([]string); ok {
+		for _, typ := range types {
+			if typ == "array" {
+				isArray = true
+			}
+		}
+	}
+	if isArray {
+		items, ok := schema["items"].(map[string]any)
+		if !ok || len(items) == 0 {
+			t.Errorf("%s (%s): array schema missing items", toolName, path)
+		} else {
+			assertCompleteSchemaTree(t, toolName, path+"[]", items)
+		}
+	}
+}
+
+func TestAllBuiltinToolsCompleteInputAndOutputSchemas(t *testing.T) {
+	noStructuredObjectOutput := map[string]bool{
+		"web_search":   true,
+		"web_fetch":    true,
+		"space_bots":   true,
+		"tool_execute": true,
+	}
+	samples := map[string]string{
+		"list_computers":              `{"computers":[{"id":"srv","spaceId":"sp","name":"Server","provider":"server","role":"server","capabilities":["commands","files"],"idleSeconds":300,"maxLifetimeSeconds":3600,"workspaceKind":"container"}],"defaultComputerId":"srv","serverComputerId":"srv"}`,
+		"memory_search":               `{"results":[{"id":"m1","content":"prefers concise answers","layer":"preference","pinned":true,"importance":"4","createdAt":"2026-01-01T00:00:00Z","tags":["preference"],"score":0.91}]}`,
+		"memory_remember":             `{"id":"m1","layer":"preference","stored":true}`,
+		"fs_list":                     `{"path":"/","entries":[{"name":"README.md","path":"/README.md","size":128,"mode":"0644","modTime":"2026-01-01T00:00:00Z","isDir":false}]}`,
+		"fs_read":                     `{"path":"/README.md","content":"# Hello","size":7}`,
+		"fs_write":                    `{"path":"/README.md","written":true}`,
+		"shell_exec":                  `{"stdout":"ok\n","stderr":"","exitCode":0,"executionMode":"host","isolated":true,"restrictedPolicyApplied":false,"timedOut":false,"cancelled":false,"truncated":false}`,
+		"codemode":                    `{"output":["done"],"wallMs":12,"truncated":false}`,
+		"apply_patch":                 `{"applied":true,"stdout":""}`,
+		"computer_screenshot":         `{"path":"/workspace/.zakura/screenshots/shot-1.png","size":2048}`,
+		"computer_click":              `{"ok":true,"x":100,"y":200}`,
+		"computer_type":               `{"ok":true,"typed":5}`,
+		"computer_key":                `{"ok":true,"key":"Return"}`,
+		"desktop_info":                `{"geometry":"1280 720","focusedWindow":"Terminal","uptime":"up 1 hour","display":":99"}`,
+		"browser_open":                `{"ok":true,"url":"https://example.com","title":"Example","text":"Hello"}`,
+		"browser_click":               `{"ok":true,"clicked":"#btn","title":"Example"}`,
+		"browser_type":                `{"ok":true,"typed":4,"title":"Example"}`,
+		"chat_read_file":              `{"name":"notes.txt","size":5,"nextOffset":5,"eof":true,"text":"hello"}`,
+		"chat_reply":                  `{"sent":true,"messageId":"bot:r:c","seq":3}`,
+		"chat_react":                  `{"reacted":true,"messageId":"m1","emoji":"👍"}`,
+		"chat_skip":                   `{"skipped":true}`,
+		"chat_group_send":             `{"sent":true,"groupId":"grp_1","groupName":"Dev","messageId":"bot:r:c","seq":9}`,
+		"chat_dm":                     `{"sent":true,"userId":"u1","agentId":"a1","sessionId":"s1","messageId":"botdm:r:c"}`,
+		"bot_talk":                    `{"sent":true,"replied":true,"skipped":false,"reply":"aligned","reason":"","messageId":"peer:r:c","replyId":"peer:r2:c2","peerAgentId":"a2","peerName":"Peer","peerSessionId":"peer-1"}`,
+		"ask_user":                    `{"requestId":"q1","status":"answered","summary":"User selected: yes","selected":["yes"]}`,
+		"list_sessions":               `{"sessions":[{"id":"s1","title":"Chat","kind":"chat","status":"active","model":"gpt","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]}`,
+		"search_sessions":             `{"query":"alpha","source":"agent","sessions":[{"id":"s1","title":"Chat","kind":"chat","status":"active","model":"","snippet":"alpha","matchType":"user_message","seq":1,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]}`,
+		"get_messages":                `{"sessionId":"s1","messages":[{"seq":1,"role":"user","content":"hi","createdAt":"2026-01-01T00:00:00Z"}]}`,
+		"import_session":              `{"sessionId":"s2","imported":2}`,
+		"list_routines":               `{"routines":[{"id":"rt1","name":"Daily","enabled":true,"schedule":"@daily","nextRunAt":"2026-01-02T00:00:00Z","lastRunAt":null,"lastStatus":null,"bypassToolApproval":false}]}`,
+		"create_routine":              `{"id":"rt1","name":"Daily","schedule":"@daily","nextRunAt":"2026-01-02T00:00:00Z","bypassToolApproval":false}`,
+		"update_routine":              `{"id":"rt1","enabled":true,"schedule":"@hourly","nextRunAt":"2026-01-01T01:00:00Z","bypassToolApproval":false}`,
+		"pause_routine":               `{"id":"rt1","enabled":false}`,
+		"delete_routine":              `{"deleted":true,"id":"rt1"}`,
+		"run_routine":                 `{"runId":"ar1","id":"ar1","sessionId":"s1","status":"running","prompt":"check"}`,
+		"list_automation_runs":        `{"runs":[{"id":"ar1","kind":"manual","status":"completed","prompt":"check","resultText":"ok","error":null,"createdAt":"2026-01-01T00:00:00Z"}]}`,
+		"delegate_agent":              `{"childSessionId":"cs1","childAgentId":"a2","status":"completed","response":"done"}`,
+		"list_mcp_resources":          `{"resources":[{"server":"Docs","uri":"docs://a","name":"A"}]}`,
+		"list_mcp_resource_templates": `{"templates":[{"server":"Docs","uriTemplate":"docs://{id}","name":"Doc"}]}`,
+		"read_mcp_resource":           `{"server":"Docs","uri":"docs://a","contents":[{"uri":"docs://a","mimeType":"text/plain","text":"hello"}]}`,
+		"list_skills":                 `{"skills":[{"name":"guide","description":"Space guide","path":"/skills/guide/SKILL.md"}]}`,
+		"read_skill":                  `{"path":"SKILL.md","content":"# Guide","size":7}`,
+		"tool_search":                 `{"tools":[{"name":"mcp__gh__search","description":"Search"}],"total":1}`,
+	}
+
+	all := builtinToolDefinitions(Agent{EnableMemory: true}, true, true, defaultPlatformWebToolDefaults())
+	for _, group := range []struct {
+		label string
+		tools []agentTool
+	}{
+		{"full", all},
+		{"sandbox", sandboxAgentCatalog().Tools},
+	} {
+		for _, tool := range group.tools {
+			label := group.label + "/" + tool.Name
+			if strings.TrimSpace(tool.Description) == "" {
+				t.Errorf("%s: missing tool description", label)
+			}
+			if _, err := compileToolSchema(label+":input", tool.InputSchema); err != nil {
+				t.Errorf("%s input schema failed compilation: %v", label, err)
+			}
+			assertCompleteSchemaTree(t, label, "input", tool.InputSchema)
+
+			if noStructuredObjectOutput[tool.Name] {
+				if tool.OutputSchema != nil {
+					t.Errorf("%s: expected nil OutputSchema for non-object output tool", label)
+				}
+				continue
+			}
+			if tool.OutputSchema == nil {
+				t.Errorf("%s: missing OutputSchema", label)
+				continue
+			}
+			if tool.OutputSchema["type"] != "object" {
+				t.Errorf("%s: OutputSchema top-level type must be object, got %#v", label, tool.OutputSchema["type"])
+			}
+			if _, err := compileToolSchema(label+":output", tool.OutputSchema); err != nil {
+				t.Errorf("%s output schema failed compilation: %v", label, err)
+			}
+			assertCompleteSchemaTree(t, label, "output", tool.OutputSchema)
+			sample, ok := samples[tool.Name]
+			if !ok {
+				t.Errorf("%s: missing output conformance sample", label)
+				continue
+			}
+			if err := validateToolOutput(tool, json.RawMessage(sample)); err != nil {
+				t.Errorf("%s sample failed OutputSchema validation: %v", label, err)
+			}
+		}
+	}
+}
+
 func TestNestedToolPreflightBeforeApproval(t *testing.T) {
 	for _, wrapper := range []bool{false, true} {
 		t.Run(fmt.Sprint(wrapper), func(t *testing.T) {

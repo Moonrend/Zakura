@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -284,6 +285,11 @@ func (h *handler) runMemoryRemember(ctx context.Context, tenant, agent string, a
 		layer = "note"
 	}
 	importance := strings.TrimSpace(builtinStringArg(args, "importance"))
+	if importance == "" {
+		if n := builtinIntArg(args, "importance", 0); n >= 1 && n <= 5 {
+			importance = strconv.Itoa(n)
+		}
+	}
 	switch importance {
 	case "1", "2", "3", "4", "5":
 	default:
@@ -367,6 +373,9 @@ func (h *handler) runFSList(ctx context.Context, tenant, agent string, args map[
 	resolved, entries, err := remote.list(ctx, target)
 	if err != nil {
 		return nil, err
+	}
+	if entries == nil {
+		entries = []runnerFSEntry{}
 	}
 	return builtinJSON(map[string]any{"path": resolved, "entries": entries})
 }

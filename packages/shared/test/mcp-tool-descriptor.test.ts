@@ -29,6 +29,15 @@ describe("mcp-tool-descriptor (ChatGPT Apps SDK)", () => {
     });
     assert.equal(share.readOnlyHint, false);
     assert.equal(share.openWorldHint, true);
+
+    for (const ro of ["read_skill", "read_mcp_resource", "chat_read_file", "tool_search"]) {
+      const ann = inferToolAnnotations(ro);
+      assert.equal(ann.readOnlyHint, true, `${ro} should be readOnly`);
+      assert.equal(ann.destructiveHint, false, `${ro} should not be destructive`);
+    }
+    assert.equal(inferToolAnnotations("apply_patch").destructiveHint, true);
+    assert.equal(inferToolAnnotations("delete_routine").destructiveHint, true);
+    assert.equal(inferToolAnnotations("browser_open").openWorldHint, true);
   });
 
   it("toPublicToolDescriptor 补齐 title/annotations/securitySchemes/_meta", () => {

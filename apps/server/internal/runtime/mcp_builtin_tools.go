@@ -95,7 +95,7 @@ func (h *handler) mcpBuiltinTools(ctx context.Context, p httpx.Principal, space 
 			props["computerId"] = map[string]any{"type": "string", "minLength": 1, "description": "Computer ID from list_computers. Defaults to this Space's server computer. Attached computers must already be connected; temporary computers require an Agent run."}
 		}
 		if mcpAgentBuiltin(tool.Name) && agentID == "" {
-			tool.InputSchema["properties"].(map[string]any)["agentId"] = map[string]any{"type": "string", "description": "Agent ID in this Space. Required because this operation uses that Agent's memory or configuration."}
+			tool.InputSchema["properties"].(map[string]any)["agentId"] = map[string]any{"type": "string", "minLength": 1, "description": "Agent ID in this Space. Required because this operation uses that Agent's memory or configuration."}
 			required, _ := tool.InputSchema["required"].([]string)
 			tool.InputSchema["required"] = append(required, "agentId")
 		}

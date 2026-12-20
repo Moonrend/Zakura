@@ -123,6 +123,9 @@ func (h *handler) runToolExecute(ctx context.Context, tenant, agent, session, to
 	if call.Name == "tool_execute" || call.Name == "codemode" {
 		return nil, errors.New("tool_execute cannot start tool_execute or codemode")
 	}
+	if len(call.Arguments) == 0 {
+		call.Arguments = json.RawMessage(`{}`)
+	}
 	return h.runCodemodeCall(ctx, tenant, agent, session, toolCallID+"/execute", call.Name, call.Arguments)
 }
 

@@ -58,6 +58,7 @@ export type AgentDetail = AgentListItem & {
     spaceScoped: boolean;
     providerId?: string;
     inputSchema?: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
   }>;
   resources?: Array<{
     uri: string;

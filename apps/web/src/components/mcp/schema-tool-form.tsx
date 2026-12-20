@@ -166,8 +166,13 @@ export function SchemaToolForm({
                 min={field.minimum}
                 max={field.maximum}
                 onChange={(e) => {
-                  const n = e.target.value === "" ? undefined : Number(e.target.value);
-                  onChange({ ...value, [name]: n });
+                  const next = { ...value };
+                  if (e.target.value === "") {
+                    delete next[name];
+                  } else {
+                    next[name] = Number(e.target.value);
+                  }
+                  onChange(next);
                 }}
               />
             ) : null}
@@ -213,7 +218,15 @@ export function SchemaToolForm({
                       : undefined
                 }
                 value={current == null ? "" : String(current)}
-                onChange={(e) => onChange({ ...value, [name]: e.target.value })}
+                onChange={(e) => {
+                  const next = { ...value };
+                  if (e.target.value === "" && !isRequired && field.default === undefined) {
+                    delete next[name];
+                  } else {
+                    next[name] = e.target.value;
+                  }
+                  onChange(next);
+                }}
               />
             ) : null}
           </div>

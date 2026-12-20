@@ -82,6 +82,7 @@ func toolSchemaText(schema any, parts *[]string) {
 func buildToolSearchDoc(t agentTool) toolSearchDoc {
 	parts := []string{t.Name, strings.ReplaceAll(t.Name, "_", " "), t.Description, t.ServerName, t.ServerRef, t.ServerDescription}
 	toolSchemaText(t.InputSchema, &parts)
+	toolSchemaText(t.OutputSchema, &parts)
 	filtered := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if strings.TrimSpace(part) != "" {

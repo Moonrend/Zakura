@@ -18,11 +18,12 @@ func mcpDiscoveryCatalog(exposed []exposedMCPTool) agentCatalog {
 		_ = json.Unmarshal(item.Instance.Config, &cfg)
 		description, _ := item.Tool["description"].(string)
 		schema, _ := item.Tool["inputSchema"].(map[string]any)
+		outputSchema, _ := item.Tool["outputSchema"].(map[string]any)
 		serverDescription, _ := cfg["description"].(string)
 		catalog.Tools = append(catalog.Tools, agentTool{
 			Name: mcpToolModelName(item.Instance.Ref, item.Instance.Name, item.LocalName),
 			Kind: "mcp", InstanceID: item.Instance.ID, LocalName: item.LocalName,
-			Description: description, InputSchema: schema,
+			Description: description, InputSchema: normalizeToolSchema(schema), OutputSchema: normalizeOutputSchema(outputSchema),
 			Exposure:   toolExposureOf(cfg, item.LocalName),
 			ServerName: item.Instance.Name, ServerRef: item.Instance.Ref, ServerDescription: serverDescription,
 		})
@@ -31,15 +32,16 @@ func mcpDiscoveryCatalog(exposed []exposedMCPTool) agentCatalog {
 }
 
 func mcpListedTool(tool agentTool) map[string]any {
-	schema := tool.InputSchema
-	if schema == nil {
-		schema = map[string]any{"type": "object", "properties": map[string]any{}}
+	schema := normalizeToolSchema(tool.InputSchema)
+	out := map[string]any{"name": tool.Name, "description": tool.Description, "inputSchema": schema}
+	if outputSchema := normalizeOutputSchema(tool.OutputSchema); len(outputSchema) > 0 {
+		out["outputSchema"] = outputSchema
 	}
-	return map[string]any{"name": tool.Name, "description": tool.Description, "inputSchema": schema}
+	return out
 }
 
 func compactMCPTools(catalog agentCatalog) []map[string]any {
-	search := directBuiltin("tool_search", TOOL_SEARCH_DESCRIPTION, toolDiscoveryProperties())
+	search := toolSearchDefinition()
 	if hints := renderServerHints(catalog); hints != "" {
 		search.Description += "\n\n" + hints
 	}
@@ -57,6 +59,19 @@ func mcpStructuredResult(value any) map[string]any {
 	return map[string]any{
 		"content":           []map[string]any{{"type": "text", "text": string(raw)}},
 		"structuredContent": value,
+	}
+}
+
+func mcpBuiltinCallResult(raw json.RawMessage) map[string]any {
+	var obj map[string]any
+	if json.Valid(raw) && json.Unmarshal(raw, &obj) == nil && obj != nil {
+		return map[string]any{
+			"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+			"structuredContent": json.RawMessage(raw),
+		}
+	}
+	return map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(raw)}},
 	}
 }
 

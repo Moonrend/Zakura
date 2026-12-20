@@ -10,11 +10,26 @@ import (
 
 func skillToolDefinitions() []agentTool {
 	return []agentTool{
-		directBuiltin("list_skills", "List installed skills available in this Space, with names and descriptions. Read a skill before following its instructions.", map[string]any{}),
-		directBuiltin("read_skill", "Read an installed skill's instructions or supporting file. Use a name from list_skills. Files are scoped to that installed skill.", map[string]any{
-			"name": map[string]any{"type": "string", "description": "Installed skill name."},
-			"path": map[string]any{"type": "string", "description": "File path inside the skill. Default SKILL.md."},
-		}, "name"),
+		directBuiltinWithOutput("list_skills", "List installed skills available in this Space, with names, descriptions and SKILL.md paths. Read a skill before following its instructions.", map[string]any{}, objectOutputSchema(map[string]any{
+			"skills": map[string]any{
+				"type":        "array",
+				"description": "Installed and enabled skills available in this scope.",
+				"items": objectOutputSchema(map[string]any{
+					"name":        map[string]any{"type": "string", "description": "Installed skill name accepted by read_skill."},
+					"description": map[string]any{"type": "string", "description": "Skill summary description."},
+					"path":        map[string]any{"type": "string", "description": "Skill manifest path (e.g. \"/skills/<name>/SKILL.md\")."},
+				}, "name", "description", "path"),
+			},
+		}, "skills")),
+		directBuiltinWithOutput("read_skill", "Read an installed skill's instructions or supporting file. Use a name from list_skills. Files are scoped to that installed skill.", map[string]any{
+			"name": map[string]any{"type": "string", "minLength": 1, "description": "Installed skill name from list_skills."},
+			"path": map[string]any{"type": "string", "default": "SKILL.md", "description": "Relative file path inside the skill package. Default \"SKILL.md\"."},
+		}, objectOutputSchema(map[string]any{
+			"path":     map[string]any{"type": "string", "description": "Relative file path inside the skill package."},
+			"content":  map[string]any{"type": "string", "description": "File contents."},
+			"encoding": map[string]any{"type": "string", "description": "Optional content encoding when non-default."},
+			"size":     map[string]any{"type": "integer", "minimum": 0, "description": "Content size in bytes."},
+		}, "path", "content", "size"), "name"),
 	}
 }
 

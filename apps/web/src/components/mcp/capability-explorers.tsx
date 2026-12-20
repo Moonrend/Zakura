@@ -39,6 +39,7 @@ export type McpToolRow = {
   providerId?: string;
   instanceId?: string;
   inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   localName?: string;
   spaceScoped?: boolean;
 };
@@ -189,6 +190,16 @@ export function McpToolsExplorer({
                 value={args}
                 onChange={setArgs}
               />
+              {selected.outputSchema ? (
+                <details className="rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+                  <summary className="cursor-pointer text-xs text-muted-foreground">
+                    输出格式（Output Schema）
+                  </summary>
+                  <pre className="mt-2 max-h-48 overflow-auto font-mono text-[11px] whitespace-pre-wrap text-muted-foreground">
+                    {JSON.stringify(selected.outputSchema, null, 2)}
+                  </pre>
+                </details>
+              ) : null}
               <Button disabled={calling} onClick={() => void runTool()}>
                 <Play />
                 {calling ? "调用中…" : "运行"}

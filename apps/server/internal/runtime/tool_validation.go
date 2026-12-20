@@ -26,6 +26,43 @@ var toolSchemas = struct {
 	entries map[[32]byte]*jsonschema.Schema
 }{entries: make(map[[32]byte]*jsonschema.Schema)}
 
+func compileToolSchema(toolName string, schema map[string]any) (*jsonschema.Schema, error) {
+	raw, err := json.Marshal(schema)
+	if err != nil || len(raw) > toolSchemaMaxBytes {
+		return nil, fmt.Errorf("invalid schema for tool %s: schema must fit in 1 MiB", toolName)
+	}
+	key := sha256.Sum256(raw)
+	toolSchemas.Lock()
+	compiled := toolSchemas.entries[key]
+	toolSchemas.Unlock()
+	if compiled != nil {
+		return compiled, nil
+	}
+	var doc any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.UseLoader(toolSchemaLoader{})
+	const location = "https://zakura.invalid/tool-schema.json"
+	if err = compiler.AddResource(location, doc); err == nil {
+		compiled, err = compiler.Compile(location)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid schema for tool %s: %w", toolName, err)
+	}
+	toolSchemas.Lock()
+	if len(toolSchemas.entries) >= 256 {
+		clear(toolSchemas.entries)
+	}
+	toolSchemas.entries[key] = compiled
+	toolSchemas.Unlock()
+	return compiled, nil
+}
+
 // validateToolArguments never changes arguments or loads external resources.
 // Callers pass the catalog snapshot they already used to resolve the tool.
 func validateToolArguments(tool agentTool, args json.RawMessage) error {
@@ -48,40 +85,35 @@ func validateToolArguments(tool agentTool, args json.RawMessage) error {
 	if schema == nil {
 		return nil
 	}
-	raw, err := json.Marshal(schema)
-	if err != nil || len(raw) > toolSchemaMaxBytes {
-		return fmt.Errorf("invalid schema for tool %s: schema must fit in 1 MiB", tool.Name)
-	}
-	key := sha256.Sum256(raw)
-	toolSchemas.Lock()
-	compiled := toolSchemas.entries[key]
-	toolSchemas.Unlock()
-	if compiled == nil {
-		var doc any
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if err := decoder.Decode(&doc); err != nil {
-			return err
-		}
-		compiler := jsonschema.NewCompiler()
-		compiler.DefaultDraft(jsonschema.Draft2020)
-		compiler.UseLoader(toolSchemaLoader{})
-		const location = "https://zakura.invalid/tool-schema.json"
-		if err = compiler.AddResource(location, doc); err == nil {
-			compiled, err = compiler.Compile(location)
-		}
-		if err != nil {
-			return fmt.Errorf("invalid schema for tool %s: %w", tool.Name, err)
-		}
-		toolSchemas.Lock()
-		if len(toolSchemas.entries) >= 128 {
-			clear(toolSchemas.entries)
-		}
-		toolSchemas.entries[key] = compiled
-		toolSchemas.Unlock()
+	compiled, err := compileToolSchema(tool.Name, schema)
+	if err != nil {
+		return err
 	}
 	if err := compiled.Validate(value); err != nil {
 		return fmt.Errorf("invalid arguments for %s: %w", tool.Name, err)
+	}
+	return nil
+}
+
+func validateToolOutput(tool agentTool, out json.RawMessage) error {
+	if tool.OutputSchema == nil {
+		return nil
+	}
+	if !json.Valid(out) {
+		return fmt.Errorf("invalid JSON output for %s", tool.Name)
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	compiled, err := compileToolSchema(tool.Name, tool.OutputSchema)
+	if err != nil {
+		return err
+	}
+	if err := compiled.Validate(value); err != nil {
+		return fmt.Errorf("invalid output for %s: %w", tool.Name, err)
 	}
 	return nil
 }

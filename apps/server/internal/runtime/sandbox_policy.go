@@ -54,8 +54,11 @@ func (h *handler) sandboxToolPolicy(ctx context.Context, tenant, agent, name str
 }
 
 func sandboxAgentCatalog() agentCatalog {
-	return agentCatalog{Tools: []agentTool{directBuiltin("shell_exec", "Execute in the configured restricted sandbox. Workspace is read-only; only bounded /tmp is writable. No network. Only shell_exec and ask_user are allowed; ACP adapters are unavailable.", map[string]any{
-		"command":    map[string]any{"type": "string"},
-		"timeout_ms": map[string]any{"type": "integer", "description": "Deadline in ms, maximum 300000."},
-	}, "command"), directBuiltin("ask_user", "Ask the user a question and wait for their reply.", map[string]any{"question": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}}, "question")}}
+	return agentCatalog{Tools: []agentTool{
+		directBuiltinWithOutput("shell_exec", "Execute in the configured restricted sandbox. Workspace is read-only; only bounded /tmp is writable. No network. Only shell_exec and ask_user are allowed; ACP adapters are unavailable.", map[string]any{
+			"command":    map[string]any{"type": "string", "minLength": 1, "description": "Shell command to execute in the restricted sandbox (via bash -lc)."},
+			"timeout_ms": map[string]any{"type": "integer", "minimum": 1, "default": 60000, "description": "Deadline in ms (clamped to 1000–300000). Default 60000."},
+		}, shellExecOutputSchema(), "command"),
+		askUserToolDefinition(),
+	}}
 }

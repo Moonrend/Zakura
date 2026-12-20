@@ -269,11 +269,12 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		if h.deps.Gorm.Dialector.Name() == "postgres" {
 			body = "zakura_history_text(e.type,e.payload_json)"
 		}
-		var rows []struct {
+		type eventRow struct {
 			Seq  int64  `json:"seq" gorm:"column:seq"`
 			Type string `json:"type" gorm:"column:type"`
 			Text string `json:"text" gorm:"column:body"`
 		}
+		rows := make([]eventRow, 0)
 		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body`+from+` AND e.seq BETWEEN ? AND ? AND e.type IN `+searchableEventTypesSQL+` ORDER BY e.seq`, tenant, scope, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
 		if err != nil {
 			return nil, err

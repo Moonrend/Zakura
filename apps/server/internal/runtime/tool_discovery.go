@@ -22,12 +22,13 @@ type toolDiscoveryQuery struct {
 }
 
 type toolDiscoveryEntry struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Server      string         `json:"server,omitempty"`
-	InputSchema map[string]any `json:"inputSchema,omitempty"`
-	Call        string         `json:"call,omitempty"`
-	Execute     map[string]any `json:"execute,omitempty"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	Server       string         `json:"server,omitempty"`
+	InputSchema  map[string]any `json:"inputSchema,omitempty"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	Call         string         `json:"call,omitempty"`
+	Execute      map[string]any `json:"execute,omitempty"`
 }
 
 type toolDiscoveryResult struct {
@@ -86,10 +87,8 @@ func discoverTools(tools []agentTool, disabled map[string]bool, query toolDiscov
 	for _, tool := range candidates[start:end] {
 		entry := toolDiscoveryEntry{Name: tool.Name, Description: tool.Description, Server: tool.ServerRef}
 		if query.IncludeSchemas || len(names) > 0 {
-			entry.InputSchema = tool.InputSchema
-			if entry.InputSchema == nil {
-				entry.InputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
+			entry.InputSchema = normalizeToolSchema(tool.InputSchema)
+			entry.OutputSchema = normalizeOutputSchema(tool.OutputSchema)
 			name, _ := json.Marshal(tool.Name)
 			entry.Call = fmt.Sprintf("await tools[%s](args)", name)
 			entry.Execute = map[string]any{"name": tool.Name, "arguments": map[string]any{}}
@@ -106,11 +105,35 @@ func discoverTools(tools []agentTool, disabled map[string]bool, query toolDiscov
 
 func toolDiscoveryProperties() map[string]any {
 	return map[string]any{
-		"query":          map[string]any{"type": "string", "description": "Keywords or an exact tool name. Omit to browse."},
-		"names":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": toolDiscoveryMaxResults, "description": "Exact names to describe."},
-		"server":         map[string]any{"type": "string", "description": "Optional server name or ref."},
-		"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": toolDiscoveryMaxResults, "description": "Default 8."},
-		"offset":         map[string]any{"type": "integer", "minimum": 0, "description": "Use nextOffset from the previous response."},
-		"includeSchemas": map[string]any{"type": "boolean", "description": "Return full input schemas for selected tools. Default false."},
+		"query":          map[string]any{"type": "string", "description": "Keywords or an exact tool name to search upstream MCP tools. Omit to browse."},
+		"names":          map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "maxItems": toolDiscoveryMaxResults, "description": "Exact tool names (upstream MCP or built-in) to inspect full inputSchema and outputSchema."},
+		"server":         map[string]any{"type": "string", "description": "Optional MCP server name or component ref filter."},
+		"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": toolDiscoveryMaxResults, "default": 8, "description": "Max results (1–20). Default 8."},
+		"offset":         map[string]any{"type": "integer", "minimum": 0, "default": 0, "description": "Pagination offset from nextOffset in the previous response. Default 0."},
+		"includeSchemas": map[string]any{"type": "boolean", "default": false, "description": "Return full inputSchema, outputSchema (if any), and call templates for selected tools. Default false."},
 	}
+}
+
+func toolSearchOutputSchema() map[string]any {
+	return objectOutputSchema(map[string]any{
+		"tools": map[string]any{
+			"type":        "array",
+			"description": "Matched tool descriptors.",
+			"items": objectOutputSchema(map[string]any{
+				"name":         map[string]any{"type": "string", "description": "Exact tool name to call."},
+				"description":  map[string]any{"type": "string", "description": "Tool summary or full description."},
+				"server":       map[string]any{"type": "string", "description": "MCP server ref when backed by an upstream MCP server."},
+				"inputSchema":  map[string]any{"type": "object", "description": "JSON Schema of tool input arguments (included when includeSchemas is true or names is set)."},
+				"outputSchema": map[string]any{"type": "object", "description": "JSON Schema of structured tool output if declared (included when includeSchemas is true or names is set)."},
+				"call":         map[string]any{"type": "string", "description": "JavaScript invocation template for codemode."},
+				"execute":      map[string]any{"type": "object", "description": "Invocation template for tool_execute."},
+			}, "name", "description"),
+		},
+		"total":      map[string]any{"type": "integer", "minimum": 0, "description": "Total number of matching tools."},
+		"nextOffset": map[string]any{"type": "integer", "minimum": 0, "description": "Offset for the next page when more results remain."},
+	}, "tools", "total")
+}
+
+func toolSearchDefinition() agentTool {
+	return directBuiltinWithOutput("tool_search", TOOL_SEARCH_DESCRIPTION, toolDiscoveryProperties(), toolSearchOutputSchema())
 }
