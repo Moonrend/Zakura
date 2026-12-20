@@ -3,6 +3,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -344,5 +346,91 @@ func TestACPEnablingWithoutModelProviderDefaultsToZakuraAndHealsEmptyNative(t *t
 	}
 	if _, err := h.acpProfile(userCtx, "tenant", legacyAgent.ID, "claude-code"); err == nil || !strings.Contains(err.Error(), "ACP profile requires") {
 		t.Fatalf("expected non-zakura-route profile without API key to still fail, got: %v", err)
+	}
+}
+
+func TestACPZakuraRouteHealsLegacyZakKeyAndStaleComposeBaseURL(t *testing.T) {
+	d := testDeps(t)
+	d.PublicURL = "https://zakura-api.moonrend.com"
+	_ = seedTenant(t, d, "tenant")
+	store := NewStore(d)
+	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "RemoteNodeSpace", WorkspaceKind: "container"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := store.CreateAgent(context.Background(), "tenant", Agent{Name: "Coder", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{deps: d, store: store}
+
+	// Seed an active legacy `zak_` Space gateway key (pre-`zak_acp_` format) and a stale
+	// internal Docker Compose base URL (`http://zakura:8787/v1`) as observed in production.
+	legacyKey := "zak_legacy_route_secret_1234567890"
+	sum := sha256.Sum256([]byte(legacyKey))
+	if err := d.Gorm.Table("api_keys").Create(map[string]any{
+		"id":         store.id(),
+		"tenant_id":  "tenant",
+		"space_id":   space.ID,
+		"name":       "acp:codex:zakura-route",
+		"key_prefix": legacyKey[:12],
+		"key_hash":   hex.EncodeToString(sum[:]),
+		"scopes":     `["gateway:models","gateway:chat"]`,
+		"created_at": runtimeTimeString(store.now()),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{
+		"agents": map[string]any{
+			"codex": map[string]any{
+				"enabled":       true,
+				"setupMode":     "oauth",
+				"modelProvider": "zakura",
+				"managed": map[string]any{
+					"zakura_api_key":  legacyKey,
+					"zakura_base_url": "http://zakura:8787/v1",
+				},
+			},
+			"opencode": map[string]any{
+				"enabled":       true,
+				"setupMode":     "api_key",
+				"modelProvider": "zakura",
+				"managed": map[string]any{
+					"zakura_api_key":  "zak_revoked_or_missing_key",
+					"zakura_base_url": "http://zakura:8787/v1",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	userCtx := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", UserID: "user-1", Role: "owner"})
+
+	// 1. Active legacy `zak_` key is preserved while stale `http://zakura:8787/v1` heals to PublicURL/v1.
+	codexProfile, err := h.acpProfile(userCtx, "tenant", agent.ID, "codex")
+	if err != nil {
+		t.Fatalf("acpProfile(codex) failed: %v", err)
+	}
+	codexEnv := stringMap(codexProfile["env"])
+	if codexEnv["OPENAI_API_KEY"] != legacyKey {
+		t.Fatalf("expected active legacy zak_ key to be preserved, got %q", codexEnv["OPENAI_API_KEY"])
+	}
+	if codexEnv["OPENAI_BASE_URL"] != "https://zakura-api.moonrend.com/v1" || codexEnv["ZAKURA_BASE_URL"] != "https://zakura-api.moonrend.com/v1" {
+		t.Fatalf("expected healed public gateway base URL, got OPENAI_BASE_URL=%q ZAKURA_BASE_URL=%q", codexEnv["OPENAI_BASE_URL"], codexEnv["ZAKURA_BASE_URL"])
+	}
+
+	// 2. Missing/revoked legacy `zak_` key mints a fresh `zak_acp_` key AND heals `zakura_base_url`.
+	opencodeProfile, err := h.acpProfile(userCtx, "tenant", agent.ID, "opencode")
+	if err != nil {
+		t.Fatalf("acpProfile(opencode) failed: %v", err)
+	}
+	opencodeEnv := stringMap(opencodeProfile["env"])
+	if !strings.HasPrefix(opencodeEnv["OPENAI_API_KEY"], acpManagedKeyPrefix) {
+		t.Fatalf("expected missing legacy zak_ key to heal to %s*, got %q", acpManagedKeyPrefix, opencodeEnv["OPENAI_API_KEY"])
+	}
+	if opencodeEnv["OPENAI_BASE_URL"] != "https://zakura-api.moonrend.com/v1" {
+		t.Fatalf("expected healed opencode OPENAI_BASE_URL, got %q", opencodeEnv["OPENAI_BASE_URL"])
 	}
 }

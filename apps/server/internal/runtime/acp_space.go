@@ -185,14 +185,17 @@ func (h *handler) acpManagedGatewayKeyActive(ctx context.Context, tenant, spaceI
 	if key == "" || isMaskedACPSecret(key) {
 		return false
 	}
-	if !strings.HasPrefix(key, acpManagedKeyPrefix) {
+	if !strings.HasPrefix(key, "zak_") {
 		return true
 	}
 	sum := sha256.Sum256([]byte(key))
-	var valid int
+	var scopes string
 	now := h.store.now().UTC().Format(time.RFC3339Nano)
-	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM api_keys WHERE key_hash=? AND tenant_id=? AND space_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`), hex.EncodeToString(sum[:]), tenant, spaceID, now).Scan(&valid)
-	return err == nil && valid == 1
+	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT scopes FROM api_keys WHERE key_hash=? AND tenant_id=? AND space_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`), hex.EncodeToString(sum[:]), tenant, spaceID, now).Scan(&scopes)
+	if err != nil {
+		return false
+	}
+	return apiKeyScopeAllows(httpx.Principal{APIKey: true, SpaceID: spaceID, APIKeyScopes: scopes}, "gateway", "gateway:chat")
 }
 
 func (h *handler) mintSpaceACPGatewayKey(ctx context.Context, tenant, spaceID, userID string) (string, error) {
@@ -300,7 +303,7 @@ func (h *handler) ensureSpaceACPZakuraRoutes(ctx context.Context, actor httpx.Pr
 		}
 		expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
 		baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
-		if expectedBaseURL != "" && (baseURL == "" || (strings.HasPrefix(key, acpManagedKeyPrefix) && baseURL != expectedBaseURL)) {
+		if expectedBaseURL != "" && baseURL != expectedBaseURL {
 			setup.Managed["zakura_base_url"] = expectedBaseURL
 			changed = true
 		}
@@ -327,7 +330,7 @@ func (h *handler) healSpaceACPZakuraRoute(ctx context.Context, s Space, cfg map[
 	key := strings.TrimSpace(setup.Managed["zakura_api_key"])
 	baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
 	keyActive := h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, key)
-	needsBaseURL := expectedBaseURL != "" && (baseURL == "" || (strings.HasPrefix(key, acpManagedKeyPrefix) && baseURL != expectedBaseURL))
+	needsBaseURL := expectedBaseURL != "" && baseURL != expectedBaseURL
 	if !fallback && keyActive && !needsBaseURL {
 		return raw, nil
 	}
