@@ -88,6 +88,10 @@ import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { api, ApiError } from "@/lib/api";
 import { type AgentListItem } from "@/lib/agents";
 import { BotThread, type BotProfileMeta, type BotReplyTarget } from "./bot-thread";
+import {
+  BotFloatingCollapseButton,
+  useBotLongMessageCollapse,
+} from "./bot-message-content";
 import type { BotMessageReaction } from "./bot-message-menu";
 import {
   SpaceBotInbox,
@@ -1037,7 +1041,16 @@ export function ChatApp() {
     atBottom,
     scrollToBottom,
     sync: syncScroll,
+    suppressStickForFrame,
   } = useStickToBottom<HTMLDivElement, HTMLDivElement>(140);
+
+  const agentPaneBotCollapse = useBotLongMessageCollapse({
+    sessionKey: `${agentId ?? ""}:${sessionId ?? "draft"}`,
+    viewportEl: scrollEl,
+    onScrollAnchored: () => {
+      suppressStickForFrame();
+    },
+  });
 
   // 初始按视口决定：桌面展开，移动端收起（覆盖式抽屉，避免首帧闪现）
   useEffect(() => {
@@ -4027,6 +4040,11 @@ export function ChatApp() {
               sessionId={sessionId}
               isBotGroup={isCurrentBotGroup}
               botProfiles={botProfiles}
+              isBotMessageExpanded={agentPaneBotCollapse.isExpanded}
+              onExpandBotMessage={agentPaneBotCollapse.expandMessage}
+              onBotMessageCollapsibleChange={
+                agentPaneBotCollapse.registerCollapsible
+              }
               canAct={!isGatewaySession && (hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID) && !runActive && !sending}
               editingMessageId={editingTarget?.messageId ?? null}
               readOnly={isGatewaySession}
@@ -4106,29 +4124,35 @@ export function ChatApp() {
               }
             }}
           /> : null}
-          <AnimatePresence>
-            {!atBottom && !emptyConversation ? (
-              <motion.div
-                key="scroll-to-bottom"
-                initial={{ opacity: 0, y: 8, scale: 0.92 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 6, scale: 0.92 }}
-                transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
-                className="absolute top-0 left-1/2 z-10 -translate-x-1/2 -translate-y-[calc(100%+0.375rem)]"
-              >
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => scrollToBottom("smooth")}
-                  className="h-auto gap-1 rounded-full border-border/60 bg-popover px-3 py-1.5 text-xs font-normal text-muted-foreground shadow-surface-3 hover:text-foreground"
+          <div className="pointer-events-none absolute top-0 left-1/2 z-10 flex -translate-x-1/2 -translate-y-[calc(100%+0.375rem)] items-center gap-2">
+            <BotFloatingCollapseButton
+              visible={agentPaneBotCollapse.activeExpandedMessageId !== null}
+              onClick={agentPaneBotCollapse.collapseActiveMessage}
+            />
+            <AnimatePresence>
+              {!atBottom && !emptyConversation ? (
+                <motion.div
+                  key="scroll-to-bottom"
+                  initial={{ opacity: 0, y: 8, scale: 0.92 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6, scale: 0.92 }}
+                  transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
+                  className="pointer-events-auto"
                 >
-                  <ArrowDown className="size-3.5" />
-                  回到底部
-                </Button>
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => scrollToBottom("smooth")}
+                    className="h-auto gap-1 rounded-full border-border/60 bg-popover px-3 py-1.5 text-xs font-normal text-muted-foreground shadow-surface-3 hover:text-foreground"
+                  >
+                    <ArrowDown className="size-3.5" />
+                    回到底部
+                  </Button>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
           {agentId && sessionId && !isNewSession && !isGatewaySession && agent?.spaceId && (
             <div className="mx-auto mb-2 max-w-3xl">
               <ComputerSessionApproval agentId={agentId} sessionId={sessionId} spaceId={agent.spaceId} />

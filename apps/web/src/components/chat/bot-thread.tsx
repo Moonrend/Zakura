@@ -16,6 +16,11 @@ import { AgentCharacter } from "./agent-character";
 import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
 import { BotFile } from "./bot-file";
+import {
+  BotCollapsibleText,
+  BotFloatingCollapseButton,
+  useBotLongMessageCollapse,
+} from "./bot-message-content";
 import { BotMessageMenu, type BotMessageReaction } from "./bot-message-menu";
 import type {
   SpaceBotActiveMember,
@@ -143,6 +148,7 @@ export function BotThread({
   const isMobile = useIsMobile();
   const list = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const mountedAt = useRef(Date.now());
   const following = useRef(true);
   const dock = useRef<HTMLDivElement>(null);
@@ -397,6 +403,19 @@ export function BotThread({
     count: messages.length,
     scrollHeight: 0,
     scrollTop: 0,
+  });
+
+  const botCollapse = useBotLongMessageCollapse({
+    sessionKey,
+    viewportRef: list,
+    headerRef,
+    bottomDockRef: dock,
+    onScrollAnchored: (viewport) => {
+      following.current =
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
+      scrollSnapshotRef.current.scrollTop = viewport.scrollTop;
+      scrollSnapshotRef.current.scrollHeight = viewport.scrollHeight;
+    },
   });
 
   const requestOlderHistory = useCallback(() => {
@@ -688,7 +707,11 @@ export function BotThread({
     const viewport = list.current;
     if (!viewport || !content.current) return;
     const observer = new ResizeObserver(() => {
-      if (following.current && !loadingOlder) {
+      if (
+        !botCollapse.skipAutoFollowRef.current &&
+        following.current &&
+        !loadingOlder
+      ) {
         viewport.scrollTop = viewport.scrollHeight;
       }
       scrollSnapshotRef.current.scrollHeight = viewport.scrollHeight;
@@ -696,7 +719,7 @@ export function BotThread({
     });
     observer.observe(content.current);
     return () => observer.disconnect();
-  }, [loadingOlder, sessionKey]);
+  }, [botCollapse.skipAutoFollowRef, loadingOlder, sessionKey]);
 
   useLayoutEffect(() => {
     const bar = dock.current;
@@ -705,7 +728,11 @@ export function BotThread({
     if (!bar || !body) return;
     const sync = () => {
       body.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height) + 12}px`;
-      if (following.current && list.current) {
+      if (
+        !botCollapse.skipAutoFollowRef.current &&
+        following.current &&
+        list.current
+      ) {
         list.current.scrollTop = list.current.scrollHeight;
       }
     };
@@ -716,7 +743,7 @@ export function BotThread({
     return () => {
       observer.disconnect();
     };
-  }, [sessionKey, keyboardOpen]);
+  }, [botCollapse.skipAutoFollowRef, sessionKey, keyboardOpen]);
 
   const canSend = !pending && Boolean(value.trim() || attachments.length);
 
@@ -750,7 +777,10 @@ export function BotThread({
           openInbox();
       }}
     >
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-4 py-2 md:pointer-events-auto md:static md:min-h-[51px] md:border-b md:py-0">
+      <header
+        ref={headerRef}
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-4 py-2 md:pointer-events-auto md:static md:min-h-[51px] md:border-b md:py-0"
+      >
         <Button
           variant="ghost"
           size="icon"
@@ -1267,6 +1297,7 @@ export function BotThread({
                   </time>
                 )}
                 <div
+                  data-bot-collapsible-id={!m.isUserMsg ? m.messageId : undefined}
                   className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}
                 >
                   {group && !m.mine ? (
@@ -1353,6 +1384,9 @@ export function BotThread({
                           mine={m.mine}
                           text={m.text}
                           viewer={viewer}
+                          disableActiveScale={
+                            !m.isUserMsg && botCollapse.isExpanded(m.messageId)
+                          }
                           liveReactions={reactionsByMessageId.get(m.messageId)}
                           path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`}
                           reply={() => {
@@ -1373,7 +1407,20 @@ export function BotThread({
                             );
                             editor.current?.focus();
                           }}
-                        />
+                        >
+                          {!m.isUserMsg ? (
+                            <BotCollapsibleText
+                              messageId={m.messageId}
+                              text={m.text}
+                              expanded={botCollapse.isExpanded(m.messageId)}
+                              defaultLineHeightPx={isMobile ? 23 : 20}
+                              onExpand={botCollapse.expandMessage}
+                              onCollapsibleChange={
+                                botCollapse.registerCollapsible
+                              }
+                            />
+                          ) : undefined}
+                        </BotMessageMenu>
                       )}
                     {m.files.map((file, index) => (
                       <BotFile
@@ -1492,6 +1539,12 @@ export function BotThread({
             : "pb-[max(.75rem,var(--vv-safe-bottom,env(safe-area-inset-bottom)))]",
         )}
       >
+        <div className="pointer-events-none absolute inset-x-0 bottom-full mb-2 flex justify-center">
+          <BotFloatingCollapseButton
+            visible={botCollapse.activeExpandedMessageId !== null}
+            onClick={botCollapse.collapseActiveMessage}
+          />
+        </div>
         <motion.form
           key={`dock-pulse:${sendPulse}`}
           initial={

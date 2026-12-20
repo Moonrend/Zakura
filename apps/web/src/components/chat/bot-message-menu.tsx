@@ -1,6 +1,6 @@
 "use client";
 import { ContextMenu } from "@base-ui/react/context-menu";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 
@@ -18,6 +18,8 @@ export function BotMessageMenu({
   viewer,
   reply,
   liveReactions,
+  disableActiveScale = false,
+  children,
 }: {
   text: string;
   mine: boolean;
@@ -25,9 +27,12 @@ export function BotMessageMenu({
   viewer?: string;
   reply: () => void;
   liveReactions?: BotMessageReaction[];
+  disableActiveScale?: boolean;
+  children?: ReactNode;
 }) {
   const [fetchedReactions, setFetchedReactions] = useState<BotMessageReaction[] | null>(null);
   const mouseHold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const didLongPressRef = useRef(false);
   const cancelHold = () => clearTimeout(mouseHold.current);
   useEffect(() => cancelHold, []);
 
@@ -83,23 +88,23 @@ export function BotMessageMenu({
         <ContextMenu.Trigger
           tabIndex={0}
           onPointerDown={(event) => {
+            didLongPressRef.current = false;
             if (event.pointerType !== "mouse" || event.button !== 0) return;
             const target = event.currentTarget;
             const { clientX, clientY } = event;
             cancelHold();
-            mouseHold.current = setTimeout(
-              () =>
-                target.dispatchEvent(
-                  new MouseEvent("contextmenu", {
-                    bubbles: true,
-                    cancelable: true,
-                    clientX,
-                    clientY,
-                    button: 2,
-                  }),
-                ),
-              450,
-            );
+            mouseHold.current = setTimeout(() => {
+              didLongPressRef.current = true;
+              target.dispatchEvent(
+                new MouseEvent("contextmenu", {
+                  bubbles: true,
+                  cancelable: true,
+                  clientX,
+                  clientY,
+                  button: 2,
+                }),
+              );
+            }, 450);
           }}
           onPointerMove={(event) => {
             if (event.movementX || event.movementY) cancelHold();
@@ -107,9 +112,16 @@ export function BotMessageMenu({
           onPointerUp={cancelHold}
           onPointerCancel={cancelHold}
           onPointerLeave={cancelHold}
-          className={`relative block max-w-full select-none motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] rounded-[18px] px-3.5 py-2 text-[17px] leading-[23px] md:text-[14px] md:leading-5 ${mine ? "bg-[#595959] text-white" : "bg-neutral-100 text-neutral-950 dark:bg-[#212121] dark:text-neutral-100"}`}
+          onClickCapture={(event) => {
+            if (didLongPressRef.current) {
+              didLongPressRef.current = false;
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          className={`relative block max-w-full select-none ${disableActiveScale ? "" : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]"} whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] rounded-[18px] px-3.5 py-2 text-[17px] leading-[23px] md:text-[14px] md:leading-5 ${mine ? "bg-[#595959] text-white" : "bg-neutral-100 text-neutral-950 dark:bg-[#212121] dark:text-neutral-100"}`}
         >
-          {text}
+          {children ?? text}
         </ContextMenu.Trigger>
         <ContextMenu.Portal>
           <ContextMenu.Positioner className="z-50">

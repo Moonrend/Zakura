@@ -48,6 +48,7 @@ import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
 import { useMeOptional } from "@/components/me-context";
 import { AgentCharacter } from "./agent-character";
 import { BotFile } from "./bot-file";
+import { BotCollapsibleText } from "./bot-message-content";
 import type { BotProfileMeta } from "./bot-thread";
 import { UserAvatar } from "@/components/user-avatar";
 
@@ -539,6 +540,12 @@ function renderRunItems(
     sessionId?: string | null;
     isBotGroup?: boolean;
     botProfiles?: ReadonlyMap<string, BotProfileMeta>;
+    isBotMessageExpanded?: (messageId: string) => boolean;
+    onExpandBotMessage?: (messageId: string) => void;
+    onBotMessageCollapsibleChange?: (
+      messageId: string,
+      collapsible: boolean,
+    ) => void;
     onPermission?: (requestId: string, optionId?: string, cancelled?: boolean) => void;
     onElicitation?: (requestId: string, cancelled?: boolean, content?: unknown) => void;
     onAskUser?: (input: {
@@ -670,7 +677,11 @@ function renderRunItems(
         (it.botName ? opts.botProfiles?.get(`name:${it.botName}`) : undefined);
       const senderName = senderProfile?.name || it.botName || "Bot";
       blocks.push(
-        <div key={`bot-${it.id}`} className="my-2 flex max-w-[92%] items-start gap-2.5">
+        <div
+          key={`bot-${it.id}`}
+          data-bot-collapsible-id={it.id}
+          className="my-2 flex max-w-[92%] items-start gap-2.5"
+        >
           {opts.isBotGroup ? (
             <AgentCharacter
               mood="idle"
@@ -684,8 +695,19 @@ function renderRunItems(
           ) : null}
           <div className="min-w-0 space-y-1">
             <div className="text-xs text-muted-foreground">{senderName}<span className="ml-2">{it.platform === "zakurabot" ? "Zakura Bot" : it.platform}</span></div>
-            <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5">
-              <GeneratedUIContent content={it.content} final messageId={it.id} runId={it.runId} canSubmit={false} readOnly />
+            <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5 text-[14px] leading-6 text-foreground">
+              <BotCollapsibleText
+                messageId={it.id}
+                text={it.content}
+                expanded={
+                  opts.isBotMessageExpanded
+                    ? opts.isBotMessageExpanded(it.id)
+                    : false
+                }
+                defaultLineHeightPx={24}
+                onExpand={(mid) => opts.onExpandBotMessage?.(mid)}
+                onCollapsibleChange={opts.onBotMessageCollapsibleChange}
+              />
             </div>
             {it.attachments?.length ? <AttachmentChips agentId={opts.agentId} attachments={it.attachments} onOpenFile={opts.onOpenFile} /> : null}
             <CopyButton text={it.content} />
@@ -803,7 +825,7 @@ function renderRunItems(
   }
 
   if (blocks.length === 0) return null;
-  return <div className="flex flex-col gap-0">{blocks}</div>;
+  return <div className="flex min-w-0 flex-col gap-0">{blocks}</div>;
 }
 
 function turnAssistantText(items: TimelineItem[]): string {
@@ -876,6 +898,9 @@ export function ChatMessages({
   onUIContinue,
   readOnly,
   keyboardOpen = false,
+  isBotMessageExpanded,
+  onExpandBotMessage,
+  onBotMessageCollapsibleChange,
 }: {
   turns: ConversationTurn[];
   runActive: boolean;
@@ -885,6 +910,12 @@ export function ChatMessages({
   sessionId?: string | null;
   isBotGroup?: boolean;
   botProfiles?: ReadonlyMap<string, BotProfileMeta>;
+  isBotMessageExpanded?: (messageId: string) => boolean;
+  onExpandBotMessage?: (messageId: string) => void;
+  onBotMessageCollapsibleChange?: (
+    messageId: string,
+    collapsible: boolean,
+  ) => void;
   canAct: boolean;
   onUIContinue?: UIContinue;
   readOnly?: boolean;
@@ -960,6 +991,24 @@ export function ChatMessages({
           const sharedFiles = collectTurnSharedFiles(runItems);
           const copyText = turnAssistantText(runItems);
           const memoryItems = turnMemoryItems(runItems);
+          const renderedRun = renderRunItems(runItems, {
+            showStatus: turnRunning,
+            canAct,
+            onRetry: () => onRegenerate(turn.message.id),
+            onOpenFile,
+            agentId,
+            sessionId,
+            isBotGroup,
+            botProfiles,
+            isBotMessageExpanded,
+            onExpandBotMessage,
+            onBotMessageCollapsibleChange,
+            onPermission,
+            onElicitation,
+            onAskUser,
+            onUIContinue,
+            readOnly,
+          });
           const showActions =
             !turnRunning &&
             (Boolean(copyText) ||
@@ -1061,44 +1110,18 @@ export function ChatMessages({
                 </div>
               )}
 
-              {turn.variants.length > 1 ? (
-                <div
-                  key={`variant:${turn.variantIndex}`}
-                  className="animate-session-switch col-span-full grid grid-cols-subgrid gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
-                >
-                  {renderRunItems(runItems, {
-                    showStatus: turnRunning,
-                    canAct,
-                    onRetry: () => onRegenerate(turn.message.id),
-                    onOpenFile,
-                    agentId,
-                    sessionId,
-                    isBotGroup,
-                    botProfiles,
-                    onPermission,
-                    onElicitation,
-                    onAskUser,
-                    onUIContinue,
-                    readOnly,
-                  })}
-                </div>
-              ) : (
-                renderRunItems(runItems, {
-                  showStatus: turnRunning,
-                  canAct,
-                  onRetry: () => onRegenerate(turn.message.id),
-                  onOpenFile,
-                  agentId,
-                  sessionId,
-                  isBotGroup,
-                  botProfiles,
-                  onPermission,
-                  onElicitation,
-                  onAskUser,
-                  onUIContinue,
-                  readOnly,
-                })
-              )}
+              {renderedRun ? (
+                turn.variants.length > 1 ? (
+                  <div
+                    key={`variant:${turn.variantIndex}`}
+                    className="animate-session-switch min-w-0"
+                  >
+                    {renderedRun}
+                  </div>
+                ) : (
+                  renderedRun
+                )
+              ) : null}
 
               {sharedFiles.length > 0 && (
                 <SharedFileCards files={sharedFiles} onOpenFile={onOpenFile} />

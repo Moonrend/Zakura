@@ -20,7 +20,35 @@ export function useStickToBottom<
   const [scrollEl, setScrollEl] = useState<TScroll | null>(null);
   const [contentEl, setContentEl] = useState<TContent | null>(null);
   const stickRef = useRef(true);
+  const suppressedRef = useRef(false);
+  const suppressRafRef = useRef<number | null>(null);
   const [atBottom, setAtBottom] = useState(true);
+
+  useEffect(() => {
+    return () => {
+      if (suppressRafRef.current !== null) {
+        window.cancelAnimationFrame(suppressRafRef.current);
+      }
+    };
+  }, []);
+
+  const suppressStickForFrame = useCallback(() => {
+    suppressedRef.current = true;
+    if (scrollEl) {
+      const distance =
+        scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      const near = distance <= threshold;
+      stickRef.current = near;
+      setAtBottom((prev) => (prev === near ? prev : near));
+    }
+    if (suppressRafRef.current !== null) {
+      window.cancelAnimationFrame(suppressRafRef.current);
+    }
+    suppressRafRef.current = window.requestAnimationFrame(() => {
+      suppressedRef.current = false;
+      suppressRafRef.current = null;
+    });
+  }, [scrollEl, threshold]);
 
   const scrollRef = useCallback((node: TScroll | null) => {
     setScrollEl(node);
@@ -69,6 +97,15 @@ export function useStickToBottom<
       const shrank = nextClientHeight < lastClientHeight;
       lastClientHeight = nextClientHeight;
 
+      if (suppressedRef.current) {
+        const distance =
+          scrollEl.scrollHeight - scrollEl.scrollTop - nextClientHeight;
+        const near = distance <= threshold;
+        stickRef.current = near;
+        setAtBottom((prev) => (prev === near ? prev : near));
+        return;
+      }
+
       if (shrank) {
         // 键盘弹出缩小滚动视口时，优先保持消息区内部已聚焦表单项可见，
         // 否则若原本粘底则同步滚到底部，避免最新消息被输入框/键盘遮挡。
@@ -103,5 +140,13 @@ export function useStickToBottom<
     return () => observer.disconnect();
   }, [scrollEl, contentEl, paused, threshold]);
 
-  return { scrollRef, contentRef, scrollEl, atBottom, scrollToBottom, sync };
+  return {
+    scrollRef,
+    contentRef,
+    scrollEl,
+    atBottom,
+    scrollToBottom,
+    sync,
+    suppressStickForFrame,
+  };
 }

@@ -389,7 +389,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"offset": map[string]any{"type": "integer", "minimum": 0},
 		}, "fileId"),
 		directBuiltin("chat_reply", "Deliver a chat message bubble and/or files under your own identity. In group chats, if new messages arrived while you were drafting, chat_reply notifies you before sending so you can adapt or skip; pass acknowledgeLatest:true after incorporating them.", map[string]any{
-			"text":              map[string]any{"type": "string", "description": "Conversational message text."},
+			"text":              map[string]any{"type": "string", "description": "Conversational message text. Bot bubbles render ONLY **bold** and [label](url) links — do not use other Markdown syntax (no # headings, code fences, backticks, tables, or blockquotes)."},
 			"replyToMessageId":  map[string]any{"type": "string", "description": "Leave empty for normal replies to recent messages! ONLY set when replying to an old message buried several turns earlier to avoid ambiguity."},
 			"acknowledgeLatest": map[string]any{"type": "boolean", "description": "Set true when resending after reviewing newly arrived group messages."},
 			"attachments": map[string]any{
@@ -412,11 +412,11 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("chat_group_send", "Post a message under your own identity into a Space Group Chat that you belong to (e.g. when a user in 1-on-1 DM asks you to sync, announce, or @mention a teammate in a shared group).", map[string]any{
 			"groupId":          map[string]any{"type": "string", "description": "Target groupId (grp_...) of a group chat you belong to. Optional if groupName is provided."},
 			"groupName":        map[string]any{"type": "string", "description": "Target group chat name in your Space. Optional if groupId is provided."},
-			"text":             map[string]any{"type": "string", "description": "Message text to post in the group chat (can include @MemberName mentions)."},
+			"text":             map[string]any{"type": "string", "description": "Message text to post in the group chat (can include @MemberName mentions; supports ONLY **bold** and [label](url) links, no other Markdown)."},
 			"replyToMessageId": map[string]any{"type": "string", "description": "Optional messageId in that group chat to quote/reply to."},
 		}, "text"),
 		directBuiltin("chat_dm", "Deliver a private 1-on-1 Direct Message to the user's private Bot DM thread with you (e.g. when in a Group Chat and asked to DM detailed/sensitive info privately without spamming the group).", map[string]any{
-			"text":   map[string]any{"type": "string", "description": "Private 1-on-1 message text to send to the user's DM with you."},
+			"text":   map[string]any{"type": "string", "description": "Private 1-on-1 message text to send to the user's DM with you (supports ONLY **bold** and [label](url) links, no other Markdown)."},
 			"userId": map[string]any{"type": "string", "description": "Optional target userId in this group; defaults to the active human speaker."},
 		}, "text"),
 		directBuiltin("bot_talk", "Send a private bot-to-bot message to another Bot in the same Space for private discussion, opinion alignment, or long-term collaboration (recorded in your persistent bilateral peer thread, invisible to users unless summarized). By default wait:true waits for and returns the peer bot's private reply directly so you NEVER need sleep/polling; set wait:false for async background messaging, or conclude:true for a final FYI wrap-up note.", map[string]any{
