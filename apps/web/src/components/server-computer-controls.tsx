@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { createWorkspaceDisk, diskDeletionDescription, diskNodeUnavailableReason, diskStateText, diskUnavailableReason, listWorkspaceDisks, type WorkspaceDisk, type WorkspaceInstance, type WorkspaceCleanup } from "@/lib/workspace-disks";
+import { createWorkspaceDisk, diskDeletionDescription, diskStateText, diskUnavailableReason, listWorkspaceDisks, workspaceDiskNodeUnavailableReason, type WorkspaceDisk, type WorkspaceInstance, type WorkspaceCleanup } from "@/lib/workspace-disks";
 import { api } from "@/lib/api";
 import { listRuntimeNodes, workspaceNodeUnavailableReason, type RuntimeNode } from "@/lib/runners";
 import { Button } from "@/components/ui/button";
@@ -73,8 +73,8 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
       if (next.status === "fulfilled") setState(next.value);
       if (available.status === "fulfilled") {
         setNodes(available.value);
-        const online = available.value.filter(node => !diskNodeUnavailableReason(node));
-        setNodeId(online.length === 1 ? online[0].id : "");
+        const online = available.value.filter(node => !workspaceDiskNodeUnavailableReason(node));
+        setNodeId(prev => (prev && online.some(node => node.id === prev) ? prev : online[0]?.id ?? ""));
       }
       if (jobs.status === "fulfilled") setMigration(jobs.value.migrations[0] ?? null);
       if (storage.status === "fulfilled") setDisks(storage.value.disks);
@@ -100,9 +100,9 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
   const deletionTarget = state?.workspaceInstance?.instanceId || state?.legacyDeletionTarget;
   const running = state?.space.workspaceStatus === "running";
   const pending = Boolean(state?.workspaceOperation) || activeMigration(migration);
-  const online = nodes.filter(node => !diskNodeUnavailableReason(node));
+  const online = nodes.filter(node => !workspaceDiskNodeUnavailableReason(node));
   const targets = nodes.filter(node => !workspaceNodeUnavailableReason(node) && node.id !== state?.space.runtimeNodeId);
-  const unavailable = nodes.filter(node => diskNodeUnavailableReason(node));
+  const unavailable = nodes.filter(node => workspaceDiskNodeUnavailableReason(node));
   const selectedDisk = disks.find(disk => disk.id === diskId);
   const canCreate = diskId === "new" ? online.some(node => node.id === nodeId) : Boolean(selectedDisk && !diskUnavailableReason(selectedDisk, nodes.find(node => node.id === selectedDisk.nodeId)));
   const currentNode = nodes.find(node => node.id === state?.space.runtimeNodeId);
@@ -259,7 +259,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
               </SelectContent>
             </Select>
           </div>
-          {diskId === "new" && online.length > 1 ? (
+          {diskId === "new" && online.length >= 1 ? (
             <div className="space-y-2">
               <Label htmlFor="workspace-node">节点</Label>
               <Select
@@ -283,7 +283,26 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
           {!online.length ? <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/runners" />}>连接节点</Button> : <Button size="sm" disabled={busy || !canCreate || pending} onClick={() => void action("create")}>{busy ? "正在创建…" : "创建工作区"}</Button>}
         </>}
         {nodeIssue ? <p role="status" className="break-words text-xs text-muted-foreground">{nodeIssue}</p> : null}
-        {!initialized && !online.length && unavailable.length ? <ul className="space-y-1 text-xs text-muted-foreground">{unavailable.map(node => <li key={node.id} className="break-words">{node.name}：{diskNodeUnavailableReason(node)}</li>)}</ul> : null}
+        {!initialized && unavailable.length > 0 ? (
+          <div className="space-y-1.5 text-xs text-muted-foreground">
+            <ul className="space-y-1">
+              {unavailable.map(node => (
+                <li key={node.id} className="break-words">
+                  {node.name}：{workspaceDiskNodeUnavailableReason(node)}
+                </li>
+              ))}
+            </ul>
+            {unavailable.some(node => node.status === "online" && node.capabilities.docker !== true) ? (
+              <p className="break-words">
+                主工作区为容器隔离环境，需先启动节点上的 Docker（如 OrbStack / Docker Desktop）；如需免 Docker 直接接入宿主机，可前往
+                <Link className="mx-1 underline" href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=computers`}>
+                  其他电脑
+                </Link>
+                添加「远程电脑」。
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {migration ? <p role="status" className="break-words text-xs text-muted-foreground">{phaseText[migration.phase ?? ""] ?? (activeMigration(migration) ? "迁移中" : migration.status === "failed" ? "迁移失败" : "迁移已结束")}{migration.message ? ` · ${migration.message}` : ""}{migration.error ? ` · ${migration.error}` : ""}</p> : null}
         {error || state.space.lastError ? <p role="alert" className="break-words text-xs text-destructive">{error || state.space.lastError}</p> : null}
       </div>

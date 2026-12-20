@@ -80,7 +80,7 @@ fi
 if [ "$os" = "linux" ]; then
   unit="[Unit]
 Description=Zakura Agent
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]

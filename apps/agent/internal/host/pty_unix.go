@@ -4,11 +4,34 @@ package host
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/creack/pty"
 )
 
+func defaultUnixShell() []string {
+	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
+		if path, err := exec.LookPath(shell); err == nil {
+			return []string{path, "-l"}
+		}
+	}
+	for _, candidate := range []string{"bash", "zsh"} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return []string{path, "-l"}
+		}
+	}
+	if path, err := exec.LookPath("sh"); err == nil {
+		return []string{path}
+	}
+	return []string{"/bin/sh"}
+}
+
 func StartPty(root string, p ExecParams, cols, rows int) (*LiveStream, error) {
+	if len(p.Command) == 0 {
+		p.Command = defaultUnixShell()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd, err := buildCmd(ctx, root, p)
 	if err != nil {

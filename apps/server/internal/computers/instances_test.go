@@ -15,7 +15,7 @@ func TestCompleteCreationPinsInstanceAndLifetime(t *testing.T) {
 			ctx := context.Background()
 			now := time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
 			root := ""
-			if provider == Server {
+			if provider == Server || provider == RemoteAgent {
 				root = "computer-root"
 			}
 			execTest(t, s, `UPDATE computers SET provider=? WHERE id='computer-space'`, provider)
@@ -74,10 +74,10 @@ func TestCompleteCreationPinsInstanceAndLifetime(t *testing.T) {
 			want := map[Provider]string{
 				Server:      `["commands","files","docker","pty"]`,
 				Temporary:   `["commands","files","pty"]`,
+				RemoteAgent: `["commands","files","pty"]`,
 				E2B:         `["commands","files"]`,
 				Railway:     `["commands","files","pty"]`,
 				SSH:         `["commands","files","pty"]`,
-				RemoteAgent: `[]`,
 			}[provider]
 			if capabilities != want {
 				t.Fatalf("capabilities %q, want %q", capabilities, want)

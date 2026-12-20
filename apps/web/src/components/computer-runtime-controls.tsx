@@ -9,7 +9,7 @@ import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog"
 
 // Providers whose transport actually attaches an interactive shell, mirroring
 // the backend capability grants.
-const TERMINAL_PROVIDERS = new Set(["server", "temporary", "ssh", "railway"]);
+const TERMINAL_PROVIDERS = new Set(["server", "temporary", "remote_agent", "ssh", "railway"]);
 
 type Runtime = {
   runtimeId: string;

@@ -288,6 +288,9 @@ func TestComputerReplaceHTTP(t *testing.T) {
 	if err = d.Gorm.Exec(`INSERT INTO computers(id,tenant_id,space_id,name,provider,runtime_node_id,created_at,updated_at) VALUES('remote','tenant',?,'Remote','remote_agent','node','now','now')`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err = d.Gorm.Exec(`INSERT INTO computer_runtimes(id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,created_at,updated_at) VALUES('rt-remote','tenant',?,'remote','','inc-remote','op-remote','unknown','now','now')`, space.ID).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err = d.Gorm.Exec(`INSERT INTO computer_runtimes(id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,created_at,updated_at) VALUES('rt','tenant',?,'srv','','inc','op','unknown','now','now')`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +341,7 @@ func TestComputerReplaceHTTP(t *testing.T) {
 	if prior != "failed" {
 		t.Fatalf("old runtime state: %q", prior)
 	}
-	if w := call("POST", "/spaces/"+space.ID+"/computers/remote/runtimes/rt/replace", body("inc", "op", true), owner); w.Code != 501 {
-		t.Fatalf("non-server adapter: %d %s", w.Code, w.Body)
+	if w := call("POST", "/spaces/"+space.ID+"/computers/remote/runtimes/rt-remote/replace", body("inc-remote", "op-remote", true), owner); w.Code != 409 {
+		t.Fatalf("non-container adapter replace: %d %s", w.Code, w.Body)
 	}
 }

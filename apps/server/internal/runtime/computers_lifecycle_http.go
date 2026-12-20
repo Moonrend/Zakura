@@ -102,11 +102,12 @@ func (h *handler) publicComputerRuntime(ctx context.Context, r computers.Runtime
 }
 func (h *handler) computerProvisioner() computers.Provisioner {
 	return computers.Provisioner{Store: h.computerStore(), Providers: map[computers.Provider]computers.CreationProvider{
-		computers.Server:    serverComputerProvider{h: h},
-		computers.Temporary: temporaryComputerProvider{h: h},
-		computers.E2B:       e2bComputerProvider{h: h},
-		computers.Railway:   railwayComputerProvider{h: h},
-		computers.SSH:       sshComputerProvider{h: h},
+		computers.Server:      serverComputerProvider{h: h},
+		computers.Temporary:   temporaryComputerProvider{h: h},
+		computers.RemoteAgent: remoteAgentComputerProvider{h: h},
+		computers.E2B:         e2bComputerProvider{h: h},
+		computers.Railway:     railwayComputerProvider{h: h},
+		computers.SSH:         sshComputerProvider{h: h},
 	}}
 }
 
@@ -119,7 +120,7 @@ func (h *handler) computerDestroyers() map[computers.Provider]computers.Destruct
 	}
 }
 func computerLifecycleAdapterAvailable(p computers.Provider) bool {
-	return p == computers.Server || p == computers.Temporary || p == computers.E2B || p == computers.Railway || p == computers.SSH
+	return p == computers.Server || p == computers.Temporary || p == computers.RemoteAgent || p == computers.E2B || p == computers.Railway || p == computers.SSH
 }
 
 func (h *handler) computerLifecycleScope(w http.ResponseWriter, r *http.Request) (computers.Computer, bool) {

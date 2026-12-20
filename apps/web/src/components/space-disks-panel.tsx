@@ -146,6 +146,10 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
     () => nodes.filter((node) => !diskNodeUnavailableReason(node)),
     [nodes],
   );
+  const unavailable = useMemo(
+    () => nodes.filter((node) => Boolean(diskNodeUnavailableReason(node))),
+    [nodes],
+  );
   const eligibleItems = useMemo(
     () => eligible.map((node) => ({ value: node.id, label: node.name })),
     [eligible],
@@ -216,7 +220,12 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
                           <>
                             {node?.name ?? "原节点不可用"}，
                             {diskStateText[disk.state] ?? "状态待确认"}
-                            {!online ? "，节点离线" : ""}
+                            {!online
+                              ? "，节点离线"
+                              : disk.state === "available" &&
+                                  node?.capabilities.docker !== true
+                                ? "（启动节点 Docker 后可用于工作区容器）"
+                                : ""}
                           </>
                         )}
                       </p>
@@ -381,6 +390,15 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
                 </SelectContent>
               </Select>
             </div>
+            {unavailable.length > 0 ? (
+              <ul className="space-y-1 text-xs text-muted-foreground">
+                {unavailable.map((node) => (
+                  <li key={node.id} className="break-words">
+                    {node.name}：{diskNodeUnavailableReason(node)}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {!eligible.length ? (
               <p className="text-xs text-muted-foreground">
                 需要在线且支持数据盘的节点。请在

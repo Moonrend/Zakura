@@ -66,7 +66,7 @@ func (h *handler) workspaceDiskNode(ctx context.Context, tenant, node string) (*
 	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT incarnation FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer')`), node, tenant).Scan(&incarnation); err != nil {
 		return nil, "", err
 	}
-	if !protocol.ValidIdentity(incarnation) || strings.HasPrefix(incarnation, "legacy:") {
+	if strings.HasPrefix(incarnation, "legacy:") || (incarnation != "" && !protocol.ValidIdentity(incarnation)) {
 		return nil, "", workspaces.ErrUnverified
 	}
 	if h.hub == nil {
@@ -87,10 +87,56 @@ func (h *handler) workspaceDiskNode(ctx context.Context, tenant, node string) (*
 	if !info.Capabilities.WorkspaceV2 {
 		return nil, "", errors.New("update the runtime node to support managed workspace disks")
 	}
+	if incarnation == "" {
+		pinned, err := h.pinEmptyWorkspaceNodeIncarnation(ctx, runner, node)
+		if err != nil {
+			return nil, "", err
+		}
+		return runner, pinned, nil
+	}
 	if err := verifyWorkspaceNode(ctx, runner, incarnation); err != nil {
 		return nil, "", err
 	}
 	return runner, incarnation, nil
+}
+
+func (h *handler) pinEmptyWorkspaceNodeIncarnation(ctx context.Context, runner *runnerSession, node string) (string, error) {
+	var identity struct {
+		Version     int    `json:"version"`
+		Incarnation string `json:"incarnation"`
+	}
+	if err := runner.call(ctx, "workspace.identity", map[string]any{}, &identity); err != nil {
+		return "", err
+	}
+	if identity.Version != 1 || !protocol.ValidIdentity(identity.Incarnation) || strings.HasPrefix(identity.Incarnation, "legacy:") {
+		return "", workspaces.ErrUnverified
+	}
+	var installationIncarnation string
+	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT COALESCE(node_incarnation,'') FROM node_installations WHERE node_id=?`), node).Scan(&installationIncarnation)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if installationIncarnation != "" && installationIncarnation != identity.Incarnation {
+		return "", workspaces.ErrUnverified
+	}
+	if err := h.syncWorkspaceRevocations(ctx, runner); err != nil {
+		return "", err
+	}
+	now := runtimeTimeString(h.store.now())
+	res, err := h.deps.DB.ExecContext(ctx, h.deps.Rebind(`UPDATE runtime_nodes SET incarnation=?,updated_at=? WHERE id=? AND kind IN ('server','computer') AND incarnation=''`), identity.Incarnation, now, node)
+	if err != nil {
+		return "", err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		var current string
+		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT incarnation FROM runtime_nodes WHERE id=? AND kind IN ('server','computer')`), node).Scan(&current); err != nil {
+			return "", err
+		}
+		if current != identity.Incarnation {
+			return "", workspaces.ErrUnverified
+		}
+	}
+	return identity.Incarnation, nil
 }
 
 func verifyWorkspaceNode(ctx context.Context, runner *runnerSession, incarnation string) error {

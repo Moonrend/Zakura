@@ -224,7 +224,7 @@ function ComputerCard({
       </div>
       <AddComputerDialog open={editing} onOpenChange={setEditing} spaceId={spaceId} computer={c} onCreated={onChanged} />
       <p className="mt-3 text-xs text-muted-foreground">{note}</p>
-      {!isServer && (c.provider === "ssh" || c.provider === "railway") && (
+      {!isServer && (c.provider === "remote_agent" || c.provider === "ssh" || c.provider === "railway") && (
         <ComputerRuntimeControls
           key={`${spaceId}:${c.id}`}
           base={`${base}/${encodeURIComponent(c.id)}`}
@@ -571,25 +571,30 @@ function AddComputerDialog({
                 >
                   {available.map((n) => {
                     const online = n.status === "online";
+                    const dockerReady = provider !== "temporary" || n.capabilities.docker === true;
+                    const usable = online && dockerReady;
                     const selected = node === n.id;
                     return (
                       <FluidItem key={n.id}>
                         <button
                           type="button"
-                          disabled={busy || (!online && !selected)}
+                          disabled={busy || (!usable && !selected)}
                           aria-pressed={selected}
                           onClick={() => setNode(n.id)}
                           className={cn(
                             "flex h-full w-full flex-col gap-2 rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                             selected ? "bg-selected/50" : "hover:bg-hover",
-                            !online && "cursor-not-allowed opacity-60",
+                            !usable && "cursor-not-allowed opacity-60",
                           )}
                         >
                           <span className="truncate text-sm font-medium" title={n.name}>
                             {n.name}
                           </span>
                           <span className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">{kindLabel(n.kind)} · {statusLabel(n.status)}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {kindLabel(n.kind)} · {statusLabel(n.status)}
+                              {online && !dockerReady ? " · Docker 不可用" : ""}
+                            </span>
                           </span>
                         </button>
                       </FluidItem>

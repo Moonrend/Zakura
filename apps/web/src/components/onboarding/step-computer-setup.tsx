@@ -33,8 +33,8 @@ import {
 import { validateSaaSSSHHost } from "@/lib/saas-policy";
 import {
   createWorkspaceDisk,
-  diskNodeUnavailableReason,
   listWorkspaceDisks,
+  workspaceDiskNodeUnavailableReason,
   type WorkspaceDisk,
 } from "@/lib/workspace-disks";
 import { cn } from "@/lib/utils";
@@ -238,7 +238,7 @@ export function StepComputerSetup({
         setAttached(nextAttached);
 
         const readyNodes = nextNodes.filter(
-          (node) => !diskNodeUnavailableReason(node),
+          (node) => !workspaceDiskNodeUnavailableReason(node),
         );
         setSelectedNodeId((prev) => {
           if (prev && readyNodes.some((n) => n.id === prev)) return prev;
@@ -260,7 +260,7 @@ export function StepComputerSetup({
   }, [refreshAll]);
 
   const onlineWorkspaceNodes = useMemo(
-    () => nodes.filter((node) => !diskNodeUnavailableReason(node)),
+    () => nodes.filter((node) => !workspaceDiskNodeUnavailableReason(node)),
     [nodes],
   );
 
@@ -944,7 +944,9 @@ export function StepComputerSetup({
                       </p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {createdRunnerNode?.status === "online"
-                          ? "节点已上线，可立即启用空间容器工作区"
+                          ? workspaceDiskNodeUnavailableReason(createdRunnerNode)
+                            ? `节点已上线 · ${workspaceDiskNodeUnavailableReason(createdRunnerNode)}`
+                            : "节点已上线，可立即启用空间容器工作区"
                           : "在目标机器执行下方命令，正在等待节点连线…"}
                       </p>
                     </div>
@@ -955,7 +957,7 @@ export function StepComputerSetup({
                         size="sm"
                         disabled={
                           disabled ||
-                          Boolean(diskNodeUnavailableReason(createdRunnerNode))
+                          Boolean(workspaceDiskNodeUnavailableReason(createdRunnerNode))
                         }
                         onClick={() =>
                           void initializeWorkspaceOnNode(createdRunnerNode.id)

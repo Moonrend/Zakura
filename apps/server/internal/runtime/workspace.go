@@ -172,7 +172,7 @@ func (h *handler) fsInfo(w http.ResponseWriter, r *http.Request) {
 	if remote, selected, ok := h.remoteFSRequest(w, r); !ok {
 		return
 	} else if selected {
-		params, e := remotePathParams(remote.spaceID, r.URL.Query().Get("path"))
+		params, e := remote.pathParams(r.URL.Query().Get("path"))
 		if e != nil {
 			writeRemoteError(w, e)
 			return
@@ -496,7 +496,7 @@ func (h *handler) fsMkdir(w http.ResponseWriter, r *http.Request) {
 	if remote, selected, ok := h.remoteFSRequest(w, r); !ok {
 		return
 	} else if selected {
-		params, e := remotePathParams(remote.spaceID, b.Path)
+		params, e := remote.pathParams(b.Path)
 		if e == nil {
 			var result map[string]any
 			e = remote.call(r.Context(), "host.fs.mkdir", params, &result)
@@ -531,7 +531,7 @@ func (h *handler) fsDelete(w http.ResponseWriter, r *http.Request) {
 	if remote, selected, ok := h.remoteFSRequest(w, r); !ok {
 		return
 	} else if selected {
-		params, e := remotePathParams(remote.spaceID, b.Path)
+		params, e := remote.pathParams(b.Path)
 		if e == nil {
 			params["recursive"] = b.Recursive
 			var result map[string]any
@@ -584,11 +584,18 @@ func (h *handler) fsRename(w http.ResponseWriter, r *http.Request) {
 			var to string
 			to, e = runnerWorkspacePath(b.To)
 			if e == nil {
-				var result map[string]any
-				e = remote.call(r.Context(), "host.fs.rename", map[string]any{"spaceId": remote.spaceID, "oldPath": from, "newPath": to}, &result)
+				var params map[string]any
+				params, e = remote.pathParams(from)
 				if e == nil {
-					httpx.JSON(w, http.StatusOK, result)
-					return
+					delete(params, "path")
+					params["oldPath"] = from
+					params["newPath"] = to
+					var result map[string]any
+					e = remote.call(r.Context(), "host.fs.rename", params, &result)
+					if e == nil {
+						httpx.JSON(w, http.StatusOK, result)
+						return
+					}
 				}
 			}
 		}
@@ -865,6 +872,28 @@ func (h *handler) listRuntimeNodes(w http.ResponseWriter, r *http.Request) {
 	if e := h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND kind<>'local'", p.TenantID).Order("is_shared, name").Find(&ms).Error; e != nil {
 		statusErr(w, e)
 		return
+	}
+	if h.hub != nil {
+		refreshed := false
+		now := h.store.now()
+		for _, m := range ms {
+			if m.ID == nil || (supportsWorkspaceProtocol(m.CapabilitiesJSON) && strings.Contains(m.CapabilitiesJSON, `"docker":true`)) {
+				continue
+			}
+			if updated := parseTime(m.UpdatedAt); !updated.IsZero() && now.Sub(updated) < 3*time.Second {
+				continue
+			}
+			if session, err := h.hub.get(*m.ID); err == nil {
+				refreshCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				if h.refreshRunnerSession(refreshCtx, session) == nil {
+					refreshed = true
+				}
+				cancel()
+			}
+		}
+		if refreshed {
+			_ = h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND kind<>'local'", p.TenantID).Order("is_shared, name").Find(&ms).Error
+		}
 	}
 	out := make([]map[string]any, 0, len(ms))
 	for _, m := range ms {

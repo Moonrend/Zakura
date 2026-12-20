@@ -215,8 +215,16 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			if err := h.hub.persistHeartbeat(s); err != nil {
+			refreshCtx, refreshCancel := context.WithTimeout(h.deps.RunContext(), 8*time.Second)
+			refreshErr := h.refreshRunnerSession(refreshCtx, s)
+			refreshCancel()
+			if errors.Is(refreshErr, errInstallationRevoked) {
 				return
+			}
+			if refreshErr != nil {
+				if err := h.hub.persistHeartbeat(s); err != nil {
+					return
+				}
 			}
 			if time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second {
 				return
@@ -263,6 +271,75 @@ func (h *runnerHub) persistHeartbeat(s *runnerSession) error {
 	}
 	seen := runtimeTimeString(time.UnixMilli(s.lastSeen.Load()).UTC())
 	result := h.deps.Gorm.WithContext(h.deps.RunContext()).Exec(`UPDATE runtime_nodes SET last_seen_at=?,updated_at=? WHERE id=?`, seen, seen, s.nodeID)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errInstallationRevoked
+	}
+	return nil
+}
+
+// refreshRunnerSession re-probes sys.info on an active runner connection so
+// capabilities (such as Docker starting after boot) and an unpinned incarnation
+// converge without requiring an agent restart, while enforcing pinned identity.
+func (h *handler) refreshRunnerSession(ctx context.Context, s *runnerSession) error {
+	if h.hub == nil || s == nil || h.deps == nil || h.deps.Gorm == nil {
+		return errors.New("runtime node agent is offline")
+	}
+	var row struct {
+		Incarnation             string `gorm:"column:incarnation"`
+		InstallationIncarnation string `gorm:"column:installation_incarnation"`
+	}
+	err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT n.incarnation AS incarnation, COALESCE(i.node_incarnation,'') AS installation_incarnation FROM runtime_nodes n LEFT JOIN node_installations i ON i.node_id=n.id WHERE n.id=? AND n.kind<>'local'`, s.nodeID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errInstallationRevoked
+	}
+	if err != nil {
+		return err
+	}
+	var info struct {
+		Version      string          `json:"version"`
+		StorageRoot  string          `json:"storageRoot"`
+		Kind         string          `json:"kind"`
+		HostInfo     json.RawMessage `json:"hostInfo"`
+		Capabilities json.RawMessage `json:"capabilities"`
+	}
+	if err := s.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
+		return err
+	}
+	incarnation := row.Incarnation
+	managed := supportsWorkspaceProtocol(string(info.Capabilities))
+	if row.InstallationIncarnation != "" || (managed && !strings.HasPrefix(incarnation, "legacy:")) {
+		var identity struct {
+			Version     int    `json:"version"`
+			Incarnation string `json:"incarnation"`
+		}
+		if err := s.call(ctx, "workspace.identity", map[string]any{}, &identity); err != nil {
+			return err
+		}
+		if identity.Version != 1 || !protocol.ValidIdentity(identity.Incarnation) || strings.HasPrefix(identity.Incarnation, "legacy:") ||
+			(incarnation != "" && identity.Incarnation != incarnation) ||
+			(row.InstallationIncarnation != "" && (identity.Incarnation != row.InstallationIncarnation || info.Kind != "server")) {
+			return errInstallationRevoked
+		}
+		if incarnation == "" {
+			if err := h.syncWorkspaceRevocations(ctx, s); err != nil {
+				return err
+			}
+		}
+		incarnation = identity.Incarnation
+	}
+	h.hub.mu.RLock()
+	if h.hub.sessions[s.nodeID] != s {
+		h.hub.mu.RUnlock()
+		return errors.New("runner connection replaced")
+	}
+	now := runtimeTimeString(h.store.now())
+	seen := runtimeTimeString(time.UnixMilli(s.lastSeen.Load()).UTC())
+	result := h.deps.Gorm.WithContext(ctx).Exec(`UPDATE runtime_nodes SET incarnation=?,kind=CASE WHEN kind='runner' AND ? IN ('computer','server') THEN ? ELSE kind END,host_info_json=?,capabilities_json=?,agent_version=?,storage_root=?,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND incarnation=?`,
+		incarnation, info.Kind, info.Kind, validJSON(info.HostInfo, "{}"), validJSON(info.Capabilities, `{"host":true}`), nullString(info.Version), nullString(info.StorageRoot), seen, now, s.nodeID, row.Incarnation)
+	h.hub.mu.RUnlock()
 	if result.Error != nil {
 		return result.Error
 	}

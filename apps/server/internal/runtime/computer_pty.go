@@ -119,6 +119,8 @@ func (h *handler) startComputerPTY(ctx context.Context, exec *resolvedExecution,
 	switch exec.computer.Provider {
 	case computers.Server, computers.Temporary:
 		return h.startRunnerComputerPTY(ctx, exec, cols, rows, sink)
+	case computers.RemoteAgent:
+		return h.startRemoteAgentComputerPTY(ctx, exec, cols, rows, sink)
 	case computers.SSH, computers.Railway:
 		return h.startSSHComputerPTY(ctx, exec, cols, rows, sink)
 	default:
@@ -172,6 +174,68 @@ func (h *handler) startRunnerComputerPTY(ctx context.Context, exec *resolvedExec
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
 				closeErr = closeWorkspaceStream(cleanup, session, "docker.exec.close", started.ID, owner)
+			})
+			return closeErr
+		},
+	}, nil
+}
+
+func (h *handler) startRemoteAgentComputerPTY(ctx context.Context, exec *resolvedExecution, cols, rows int, sink func(string, []byte)) (*computerPTYStream, error) {
+	if strings.TrimSpace(exec.hostRoot) == "" || strings.TrimSpace(exec.nodeID) == "" {
+		return nil, errors.New(computerTerminalUnavailable)
+	}
+	if err := h.authorizeContextLocalNode(ctx, exec.computer.TenantID, exec.nodeID); err != nil {
+		return nil, errors.New(computerTerminalUnavailable)
+	}
+	var owned int
+	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM runtime_nodes WHERE id=? AND tenant_id=? AND is_shared=FALSE AND kind<>'local'`), exec.nodeID, exec.computer.TenantID).Scan(&owned); err != nil {
+		return nil, errors.New(computerTerminalUnavailable)
+	}
+	session, err := h.hub.get(exec.nodeID)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := workspaceStreamOwner(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	var started struct {
+		ID string `json:"id"`
+	}
+	if err := session.call(ctx, "host.pty.start", map[string]any{
+		"workingDir":    exec.hostRoot,
+		"cols":          cols,
+		"rows":          rows,
+		"executionMode": "host",
+	}, &started); err != nil || started.ID == "" {
+		return nil, errors.New(computerTerminalUnavailable)
+	}
+	unsubscribe := session.onStream(started.ID, func(channel string, data []byte) {
+		switch channel {
+		case "stdout", "stderr":
+			sink(channel, data)
+		case "exit":
+			sink("exit", nil)
+		case "error":
+			sink("error", []byte("terminal connection lost"))
+		}
+	})
+	var once sync.Once
+	var closeErr error
+	return &computerPTYStream{
+		ID: started.ID, streamOwner: owner, closeMethod: "host.pty.close",
+		write: func(data []byte) error {
+			return session.call(ctx, "host.pty.write", map[string]any{"id": started.ID, "base64": base64.StdEncoding.EncodeToString(data)}, nil)
+		},
+		resize: func(cols, rows int) error {
+			return session.call(ctx, "host.pty.resize", map[string]any{"id": started.ID, "cols": cols, "rows": rows}, nil)
+		},
+		close: func() error {
+			once.Do(func() {
+				unsubscribe()
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				closeErr = closeWorkspaceStream(cleanup, session, "host.pty.close", started.ID, owner)
 			})
 			return closeErr
 		},
@@ -595,7 +659,7 @@ func (h *handler) computerTerminalProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var row *workspaceConnection
-	if exec.computer.Provider == computers.Server || exec.computer.Provider == computers.Temporary {
+	if exec.computer.Provider == computers.Server || exec.computer.Provider == computers.Temporary || exec.computer.Provider == computers.RemoteAgent {
 		row, err = h.beginComputerTerminalConnection(actorCtx, lease, exec)
 		if err != nil {
 			h.serverComputerLifecycleError(w, err)

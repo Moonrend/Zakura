@@ -204,6 +204,13 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) runtimeNodeDetail(w http.ResponseWriter, r *http.Request) {
+	if h.hub != nil {
+		if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
+			refreshCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			_ = h.refreshRunnerSession(refreshCtx, session)
+			cancel()
+		}
+	}
 	node, err := h.getRuntimeNodeMap(r)
 	if err != nil {
 		statusErr(w, err)
@@ -462,6 +469,13 @@ var runnerUpdateJobs = struct {
 }{values: map[string]runnerUpdateJob{}}
 
 func (h *handler) runtimeNodeVersion(w http.ResponseWriter, r *http.Request) {
+	if h.hub != nil {
+		if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
+			refreshCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			_ = h.refreshRunnerSession(refreshCtx, session)
+			cancel()
+		}
+	}
 	node, err := h.getRuntimeNodeMap(r)
 	if err != nil {
 		statusErr(w, err)

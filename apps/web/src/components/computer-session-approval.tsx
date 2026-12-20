@@ -52,7 +52,6 @@ export function ComputerSessionApproval({ agentId, sessionId, spaceId }: { agent
           !computerId ||
           computerId.startsWith("legacy:") ||
           selection.lifecycleAvailable === false ||
-          selection.provider === "remote_agent" ||
           selection.provider === "server"
         ) {
           return;

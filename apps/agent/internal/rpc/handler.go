@@ -5,15 +5,18 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 	"github.com/Moonrend/Zakura/apps/agent/internal/host"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sandbox"
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/internal/workspacestate"
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
@@ -123,10 +126,14 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 			result = sys.VersionInfo()
 		} else {
 			info := sys.Collect(h.Kind, h.StorageRoot)
-			if (h.Kind == "server" || h.Kind == "computer") && info.Docker.OK && !h.sandboxEnforced {
+			if (h.Kind == "server" || h.Kind == "computer") && !h.sandboxEnforced {
 				_, identityErr := h.workspaceState.Identity(ctx)
 				if identityErr == nil && h.workspaceState.VolumeName != "" {
-					identityErr = docker.VerifyWorkspaceVolume(ctx, h.workspaceState.VolumeName, h.StorageRoot)
+					if !info.Docker.OK {
+						identityErr = errors.New("docker unavailable")
+					} else {
+						identityErr = docker.VerifyWorkspaceVolume(ctx, h.workspaceState.VolumeName, h.StorageRoot)
+					}
 				}
 				info.Capabilities["workspaceProtocolV2"] = identityErr == nil
 			}
@@ -336,11 +343,14 @@ type spacePath struct {
 
 func (h *Handler) resolveRoot(p spacePath) (string, error) {
 	if p.Root != "" {
-		if h.Kind == "server" || h.sandboxEnforced {
+		if h.sandboxEnforced {
 			return "", fmt.Errorf("custom root is not allowed")
 		}
 		if strings.ContainsRune(p.Root, '\x00') {
 			return "", fmt.Errorf("invalid root")
+		}
+		if h.Kind == "server" {
+			return h.serverScopedRoot(p.Root)
 		}
 		return p.Root, nil
 	}
@@ -354,6 +364,55 @@ func (h *Handler) resolveRoot(p spacePath) (string, error) {
 		return h.workspace(p.SpaceID), nil
 	}
 	return h.StorageRoot, nil
+}
+
+// serverScopedRoot permits server-node filesystem calls only when the supplied
+// root stays inside the node's configured StorageRoot without traversing
+// symlinks or internal workspace metadata directories.
+func (h *Handler) serverScopedRoot(candidate string) (string, error) {
+	if strings.TrimSpace(h.StorageRoot) == "" {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	storageAbs, err := filepath.Abs(h.StorageRoot)
+	if err != nil {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	targetAbs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	normBase := statefs.NormalizeDarwinSystemRoot(storageAbs)
+	normTarget := statefs.NormalizeDarwinSystemRoot(targetAbs)
+	rel, err := filepath.Rel(normBase, normTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	if rel == ".zakura-workspace" || strings.HasPrefix(rel, ".zakura-workspace"+string(filepath.Separator)) {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	resolvedBase, err := filepath.EvalSymlinks(normBase)
+	if err != nil || statefs.NormalizeDarwinSystemRoot(resolvedBase) != normBase {
+		return "", fmt.Errorf("custom root is not allowed")
+	}
+	if rel == "." {
+		return storageAbs, nil
+	}
+	cur := normBase
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, statErr := os.Lstat(next)
+		if errors.Is(statErr, os.ErrNotExist) {
+			break
+		}
+		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("custom root is not allowed")
+		}
+		cur = next
+	}
+	return filepath.Join(storageAbs, rel), nil
 }
 
 // Called after the filesystem operation has validated the path with Jail.

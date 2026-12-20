@@ -35,14 +35,15 @@ func (s Store) ActiveRuntime(ctx context.Context, tenant, space, computer, sessi
 // process start is a one-shot server-streaming RPC with no bidirectional input
 // channel, so an interactive shell cannot be wired without speculating about an
 // unimplemented protocol and is left ungranted. Desktop and browser stay
-// ungranted for every provider. Providers absent from this map (RemoteAgent has
-// no control-plane provider and never reaches completion) grant nothing.
+// ungranted for every provider. RemoteAgent grants Commands, Files and PTY over
+// the tenant's own zakura-agent runner in host mode.
 var computerCapabilities = map[Provider][]Capability{
-	Server:    {Commands, Files, Docker, PTY},
-	Temporary: {Commands, Files, PTY},
-	E2B:       {Commands, Files},
-	Railway:   {Commands, Files, PTY},
-	SSH:       {Commands, Files, PTY},
+	Server:      {Commands, Files, Docker, PTY},
+	Temporary:   {Commands, Files, PTY},
+	RemoteAgent: {Commands, Files, PTY},
+	E2B:         {Commands, Files},
+	Railway:     {Commands, Files, PTY},
+	SSH:         {Commands, Files, PTY},
 }
 
 // CompleteCreation records an observed provider instance, never provisions one.

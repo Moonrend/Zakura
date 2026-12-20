@@ -21,13 +21,20 @@ export const diskStateText: Record<string, string> = { pending: "等待创建确
 export const diskDeletionDescription = "永久删除盘中的项目文件、上传与输出、技能和认证资料。聊天记录和其他数据盘保留。节点离线时会等待上线后清理。";
 
 export function diskNodeUnavailableReason(node: RuntimeNode): string | null {
-  return workspaceNodeUnavailableReason(node) || (node.kind === "local" || node.capabilities.workspaceProtocolV2 !== true ? "请更新节点，启用数据盘协议" : null);
+  if (node.canUse === false) return "没有使用此节点的权限";
+  if (node.status !== "online") return node.status === "draining" ? "节点正在维护" : "节点离线";
+  if (!["server", "computer"].includes(node.kind)) return "此节点不支持数据盘";
+  if (node.capabilities.workspaceProtocolV2 !== true) return "请更新节点，启用数据盘协议";
+  return null;
+}
+export function workspaceDiskNodeUnavailableReason(node: RuntimeNode): string | null {
+  return workspaceNodeUnavailableReason(node) || diskNodeUnavailableReason(node);
 }
 export function diskUnavailableReason(disk: WorkspaceDisk, node: RuntimeNode | undefined): string | null {
   if (disk.nodeRemovedAt) return "原节点已删除，已停止同步";
   if (disk.state !== "available" || disk.attachedInstanceId) return diskStateText[disk.state] ?? "数据盘暂不可用";
   if (!disk.verifiedAt) return "等待原节点核验";
-  return node ? diskNodeUnavailableReason(node) : "原节点不可用";
+  return node ? workspaceDiskNodeUnavailableReason(node) : "原节点不可用";
 }
 export function diskUsageIsStale(disk: WorkspaceDisk, online: boolean, now = Date.now()): boolean {
   const sampled = disk.sampledAt ? Date.parse(disk.sampledAt) : NaN;

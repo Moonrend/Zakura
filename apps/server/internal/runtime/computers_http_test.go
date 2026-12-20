@@ -65,7 +65,7 @@ func TestComputerSelectionHTTP(t *testing.T) {
 		lifecycle                         bool
 	}{
 		{`{"computerId":"one"}`, "one", "one", "e2b", true},
-		{`{"computerId":"remote"}`, "remote", "remote", "remote_agent", false},
+		{`{"computerId":"remote"}`, "remote", "remote", "remote_agent", true},
 		{`{"computerId":null}`, "", server, "server", false},
 		{`{"computerId":"` + server + `"}`, "", server, "server", false},
 	} {

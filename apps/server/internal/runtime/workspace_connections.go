@@ -98,7 +98,7 @@ func (h *handler) beginComputerTerminalConnection(ctx context.Context, lease *wo
 }
 
 func (h *handler) activateWorkspaceConnection(ctx context.Context, lease *workspaceLease, row *workspaceConnection, id, method string) error {
-	if id == "" || (method != "docker.exec.close" && method != "host.pty.close") || ((row.Kind == "desktop" || row.Kind == "computer_terminal") && method != "docker.exec.close") {
+	if id == "" || (method != "docker.exec.close" && method != "host.pty.close") || (row.Kind == "desktop" && method != "docker.exec.close") {
 		return errors.New("workspace stream identity is incomplete")
 	}
 	return lease.fenced(ctx, func(tx *gorm.DB) error {
@@ -179,7 +179,7 @@ func (h *handler) recoverInstanceConnections(ctx context.Context, tenant, space,
 	}
 	for _, row := range rows {
 		attached := row.Kind == "computer_terminal" && row.ComputerID != nil && *row.ComputerID != "" && row.RuntimeID != nil && *row.RuntimeID != "" && row.Incarnation != nil && *row.Incarnation != ""
-		if row.StreamID == nil || *row.StreamID == "" || row.StreamOwner == "" || row.CloseMethod == nil || (*row.CloseMethod != "docker.exec.close" && *row.CloseMethod != "host.pty.close") || (row.Kind != "terminal" && row.Kind != "desktop" && !attached) || ((row.Kind == "desktop" || attached) && *row.CloseMethod != "docker.exec.close") {
+		if row.StreamID == nil || *row.StreamID == "" || row.StreamOwner == "" || row.CloseMethod == nil || (*row.CloseMethod != "docker.exec.close" && *row.CloseMethod != "host.pty.close") || (row.Kind != "terminal" && row.Kind != "desktop" && !attached) || (row.Kind == "desktop" && *row.CloseMethod != "docker.exec.close") {
 			return errors.New("workspace connection allocation is unconfirmed; migration remains paused")
 		}
 		if err := fenced(ctx, func(*gorm.DB) error { return nil }); err != nil {
