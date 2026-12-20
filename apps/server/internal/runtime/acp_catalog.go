@@ -788,6 +788,7 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 		return strings.TrimSpace(setup.Managed[nativeKey])
 	}
 	key, baseURL, model := pick("zakura_api_key", "api_key"), pick("zakura_base_url", "base_url"), strings.TrimSpace(setup.Managed["model"])
+	preferredModel = acpNormalizeGatewayPreferredModel(preferredModel, routed, gatewayModels)
 	provider, runtimeProvider := strings.TrimSpace(setup.Managed["provider"]), strings.TrimSpace(setup.Managed["provider"])
 	if routed {
 		provider, runtimeProvider = "openai", "custom"
@@ -1004,9 +1005,11 @@ func acpOpenCodeConfig(key, baseURL, model string, routed bool, models []acpGate
 		config["provider"] = map[string]any{providerID: provider}
 		preferred := model
 		if preferred == "" {
+			normalizedPreferred := acpNormalizeGatewayPreferredModel(preferredModel, routed, models)
 			for _, id := range ids {
-				if id == preferredModel {
+				if id == normalizedPreferred {
 					preferred = id
+					break
 				}
 			}
 		}
@@ -1027,4 +1030,33 @@ func acpOpenCodeConfig(key, baseURL, model string, routed bool, models []acpGate
 	}
 	raw, _ := json.Marshal(config)
 	return string(raw)
+}
+
+func acpNormalizeGatewayPreferredModel(preferred string, routed bool, gatewayModels []acpGatewayModel) string {
+	trimmed := strings.TrimSpace(preferred)
+	if trimmed == "" {
+		return ""
+	}
+	for _, candidate := range gatewayModels {
+		if candidate.ID == trimmed {
+			return trimmed
+		}
+	}
+	prefixes := []string{"openai-compatible/", "anthropic-compatible/", "custom/", "openai/", "anthropic/"}
+	if routed {
+		prefixes = append([]string{"zakura/"}, prefixes...)
+	}
+	for _, prefix := range prefixes {
+		if stripped, ok := strings.CutPrefix(trimmed, prefix); ok && stripped != "" {
+			for _, candidate := range gatewayModels {
+				if candidate.ID == stripped {
+					return stripped
+				}
+			}
+			if len(gatewayModels) == 0 || (routed && prefix == "zakura/") {
+				return stripped
+			}
+		}
+	}
+	return trimmed
 }

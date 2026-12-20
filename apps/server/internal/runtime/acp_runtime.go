@@ -92,6 +92,7 @@ type acpLiveRuntime struct {
 	toolRecorded             map[string]bool
 	spaceID, workingDir      string
 	previousSessionID        string
+	preferredModel           string
 	loadSupported            bool
 	authMu                   sync.Mutex
 	approvalMu               sync.Mutex
@@ -285,7 +286,7 @@ func (m *acpRuntimeManager) snapshot(ctx context.Context, tenantID, agentID, sid
 	// A prior process cannot still be live after server restart. Keep the
 	// durable terminal states, and let ensure recover prior live sessions.
 	if state != nil && (state["state"] == "closed" || state["state"] == "error") {
-		return state, nil
+		return sanitizeACPRuntimeSnapshot(state), nil
 	}
 	return nil, nil
 }
@@ -541,12 +542,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	var params map[string]any
 	var containerID string
 	startMethod, writeMethod, closeMethod := "host.pty.start", "host.pty.write", "host.pty.close"
+	preferred := acpSessionPreferredModel(sess)
 	if image, _ := profile["image"].(string); image != "" {
 		setup, _ := profile["setup"].(acpSetup)
-		preferred := ""
-		if sess.Model != nil {
-			preferred = *sess.Model
-		}
 		if err := lease.check(ctx); err != nil {
 			return nil, err
 		}
@@ -620,7 +618,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	rt := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: profileID, runner: runner, processID: started.ID, containerID: containerID, computerID: resolvedHost, writeMethod: writeMethod, closeMethod: closeMethod, pending: map[string]chan acpRPCReply{}, inbound: map[string]acpInbound{}, done: make(chan struct{}), state: map[string]any{"runtimeId": started.ID, "sessionId": sid, "profileId": profileID, "state": "starting"}, userID: userID, toolStarted: map[string]time.Time{}, toolRecorded: map[string]bool{}}
 	rt.remote, rt.streamOwner = remote, streamOwner
-	rt.spaceID, rt.workingDir, rt.previousSessionID = exec.spaceID, workingDir, previousACPSessionID
+	rt.spaceID, rt.workingDir, rt.previousSessionID, rt.preferredModel = exec.spaceID, workingDir, previousACPSessionID, preferred
 	rt.adapterImage, _ = profile["image"].(string)
 	if actor, exists := httpx.PrincipalFrom(ctx); exists {
 		rt.mcpActor = &actor
@@ -687,6 +685,8 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		rt.mu.Lock()
 		rt.state["state"], rt.state["authRequired"] = "auth_required", true
 		rt.mu.Unlock()
+	} else {
+		rt.restorePreferredModel(initCtx)
 	}
 	if err := rt.persistSnapshot(context.WithoutCancel(ctx)); err != nil {
 		setRemoteEffect(rt.close(err) != nil)
@@ -820,6 +820,7 @@ func (rt *acpLiveRuntime) authenticate(ctx context.Context, methodID string) err
 			_ = rt.persistSnapshot(context.WithoutCancel(ctx))
 			return err
 		}
+		rt.restorePreferredModel(ctx)
 	}
 	return rt.persistSnapshot(context.WithoutCancel(ctx))
 }
@@ -1181,13 +1182,83 @@ func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 	}
 }
 
+func sanitizeACPRuntimeSnapshot(state map[string]any) map[string]any {
+	if state == nil {
+		return nil
+	}
+	if state["state"] == "idle" || state["state"] == "active" {
+		delete(state, "error")
+	}
+	return state
+}
+
+func acpSnapshotSelectedModel(state map[string]any) string {
+	if state == nil {
+		return ""
+	}
+	if models, _ := state["models"].(map[string]any); models != nil {
+		if cur := strings.TrimSpace(acpText(models["currentId"])); cur != "" {
+			return cur
+		}
+	}
+	if cfg, _ := state["config"].(map[string]any); cfg != nil {
+		if cur := strings.TrimSpace(acpText(cfg["model"])); cur != "" {
+			return cur
+		}
+	}
+	return ""
+}
+
+func acpSessionPreferredModel(sess Session) string {
+	var origin map[string]any
+	if len(sess.Origin) > 0 && json.Unmarshal(sess.Origin, &origin) == nil {
+		if state, _ := origin["acpRuntimeState"].(map[string]any); state != nil {
+			if selected := acpSnapshotSelectedModel(state); selected != "" {
+				return selected
+			}
+		}
+	}
+	if sess.Model != nil {
+		if trimmed := strings.TrimSpace(*sess.Model); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func acpModelOptions(raw any) []acpOption {
+	if typed, ok := raw.([]acpOption); ok {
+		return typed
+	}
+	return flattenACPOptions(raw)
+}
+
+func acpMatchAvailableModelID(preferred string, available []acpOption) string {
+	want := strings.TrimSpace(preferred)
+	if want == "" || len(available) == 0 {
+		return ""
+	}
+	for _, item := range available {
+		if item.ID == want {
+			return item.ID
+		}
+	}
+	wantStripped := acpNormalizeGatewayPreferredModel(want, true, nil)
+	for _, item := range available {
+		if acpNormalizeGatewayPreferredModel(item.ID, true, nil) == wantStripped {
+			return item.ID
+		}
+	}
+	return ""
+}
+
 func (rt *acpLiveRuntime) snapshot() map[string]any {
 	rt.mu.Lock()
-	defer rt.mu.Unlock()
 	raw, _ := json.Marshal(rt.state)
+	rt.mu.Unlock()
 	out := map[string]any{}
 	_ = json.Unmarshal(raw, &out)
-	return out
+	return sanitizeACPRuntimeSnapshot(out)
 }
 
 func (rt *acpLiveRuntime) persistSnapshot(ctx context.Context) error {
@@ -1215,13 +1286,45 @@ func (rt *acpLiveRuntime) persistSnapshot(ctx context.Context) error {
 		origin["acpComputerId"] = rt.computerID
 	}
 	raw, _ := json.Marshal(origin)
-	err = rt.manager.h.deps.Gorm.WithContext(ctx).Model(&models.CloudAgentSession{}).Where("tenant_id=? AND agent_id=? AND id=?", rt.tenantID, rt.agentID, rt.sid).Updates(map[string]any{"origin_json": string(raw), "updated_at": runtimeTimeString(rt.manager.h.store.now())}).Error
+	updates := map[string]any{"origin_json": string(raw), "updated_at": runtimeTimeString(rt.manager.h.store.now())}
+	if selectedModel := acpSnapshotSelectedModel(state); selectedModel != "" {
+		updates["model"] = selectedModel
+	}
+	err = rt.manager.h.deps.Gorm.WithContext(ctx).Model(&models.CloudAgentSession{}).Where("tenant_id=? AND agent_id=? AND id=?", rt.tenantID, rt.agentID, rt.sid).Updates(updates).Error
 	return err
+}
+
+func (rt *acpLiveRuntime) restorePreferredModel(ctx context.Context) {
+	want := strings.TrimSpace(rt.preferredModel)
+	if want == "" {
+		return
+	}
+	rt.mu.Lock()
+	models, _ := rt.state["models"].(map[string]any)
+	var current string
+	var available []acpOption
+	if models != nil {
+		current = strings.TrimSpace(acpText(models["currentId"]))
+		available = acpModelOptions(models["available"])
+	}
+	rt.mu.Unlock()
+	target := acpMatchAvailableModelID(want, available)
+	if target == "" || target == current {
+		return
+	}
+	_ = rt.applyPatchLocked(ctx, map[string]any{"modelId": target})
 }
 
 func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error {
 	rt.authMu.Lock()
 	defer rt.authMu.Unlock()
+	if err := rt.applyPatchLocked(ctx, patch); err != nil {
+		return err
+	}
+	return rt.persistSnapshot(context.WithoutCancel(ctx))
+}
+
+func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string]any) error {
 	rt.mu.Lock()
 	sessionID := rt.acpSessionID
 	required := rt.state["authRequired"] == true
@@ -1355,8 +1458,15 @@ func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error
 			}
 		}
 	}
+	if model, ok := patch["modelId"].(string); ok && strings.TrimSpace(model) != "" {
+		rt.preferredModel = strings.TrimSpace(model)
+	}
+	delete(rt.state, "error")
+	if rt.state["state"] == "error" && rt.currentRunID == "" && rt.state["authRequired"] != true {
+		rt.state["state"] = "idle"
+	}
 	rt.mu.Unlock()
-	return rt.persistSnapshot(context.WithoutCancel(ctx))
+	return nil
 }
 
 func (rt *acpLiveRuntime) resolveDecision(body map[string]any, permission bool) error {
@@ -1464,6 +1574,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	rt.currentRunID = runID
 	rt.assistant.Reset()
 	rt.state["state"] = "active"
+	delete(rt.state, "error")
 	rt.mu.Unlock()
 	_ = rt.persistSnapshot(context.WithoutCancel(ctx))
 	if rt.auditedClaudeACP() {
@@ -1495,11 +1606,9 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	case <-rt.done: // close already recorded the terminal lifecycle state
 	default:
 		rt.state["state"] = "idle"
-		if err != nil && ctx.Err() == nil {
-			rt.state["state"], rt.state["error"] = "error", err.Error()
-		}
+		delete(rt.state, "error")
 		if acpAuthRequired(err) {
-			rt.state["state"], rt.state["authRequired"] = "auth_required", true
+			rt.state["state"], rt.state["authRequired"], rt.state["error"] = "auth_required", true, err.Error()
 		}
 	}
 	rt.mu.Unlock()
@@ -1520,10 +1629,13 @@ func (rt *acpLiveRuntime) close(reason error) error {
 		if reason == nil {
 			reason = errors.New("ACP adapter closed")
 		}
+		isServerShutdown := reason.Error() == "server shutting down"
 		rt.mu.Lock()
+		prevState, _ := rt.state["state"].(string)
+		preserveResumableOnShutdown := isServerShutdown && (prevState == "idle" || prevState == "active") && rt.acpSessionID != ""
 		rt.state["state"] = "closed"
 		rt.state["error"] = reason.Error()
-		if reason.Error() != "server shutting down" && reason.Error() != "tenant runtime stopped" && reason.Error() != "ACP adapter closed" {
+		if !isServerShutdown && reason.Error() != "tenant runtime stopped" && reason.Error() != "ACP adapter closed" {
 			rt.state["state"] = "error"
 		}
 		close(rt.done)
@@ -1548,8 +1660,10 @@ func (rt *acpLiveRuntime) close(reason error) error {
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(rt.manager.h.deps.RunContext()), 3*time.Second)
 		defer cancel()
-		// Persist terminal state before cleanup RPCs, which may fail or time out.
-		_ = rt.persistSnapshot(ctx)
+		if !preserveResumableOnShutdown {
+			// Persist terminal state before cleanup RPCs, which may fail or time out.
+			_ = rt.persistSnapshot(ctx)
+		}
 		for _, terminal := range terminals {
 			if terminal.detach != nil {
 				terminal.detach()
@@ -1575,9 +1689,11 @@ func (rt *acpLiveRuntime) close(reason error) error {
 		rt.mu.Lock()
 		rt.state["processClosed"] = rt.closeErr == nil
 		rt.mu.Unlock()
-		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer persistCancel()
-		_ = rt.persistSnapshot(persistCtx)
+		if !preserveResumableOnShutdown {
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer persistCancel()
+			_ = rt.persistSnapshot(persistCtx)
+		}
 		// Keep the closed runtime snapshot in the manager until explicit ensure
 		// recovery replaces it. GET must not silently restart failed adapters.
 	})

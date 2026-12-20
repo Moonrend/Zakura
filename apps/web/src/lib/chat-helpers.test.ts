@@ -5,11 +5,14 @@ import {
   DEFAULT_VISIBLE_KINDS,
   isAllVisibleKinds,
   isDefaultVisibleKinds,
+  isLikelyAcpImageUpgradeError,
   kindsForSidebar,
   matchesVisibleKinds,
+  mergeAcpRuntime,
   normalizeVisibleKinds,
   resolveInitialBotMode,
   resolveSessionKindBadge,
+  shouldReportAcpStartupError,
   syncChatUrl,
   toggleVisibleKind,
 } from "@/components/chat/chat-helpers";
@@ -293,4 +296,73 @@ test("syncChatUrl writes and clears mode=bot and space alongside agent and sessi
       (globalThis as unknown as { window: unknown }).window = originalWindow;
     }
   }
+});
+
+test("mergeAcpRuntime clears stale turn errors on idle/active snapshots and re-entry error helpers filter model errors", () => {
+  const poisonedIdle = mergeAcpRuntime(
+    {
+      state: "error",
+      error:
+        "ACP error -32603: Internal error: No available channel for model codex/gpt-5.6-luna under group default (distributor)",
+    },
+    {
+      state: "idle",
+      error:
+        "ACP error -32603: Internal error: No available channel for model codex/gpt-5.6-luna under group default (distributor)",
+      models: {
+        currentId: "zakura/deepseek-flash",
+        available: [{ id: "zakura/deepseek-flash", name: "DeepSeek Flash" }],
+      },
+    },
+    { authoritative: true },
+  );
+  assert.equal(poisonedIdle.state, "idle");
+  assert.equal(poisonedIdle.error, undefined);
+  assert.equal(poisonedIdle.models?.currentId, "zakura/deepseek-flash");
+
+  assert.equal(
+    shouldReportAcpStartupError({
+      state: "idle",
+      error:
+        "ACP error -32603: Internal error: No available channel for model codex/gpt-5.6-luna",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldReportAcpStartupError({
+      state: "closed",
+      error: "ACP adapter closed",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldReportAcpStartupError({
+      state: "error",
+      error: "exec: \"codex-acp\": executable file not found in $PATH",
+    }),
+    true,
+  );
+
+  assert.equal(
+    isLikelyAcpImageUpgradeError(
+      "ACP error -32603: Internal error: No available channel for model codex/gpt-5.6-luna under group default (distributor)",
+    ),
+    false,
+  );
+  assert.equal(
+    isLikelyAcpImageUpgradeError("ACP process cleanup is unconfirmed"),
+    false,
+  );
+  assert.equal(
+    isLikelyAcpImageUpgradeError(
+      "exec: \"opencode\": executable file not found in $PATH",
+    ),
+    true,
+  );
+  assert.equal(
+    isLikelyAcpImageUpgradeError(
+      "pull ACP adapter: manifest unknown",
+    ),
+    true,
+  );
 });

@@ -44,7 +44,6 @@ import {
   estimateTokensFromChars,
   ZAKURA_RUNTIME_ID,
   type AcpRuntimeState,
-  type AcpRuntimeStatus,
 } from "@zakura/shared";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -196,122 +195,14 @@ import {
   latestCompaction,
   latestMeasuredPromptTokens,
   buildContextWindowInfo,
+  mergeAcpRuntime,
+  shouldReportAcpStartupError,
+  isLikelyAcpImageUpgradeError,
+  type ChatAcpAuthMethod,
+  type ChatAcpCommand,
+  type ChatAcpAuthStatus,
+  type ChatAcpRuntimeView,
 } from "./chat-helpers";
-
-type ChatAcpAuthMethod = { id: string; name: string; description?: string; type?: string };
-type ChatAcpCommand = { name: string; description?: string; input?: { hint?: string } | null };
-type ChatAcpAuthStatus = Omit<AcpRuntimeStatus, "state" | "authMethods" | "availableCommands"> & {
-  state: AcpRuntimeState | "auth_required" | "error";
-  authMethods?: ChatAcpAuthMethod[];
-  availableCommands?: ChatAcpCommand[];
-};
-type ChatAcpRuntimeView = {
-  state?: ChatAcpAuthStatus["state"];
-  authMethods?: ChatAcpAuthMethod[];
-  authRequired?: boolean;
-  mcpReconnectRequired?: boolean;
-  error?: string;
-  modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
-  availableCommands?: ChatAcpCommand[];
-  models?: { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
-  reasoning?: { current?: string; available: Array<{ id: string; name: string }>; configId?: string };
-};
-
-function normalizeAcpOptionList(raw: unknown): Array<{ id: string; name: string }> {
-  if (!Array.isArray(raw)) return [];
-  const out: Array<{ id: string; name: string }> = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const obj = item as Record<string, unknown>;
-    const id = String(obj.id ?? obj.value ?? obj.modelId ?? "").trim();
-    if (!id) continue;
-    const name = String(obj.name ?? obj.title ?? id).trim() || id;
-    out.push({ id, name });
-  }
-  return out;
-}
-
-function normalizeAcpCommands(raw: unknown): ChatAcpCommand[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const out: ChatAcpCommand[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const obj = item as Record<string, unknown>;
-    const name = String(obj.name ?? "").trim();
-    if (!name) continue;
-    const description = typeof obj.description === "string" && obj.description.trim()
-      ? obj.description.trim()
-      : undefined;
-    const rawInput = obj.input;
-    let input: { hint?: string } | null | undefined;
-    if (rawInput === null) {
-      input = null;
-    } else if (rawInput && typeof rawInput === "object") {
-      const hint = typeof (rawInput as Record<string, unknown>).hint === "string"
-        ? String((rawInput as Record<string, unknown>).hint).trim()
-        : "";
-      input = hint ? { hint } : null;
-    }
-    out.push({ name, description, ...(input !== undefined ? { input } : {}) });
-  }
-  return out;
-}
-
-function mergeAcpRuntime(
-  prev: ChatAcpRuntimeView | null,
-  next: Partial<ChatAcpAuthStatus> & { configOptions?: unknown },
-  opts?: { authoritative?: boolean },
-): ChatAcpRuntimeView {
-  const nextModesAvail = normalizeAcpOptionList(next.modes?.available);
-  const modes = next.modes
-    ? {
-        currentId: next.modes.currentId ?? prev?.modes?.currentId,
-        available: nextModesAvail.length > 0 ? nextModesAvail : (prev?.modes?.available ?? []),
-      }
-    : prev?.modes;
-
-  const nextModelsAvail = normalizeAcpOptionList(next.models?.available);
-  const models = next.models
-    ? {
-        currentId: next.models.currentId ?? prev?.models?.currentId,
-        available: nextModelsAvail.length > 0 ? nextModelsAvail : (prev?.models?.available ?? []),
-        configId: next.models.configId ?? prev?.models?.configId,
-      }
-    : prev?.models;
-
-  const nextReasoningAvail = normalizeAcpOptionList(next.reasoning?.available);
-  const hasExplicitEmptyReasoning =
-    opts?.authoritative && !next.reasoning && Array.isArray(next.configOptions);
-  const reasoning = next.reasoning
-    ? {
-        current: next.reasoning.current ?? prev?.reasoning?.current,
-        available:
-          nextReasoningAvail.length > 0 ? nextReasoningAvail : (prev?.reasoning?.available ?? []),
-        configId: next.reasoning.configId ?? prev?.reasoning?.configId,
-      }
-    : hasExplicitEmptyReasoning
-      ? undefined
-      : prev?.reasoning;
-
-  const parsedCommands = normalizeAcpCommands(next.availableCommands);
-  const availableCommands =
-    parsedCommands && (parsedCommands.length > 0 || !prev?.availableCommands?.length)
-      ? parsedCommands
-      : prev?.availableCommands;
-
-  return {
-    ...prev,
-    ...(next.state !== undefined ? { state: next.state } : {}),
-    ...(next.error !== undefined ? { error: next.error } : next.state === "idle" || next.state === "active" ? { error: undefined } : {}),
-    ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
-    ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
-    ...(next.mcpReconnectRequired !== undefined ? { mcpReconnectRequired: next.mcpReconnectRequired } : {}),
-    ...(modes ? { modes } : {}),
-    ...(models ? { models } : {}),
-    reasoning,
-    ...(availableCommands ? { availableCommands } : {}),
-  };
-}
 
 export function ChatApp() {
   const { confirm } = useConfirmDialog();
@@ -1438,9 +1329,9 @@ export function ChatApp() {
         if (p.acpError) {
           setAcpPreparingProfileId(null);
           toast.error(`Agent 启动失败：${p.acpError}`);
-          // Agent 启动失败常因工作区镜像过旧（未预装 CLI）。触发一次镜像
-          // 检查，若有落后镜像则弹出升级对话框引导用户去刷新重建。
-          notifyAcpStartFailed();
+          if (isLikelyAcpImageUpgradeError(p.acpError)) {
+            notifyAcpStartFailed();
+          }
         } else if (p.acpState === "idle" || p.acpState === "active") {
           if (acpPreparingProfileIdRef.current) toast.success("Agent 已就绪");
           setAcpPreparingProfileId(null);
@@ -1610,9 +1501,11 @@ export function ChatApp() {
             if (status.state === "idle" || status.state === "active") {
               setAcpPreparingProfileId(null);
             }
-            if (status.error) {
+            if (shouldReportAcpStartupError(status)) {
               toast.error(`Agent 启动失败：${status.error}`);
-              notifyAcpStartFailed();
+              if (isLikelyAcpImageUpgradeError(status.error)) {
+                notifyAcpStartFailed();
+              }
             }
           })
           .catch((err) => {
