@@ -131,3 +131,97 @@ func TestModelToolIdentityAndFragments(t *testing.T) {
 		t.Fatal("missing IDs not repaired uniquely")
 	}
 }
+
+func TestReasoningLengthTruncationRecoversWithExpandedBudget(t *testing.T) {
+	var requests, effects atomic.Int32
+	var seenMaxTokens []int
+	var seenEfforts []string
+	s, a, session := loopHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if mt, ok := payload["max_tokens"].(float64); ok {
+			seenMaxTokens = append(seenMaxTokens, int(mt))
+		}
+		if eff, ok := payload["reasoning_effort"].(string); ok {
+			seenEfforts = append(seenEfforts, eff)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch n {
+		case 1:
+			// Round 1 exhausts max_tokens inside reasoning_content before emitting any tool call or visible text.
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Need to create group with all members. Plus other bot groups are groups not\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+		case 2:
+			// Recovery round succeeds and calls the tool.
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Creating group now.\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"space_bots\",\"arguments\":\"{\\\"action\\\":\\\"group\\\",\\\"name\\\":\\\"All Bots\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		default:
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"群聊已创建\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}
+	})
+	s.toolRunner = func(context.Context, string, string, string, string, string, json.RawMessage) (json.RawMessage, error) {
+		effects.Add(1)
+		return json.RawMessage(`{"id":"grp_1","kind":"group"}`), nil
+	}
+	run, _, err := s.Start(context.Background(), TurnRequest{
+		Tenant:  "tenant",
+		Agent:   a.ID,
+		Session: session.ID,
+		Content: "把空间所有机器人拉个群",
+		Options: json.RawMessage(`{"reasoning":{"effort":"high"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForAgentRun(t, s.store, a.ID, session.ID, run.ID)
+	current, err := s.store.GetRun(context.Background(), "tenant", a.ID, session.ID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != "completed" || effects.Load() != 1 || requests.Load() != 3 {
+		t.Fatalf("run=%+v effects=%d requests=%d", current, effects.Load(), requests.Load())
+	}
+	if len(seenMaxTokens) < 2 || seenMaxTokens[0] < 16000 || seenMaxTokens[1] <= seenMaxTokens[0] {
+		t.Fatalf("expected expanded max_tokens on recovery, got %v", seenMaxTokens)
+	}
+	if len(seenEfforts) < 2 || seenEfforts[0] != "high" || seenEfforts[1] != "medium" {
+		t.Fatalf("expected stepped-down reasoning_effort on recovery, got %v", seenEfforts)
+	}
+	events, err := s.store.ListEvents(context.Background(), "tenant", a.ID, session.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolledBack := false
+	for _, ev := range events {
+		if ev.Type == "assistant_rollback" {
+			rolledBack = true
+		}
+	}
+	if !rolledBack {
+		t.Fatal("expected assistant_rollback for truncated reasoning round")
+	}
+}
+
+func TestReasoningLengthTruncationRepeatFailsWithCleanMessage(t *testing.T) {
+	s, a, session := loopHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"reasoning_content":"still thinking..."},"finish_reason":"length"}]}`)
+	})
+	run, _, err := s.StartTurn(context.Background(), "tenant", a.ID, session.ID, "test", nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current Run
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		current, err = s.store.GetRun(context.Background(), "tenant", a.ID, session.ID, run.ID)
+		if err == nil && current.Status != "running" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if current.Status != "failed" || current.Error == nil {
+		t.Fatalf("expected failed run, got %+v", current)
+	}
+	if strings.Contains(*current.Error, "(length )") || strings.Contains(*current.Error, "no tools in this batch") {
+		t.Fatalf("unexpected error format for non-tool length failure: %s", *current.Error)
+	}
+}

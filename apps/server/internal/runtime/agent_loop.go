@@ -427,6 +427,10 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		return err
 	}
 	recoveredLength := false
+	reasoningRequested := policy.Reasoning || (sess.Reasoning != nil && *sess.Reasoning != "") || len(opts.Reasoning) > 0
+	roundMaxTokens := policy.initialOutputTokens(reasoningRequested)
+	stepDownReasoning := false
+	pendingReasoningRollback := ""
 	compactAt := policy.Trigger
 	lastEstimate, lastActual := 0, 0
 	templateRecorded := false
@@ -435,7 +439,7 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		payload := map[string]any{"model": model, "messages": renderMessages(system, messages, images, "openai"), "stream": true, "max_tokens": policy.Output, "stream_options": map[string]any{"include_usage": true}}
+		payload := map[string]any{"model": model, "messages": renderMessages(system, messages, images, "openai"), "stream": true, "max_tokens": roundMaxTokens, "stream_options": map[string]any{"include_usage": true}}
 		if tools := declaredTools(catalog, nil, disabledToolsFromContext(ctx)); len(tools) > 0 {
 			payload["tools"] = tools
 		}
@@ -446,7 +450,21 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			payload["reasoning_effort"] = effort
 		}
 		if len(opts.Reasoning) > 0 {
-			payload["reasoning"] = opts.Reasoning
+			reasoningCopy := make(map[string]any, len(opts.Reasoning))
+			for k, v := range opts.Reasoning {
+				reasoningCopy[k] = v
+			}
+			payload["reasoning"] = reasoningCopy
+		}
+		if stepDownReasoning {
+			if effort, ok := payload["reasoning_effort"].(string); ok && effort != "" {
+				payload["reasoning_effort"] = lowerReasoningEffort(effort)
+			}
+			if rmap, ok := payload["reasoning"].(map[string]any); ok {
+				if effort, ok := rmap["effort"].(string); ok && effort != "" {
+					rmap["effort"] = lowerReasoningEffort(effort)
+				}
+			}
 		}
 		if !templateRecorded {
 			if err = s.recordContextTemplate(ctx, req, live.id, system, payload); err != nil {
@@ -477,6 +495,20 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			}
 		}
 		result, err := s.modelRound(ctx, req, live.id, model, payload)
+		if !policy.OutputKnown && outputTokensTooLarge(err) && roundMaxTokens > 4096 {
+			if roundMaxTokens > 8192 {
+				roundMaxTokens = 8192
+			} else {
+				roundMaxTokens = 4096
+			}
+			payload["max_tokens"] = roundMaxTokens
+			result, err = s.modelRound(ctx, req, live.id, model, payload)
+			if !policy.OutputKnown && outputTokensTooLarge(err) && roundMaxTokens > 4096 {
+				roundMaxTokens = 4096
+				payload["max_tokens"] = roundMaxTokens
+				result, err = s.modelRound(ctx, req, live.id, model, payload)
+			}
+		}
 		if contextOverflow(err) {
 			emergency := policy
 			emergency.Target = max(1024, policy.Target/2)
@@ -495,6 +527,12 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		if err != nil {
 			return err
 		}
+		if pendingReasoningRollback != "" {
+			if _, rbErr := s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "assistant_rollback", &live.id, map[string]any{"messageId": pendingReasoningRollback}); rbErr != nil {
+				return rbErr
+			}
+			pendingReasoningRollback = ""
+		}
 		if len(result.ToolCalls) > 0 && round >= maxRounds {
 			return fmt.Errorf("maximum tool rounds (%d) reached", maxRounds)
 		}
@@ -502,20 +540,32 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			return err
 		}
 		roundStart := len(messages)
+		retryIncomplete := false
 		incomplete := result.FinishReason == "length" || result.FinishReason == "max_tokens" || result.FinishReason == "incomplete" || result.FinishReason == "content_filter"
 		if incomplete {
-			failure := fmt.Errorf("model response incomplete (%s %s); no tools in this batch were executed. Retry with fewer calls and shorter arguments", result.FinishReason, result.IncompleteReason)
+			reason := strings.TrimSpace(result.FinishReason + " " + result.IncompleteReason)
+			batchFailure := fmt.Errorf("model response incomplete (%s); no tools in this batch were executed. Retry with fewer calls and shorter arguments", reason)
 			if len(result.ToolCalls) > 0 {
 				messages = append(messages, chatMessage{Role: "assistant", Content: result.Text, ToolCalls: result.ToolCalls})
-				if err := s.rejectRoundTools(ctx, req, sess, live.id, result.ToolCalls, maxResult, &messages, failure); err != nil {
+				if err := s.rejectRoundTools(ctx, req, sess, live.id, result.ToolCalls, maxResult, &messages, batchFailure); err != nil {
 					return err
 				}
 			}
 			length := result.FinishReason == "length" || result.FinishReason == "max_tokens" || result.IncompleteReason == "max_output_tokens"
-			if !length || recoveredLength || len(result.ToolCalls) == 0 {
-				return failure
+			truncatedInReasoning := len(result.ToolCalls) == 0 && strings.TrimSpace(result.Text) == ""
+			if !length || recoveredLength || (len(result.ToolCalls) == 0 && !truncatedInReasoning) {
+				if len(result.ToolCalls) == 0 {
+					return fmt.Errorf("model response incomplete (%s): output token limit (%d) reached before completion", reason, roundMaxTokens)
+				}
+				return batchFailure
 			}
 			recoveredLength = true
+			roundMaxTokens = policy.expandedOutputTokens(roundMaxTokens)
+			stepDownReasoning = true
+			if truncatedInReasoning {
+				retryIncomplete = true
+				pendingReasoningRollback = result.MessageID
+			}
 		} else if len(result.ToolCalls) > 0 {
 			messages = append(messages, chatMessage{Role: "assistant", Content: result.Text, ToolCalls: result.ToolCalls})
 			if origin.Platform == "zakurabot-group" && origin.GroupID != "" {
@@ -544,7 +594,7 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		if err = s.recordContextMessages(ctx, req, live.id, messages[roundStart:]); err != nil {
 			return err
 		}
-		if len(result.ToolCalls) == 0 && steers == 0 && groupUpdates == 0 {
+		if !retryIncomplete && len(result.ToolCalls) == 0 && steers == 0 && groupUpdates == 0 {
 			if _, err := s.invokeProjectHooks(ctx, req, live.id, projectHookInput{Event: "Stop"}, true); err != nil {
 				return err
 			}
@@ -611,6 +661,7 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 		mid := s.store.id()
 		sink := &turnStreamSink{service: s, ctx: ctx, req: req, runID: runID, messageID: mid}
 		result, err := s.readModelRound(ctx, req.Tenant, model, body, sink)
+		result.MessageID = mid
 		if err == nil {
 			sink.flush()
 			if sink.err != nil {
@@ -761,4 +812,27 @@ func (s *Service) runRoundTools(ctx context.Context, req TurnRequest, sess Sessi
 		return blocked
 	}
 	return ctx.Err()
+}
+
+func lowerReasoningEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "xhigh", "max":
+		return "medium"
+	case "high":
+		return "medium"
+	case "medium":
+		return "low"
+	default:
+		return effort
+	}
+}
+
+func outputTokensTooLarge(err error) bool {
+	var provider *providerError
+	if !errors.As(err, &provider) || provider.Status != 400 || contextOverflow(err) {
+		return false
+	}
+	text := strings.ToLower(provider.Message)
+	return (strings.Contains(text, "max_tokens") || strings.Contains(text, "max_output_tokens") || strings.Contains(text, "max_completion_tokens")) &&
+		(strings.Contains(text, "maximum") || strings.Contains(text, "at most") || strings.Contains(text, "less than") || strings.Contains(text, "exceed") || strings.Contains(text, "too large") || strings.Contains(text, "4096") || strings.Contains(text, "8192"))
 }

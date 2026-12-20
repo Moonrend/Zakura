@@ -57,9 +57,27 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			if err != nil {
 				return nil, err
 			}
+			for i := range roster {
+				if roster[i]["id"] == id {
+					roster[i]["isSelf"] = true
+				}
+			}
+			if groups, err := h.store.ListBotGroups(ctx, tenant, source.SpaceID); err == nil {
+				for _, g := range groups {
+					roster = append(roster, map[string]any{
+						"id":          g.ID,
+						"name":        g.Name,
+						"kind":        "group",
+						"isGroup":     true,
+						"description": g.Description,
+						"spaceId":     g.SpaceID,
+						"members":     g.Members,
+					})
+				}
+			}
 			return builtinJSON(roster)
 		}
-		return h.listSpacePeersWithoutUserActor(ctx, tenant, source.SpaceID)
+		return h.listSpacePeersWithoutUserActor(ctx, tenant, source.SpaceID, id)
 	case "send":
 		runID, _ := ctx.Value(computerRunKey{}).(string)
 		return h.deliverPeerBotMessage(ctx, tenant, id, session, runID, "", peerSendInput{
@@ -84,6 +102,9 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		}
 		name := strings.TrimSpace(input.Name)
 		if name == "" || len([]rune(name)) > 100 {
+			if input.Action == "group" {
+				return nil, errors.New("provide a name of 1–100 characters (action \"group\" creates a new group chat and requires both name and 2–8 bot IDs in members; use action \"list\" to list existing bots and groups)")
+			}
 			return nil, errors.New("provide a name of 1–100 characters")
 		}
 		if input.Action == "rename" {
@@ -108,7 +129,8 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			return builtinJSON(map[string]string{"id": a.ID, "name": a.Name})
 		}
 		if input.Action == "group" {
-			grp, err := h.createDecentralizedBotGroup(ctx, tenant, source.SpaceID, actor.UserID, name, input.Instructions, input.Members, bindings)
+			resolvedMembers := h.resolveSpaceGroupMembers(ctx, tenant, source.SpaceID, input.Members, bindings)
+			grp, err := h.createDecentralizedBotGroup(ctx, tenant, source.SpaceID, actor.UserID, name, input.Instructions, resolvedMembers, bindings)
 			if err != nil {
 				return nil, err
 			}
@@ -195,7 +217,71 @@ func (s *Store) peerInbox(ctx context.Context, tenant string, sender Agent, reci
 	return sid, err
 }
 
-func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, spaceID string) (json.RawMessage, error) {
+func (h *handler) resolveSpaceGroupMembers(ctx context.Context, tenant, spaceID string, rawMembers []string, bindings map[string]string) []string {
+	if len(rawMembers) == 0 {
+		return nil
+	}
+	needsLookup := false
+	for _, m := range rawMembers {
+		trimmed := strings.TrimSpace(m)
+		if trimmed != "" && bindings[trimmed] == "" {
+			needsLookup = true
+			break
+		}
+	}
+	if !needsLookup {
+		return rawMembers
+	}
+	var rows []agentColumns
+	if err := h.deps.Gorm.WithContext(ctx).Table("agents").
+		Select(agentColumnsList).
+		Where("tenant_id = ? AND space_id = ?", tenant, spaceID).
+		Order("created_at ASC, id ASC").
+		Scan(&rows).Error; err != nil {
+		return rawMembers
+	}
+	var bots []Agent
+	for _, r := range rows {
+		a := r.agent()
+		if strings.TrimSpace(a.Description) == "Bot group" {
+			continue
+		}
+		if bindings != nil && bindings[a.ID] == "" {
+			continue
+		}
+		bots = append(bots, a)
+	}
+	out := make([]string, len(rawMembers))
+	for i, raw := range rawMembers {
+		ref := strings.TrimSpace(raw)
+		if ref == "" || (bindings != nil && bindings[ref] != "") {
+			out[i] = ref
+			continue
+		}
+		var exact, folded []string
+		for _, b := range bots {
+			if b.ID == ref || b.Slug == ref || b.Name == ref {
+				exact = append(exact, b.ID)
+			} else if strings.EqualFold(b.Slug, ref) || strings.EqualFold(b.Name, ref) {
+				folded = append(folded, b.ID)
+			}
+		}
+		if len(exact) == 1 {
+			out[i] = exact[0]
+		} else if len(exact) == 0 && len(folded) == 1 {
+			out[i] = folded[0]
+		} else {
+			out[i] = ref
+		}
+	}
+	return out
+}
+
+func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, spaceID string, selfID ...string) (json.RawMessage, error) {
+	currentID := ""
+	if len(selfID) > 0 {
+		currentID = selfID[0]
+	}
 	var rows []agentColumns
 	if err := h.deps.Gorm.WithContext(ctx).Table("agents").
 		Select(agentColumnsList).
@@ -210,14 +296,18 @@ func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, sp
 		if strings.TrimSpace(a.Description) == "Bot group" {
 			continue
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"id":          a.ID,
 			"name":        a.Name,
 			"slug":        a.Slug,
 			"kind":        "bot",
 			"description": a.Description,
 			"spaceId":     a.SpaceID,
-		})
+		}
+		if currentID != "" && a.ID == currentID {
+			entry["isSelf"] = true
+		}
+		out = append(out, entry)
 	}
 	if groups, err := h.store.ListBotGroups(ctx, tenant, spaceID); err == nil {
 		for _, g := range groups {

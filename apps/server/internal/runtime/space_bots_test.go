@@ -321,3 +321,96 @@ func TestSessionEventsPaginationAndSpaceIsolationHTTP(t *testing.T) {
 		t.Fatalf("expected cleared avatar appearance, got %d %#v", code, cleared)
 	}
 }
+
+func TestSpaceBotsListIncludesGroupsAndResolvesMemberNames(t *testing.T) {
+	d := testDeps(t)
+	seedProviderAdmin(t, d, "tenant")
+	store := NewStore(d)
+	h := &handler{deps: d, store: store, service: NewService(store)}
+	actor := httpx.Principal{TenantID: "tenant", UserID: "provider-admin-tenant", Role: "owner"}
+	ctx := httpx.WithPrincipal(context.Background(), actor)
+
+	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "Main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSpace, err := store.CreateSpace(ctx, "tenant", Space{Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfBot, err := store.CreateAgent(ctx, "tenant", Agent{Name: "悟元喵", Slug: "wuyuan-miao", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerBot, err := store.CreateAgent(ctx, "tenant", Agent{Name: "local", SpaceID: space.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Outsider", SpaceID: otherSpace.ID}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.CreateSession(ctx, "tenant", actor.UserID, selfBot.ID, Session{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(payload map[string]any) (json.RawMessage, error) {
+		raw, _ := json.Marshal(payload)
+		return h.runSpaceBots(ctx, "tenant", selfBot.ID, session.ID, raw)
+	}
+
+	// Bare {"action":"group"} returns actionable guidance distinguishing group creation from listing.
+	if _, err := call(map[string]any{"action": "group"}); err == nil || !bytes.Contains([]byte(err.Error()), []byte(`use action "list"`)) {
+		t.Fatalf("expected actionable group error, got %v", err)
+	}
+
+	// Creating a group supports resolving unique bot names within the Space.
+	createdRaw, err := call(map[string]any{
+		"action":  "group",
+		"name":    "全员群",
+		"members": []string{"悟元喵", "local"},
+	})
+	if err != nil {
+		t.Fatalf("create group by bot names failed: %v", err)
+	}
+	var created struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Kind    string `json:"kind"`
+		Members []struct {
+			ID string `json:"id"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(createdRaw, &created); err != nil || created.ID == "" || created.Kind != "group" || len(created.Members) != 2 || created.Members[1].ID != peerBot.ID {
+		t.Fatalf("unexpected group result: %s %v", createdRaw, err)
+	}
+
+	// Rejecting cross-space bot names or group names in members still holds.
+	if _, err := call(map[string]any{"action": "group", "name": "Bad1", "members": []string{"悟元喵", "Outsider"}}); err == nil {
+		t.Fatal("expected cross-space bot name to be rejected")
+	}
+	if _, err := call(map[string]any{"action": "group", "name": "Bad2", "members": []string{"悟元喵", "全员群"}}); err == nil {
+		t.Fatal("expected group name in members to be rejected")
+	}
+
+	// Listing returns both bots (with isSelf marker) and existing groups in the Space.
+	listRaw, err := call(map[string]any{"action": "list"})
+	if err != nil {
+		t.Fatalf("list failed: %v", err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(listRaw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	sawSelf, sawGroup := false, false
+	for _, entry := range entries {
+		if entry["id"] == selfBot.ID && entry["isSelf"] == true {
+			sawSelf = true
+		}
+		if entry["id"] == created.ID && entry["kind"] == "group" && entry["isGroup"] == true {
+			sawGroup = true
+		}
+	}
+	if !sawSelf || !sawGroup {
+		t.Fatalf("expected self marker and group entry in space_bots list, got %s", listRaw)
+	}
+}

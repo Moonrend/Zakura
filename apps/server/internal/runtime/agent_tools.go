@@ -510,16 +510,16 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 		directBuiltin("list_automation_runs", "List recent automation runs.", map[string]any{
 			"limit": map[string]any{"type": "integer", "description": "Max runs. Default 20."},
 		}),
-		directBuiltin("space_bots", "Manage bots and decentralized group chats in the current Space. List bots/groups, create or rename one, send a private agent-to-agent message to a peer bot (or prefer bot_talk for synchronous/multi-round private discussion), or create a decentralized group chat where member bots speak autonomously without a moderator.", map[string]any{
-			"action":         map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}},
-			"target":         map[string]any{"type": "string", "description": "Bot id or name for send or rename"},
-			"name":           map[string]any{"type": "string"},
-			"message":        map[string]any{"type": "string"},
+		directBuiltin("space_bots", "Manage bots and decentralized group chats in the current Space. Use action='list' to list all bots (kind='bot') and groups (kind='group'); action='create' to create a bot; action='group' to create a new decentralized group chat (requires name and members); action='rename' to rename a bot or group; or action='send' to send a private message to a peer bot (prefer bot_talk for synchronous/multi-round private discussion).", map[string]any{
+			"action":         map[string]any{"type": "string", "enum": []string{"list", "create", "rename", "send", "group"}, "description": "Operation: 'list' lists bots and groups in this Space; 'create' creates a new bot (requires name); 'group' creates a new group chat (requires name and members, does NOT list groups); 'rename' renames a bot or group (requires target and name); 'send' messages a peer bot (requires target and message)."},
+			"target":         map[string]any{"type": "string", "description": "For send or rename: target bot/group ID or name."},
+			"name":           map[string]any{"type": "string", "description": "Required for create, group, and rename (1–100 chars): display name for the bot or group chat. When creating a group and the user gave no name, choose a concise descriptive name."},
+			"message":        map[string]any{"type": "string", "description": "Required for send: private message text to deliver to target peer bot."},
 			"wait":           map[string]any{"type": "boolean", "description": "For send: wait synchronously for the peer bot's reply."},
 			"conclude":       map[string]any{"type": "boolean", "description": "For send: mark as final wrap-up FYI note."},
 			"timeoutSeconds": map[string]any{"type": "integer", "description": "For send when wait:true: wait deadline in seconds."},
-			"instructions":   map[string]any{"type": "string", "description": "For create or group, pass the assigned role, objective and relevant context when known. The new bot cannot see your conversation. Use send or bot_talk for an immediate task."},
-			"members":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Two to eight distinct bot ids for a group"},
+			"instructions":   map[string]any{"type": "string", "description": "For create or group: optional role/objective/topic description. A new bot cannot see your conversation; use send or bot_talk for an immediate task."},
+			"members":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Required for group: 2–8 distinct bot IDs (kind='bot' only, never group IDs) in this Space; include your own bot ID when you should also be a member."},
 		}, "action"),
 		directBuiltin("delegate_agent", "Delegate a task to another agent and wait for its result.", map[string]any{
 			"agent":  map[string]any{"type": "string", "description": "Target agent id, slug or name."},

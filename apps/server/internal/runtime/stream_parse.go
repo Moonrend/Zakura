@@ -22,6 +22,7 @@ type modelToolCall struct {
 type modelUsage struct {
 	PromptTokens        int `json:"promptTokens"`
 	CompletionTokens    int `json:"completionTokens"`
+	ReasoningTokens     int `json:"reasoningTokens,omitempty"`
 	CacheReadTokens     int `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens    int `json:"cacheWriteTokens,omitempty"`
 	UncachedInputTokens int `json:"uncachedInputTokens"`
@@ -38,11 +39,13 @@ func parseModelUsage(u map[string]any, dialect string) *modelUsage {
 	case "responses":
 		out.PromptTokens = intValue(u["input_tokens"])
 		out.CompletionTokens = intValue(u["output_tokens"])
+		out.ReasoningTokens = intValue(gwMap(u["output_tokens_details"])["reasoning_tokens"])
 		out.CacheReadTokens = intValue(gwMap(u["input_tokens_details"])["cached_tokens"])
 		out.CacheWriteTokens = intValue(u["cache_write_tokens"])
 	default:
 		out.PromptTokens = intValue(u["prompt_tokens"])
 		out.CompletionTokens = intValue(u["completion_tokens"])
+		out.ReasoningTokens = intValue(gwMap(u["completion_tokens_details"])["reasoning_tokens"])
 		out.CacheReadTokens = intValue(gwMap(u["prompt_tokens_details"])["cached_tokens"])
 		out.CacheWriteTokens = intValue(u["cache_write_tokens"])
 	}
@@ -51,6 +54,7 @@ func parseModelUsage(u map[string]any, dialect string) *modelUsage {
 }
 
 type modelRoundResult struct {
+	MessageID        string
 	Text             string
 	Reasoning        string
 	ToolCalls        []modelToolCall
