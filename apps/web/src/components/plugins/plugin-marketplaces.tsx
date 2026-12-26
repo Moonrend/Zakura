@@ -918,43 +918,22 @@ export function AgentMemoryCapabilityPanel({
   }
 
   return (
-    <div className="space-y-4 rounded-2xl bg-card p-5 shadow-surface-2">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3.5">
-          <PluginIconTile name="长期记忆" fallbackIcon={Brain} />
-          <div className="min-w-0 space-y-1">
-            <h3 className="text-sm font-medium text-foreground">长期记忆</h3>
-            <p className="text-xs">
-              {defaultProvider ? (
-                <span className="text-success">
-                  已在团队全局配置默认引擎（{defaultProvider.name}）
-                </span>
-              ) : (
-                <span className="text-muted-foreground">
-                  团队全局尚未配置长期记忆引擎
-                </span>
-              )}
+    <div className="agent-memory space-y-4 border-b pb-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-48">
+          <h3 className="text-base font-semibold">{agentName}的长期记忆</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {defaultProvider ? `团队默认使用「${defaultProvider.name}」` : "未找到可用的团队记忆后端，请检查团队配置。"}
+          </p>
+          {resolvedSpaceId && spaceMemoryEnabled && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              {spaceProviders ? `空间「${spaceName}」已启用长期记忆` : `无法确认空间「${spaceName}」的记忆状态，请检查空间设置。`}
             </p>
-            {resolvedSpaceId ? (
-              <p
-                className={cn(
-                  "text-xs",
-                  spaceMemoryEnabled
-                    ? "text-success"
-                    : "text-warning-foreground",
-                )}
-              >
-                {spaceMemoryEnabled
-                  ? `所属空间「${spaceName}」已启用长期记忆`
-                  : `所属空间「${spaceName}」已关闭长期记忆`}
-              </p>
-            ) : null}
-          </div>
+          )}
         </div>
-
         <div className="flex shrink-0 items-center gap-2 pt-1">
           <span className="text-xs text-muted-foreground">
-            {enableMemory ? "已开启" : "已关闭"}
+            {enableMemory ? "Agent 已开启" : "Agent 已关闭"}
           </span>
           <Switch
             checked={enableMemory}
@@ -966,11 +945,11 @@ export function AgentMemoryCapabilityPanel({
       </div>
 
       {resolvedSpaceId && !spaceMemoryEnabled ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs text-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-foreground">
+          <span className="inline-flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
             <span>
-              所属空间「{spaceName}」当前已关闭长期记忆，需在空间级别开启后该 Agent 才能读写记忆。
+              空间「{spaceName}」已关闭长期记忆。请先在空间中开启，Agent 才能读写记忆。
             </span>
           </span>
           {onSwitchToSpace ? (
@@ -985,9 +964,9 @@ export function AgentMemoryCapabilityPanel({
         </div>
       ) : null}
 
-      <div className="space-y-1.5 rounded-xl bg-surface-2/65 p-3.5 dark:bg-surface-3/50">
+      <div className="max-w-lg space-y-2">
         <div className="flex items-center justify-between">
-          <Label className="text-xs">该 Agent 使用的记忆后端</Label>
+          <Label>记忆后端</Label>
           {savingProvider ? (
             <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
           ) : null}
@@ -998,7 +977,7 @@ export function AgentMemoryCapabilityPanel({
           disabled={savingProvider || memoryProviders.length === 0}
           items={selectItems}
         >
-          <SelectTrigger className="w-full bg-background">
+          <SelectTrigger aria-label="记忆后端" className="w-full min-w-0 bg-background">
             <SelectValue placeholder="跟随团队默认" />
           </SelectTrigger>
           <SelectContent>
@@ -1009,27 +988,22 @@ export function AgentMemoryCapabilityPanel({
             ))}
           </SelectContent>
         </Select>
-        <p className="text-[11px] text-muted-foreground">
-          可为「{agentName}」单独指定记忆存储引擎，或默认跟随团队全局配置。
-        </p>
+        <p className="text-xs text-muted-foreground">仅影响此 Agent 跨会话保存和检索记忆的方式。</p>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3.5">
-        <p className="text-xs text-muted-foreground">
-          控制 Agent「{agentName}」在对话中是否检索与沉淀跨会话长期记忆。
-        </p>
         <div className="flex flex-wrap items-center gap-2">
-          {resolvedSpaceId && onSwitchToSpace ? (
+          {resolvedSpaceId && spaceMemoryEnabled && onSwitchToSpace ? (
             <Button
               size="xs"
               variant="ghost"
               onClick={() => onSwitchToSpace(resolvedSpaceId)}
             >
-              切换至空间「{spaceName}」
+              空间记忆设置
             </Button>
           ) : null}
           <Button size="xs" variant="outline" onClick={onSwitchToTenant}>
-            切换至团队全局管理后端
+            管理团队记忆后端
           </Button>
         </div>
       </div>

@@ -20,7 +20,6 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -297,11 +296,11 @@ export function GlobalMemoryPanel({
   if (!data) return <PageLoading />;
 
   return (
-    <div className={cn("settings-page", embedded && "space-y-4")}>
+    <div className={cn("settings-page memory-providers", embedded && "space-y-4")}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-muted-foreground">
-            管理团队全局长期记忆后端；各 Space 可独立开关是否启用记忆能力。
+            团队管理记忆后端，各空间可单独开启或关闭长期记忆。
           </p>
           <Button size="sm" variant="outline" onClick={openCreate}>
             <Plus className="size-3.5" />
@@ -311,7 +310,7 @@ export function GlobalMemoryPanel({
       ) : (
         <SettingsHeader
           title="记忆"
-          description="配置全局长期记忆后端；各 Space 可在「工具」中独立开关长期记忆。"
+          description="配置团队记忆后端。各空间可在「工具」中单独开关长期记忆。"
           actions={
             <Button size="sm" onClick={openCreate}>
               <Plus />
@@ -336,7 +335,7 @@ export function GlobalMemoryPanel({
           {data.providers.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
-                暂无记忆配置
+                还没有记忆后端，请点击上方新建按钮添加。
               </TableCell>
             </TableRow>
           ) : (
@@ -349,23 +348,24 @@ export function GlobalMemoryPanel({
                   <TableCell>
                     <button
                       type="button"
-                      className="text-left font-medium underline-offset-2 hover:underline"
+                      className="text-left font-semibold underline-offset-2 hover:underline"
+                      aria-label={`编辑记忆后端 ${p.name}`}
                       onClick={() => openEdit(p)}
                     >
                       {p.name}
                     </button>
-                    <div className="text-[11px] text-muted-foreground">{p.slug}</div>
+                    <div className="text-xs text-muted-foreground">{p.slug}</div>
                   </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">
-                      {KIND_LABELS[p.kind] ?? meta?.name ?? p.kind}
-                    </Badge>
+                  <TableCell data-label="类型">
+                    {KIND_LABELS[p.kind] ?? meta?.name ?? p.kind}
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
+                  <TableCell data-label="向量" className="text-sm text-muted-foreground">
                     {embLabel ?? (p.kind === "builtin" ? "未启用" : "—")}
                   </TableCell>
-                  <TableCell>{p.isDefault ? <Badge>默认</Badge> : "—"}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{p.status}</TableCell>
+                  <TableCell data-label="团队默认">{p.isDefault ? "是" : "否"}</TableCell>
+                  <TableCell data-label="状态" className="text-sm text-muted-foreground">
+                    {p.status === "active" ? "已启用" : p.status === "error" ? "异常" : p.status || "未知"}
+                  </TableCell>
                   <TableCell>
                     <TableActions>
                       {!p.isDefault && (
@@ -373,6 +373,7 @@ export function GlobalMemoryPanel({
                           variant="ghost"
                           size="icon"
                           title="设为默认"
+                          aria-label={`设为默认 ${p.name}`}
                           onClick={() => void makeDefault(p.id)}
                         >
                           <Star className="size-3.5" />
@@ -382,6 +383,7 @@ export function GlobalMemoryPanel({
                         variant="ghost"
                         size="icon"
                         title="健康检查"
+                        aria-label={`健康检查 ${p.name}`}
                         onClick={() => void health(p.id)}
                       >
                         <HeartPulse className="size-3.5" />
@@ -390,6 +392,7 @@ export function GlobalMemoryPanel({
                         variant="ghost"
                         size="icon"
                         title="删除"
+                        aria-label={`删除 ${p.name}`}
                         onClick={() => void remove(p.id)}
                       >
                         <Trash2 className="size-3.5" />
@@ -404,7 +407,7 @@ export function GlobalMemoryPanel({
       </Table>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg overflow-y-auto overscroll-contain">
           <DialogHeader>
             <DialogTitle>{edit ? "编辑记忆配置" : "新建记忆"}</DialogTitle>
             <DialogDescription className="sr-only">

@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { FluidItem } from "@/components/ui/fluid-hover";
 
 const ACTION_BTN = cn(
-  "inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground",
+  "inline-flex size-10 md:size-9 items-center justify-center rounded-lg text-muted-foreground",
   "transition-[background-color,color,transform] duration-150 ease-fluid",
   "hover:bg-hover hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
@@ -51,125 +51,54 @@ export function AgentCard({
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setHovered(true)}
         onBlur={() => setHovered(false)}
-        className={cn(
-          "group relative flex items-center gap-3.5 rounded-2xl bg-card p-3.5 shadow-surface-2",
-          "transition-[box-shadow,transform] duration-200 ease-fluid hover:shadow-surface-3",
-          "sm:h-full sm:min-h-[10.75rem] sm:flex-col sm:items-stretch sm:justify-between sm:p-4",
-        )}
+        className="agent-row relative flex h-full items-center gap-3 border-b px-1 py-4 sm:px-3"
       >
         <button
           type="button"
           onClick={() => onSelect(agent)}
-          className="absolute inset-0 z-[1] cursor-pointer rounded-2xl text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
+          className="absolute inset-0 z-[1] cursor-pointer rounded-lg"
           aria-label={`编辑 ${agent.name}`}
         />
-
-        <div className="flex items-start justify-between gap-2">
-          <span
-            className={cn(
-              "flex size-11 shrink-0 items-center justify-center rounded-xl transition-colors duration-200 ease-fluid",
-              hasError
-                ? "bg-destructive/12 text-destructive"
-                : "bg-surface-2 text-foreground/90 dark:bg-muted/70",
-            )}
-          >
-            {agent.avatarUrl && !hasError && !hovered ? (
-              <BotAvatar
-                name={agent.name}
-                url={agent.avatarUrl}
-                color={avatarColor}
-                shape={avatarShape}
-                className="size-8"
-              />
-            ) : (
-              <AgentCharacter
-                mood={effectiveMood}
-                name={agent.name}
-                color={avatarColor}
-                shape={avatarShape}
-              />
-            )}
-          </span>
-
-          <div className="hidden items-center gap-1 sm:flex">
-            {hasError ? (
-              <span
-                className="px-1 text-xs text-destructive"
-                title={agent.lastError ?? undefined}
-              >
-                异常
-              </span>
-            ) : null}
-            <div
-              className={cn(
-                "relative z-[2] flex translate-y-0.5 items-center gap-0.5 opacity-0 transition-[opacity,transform] duration-150 ease-fluid",
-                "group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100",
-              )}
-            >
-              <Link
-                href={chatAgentHref(agent.id)}
-                className={ACTION_BTN}
-                title="开始对话"
-              >
-                <MessageSquare className="size-3.5" />
-              </Link>
-              <button
-                type="button"
-                onClick={() => onSelect(agent)}
-                className={ACTION_BTN}
-                title="编辑 Agent"
-              >
-                <Settings2 className="size-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="min-w-0 flex-1 sm:mt-auto sm:pt-5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 className="truncate text-[15px] font-medium tracking-tight text-foreground">
-              {agent.name}
-            </h3>
-            {hasError ? (
-              <span
-                className="shrink-0 text-xs text-destructive sm:hidden"
-                title={agent.lastError ?? undefined}
-              >
-                异常
-              </span>
-            ) : null}
-          </div>
-          {agent.description ? (
-            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground sm:mt-1 sm:line-clamp-2 sm:leading-relaxed">
-              {agent.description}
-            </p>
+        <span className="flex size-9 shrink-0 items-center justify-center">
+          {agent.avatarUrl && !hasError && !hovered ? (
+            <BotAvatar
+              name={agent.name}
+              url={agent.avatarUrl}
+              color={avatarColor}
+              shape={avatarShape}
+              className="size-8"
+            />
           ) : (
-            <p className="mt-0.5 truncate text-xs text-muted-foreground/75">
-              {agent.slug}
-            </p>
+            <AgentCharacter
+              mood={effectiveMood}
+              name={agent.name}
+              color={avatarColor}
+              shape={avatarShape}
+            />
           )}
-          {agent.spaceName ? (
-            <p className="mt-1 truncate text-[11px] text-muted-foreground/70">
-              {agent.spaceName}
-            </p>
-          ) : null}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-base font-semibold">{agent.name}</h3>
+          <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+            {agent.description || agent.slug}
+          </p>
+          {agent.spaceName && <p className="mt-1 text-xs text-muted-foreground">{agent.spaceName}</p>}
+          {hasError && (
+            <p role="status" className="mt-1 text-xs">异常，{agent.lastError}</p>
+          )}
         </div>
-
-        <div className="relative z-[2] flex items-center gap-0.5 sm:hidden">
-          <Link
-            href={chatAgentHref(agent.id)}
-            className={ACTION_BTN}
-            title="开始对话"
-          >
-            <MessageSquare className="size-3.5" />
+        <div className="relative z-[2] flex items-center gap-1">
+          <Link href={chatAgentHref(agent.id)} className={ACTION_BTN} title="开始对话" aria-label={`与 ${agent.name} 对话`}>
+            <MessageSquare className="size-4" />
           </Link>
           <button
             type="button"
             onClick={() => onSelect(agent)}
             className={ACTION_BTN}
             title="编辑 Agent"
+            aria-label={`编辑 ${agent.name} 的设置`}
           >
-            <Settings2 className="size-3.5" />
+            <Settings2 className="size-4" />
           </button>
         </div>
       </div>

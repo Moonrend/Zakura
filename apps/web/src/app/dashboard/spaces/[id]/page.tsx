@@ -274,8 +274,8 @@ function SpaceDetailPageContent() {
             <FluidList
               axis="xy"
               gapClick={false}
-              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-              highlightClassName="rounded-2xl"
+              className="grid grid-cols-1 gap-x-8 xl:grid-cols-2"
+              highlightClassName="rounded-lg"
             >
               <AnimatePresence initial={false}>
                 {filtered.map((a) => (

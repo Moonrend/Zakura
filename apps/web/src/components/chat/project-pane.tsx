@@ -35,12 +35,12 @@ export function ProjectListPane({
   onPickUser?: (userId: string) => void;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-1 px-4 py-6">
+    <div className="project-list mx-auto flex w-full max-w-2xl flex-col gap-1 px-4 py-6">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-sm font-medium">项目</h1>
+          <h1 className="mb-1 text-xl font-semibold">项目</h1>
           <p className="text-xs text-muted-foreground">
-            用来分组对话和写说明，工作区目录是可选的。
+            选择项目查看对话。项目可以不关联工作区目录。
           </p>
         </div>
         <Button type="button" size="sm" variant="ghost" onClick={onCreate}>
@@ -71,8 +71,8 @@ export function ProjectListPane({
                 className="flex min-w-0 flex-1 flex-col items-start px-3 py-2.5 text-left"
               >
                 <span className="flex w-full items-center gap-2">
-                  <span className="min-w-0 truncate text-sm font-medium">{p.name}</span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                  <span className="min-w-0 text-[15px] font-semibold">{p.name}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {count} 条对话
                   </span>
                   <PresenceAvatars
@@ -82,19 +82,19 @@ export function ProjectListPane({
                   />
                 </span>
                 {p.description ? (
-                  <span className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                  <span className="mt-1 line-clamp-2 text-sm text-muted-foreground">
                     {p.description}
                   </span>
                 ) : p.slug !== p.name ? (
-                  <span className="mt-0.5 text-[11px] text-muted-foreground">{p.slug}</span>
+                  <span className="mt-1 text-xs text-muted-foreground">{p.slug}</span>
                 ) : null}
               </button>
               <Button
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                aria-label="项目设置"
-                className="mr-1 text-muted-foreground hover:text-foreground max-md:opacity-70 md:opacity-0 md:group-hover:opacity-100"
+                aria-label={`${p.name} 的项目设置`}
+                className="mr-1 size-10 text-muted-foreground hover:text-foreground"
                 onClick={() => onSettings(p.slug)}
               >
                 <Settings2 className="h-4 w-4" />

@@ -238,7 +238,7 @@ export function SpaceBotInbox({
 
   return (
     <div
-      className="min-h-0 flex-1 overflow-auto px-2 py-1"
+      className="bot-inbox min-h-0 flex-1 overflow-auto px-2 py-1"
       aria-label="当前 Space 的 Bots"
     >
       <div className="flex items-center justify-end gap-2 px-2 py-3 md:justify-between">
@@ -251,7 +251,6 @@ export function SpaceBotInbox({
           aria-label="搜索 Bot"
           aria-expanded={searching}
           whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
-          whileHover={prefersReducedMotion ? undefined : { scale: 1.05 }}
           transition={AVATAR_SPRING}
           className={cn("bot-round", searching && "bg-accent text-foreground")}
           onClick={() => {
@@ -266,9 +265,6 @@ export function SpaceBotInbox({
             type="button"
             aria-label="发起群聊"
             whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
-            whileHover={
-              prefersReducedMotion ? undefined : { scale: 1.05, rotate: 90 }
-            }
             transition={AVATAR_SPRING}
             className="bot-round"
             onClick={() => {
@@ -306,7 +302,7 @@ export function SpaceBotInbox({
             <input
               autoFocus
               aria-label="搜索 Bot 名称"
-              placeholder="搜索"
+              placeholder="搜索群聊或 Bot…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               className="mb-2 w-full rounded-xl bg-muted px-3 py-2 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:text-sm"
@@ -453,12 +449,12 @@ export function SpaceBotInbox({
       )}
       {!error && !bots?.length && groups.length === 0 && (
         <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
-          {bots ? "这个 Space 还没有 Bot" : "正在载入会话…"}
+          {bots ? "当前空间没有 Bot，请先在空间设置中添加 Agent。" : "正在载入会话…"}
         </p>
       )}
       {!!query && bots && totalMatches === 0 && (
         <p role="status" className="px-3 text-sm text-muted-foreground">
-          没有匹配的群聊或 Bot
+          没有匹配的群聊或 Bot，请换个名称搜索。
         </p>
       )}
 
@@ -475,7 +471,7 @@ export function SpaceBotInbox({
             ].map((section) => (
               <div key={section.key} className="space-y-0.5">
                 {section.label ? (
-                  <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground/80">
+                  <div className="px-2.5 pb-0.5 pt-1 text-xs font-medium text-muted-foreground">
                     {section.label}
                   </div>
                 ) : null}
@@ -538,7 +534,7 @@ export function SpaceBotInbox({
                       aria-busy={isOpening}
                       aria-pressed={isSelected}
                       className={cn(
-                        "group relative flex min-h-20 w-full items-center gap-4 overflow-hidden rounded-xl px-3 py-2 text-left transition-colors duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
+                        "group relative flex min-h-16 w-full items-center gap-3 overflow-hidden rounded-lg px-3 py-2 text-left transition-colors duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
                         !highlightTarget && "hover:bg-muted/60",
                       )}
                       onClick={async () => {
@@ -566,7 +562,7 @@ export function SpaceBotInbox({
                           transition={
                             prefersReducedMotion ? { duration: 0.01 } : PILL_SPRING
                           }
-                          className="pointer-events-none absolute inset-0 rounded-xl bg-muted shadow-surface-1"
+                          className="pointer-events-none absolute inset-0 rounded-lg bg-muted"
                         />
                       ) : null}
 
@@ -587,7 +583,7 @@ export function SpaceBotInbox({
                             ? { duration: 0.7, repeat: Infinity, ease: "easeInOut" }
                             : AVATAR_SPRING
                         }
-                        className="relative z-[1] inline-flex shrink-0 items-center justify-center transition-transform duration-150 group-hover:scale-[1.04]"
+                        className="relative z-[1] inline-flex shrink-0 items-center justify-center"
                       >
                         {isGroupRow && bot.members && bot.members.length >= 2 && mood === "idle" ? (
                           <span className="relative inline-flex size-11 items-center justify-center md:size-[34px]">
@@ -635,21 +631,19 @@ export function SpaceBotInbox({
                       <span className="relative z-[1] min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span
-                            className={cn(
-                              "block min-w-0 flex-1 truncate text-[17px] font-medium transition-transform duration-150 md:text-[13px]",
-                              highlightTarget && "md:translate-x-0.5",
-                            )}
+                            className="block min-w-0 flex-1 truncate text-base font-medium md:text-sm"
+                            title={bot.name}
                           >
                             {bot.name}
                           </span>
                           {isGroupRow && bot.members && bot.members.length > 0 ? (
-                            <span className="shrink-0 rounded-md bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            <span className="shrink-0 text-xs text-muted-foreground">
                               {bot.members.length}人
                             </span>
                           ) : sharedGroupCount > 0 ? (
                             <span
                               title={`共同参与 ${sharedGroupCount} 个群聊`}
-                              className="shrink-0 rounded-md bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                              className="shrink-0 text-xs text-muted-foreground"
                             >
                               共{sharedGroupCount}群
                             </span>

@@ -5,6 +5,21 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BuiltinToolDetail } from "../components/chat/builtin-tool-detail";
 import { builtinToolLabel } from "./builtin-tool-label";
 
+test("Bot exchanges distinguish the recipient, reply, timeout and delivery errors", () => {
+  const render = (result: string, failed = false) => renderToStaticMarkup(createElement(BuiltinToolDetail, {
+    name: "bot_talk", args: { target: "agent-1", message: "请核对项目进度" }, result, failed,
+  }));
+  const replied = render(JSON.stringify({ sent: true, peerName: "小禾", reply: "已完成" }));
+  assert.match(replied, /发给 小禾.*请核对项目进度.*小禾 回复.*已完成/);
+  assert.match(replied, /完整结果/);
+  const timeout = render(JSON.stringify({ sent: true, timedOut: true, note: "稍后查看" }));
+  assert.match(timeout, /发给 agent-1.*等待回复超时.*稍后查看/);
+  assert.doesNotMatch(timeout, /agent-1 回复/);
+  const error = render("无法连接", true);
+  assert.match(error, /无法连接/);
+  assert.doesNotMatch(error, /已发送/);
+});
+
 test("history shows transcript roles and sequence numbers; reply cards omit attachment bodies", () => {
   assert.equal(builtinToolLabel("re_get_messages"), "读取会话消息");
   assert.equal(builtinToolLabel("mcp__external__get_messages"), undefined);

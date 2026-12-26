@@ -119,7 +119,7 @@ export function BotMessageMenu({
               event.stopPropagation();
             }
           }}
-          className={`relative block max-w-full select-none ${disableActiveScale ? "" : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]"} whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] rounded-[18px] px-3.5 py-2 text-[17px] leading-[23px] md:text-[14px] md:leading-5 ${mine ? "bg-[#595959] text-white" : "bg-neutral-100 text-neutral-950 dark:bg-[#212121] dark:text-neutral-100"}`}
+          className={`relative block max-w-full select-none ${disableActiveScale ? "" : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]"} whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] bot-message ${mine ? "rounded-2xl bg-muted px-3.5 py-2" : ""}`}
         >
           {children ?? text}
         </ContextMenu.Trigger>

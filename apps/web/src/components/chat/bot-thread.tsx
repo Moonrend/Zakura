@@ -752,7 +752,7 @@ export function BotThread({
       initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.992 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
-      className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background dark:bg-[#141414] md:dark:bg-[#181818]"
+      className="bot-thread relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background"
       onTouchStart={(e) => {
         const t = e.touches[0];
         edge.current = { x: t.clientX, y: t.clientY };
@@ -779,7 +779,7 @@ export function BotThread({
     >
       <header
         ref={headerRef}
-        className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 px-4 py-2 md:pointer-events-auto md:static md:min-h-[51px] md:border-b md:py-0"
+        className="bot-header relative z-10 flex items-center gap-2 border-b px-3 md:px-4"
       >
         <Button
           variant="ghost"
@@ -801,7 +801,7 @@ export function BotThread({
             <ChevronLeft size={22} />
           </motion.span>
         </Button>
-        <div className="min-w-0 overflow-hidden">
+        <div className="bot-identity min-w-0 overflow-hidden">
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.span
               key={agentId}
@@ -817,7 +817,7 @@ export function BotThread({
                   : { opacity: 0, y: -8, scale: 0.94 }
               }
               transition={HEADER_SPRING}
-              className="flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-border/60 bg-muted px-3 md:min-h-0 md:border-0 md:bg-transparent md:px-0"
+              className="flex min-w-0 items-center gap-2"
             >
               {group && effectiveMembers.length >= 2 ? (
                 <span className="flex -space-x-1.5">
@@ -856,7 +856,7 @@ export function BotThread({
                   shape={shape}
                 />
               )}
-              <span className="truncate text-base font-medium md:text-sm">
+              <span title={name} className="truncate text-base font-semibold">
                 {name}
               </span>
               {group && effectiveMembers.length > 0 && (
@@ -868,7 +868,7 @@ export function BotThread({
           </AnimatePresence>
         </div>
         {group && effectiveMembers.length > 0 && (
-          <div className="pointer-events-auto relative ml-auto">
+          <div className="bot-header-actions relative ml-auto shrink-0">
             <Button
               variant="ghost"
               size="icon"
@@ -1071,7 +1071,7 @@ export function BotThread({
           </div>
         )}
         {!group && ((sharedGroups && sharedGroups.length > 0) || (canManageGroup && onCreateGroupWithBot && (allSpaceBots?.length ?? 0) >= 2)) && (
-          <div className="pointer-events-auto relative ml-auto">
+          <div className="bot-header-actions relative ml-auto shrink-0">
             {sharedGroups && sharedGroups.length > 0 ? (
               <>
                 <button
@@ -1080,7 +1080,7 @@ export function BotThread({
                   aria-expanded={sharedGroupsOpen}
                   title="查看共同参与的群聊（记忆与上下文互通）"
                   onClick={() => setSharedGroupsOpen((v) => !v)}
-                  className="press inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="bot-groups"
                 >
                   <Users size={13} />
                   <span>共同群聊 ({sharedGroups.length})</span>
@@ -1153,7 +1153,7 @@ export function BotThread({
                 type="button"
                 title={`拉 ${name} 与其他 Bot 发起群聊`}
                 onClick={() => onCreateGroupWithBot(agentId)}
-                className="press inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="bot-groups"
               >
                 <Plus size={13} />
                 <span>拉群聊</span>
@@ -1189,7 +1189,7 @@ export function BotThread({
           }
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-3 pt-[64px] md:pt-7"
+          className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-3 pt-3 md:pt-5"
         >
           <AnimatePresence initial={false}>
             {(loadingOlder || hasMore) && (
@@ -1230,9 +1230,13 @@ export function BotThread({
             )}
           </AnimatePresence>
 
+          {!messages.length && !waiting && !hasMore && !loadingOlder && (
+            <p role="status" className="mx-auto max-w-sm py-12 text-center text-sm leading-relaxed text-muted-foreground">
+              {group ? "发送第一条消息，或输入 @ 提及群里的 Bot。" : `向 ${name} 发送消息，开始对话。`}
+            </p>
+          )}
           {messages.map((m, i) => {
             const prev = messages[i - 1];
-            const next = messages[i + 1];
             const startsPeriod =
               !prev ||
               m.at.getTime() - prev.at.getTime() > 3600000 ||
@@ -1242,13 +1246,6 @@ export function BotThread({
               prev &&
               prev.mine === m.mine &&
               prev.sender === m.sender;
-            const nextStartsPeriod =
-              !next ||
-              next.at.getTime() - m.at.getTime() > 3600000 ||
-              next.at.toDateString() !== m.at.toDateString();
-            const continuesGroup =
-              !nextStartsPeriod &&
-              Boolean(next && next.mine === m.mine && next.sender === m.sender);
             const memberMeta = m.senderId
               ? effectiveMembers.find((item) => item.id === m.senderId)
               : undefined;
@@ -1298,18 +1295,19 @@ export function BotThread({
                 )}
                 <div
                   data-bot-collapsible-id={!m.isUserMsg ? m.messageId : undefined}
-                  className={`flex items-end gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}
+                  className={`flex items-start gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-1.5" : "mt-5"}`}
                 >
                   {group && !m.mine ? (
-                    continuesGroup ? (
+                    grouped ? (
                       <span aria-hidden="true" className="size-7 shrink-0" />
                     ) : !m.isUserMsg && m.senderId && onOpenBotDM ? (
                       <button
                         type="button"
                         data-sender-avatar
-                        title={`点击打开与 ${senderName} 的一对一私聊`}
+                        aria-label={`与 ${senderName} 私聊`}
+                        title={`与 ${senderName} 私聊`}
                         onClick={() => onOpenBotDM(m.senderId!)}
-                        className="inline-flex shrink-0 rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                        className="inline-flex shrink-0 rounded-full hover:bg-muted"
                       >
                         <AgentCharacter
                           mood="idle"
@@ -1340,10 +1338,10 @@ export function BotThread({
                     className={`flex min-w-0 max-w-[88%] flex-col gap-1 ${m.mine ? "items-end" : "items-start"}`}
                   >
                     {group && !m.mine && !grouped && (
-                      <span className="ml-3 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      <span className="flex min-h-7 max-w-full flex-wrap items-center gap-x-2 text-sm font-semibold">
                         <span>{senderName}</span>
                         {m.viaDmBridge ? (
-                          <span className="rounded bg-muted px-1.5 py-0.2 text-[10px] font-normal text-muted-foreground/90">
+                          <span className="text-xs font-normal text-muted-foreground">
                             私聊同步
                           </span>
                         ) : null}
@@ -1355,7 +1353,7 @@ export function BotThread({
                           type="button"
                           title="点击跳转到被引用消息"
                           onClick={() => jumpToQuotedMessage(m.replyTo!.messageId)}
-                          className={`max-w-full cursor-pointer truncate rounded-xl border-l-2 border-foreground/35 bg-muted/55 px-2.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-muted hover:text-foreground ${
+                          className={`max-w-full cursor-pointer truncate border-l-2 border-foreground/30 px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/60 hover:bg-muted hover:text-foreground ${
                             m.mine ? "mr-1" : "ml-1"
                           }`}
                         >
@@ -1364,7 +1362,7 @@ export function BotThread({
                         </button>
                       ) : (
                         <div
-                          className={`max-w-full truncate rounded-xl border-l-2 border-foreground/30 bg-muted/55 px-2.5 py-1 text-xs text-muted-foreground ${
+                          className={`max-w-full truncate border-l-2 border-foreground/30 px-2 py-1.5 text-xs text-muted-foreground ${
                             m.mine ? "mr-1" : "ml-1"
                           }`}
                         >
@@ -1438,7 +1436,7 @@ export function BotThread({
           {waiting && (
             <div data-waiting className="flow-root">
               {group && liveActiveBots.length > 0 && mergedGroupThinkingStatus ? (
-                <div className="mt-2 flex items-end gap-2">
+                <div className="mt-3 flex items-center gap-2">
                   <div className="flex shrink-0 items-center -space-x-2">
                     {liveActiveBots.slice(0, 4).map((bot) => (
                       <span
@@ -1461,9 +1459,9 @@ export function BotThread({
                     data-bubble
                     role="status"
                     aria-label={mergedGroupThinkingStatus.aria}
-                    className="flex h-9 w-fit max-w-full items-center gap-1.5 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121]"
+                    className="flex min-h-9 min-w-0 items-center gap-1.5"
                   >
-                    <span className="truncate text-xs font-medium text-foreground/85">
+                    <span className="text-xs font-medium text-foreground">
                       {mergedGroupThinkingStatus.names}
                     </span>
                     {mergedGroupThinkingStatus.status ? (
@@ -1471,26 +1469,6 @@ export function BotThread({
                         {mergedGroupThinkingStatus.status}
                       </span>
                     ) : null}
-                    <span className="ml-0.5 flex shrink-0 items-center gap-1">
-                      {[0, 1, 2].map((i) => (
-                        <motion.span
-                          key={i}
-                          aria-hidden
-                          animate={
-                            prefersReducedMotion
-                              ? { opacity: [0.35, 1, 0.35] }
-                              : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
-                          }
-                          transition={{
-                            duration: 0.72,
-                            repeat: Infinity,
-                            delay: i * 0.14,
-                            ease: "easeInOut",
-                          }}
-                          className="size-1.5 rounded-full bg-muted-foreground"
-                        />
-                      ))}
-                    </span>
                   </div>
                 </div>
               ) : (
@@ -1498,31 +1476,9 @@ export function BotThread({
                   data-bubble
                   role="status"
                   aria-label={labels[mood]}
-                  className={`mt-2 flex h-9 w-fit items-center gap-1 rounded-[18px] bg-neutral-100 px-3.5 dark:bg-[#212121] ${group ? "ml-9" : ""}`}
+                  className={`mt-2 flex min-h-9 items-center text-xs text-muted-foreground ${group ? "ml-9" : ""}`}
                 >
-                  {mood !== "thinking" && mood !== "sending" && (
-                    <span className="mr-1 text-xs text-muted-foreground">
-                      {labels[mood]}
-                    </span>
-                  )}
-                  {[0, 1, 2].map((i) => (
-                    <motion.span
-                      key={i}
-                      aria-hidden
-                      animate={
-                        prefersReducedMotion
-                          ? { opacity: [0.35, 1, 0.35] }
-                          : { y: [0, -3.5, 0], opacity: [0.45, 1, 0.45] }
-                      }
-                      transition={{
-                        duration: 0.72,
-                        repeat: Infinity,
-                        delay: i * 0.14,
-                        ease: "easeInOut",
-                      }}
-                      className="size-1.5 rounded-full bg-muted-foreground"
-                    />
-                  ))}
+                  {labels[mood]}…
                 </div>
               )}
             </div>
@@ -1554,7 +1510,7 @@ export function BotThread({
           }
           animate={{ scale: 1, y: 0 }}
           transition={SEND_SPRING}
-          className="pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background md:p-2 md:shadow-surface-3"
+          className="bot-compose pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background md:p-2"
           onSubmit={(e) => {
             e.preventDefault();
             triggerSend();
@@ -1588,7 +1544,7 @@ export function BotThread({
             </Button>
           </motion.div>
 
-          <div className="min-w-0 flex-1 rounded-[23px] border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
+          <div className="bot-editor min-w-0 flex-1 rounded-2xl border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
             <AnimatePresence initial={false}>
               {replyTarget && (
                 <motion.div
@@ -1731,11 +1687,6 @@ export function BotThread({
                   prefersReducedMotion
                     ? undefined
                     : { scale: canSend ? 1 : 0.92 }
-                }
-                whileHover={
-                  !canSend || prefersReducedMotion
-                    ? undefined
-                    : { scale: 1.07 }
                 }
                 whileTap={
                   !canSend || prefersReducedMotion

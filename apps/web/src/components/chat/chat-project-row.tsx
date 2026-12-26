@@ -23,15 +23,16 @@ export function ChatProjectRow({
   return (
     <button
       type="button"
+      title={name}
       onClick={() => onOpen(slug)}
       className={cn(
-        "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm",
-        "text-foreground/70 hover:text-foreground",
+        "project-shortcut group flex min-h-10 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm",
+        "text-foreground hover:bg-muted",
       )}
     >
       <FolderKanban className="h-4 w-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <span className="shrink-0 text-[11px] text-muted-foreground/70">{sessionCount}</span>
+      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{sessionCount}<span className="sr-only"> 条对话</span></span>
       <PresenceAvatars peers={peers} onPick={onPickUser} />
     </button>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
@@ -58,20 +59,20 @@ export function AskUserCard({
             : "已回答";
 
   return (
-    <div className="surface-2 my-2 max-w-md space-y-2.5 rounded-xl px-3 py-3 text-sm">
-      <div className="font-medium text-foreground">{item.question}</div>
-      {item.mode === "async" ? (
-        <div className="text-[11px] text-muted-foreground">异步询问 · 回答前 Agent 会继续做别的事</div>
+    <div className="task-question my-4 max-w-lg space-y-3 border-y py-4 text-sm">
+      <div className="text-base font-semibold text-foreground">{item.question}</div>
+      {item.mode === "async" && !item.resolved ? (
+        <div className="text-xs text-muted-foreground">等待回复时，Agent 会继续处理其他工作。</div>
       ) : null}
       {timeoutHint && !item.resolved ? (
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-xs text-muted-foreground">
           {timeoutHint}
           {item.timeoutAction === "default" ? " · 将采用默认项" : " · 将自动跳过"}
         </div>
       ) : null}
 
       {item.resolved ? (
-        <div className="text-xs text-muted-foreground">
+        <div role="status" className="text-sm text-muted-foreground">
           {resolvedText}
           {!item.secret && item.resolved.selected?.length
             ? ` · ${item.resolved.selected
@@ -83,6 +84,7 @@ export function AskUserCard({
         <>
           {options.length > 0 && single ? (
             <RadioGroup
+              aria-label={item.question}
               value={selected[0] ?? ""}
               onValueChange={(v) => setSelected(v ? [v] : [])}
             >
@@ -104,6 +106,7 @@ export function AskUserCard({
                 return (
                   <button
                     key={opt.id}
+                    aria-pressed={on}
                     type="button"
                     onClick={() =>
                       setSelected((prev) =>
@@ -111,11 +114,12 @@ export function AskUserCard({
                       )
                     }
                     className={cn(
-                      "rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-fluid",
+                      "relative rounded-lg py-2 pr-9 pl-3 text-left text-sm transition-colors duration-150 ease-fluid",
                       on ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50",
                     )}
                   >
                     {opt.label}
+                    {on && <Check aria-hidden="true" className="absolute top-2.5 right-3 size-4" />}
                     {opt.description ? (
                       <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
                         {opt.description}
@@ -128,16 +132,19 @@ export function AskUserCard({
           ) : null}
           {options.length === 0 || item.secret ? (
             <Input
+              aria-label={item.question}
               type={item.secret ? "password" : "text"}
               autoComplete="off"
-              placeholder={item.placeholder || (item.secret ? "输入后仅 Agent 可见" : "可选补充")}
+              placeholder={item.placeholder || (item.secret ? "输入后仅 Agent 可见…" : "可选补充…")}
               value={text}
               onChange={(e) => setText(e.target.value)}
               className="max-w-full"
             />
           ) : options.length > 0 && !item.secret ? (
             <Input
-              placeholder={item.placeholder || "可选补充"}
+              aria-label="补充说明"
+              autoComplete="off"
+              placeholder={item.placeholder || "可选补充…"}
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
@@ -154,7 +161,7 @@ export function AskUserCard({
                 })
               }
             >
-              提交
+              提交回答
             </Button>
             <Button
               type="button"

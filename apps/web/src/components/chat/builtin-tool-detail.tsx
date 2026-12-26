@@ -21,14 +21,40 @@ function FieldList({data}: {data:Fields}) {
   })}</dl>;
 }
 
+function BotExchange({ args, output }: { args: Fields; output: Fields }) {
+  const peer = scalar(output.peerName) || scalar(args.target) || "同伴 Bot";
+  const reply = scalar(output.reply);
+  return (
+    <div className="bot-exchange space-y-3 text-sm leading-relaxed">
+      <div>
+        <p className="font-semibold">发给 {peer}</p>
+        <p className="whitespace-pre-wrap">{scalar(args.message)}</p>
+      </div>
+      {reply ? (
+        <div>
+          <p className="font-semibold">{peer} 回复</p>
+          <p className="whitespace-pre-wrap">{reply}</p>
+        </div>
+      ) : (
+        <p className="text-muted-foreground">
+          {output.timedOut ? "等待回复超时" : output.skipped ? "对方跳过了回复" : output.sent ? "已发送" : null}
+        </p>
+      )}
+      {scalar(output.reason) && <p>{scalar(output.reason)}</p>}
+      {scalar(output.note) && <p>{scalar(output.note)}</p>}
+    </div>
+  );
+}
+
 export function BuiltinToolDetail({name,args,result,failed}: {name:string;args:Fields;result:string;failed:boolean}) {
   let parsed: unknown;
   try { parsed = JSON.parse(result); } catch { /* Plain text and streaming output are valid. */ }
   const output = object(parsed);
   const groups = Array.isArray(parsed) ? [["results",parsed] as const] : Object.entries(output).filter((entry): entry is [string,unknown[]] => Object.hasOwn(collections,entry[0]) && Array.isArray(entry[1]));
   const files = name === "chat_reply" && Array.isArray(args.attachments) ? args.attachments : [];
-  return <div className="max-h-80 space-y-2 overflow-auto rounded-lg border border-border/60 bg-muted/20 p-3">
-    {name === "chat_reply" ? <>
+  const exchange = name === "bot_talk" && !failed && typeof args.message === "string";
+  return <div className={exchange ? "max-h-96 space-y-2 overflow-auto py-1 [overflow-wrap:anywhere]" : "max-h-80 space-y-2 overflow-auto rounded-lg border border-border/60 bg-muted/20 p-3"}>
+    {exchange ? <BotExchange args={args} output={output} /> : name === "chat_reply" ? <>
       {typeof args.text === "string" && args.text && <blockquote className="w-fit max-w-full whitespace-pre-wrap rounded-2xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]">{args.text}</blockquote>}
       {output.sent === true && !failed && <span className="text-xs text-muted-foreground">已发送</span>}
     </> : <FieldList data={args}/>}
@@ -39,7 +65,7 @@ export function BuiltinToolDetail({name,args,result,failed}: {name:string;args:F
       return <li key={i} className="py-1.5 text-xs"><span className="font-medium">{roles[role] ?? (title ? builtinToolLabel(title) ?? title : role || scalar(item))}</span>{typeof row.seq === "number" && <small className="ml-2 text-muted-foreground">#{row.seq}</small>}<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{scalar(row.content ?? row.text ?? row.snippet ?? row.description ?? row.schedule ?? row.status)}</p></li>;
     })}</ol>{items.length>50 && <small>其余 {items.length-50} 项见完整结果</small>}</details>)}
     {Object.keys(args).length > 0 && name !== "chat_reply" && <details><summary className="text-xs text-muted-foreground">完整参数</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(args,null,2)}</pre></details>}
-    {!failed && name !== "chat_reply" && <FieldList data={output}/>}
+    {!failed && !exchange && name !== "chat_reply" && <FieldList data={output}/>}
     {result && (failed || parsed === undefined ? <pre className={`whitespace-pre-wrap break-all text-xs ${failed ? "text-destructive" : ""}`}>{result}</pre> : <details><summary className="text-xs text-muted-foreground">完整结果</summary><pre className="whitespace-pre-wrap break-all text-xs">{result}</pre></details>)}
   </div>;
 }

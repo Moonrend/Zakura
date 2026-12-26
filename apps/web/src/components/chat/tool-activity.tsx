@@ -321,34 +321,23 @@ function FileListBlock({
   );
 }
 
-/** 记忆条目：正文 + 分层 / 标签，按检索顺序错峰进场 */
-function MemoryCards({ items }: { items: MemoryItem[] }) {
+/** 记忆正文优先，保留检索顺序、层级与标签。 */
+function MemoryResults({ items }: { items: MemoryItem[] }) {
   return (
-    <div className="stagger-rows space-y-1">
+    <ol className="divide-y [overflow-wrap:anywhere]">
       {items.map((m, i) => (
-        <div
-          key={m.id ?? i}
-          className="rounded-lg border border-border/40 px-2.5 py-1.5"
-        >
-          <div className="line-clamp-4 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground/85">
-            {m.content}
-          </div>
+        <li key={m.id ?? i} className="py-2.5">
+          <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.content}</p>
           {m.layer || m.tags.length > 0 || m.pinned ? (
-            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground/70">
-              {m.pinned ? <Pin className="size-2.5" /> : null}
-              {m.layer ? (
-                <span className="rounded bg-muted px-1 py-px font-mono">{m.layer}</span>
-              ) : null}
-              {m.tags.slice(0, 6).map((t) => (
-                <span key={t} className="rounded bg-muted px-1 py-px">
-                  #{t}
-                </span>
-              ))}
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              {m.pinned ? <Pin aria-label="已置顶" className="size-3" /> : null}
+              {m.layer && <span>{m.layer}</span>}
+              {m.tags.slice(0, 6).map((tag) => <span key={tag}>#{tag}</span>)}
             </div>
           ) : null}
-        </div>
+        </li>
       ))}
-    </div>
+    </ol>
   );
 }
 
@@ -812,17 +801,17 @@ function describeCallBody(
       ),
       trailing:
         items.length > 0 ? (
-          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/50">
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {items.length} 条
           </span>
         ) : undefined,
       detail:
-        items.length > 0 ? <MemoryCards items={items} /> : detailOf(resultBlock),
+        items.length > 0 ? <MemoryResults items={items} /> : detailOf(resultBlock),
     };
   }
 
   if (title && name !== "web_search" && name !== "web_fetch") {
-    const icon = /session|messages|chat_|ask_user/.test(name) ? MessagesSquare : /routine|automation/.test(name) ? Layers : /browser/.test(name) ? Globe : /skill|resource/.test(name) ? FileText : /computer|desktop/.test(name) ? Monitor : /agent|bots/.test(name) ? Users : /patch|codemode/.test(name) ? Terminal : Wrench;
+    const icon = /session|messages|chat_|ask_user|bot_talk/.test(name) ? MessagesSquare : /routine|automation/.test(name) ? Layers : /browser/.test(name) ? Globe : /skill|resource/.test(name) ? FileText : /computer|desktop/.test(name) ? Monitor : /agent|bots/.test(name) ? Users : /patch|codemode/.test(name) ? Terminal : Wrench;
     const target = args.query ?? args.name ?? args.agent ?? args.url ?? args.selector;
     return {icon, runningLabel: `正在${title}…`, label: <>{title}{typeof target === "string" && target && <span className="ml-1 text-muted-foreground">{target}</span>}</>, detail: detailOf(<BuiltinToolDetail name={name} args={args} result={result} failed={!!call.isError}/>, call.childSessionId ? <ChildSessionLink call={call}/> : null)};
   }
@@ -1050,7 +1039,7 @@ function ToolRow({
           if (!open) void ensureDetail();
         }}
         className={cn(
-          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/85",
+          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground",
           "transition-colors duration-150 ease-fluid",
           expandable && "hover:text-foreground",
           call.isError && "text-destructive/85 hover:text-destructive",

@@ -1,0 +1,291 @@
+/* Keep the workspace palette, including the separate chat theme. */
+:is(.bot-thread, .bot-inbox, .bot-work, .agent-row, .agent-memory, .memory-providers, .project-list, .task-question) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  --muted-foreground: color-mix(in oklch, var(--foreground) 66%, var(--background));
+}
+
+:is(.bot-thread, .bot-inbox, .bot-work, .agent-row, .agent-memory, .memory-providers, .project-list, .task-question)
+  :is(button, a, select, input, summary, [tabindex], textarea):focus-visible,
+.project-shortcut:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.bot-thread {
+  container: thread / inline-size;
+}
+
+.bot-header {
+  min-height: 3.5rem;
+  flex: none;
+  padding-block: .375rem;
+}
+
+.chat-shell :is(.bot-header, .bot-inbox) .bot-round {
+  border: 0;
+  background: transparent;
+}
+
+.chat-shell :is(.bot-header, .bot-inbox) .bot-round:is(:hover, [aria-expanded=true]) {
+  background: var(--accent);
+}
+
+.bot-header-actions > div {
+  max-width: calc(100cqi - 2rem);
+  max-height: min(60dvh, 26rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bot-main-controls {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.bot-header-actions + .bot-main-controls {
+  margin-inline-start: 0;
+}
+
+.bot-main-controls button,
+.bot-groups {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 2.25rem;
+  border-radius: .5rem;
+  padding-inline: .5rem;
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.bot-groups:is(:hover, [aria-expanded=true]) {
+  background-color: var(--surface-3);
+}
+
+/* Keep the conversation name readable beside the two actions on small screens. */
+@container thread (max-width: 30rem) {
+  .bot-header {
+    gap: .25rem;
+    padding-inline: .5rem;
+  }
+
+  .bot-header-actions:has(+ .bot-main-controls) {
+    position: static;
+  }
+
+  .bot-header-actions:has(+ .bot-main-controls) > div {
+    inset: 100% .75rem auto auto;
+  }
+
+  .bot-groups {
+    width: 2.5rem;
+  }
+
+  .bot-groups svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+
+  .bot-groups > span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+
+.bot-thread [role=log] {
+  scroll-padding-block: 1rem 9rem;
+}
+
+.bot-thread .bot-message {
+  font-size: .9375rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.bot-compose {
+  border-color: color-mix(in oklch, var(--foreground) 22%, var(--background));
+}
+
+.bot-thread .bot-compose textarea:focus-visible {
+  outline: none;
+}
+
+.bot-compose:has(textarea:focus-visible) {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .bot-thread .bot-message {
+    font-size: 1rem;
+  }
+
+  .bot-compose:has(textarea:focus-visible) {
+    outline: none;
+  }
+
+  .bot-editor:has(textarea:focus-visible) {
+    outline: 2px solid var(--foreground);
+  }
+}
+
+@media (pointer: coarse) {
+  .bot-main-controls button,
+  .bot-groups,
+  .task-question button {
+    min-height: 2.75rem;
+  }
+
+  .task-question input {
+    font-size: 1rem;
+  }
+}
+
+.task-question [role=radio] > span:first-child {
+  border-color: var(--muted-foreground);
+}
+
+.bot-work > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.bot-work-list button {
+  min-height: 2.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-work .bot-work-list button:focus-visible,
+.bot-inbox :is(input, button):focus-visible {
+  outline-offset: -2px;
+}
+
+.bot-work-list [aria-pressed=true] {
+  font-weight: 600;
+  background-color: var(--selected);
+}
+
+.bot-work [data-status=running] > span:last-child,
+.bot-work [data-status=pending] > span:last-child {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.bot-work [data-status=failed] > span:last-child,
+.bot-work strong[data-status=failed],
+.bot-work [role=alert],
+.bot-inbox [role=alert],
+.agent-row [role=status] {
+  color: color-mix(in oklch, var(--destructive) 75%, var(--foreground));
+}
+
+.bot-work [data-slot=button]:focus-visible,
+.bot-main-controls [data-slot=button]:focus-visible {
+  box-shadow: none;
+}
+
+.bot-work textarea {
+  border-color: var(--muted-foreground);
+}
+
+.bot-work textarea::placeholder,
+.bot-compose textarea::placeholder {
+  color: var(--muted-foreground);
+}
+
+.bot-work summary {
+  width: fit-content;
+  padding-block: .25rem;
+}
+
+.bot-work summary:hover {
+  color: var(--foreground);
+}
+
+@media (max-width: 480px) {
+  .bot-work {
+    padding: 1rem;
+    gap: .75rem;
+  }
+
+  .bot-work form button {
+    min-height: 2.5rem;
+  }
+}
+
+/* Switch by available panel width, including the embedded plugin pane. */
+.memory-providers {
+  container: providers / inline-size;
+}
+
+.memory-providers [data-slot=table-container] {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.memory-providers td:first-child {
+  width: 28%;
+}
+
+.memory-providers td button:focus-visible {
+  outline-offset: -2px;
+}
+
+.agent-memory button:not([role=switch]),
+.memory-providers button {
+  min-height: 2.25rem;
+}
+
+@container providers (max-width: 42rem) {
+  .memory-providers thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .memory-providers :is(table, tbody, tr, td) {
+    display: block;
+  }
+
+  .memory-providers tr {
+    padding-block: .75rem;
+  }
+
+  .memory-providers td:first-child {
+    width: auto;
+    margin-bottom: .5rem;
+  }
+
+  .memory-providers td:not([colspan]) {
+    padding: .125rem .25rem;
+  }
+
+  .memory-providers td[data-label] {
+    display: grid;
+    grid-template-columns: 5rem 1fr;
+    color: var(--foreground);
+  }
+
+  .memory-providers td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+  }
+
+  .memory-providers [data-slot=button] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
