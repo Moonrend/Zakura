@@ -41,6 +41,8 @@ import type {
   TimelineItem,
   TimelineMemoryItem,
 } from "@/lib/cloud-agent";
+import { AcpTaskRecords } from "./acp-task-records";
+import type { acpTasksByMessage } from "@/lib/acp-tasks";
 import { collectTurnSharedFiles, collectTurnSources } from "@/lib/cloud-agent";
 import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
@@ -877,6 +879,7 @@ const USER_BUBBLE_BODY =
   "surface-2 whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-[15px] leading-7 tracking-[-0.011em] text-foreground";
 
 export function ChatMessages({
+  acpTasks,
   turns,
   runActive,
   activeRunId,
@@ -902,6 +905,7 @@ export function ChatMessages({
   onExpandBotMessage,
   onBotMessageCollapsibleChange,
 }: {
+  acpTasks?: ReturnType<typeof acpTasksByMessage>;
   turns: ConversationTurn[];
   runActive: boolean;
   activeRunId?: string | null;
@@ -1096,6 +1100,7 @@ export function ChatMessages({
                         </Tooltip>
                       ) : null}
                   </div>
+                  <AcpTaskRecords tasks={acpTasks?.get(turn.message.id)} agentId={canAct && !readOnly ? agentId : null} />
                   {turn.siblings.length > 1 && (
                     <Pager
                       index={turn.siblingIndex}

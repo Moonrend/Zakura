@@ -38,6 +38,10 @@ func (h *handler) forkSession(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	if acpOrigin(source).Platform == "acp-task" {
+		statusErr(w, ErrConflict)
+		return
+	}
 	var b struct {
 		Title string `json:"title"`
 		AtSeq int64  `json:"atSeq"`

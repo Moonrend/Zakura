@@ -25,6 +25,10 @@ func (h *handler) authorizeAgentTool(ctx context.Context, tenant, agent, session
 	if json.Unmarshal(args, &parsed) != nil || parsed == nil {
 		return errors.New("tool arguments must be a JSON object")
 	}
+	if name == "acp_task" {
+		_, _, err := h.authorizeACPTask(ctx, tenant, agent, session)
+		return err
+	}
 	if (name == "memory_search" || name == "memory_remember") && !effectiveAgentMemoryEnabled(ctx, h.store, tenant, a) {
 		return errors.New("memory is not enabled for this agent")
 	}

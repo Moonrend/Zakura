@@ -149,6 +149,7 @@ func TestAllBuiltinToolsCompleteInputAndOutputSchemas(t *testing.T) {
 		"run_routine":                 `{"runId":"ar1","id":"ar1","sessionId":"s1","status":"running","prompt":"check"}`,
 		"list_automation_runs":        `{"runs":[{"id":"ar1","kind":"manual","status":"completed","prompt":"check","resultText":"ok","error":null,"createdAt":"2026-01-01T00:00:00Z"}]}`,
 		"delegate_agent":              `{"childSessionId":"cs1","childAgentId":"a2","status":"completed","response":"done"}`,
+		"acp_task":                    `{"executors":[{"profileId":"runner","online":true}]}`,
 		"list_mcp_resources":          `{"resources":[{"server":"Docs","uri":"docs://a","name":"A"}]}`,
 		"list_mcp_resource_templates": `{"templates":[{"server":"Docs","uriTemplate":"docs://{id}","name":"Doc"}]}`,
 		"read_mcp_resource":           `{"server":"Docs","uri":"docs://a","contents":[{"uri":"docs://a","mimeType":"text/plain","text":"hello"}]}`,

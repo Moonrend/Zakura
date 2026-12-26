@@ -29,7 +29,7 @@ func canAccessSession(p httpx.Principal, originJSON string) bool {
 	if json.Unmarshal([]byte(originJSON), &origin) != nil {
 		return true
 	}
-	if origin.Platform == "zakurabot" && origin.UserID != "" {
+	if origin.Platform == "acp-task" || origin.Platform == "zakurabot" && origin.UserID != "" {
 		return !p.APIKey && p.UserID != "" && p.UserID == origin.UserID
 	}
 	return true
@@ -42,10 +42,11 @@ func zakuraBotSessionVisibilitySQL(pg bool, alias string, p httpx.Principal) (st
 		platformExpr = "coalesce(" + alias + ".origin_json::jsonb->>'platform','')"
 		userExpr = "coalesce(" + alias + ".origin_json::jsonb->>'userId','')"
 	}
+	private := platformExpr + " = 'acp-task'"
 	if p.APIKey || p.UserID == "" {
-		return "(" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '')", nil
+		return "NOT (" + private + ") AND (" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '')", nil
 	}
-	return "(" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '' OR " + userExpr + " = ?)", []any{p.UserID}
+	return "((NOT (" + private + ") AND (" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '')) OR " + userExpr + " = ?)", []any{p.UserID}
 }
 
 var (
@@ -566,10 +567,7 @@ func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, i
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	e := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if e := tx.Table("cloud_agent_sessions").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "agent_id": agent, "title": in.Title, "status": in.Status, "kind": in.Kind, "project": in.Project, "origin_json": validJSON(in.Origin, "{}"), "model": in.Model, "model_route_id": in.ModelRouteID, "reasoning": in.Reasoning, "draft_text": in.DraftText, "created_by_user_id": in.CreatedByUserID, "last_seq": 0, "active_run_id": nil, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error; e != nil {
-			return e
-		}
-		return tx.Exec(computers.InitializeSessionDefaultSQL, in.ID, tenant).Error
+		return insertSessionTx(tx, tenant, agent, in)
 	})
 	if e != nil {
 		return Session{}, e
@@ -579,6 +577,13 @@ func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, i
 	}
 	return in, nil
 }
+func insertSessionTx(tx *gorm.DB, tenant, agent string, in Session) error {
+	if e := tx.Table("cloud_agent_sessions").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "agent_id": agent, "title": in.Title, "status": in.Status, "kind": in.Kind, "project": in.Project, "origin_json": validJSON(in.Origin, "{}"), "model": in.Model, "model_route_id": in.ModelRouteID, "reasoning": in.Reasoning, "draft_text": in.DraftText, "created_by_user_id": in.CreatedByUserID, "last_seq": 0, "active_run_id": nil, "created_at": runtimeTimeString(in.CreatedAt), "updated_at": runtimeTimeString(in.CreatedAt)}).Error; e != nil {
+		return e
+	}
+	return tx.Exec(computers.InitializeSessionDefaultSQL, in.ID, tenant).Error
+}
+
 func (s *Store) getSessionRaw(ctx context.Context, tenant, agent, id string) (Session, error) {
 	if space, ok := gatewaySpace(agent); ok {
 		return s.getGatewaySession(ctx, tenant, space, id)
@@ -611,7 +616,7 @@ func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []
 		limit = 50
 	}
 	db := s.deps.Gorm.WithContext(ctx)
-	query := db.Table("cloud_agent_sessions AS s").Select(sessionColumnsList).Where("s.tenant_id = ? AND s.agent_id = ?", tenant, agent)
+	query := db.Table("cloud_agent_sessions AS s").Select(sessionColumnsList).Where("s.tenant_id = ? AND s.agent_id = ? AND s.id NOT LIKE ?", tenant, agent, acpTaskPrefix+"%")
 	if len(kinds) > 0 {
 		query = query.Where("s.kind IN ?", kinds)
 	}
@@ -646,8 +651,12 @@ func (s *Store) UpdateSession(ctx context.Context, tenant, agent, id string, pat
 	if space, ok := gatewaySpace(agent); ok {
 		return s.updateGatewaySession(ctx, tenant, space, id, patch)
 	}
-	if _, err := s.GetSession(ctx, tenant, agent, id); err != nil {
+	sess, err := s.GetSession(ctx, tenant, agent, id)
+	if err != nil {
 		return Session{}, err
+	}
+	if _, moving := patch["project"]; moving && (strings.HasPrefix(sess.ID, acpTaskPrefix)) {
+		return Session{}, ErrConflict
 	}
 	allowed := map[string]string{"title": "title", "status": "status", "project": "project", "model": "model", "modelRouteId": "model_route_id", "reasoning": "reasoning", "draftText": "draft_text"}
 	sets := []string{}
@@ -685,6 +694,8 @@ func (s *Store) DeleteSession(ctx context.Context, tenant, agent, id string) err
 	}
 	if _, err := s.GetSession(ctx, tenant, agent, id); err != nil {
 		return err
+	} else if strings.HasPrefix(id, acpTaskPrefix) {
+		return ErrConflict
 	}
 	return s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.cancelApprovalsTx(ctx, tx, tenant, agent, id, ""); err != nil {
@@ -716,6 +727,9 @@ func (s *Store) appendEventTx(ctx context.Context, tx *gorm.DB, sessionID, typ s
 	}
 	ev := Event{ID: s.id(), SessionID: sessionID, Seq: seq, Type: typ, RunID: runID, Payload: raw, CreatedAt: s.now()}
 	e = tx.Table("cloud_agent_events").Create(map[string]any{"id": ev.ID, "session_id": sessionID, "seq": seq, "type": typ, "run_id": runID, "payload_json": string(raw), "created_at": runtimeTimeString(ev.CreatedAt)}).Error
+	if e == nil && strings.HasPrefix(sessionID, acpTaskPrefix) && (typ == "tool_approval_request" || typ == "tool_approval_resolved") {
+		e = s.forwardACPApprovalTx(ctx, tx, ev)
+	}
 	return ev, e
 }
 func (s *Store) AppendEvent(ctx context.Context, tenant, agent, session, typ string, runID *string, payload any) (Event, error) {
@@ -855,6 +869,8 @@ func (s *Store) StartRun(ctx context.Context, tenant, agent, session, content st
 // SkipUserMessage is set when regenerating: the run answers an existing
 // message (ReplyTo) instead of appending a new one.
 type runStartSpec struct {
+	acpDispatch     *acpTask
+	acpWake         string
 	MessageID       string
 	Content         string
 	Context         *MessageContext
@@ -873,9 +889,18 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 	if !spec.SkipUserMessage && strings.TrimSpace(spec.Content) == "" && !hasAttachments(spec.Attachments) {
 		return Run{}, errors.New("content or attachments required")
 	}
-	sess, lookupErr := s.GetSession(ctx, tenant, agent, session)
-	if lookupErr != nil {
-		return Run{}, lookupErr
+	var sess Session
+	if spec.acpDispatch != nil {
+		sess = spec.acpDispatch.session()
+	} else {
+		if strings.HasPrefix(session, acpTaskPrefix) {
+			return Run{}, ErrNotFound
+		}
+		var lookupErr error
+		sess, lookupErr = s.GetSession(ctx, tenant, agent, session)
+		if lookupErr != nil {
+			return Run{}, lookupErr
+		}
 	}
 	if spec.MessageID == "" && !spec.SkipUserMessage {
 		spec.MessageID = s.id()
@@ -890,6 +915,11 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 		if err := s.guardAgentWorkspaceTx(tx, tenant, agent); err != nil {
 			return err
 		}
+		if spec.acpDispatch != nil {
+			if err := insertSessionTx(tx, tenant, agent, sess); err != nil {
+				return err
+			}
+		}
 		res := tx.Table("cloud_agent_sessions").Where("tenant_id = ? AND agent_id = ? AND id = ? AND active_run_id IS NULL", tenant, agent, session).Updates(map[string]any{"active_run_id": run.ID, "updated_at": runtimeTimeString(now)})
 		if res.Error != nil {
 			return res.Error
@@ -900,8 +930,17 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 		if e := tx.Table("cloud_agent_runs").Create(map[string]any{"id": run.ID, "session_id": session, "status": run.Status, "cancel_requested": false, "error": nil, "started_at": runtimeTimeString(now), "completed_at": nil, "created_at": runtimeTimeString(now)}).Error; e != nil {
 			return e
 		}
-		if e := tx.Exec(computers.SnapshotRunTargetSQL, run.ID, tenant).Error; e != nil {
+		if spec.acpWake != "" {
+			if err := s.claimACPWakeTx(tx, spec.acpWake, session, run.ID); err != nil {
+				return err
+			}
+		} else if e := tx.Exec(computers.SnapshotRunTargetSQL, run.ID, tenant).Error; e != nil {
 			return e
+		}
+		if spec.acpDispatch != nil {
+			if err := s.insertACPTaskTx(ctx, tx, *spec.acpDispatch, run.ID); err != nil {
+				return err
+			}
 		}
 		if !spec.SkipUserMessage {
 			payload := map[string]any{"messageId": spec.MessageID, "content": spec.Content, "attachments": json.RawMessage(validJSON(spec.Attachments, "[]")), "options": json.RawMessage(validJSON(spec.Options, "{}"))}
@@ -914,6 +953,10 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 				} else {
 					payload["parentRunId"] = nil
 				}
+			}
+			if spec.acpWake != "" {
+				payload["acpTaskId"] = spec.acpWake
+				payload["continue"] = true
 			}
 			if spec.Continue {
 				payload["continue"] = true
@@ -939,8 +982,10 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 			if _, e := s.appendEventTx(ctx, tx, session, eventType, &run.ID, payload); e != nil {
 				return e
 			}
-			if e := s.persistBotUserTx(ctx, tx, tenant, agent, session, spec.MessageID, spec.Content, spec.Attachments); e != nil {
-				return e
+			if spec.acpWake == "" {
+				if e := s.persistBotUserTx(ctx, tx, tenant, agent, session, spec.MessageID, spec.Content, spec.Attachments); e != nil {
+					return e
+				}
 			}
 		}
 		start := map[string]any{"runId": run.ID, "status": "running", "replyToMessageId": replyTo}
@@ -1010,6 +1055,11 @@ func (s *Store) FinishRun(ctx context.Context, tenant, agent, session, runID, st
 		}
 		if e := s.cancelApprovalsTx(ctx, tx, tenant, agent, session, runID); e != nil {
 			return e
+		}
+		if strings.HasPrefix(session, acpTaskPrefix) {
+			if err := s.finishACPTaskTx(ctx, tx, session, runID, status, errText); err != nil {
+				return err
+			}
 		}
 		terminalPayload := map[string]any{"runId": runID, "status": status}
 		if errText != nil {
@@ -1109,23 +1159,37 @@ func (s *Store) CancelRun(ctx context.Context, tenant, agent, session string) (R
 }
 func (s *Store) RecoverRuns(ctx context.Context) (int64, error) {
 	type recovered struct {
-		Tenant  string `gorm:"column:tenant_id"`
-		Agent   string `gorm:"column:agent_id"`
-		Session string `gorm:"column:session_id"`
-		Run     string `gorm:"column:run_id"`
+		Cancelled bool   `gorm:"column:cancel_requested"`
+		Tenant    string `gorm:"column:tenant_id"`
+		Agent     string `gorm:"column:agent_id"`
+		Session   string `gorm:"column:session_id"`
+		Run       string `gorm:"column:run_id"`
 	}
 	items := []recovered{}
-	if err := s.deps.Gorm.WithContext(ctx).Raw(`SELECT cs.tenant_id,cs.agent_id,cs.id AS session_id,r.id AS run_id FROM cloud_agent_runs r JOIN cloud_agent_sessions cs ON cs.id=r.session_id WHERE r.status='running'`).Scan(&items).Error; err != nil {
+	if err := s.deps.Gorm.WithContext(ctx).Raw(`SELECT cs.tenant_id,cs.agent_id,cs.id AS session_id,r.id AS run_id,r.cancel_requested FROM cloud_agent_runs r JOIN cloud_agent_sessions cs ON cs.id=r.session_id WHERE r.status='running'`).Scan(&items).Error; err != nil {
 		return 0, err
 	}
 	now := s.now()
-	res := s.deps.Gorm.WithContext(ctx).Table("cloud_agent_runs").Where("status = 'running'").Updates(map[string]any{"status": "failed", "error": "server restarted", "completed_at": runtimeTimeString(now)})
-	// phase5: NOT EXISTS subquery — keep Exec (gorm has no chain equivalent)
-	if res.Error != nil {
-		return 0, res.Error
+	var recoveredCount int64
+	for _, item := range items {
+		status := "failed"
+		reason := "server restarted"
+		message := &reason
+		if item.Cancelled {
+			status = "cancelled"
+			message = nil
+		}
+		err := s.FinishRun(ctx, item.Tenant, item.Agent, item.Session, item.Run, status, message, nil)
+		if errors.Is(err, ErrConflict) {
+			continue
+		}
+		if err != nil {
+			return recoveredCount, err
+		}
+		recoveredCount++
 	}
 	if err := s.deps.Gorm.WithContext(ctx).Exec(`UPDATE cloud_agent_sessions SET active_run_id=NULL,updated_at=? WHERE active_run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cloud_agent_runs r WHERE r.id=cloud_agent_sessions.active_run_id AND r.status='running')`, runtimeTimeString(now)).Error; err != nil {
-		return res.RowsAffected, err
+		return recoveredCount, err
 	}
 	// Protocol processes and human waits cannot safely survive this process.
 	// Cancel runless ACP requests too; replay must never grant fresh execution.
@@ -1135,24 +1199,14 @@ func (s *Store) RecoverRuns(ctx context.Context) (int64, error) {
 		Session string `gorm:"column:session_id"`
 	}
 	if err := s.deps.Gorm.WithContext(ctx).Table("agent_tool_approvals").Select("DISTINCT tenant_id,agent_id,session_id").Where("status='pending'").Find(&pending).Error; err != nil {
-		return res.RowsAffected, err
+		return recoveredCount, err
 	}
 	for _, approval := range pending {
 		if err := s.cancelApprovals(ctx, approval.Tenant, approval.Agent, approval.Session, ""); err != nil {
-			return res.RowsAffected, err
+			return recoveredCount, err
 		}
 	}
-	for _, item := range items {
-		rid := item.Run
-		if _, err := s.AppendEvent(ctx, item.Tenant, item.Agent, item.Session, "run_error", &rid, map[string]any{"runId": rid, "status": "failed", "error": "server restarted", "message": "server restarted"}); err != nil {
-			return res.RowsAffected, err
-		}
-		if _, err := s.AppendEvent(ctx, item.Tenant, item.Agent, item.Session, "run_end", &rid, map[string]any{"runId": rid, "status": "failed", "error": "server restarted"}); err != nil {
-			return res.RowsAffected, err
-		}
-		s.recordRunTerminal(context.WithoutCancel(ctx), item.Tenant, item.Agent, item.Session, item.Run, "failed")
-	}
-	return res.RowsAffected, nil
+	return recoveredCount, nil
 }
 
 func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string, limit int) ([]Memory, error) {

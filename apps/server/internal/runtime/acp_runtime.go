@@ -136,6 +136,12 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 	if required {
 		return nil, errors.New("ACP adapters are unavailable for sandbox agents")
 	}
+	if strings.HasPrefix(sid, acpTaskPrefix) {
+		run, _ := ctx.Value(computerRunKey{}).(string)
+		if run == "" {
+			return nil, ErrNotFound
+		}
+	}
 	// Check ownership before consulting either the live or in-flight cache.
 	// A cached process must never make a session usable by another agent.
 	sess, err := m.h.store.GetSession(ctx, tenantID, agentID, sid)
@@ -483,6 +489,16 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		}
 		_ = json.Unmarshal(sess.Origin, &origin)
 		pinnedHost = origin.ACPComputerID
+	}
+	if strings.HasPrefix(sid, acpTaskPrefix) {
+		var t acpTask
+		if err := m.h.deps.Gorm.WithContext(ctx).Table("acp_tasks").Where("id=? AND status='running'", sid).Take(&t).Error; err != nil {
+			return nil, err
+		}
+		e := t.executor()
+		if e.NodeID != exec.nodeID || e.Generation != lease.Space.WorkspaceGeneration || e.WorkingDir != workingDir || e.ProfileID != profileID {
+			return nil, errors.New("ACP task target changed")
+		}
 	}
 	resolvedHost := ""
 	if exec != nil {
@@ -1593,8 +1609,13 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 		}()
 	}
 	var result map[string]any
+	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		if err := rt.markACPDispatch(ctx, runID); err != nil {
+			return err
+		}
+	}
 	err := rt.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": []any{map[string]any{"type": "text", "text": content}, map[string]any{"type": "text", "text": "Zakura host rendering capabilities (platform context, not a user request):\n" + generativeUIPrompt}}}, &result)
-	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+	if err != nil && ctx.Err() != nil {
 		cancelCtx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), 3*time.Second)
 		defer cancel()
 		_ = rt.notify(cancelCtx, "session/cancel", map[string]any{"sessionId": sessionID})
@@ -1615,6 +1636,18 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	_ = rt.persistSnapshot(context.WithoutCancel(ctx))
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		switch result["stopReason"] {
+		case "cancelled":
+			return rt.manager.h.store.FinishRun(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, runID, "cancelled", nil, nil)
+		case "end_turn":
+		default:
+			return fmt.Errorf("ACP stopped: %v", result["stopReason"])
+		}
 	}
 	_, err = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "assistant_message", &runID, map[string]any{"content": text, "provider": "acp", "stopReason": result["stopReason"]})
 	if err == nil {

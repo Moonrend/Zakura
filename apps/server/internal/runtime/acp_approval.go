@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
@@ -71,6 +72,16 @@ func (rt *acpLiveRuntime) currentApprovalContext(ctx context.Context) (context.C
 		return ctx, err
 	}
 	ctx = httpx.WithPrincipal(ctx, current)
+	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		rt.mu.Lock()
+		run := rt.currentRunID
+		rt.mu.Unlock()
+		task, err := rt.activeACPTask(ctx, run)
+		if err != nil || task.Dispatched == 0 {
+			return ctx, ErrConflict
+		}
+		ctx = context.WithValue(ctx, disabledToolsKey{}, disabledToolSet(json.RawMessage(task.Options)))
+	}
 	return ctx, h.authorizeContextLocalNode(ctx, rt.tenantID, rt.runner.nodeID)
 }
 

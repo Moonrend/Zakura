@@ -15,6 +15,12 @@ import { cn } from "@/lib/utils";
 import { AgentCharacter } from "./agent-character";
 import { labels, type Mood } from "./agent-character/state";
 import { BotAvatar } from "./bot-avatar";
+import { AcpTaskRecords } from "./acp-task-records";
+import { acpTasksByMessage, approvalSession } from "@/lib/acp-tasks";
+import { pendingToolApprovals } from "@/lib/tool-approvals";
+import { resolveToolApproval } from "@/lib/cloud-agent";
+import { ToolApprovalTray } from "./tool-approval-card";
+import { toast } from "sonner";
 import { BotFile } from "./bot-file";
 import {
   BotCollapsibleText,
@@ -306,11 +312,14 @@ export function BotThread({
     [value, change],
   );
 
+  const tasks = useMemo(() => acpTasksByMessage(sortedEvents), [sortedEvents]);
+  const approvals = useMemo(() => pendingToolApprovals(sortedEvents), [sortedEvents]);
   const messages = useMemo(
     () =>
       sortedEvents.flatMap((event) => {
         const p = event.payload as Record<string, unknown>;
         if (
+          p.acpTaskId ||
           event.type !== "user_message" &&
           !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)
         )
@@ -1427,6 +1436,7 @@ export function BotThread({
                         file={file}
                       />
                     ))}
+                    {m.isUserMsg && <AcpTaskRecords bot tasks={tasks.get(m.messageId)} agentId={agentId} />}
                   </div>
                 </div>
               </div>
@@ -1501,6 +1511,14 @@ export function BotThread({
             onClick={botCollapse.collapseActiveMessage}
           />
         </div>
+        {!group && <ToolApprovalTray items={approvals} onResolve={async input => {
+          try {
+            await resolveToolApproval(agentId, approvalSession(events, events[0]?.sessionId ?? "", input.requestId), input);
+          } catch (err) {
+            toast.error(String(err));
+            throw err;
+          }
+        }} />}
         <motion.form
           key={`dock-pulse:${sendPulse}`}
           initial={

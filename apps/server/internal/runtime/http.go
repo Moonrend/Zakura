@@ -64,16 +64,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	h.migrateLegacyScopedPlugins(deps.RunContext())
 	h.service.acpQueueAdmission = h.admitACPQueue
 	h.service.acpQueueRequired = h.requiresACPQueueReceipt
-	h.service.acpRunner = func(ctx context.Context, tenant, agent, session, runID, content string) error {
-		runtime, err := h.acp.ensure(ctx, tenant, agent, session)
-		if err != nil {
-			return err
-		}
-		if err := validateACPQueueExecution(ctx, runtime); err != nil {
-			return err
-		}
-		return runtime.prompt(ctx, runID, content)
-	}
+	h.service.acpRunner = h.runACP
 	deps.BeforeTenantDelete = h.beforeTenantDelete
 	deps.AfterMemberRemoved = h.afterMemberRemoved
 	h.service.catalogProvider = func(ctx context.Context, tenant, agent string) (agentCatalog, error) {
@@ -83,6 +74,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	h.service.toolRunner = h.dispatchAgentTool
 	h.service.toolAuthorizer = h.authorizeAgentTool
 	h.wireAgentService()
+	h.service.wakeACPTasks(deps.RunContext(), "")
 	r.Post("/api/routines/{id}/hook", h.routineHook)
 	r.Get("/api/files/shared/{token}", h.downloadSharedFile)
 	r.Get("/api/mcp/upstream-oauth/callback", h.mcpOAuthCallback)
@@ -696,6 +688,11 @@ func (h *handler) createSession(w http.ResponseWriter, r *http.Request) {
 	var in Session
 	if httpx.DecodeJSON(r, &in) != nil {
 		httpx.Error(w, 400, "invalid JSON")
+		return
+	}
+	var origin acpConversationOrigin
+	if len(in.Origin) > 0 && json.Unmarshal(in.Origin, &origin) != nil || origin.Platform == "acp-task" || origin.Platform == "zakurabot" {
+		httpx.Error(w, 400, "reserved conversation origin")
 		return
 	}
 	p := principal(r)

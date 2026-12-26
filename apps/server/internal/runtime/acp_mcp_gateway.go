@@ -173,6 +173,11 @@ func acpMCPGatewayURL(publicURL string, containerized bool) (string, error) {
 func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) {
 	h := rt.manager.h
 	rt.revokeMCPGrant()
+	// A text-only worker receives no separate MCP grant. A grant for the
+	// full agent catalog could restore tools excluded from the originating run.
+	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		return []any{}, nil
+	}
 	// Preserve no-MCP adapters and tests, without requiring an invented actor.
 	count, err := h.acpConfiguredMCPCount(ctx, rt.tenantID, rt.spaceID, rt.agentID)
 	if err != nil {

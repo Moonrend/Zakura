@@ -80,6 +80,12 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": actorErr.Error()})
 		return
 	}
+	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		if err := rt.checkACPTaskCallback(ctx, method, params); err != nil {
+			_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP task callback not authorized"})
+			return
+		}
+	}
 	if method == "session/request_permission" || method == "elicitation/create" {
 		rt.queueDecision(ctx, method, id, params)
 		return
@@ -89,13 +95,16 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 	switch method {
 	case "fs/read_text_file", "fs/write_text_file":
 		var target string
-		target, err = acpWorkspacePath(builtinStringArg(params, "path"))
+		target, err = rt.acpCallbackPath(builtinStringArg(params, "path"))
 		if err != nil {
 			break
 		}
 		if rt.spaceID == "" {
 			err = errors.New("ACP Space workspace unavailable")
 			break
+		}
+		if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+			params["path"] = target
 		}
 		// Deliberately do not use remoteWorkspace(ctx,agent) or pinnedExecution:
 		// callbacks always use the server workspace captured at adapter launch.
@@ -145,6 +154,16 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 			result = map[string]any{}
 		}
 	case "terminal/create":
+		if strings.HasPrefix(rt.sid, acpTaskPrefix) {
+			cwd := builtinStringArg(params, "cwd")
+			if cwd == "" {
+				cwd = rt.workingDir
+			}
+			params["cwd"], err = rt.acpCallbackPath(cwd)
+			if err != nil {
+				break
+			}
+		}
 		if err = rt.approveCallback(ctx, method, id, params); err != nil {
 			break
 		}
@@ -266,7 +285,7 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 	if cwd == "" {
 		cwd = rt.workingDir
 	}
-	cwd, err := acpWorkspacePath(cwd)
+	cwd, err := rt.acpCallbackPath(cwd)
 	if err != nil {
 		return nil, err
 	}

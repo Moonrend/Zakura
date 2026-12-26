@@ -73,6 +73,7 @@ export const CLOUD_AGENT_EVENT_TYPES = [
   "queue_update",
   "queue.authorization_required",
   "acp.runtime.updated",
+  "acp_task",
   /** ACP：第三方 Agent 请求工具授权 */
   "permission_request",
   "permission_resolved",
@@ -575,6 +576,32 @@ export type CloudAgentAcpPlanEntry = {
   priority?: string;
 };
 
+export type CloudAgentAcpTaskPayload = {
+  taskId: string;
+  sessionId: string;
+  sourceMessageId: string;
+  sourceRunId: string;
+  runId: string;
+  toolCallId: string;
+  executor: {
+    name: string;
+    profileId: string;
+    device: string;
+    nodeId: string;
+    project: string;
+    workingDir: string;
+    sameDeviceAsCaller: "same" | "different" | "unknown";
+    sameDeviceAsProject: "same" | "different" | "unknown";
+  };
+  status: "running" | "completed" | "failed" | "cancelled";
+  attempt: number;
+  retryOf: string | null;
+  retryable: boolean;
+  outcomeUnknown: boolean;
+  result: string;
+  error: string;
+};
+
 export type CloudAgentAcpPlanPayload = {
   entries: CloudAgentAcpPlanEntry[];
 };
@@ -619,6 +646,7 @@ export type CloudAgentEventPayload =
   | CloudAgentAskUserResolvedPayload
   | CloudAgentToolApprovalRequestPayload
   | CloudAgentToolApprovalResolvedPayload
+  | CloudAgentAcpTaskPayload
   | CloudAgentAcpPlanPayload
   | { messageId: string; error: string }
   | import("./acp.js").AcpRuntimeStatus;

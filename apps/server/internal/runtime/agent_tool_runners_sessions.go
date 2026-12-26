@@ -199,6 +199,9 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		}
 	}
 	sessionID := strings.TrimSpace(builtinStringArg(parsed, "session_id"))
+	if strings.HasPrefix(sessionID, acpTaskPrefix) {
+		return nil, ErrNotFound
+	}
 	source := strings.TrimSpace(builtinStringArg(parsed, "source"))
 	if peerRef := strings.TrimSpace(builtinStringArg(parsed, "peer_agent")); peerRef != "" {
 		selfAgent, err := h.store.GetAgent(ctx, tenant, agent)

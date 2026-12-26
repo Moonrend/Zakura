@@ -151,6 +151,7 @@ import {
 } from "./composer";
 import { MessageQueue } from "./message-queue";
 import { ToolApprovalTray } from "./tool-approval-card";
+import { acpTasksByMessage, approvalSession } from "@/lib/acp-tasks";
 import { pendingToolApprovals } from "@/lib/tool-approvals";
 import type { ContextWindowInfo } from "./context-window";
 import { FilePanel } from "./file-panel";
@@ -715,6 +716,7 @@ export function ChatApp() {
     () => isGatewaySession ? buildGatewayConversationTurns(visibleEvents) : buildConversationTurns(visibleEvents, { variantByMessage, branchByParent }),
     [visibleEvents, variantByMessage, branchByParent, isGatewaySession],
   );
+  const acpTasks = useMemo(() => acpTasksByMessage(visibleEvents), [visibleEvents]);
   const pendingApprovals = useMemo(() => pendingToolApprovals(visibleEvents), [visibleEvents]);
   const currentModelItem = useMemo(() => {
     if (!models.length) return undefined;
@@ -3925,6 +3927,7 @@ export function ChatApp() {
               className="animate-session-switch flex flex-1 flex-col"
             >
             <ChatMessages
+              acpTasks={acpTasks}
               turns={turns}
               runActive={runActive}
               activeRunId={activeRunId}
@@ -4010,7 +4013,7 @@ export function ChatApp() {
             key={`${agentId}:${sessionId}`}
             items={pendingApprovals}
             onResolve={async input => {
-              try { await resolveToolApproval(agentId, sessionId, input); }
+              try { await resolveToolApproval(agentId, approvalSession(visibleEvents, sessionId, input.requestId), input); }
               catch (err) {
                 toast.error(err instanceof Error ? err.message : String(err));
                 throw err;

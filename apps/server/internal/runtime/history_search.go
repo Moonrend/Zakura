@@ -79,6 +79,9 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 		return []Session{}, nil
 	}
 	scoped := "s.tenant_id=? AND s." + ownerColumn + "=?"
+	if !gateway {
+		scoped += " AND s.id NOT LIKE 'acp-task-%'"
+	}
 	actor, hasActor := httpx.PrincipalFrom(ctx)
 	var visibilityArgs []any
 	if hasActor && !gateway {

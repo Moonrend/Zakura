@@ -878,6 +878,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"instructions":   map[string]any{"type": "string", "description": "For create or group: optional role/objective/topic description (up to 4000 chars). A new bot cannot see your conversation; use send or bot_talk for an immediate task."},
 			"members":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Required for group: 2–8 distinct bot IDs (kind='bot' only, never group IDs) in this Space; include your own bot ID when you should also be a member."},
 		}, "action"),
+		acpTaskTool(),
 		directBuiltinWithOutput("delegate_agent", "Delegate a self-contained task to another agent in the same Space and wait synchronously for its final response.", map[string]any{
 			"agent":  map[string]any{"type": "string", "minLength": 1, "description": "Target agent ID, slug, or name in the same Space."},
 			"prompt": map[string]any{"type": "string", "minLength": 1, "description": "Self-contained task prompt (the target agent cannot see your current conversation)."},

@@ -635,6 +635,7 @@ func (h *handler) startScheduler(ctx context.Context) {
 			case <-ticker.C:
 				h.claimDue(ctx)
 				_, _ = h.store.ExpireInteractions(ctx)
+				h.service.wakeACPTasks(ctx, "")
 			}
 		}
 	}()

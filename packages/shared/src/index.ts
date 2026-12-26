@@ -901,6 +901,7 @@ export type {
   CloudAgentAskUserResolvedPayload,
   CloudAgentAcpPlanEntry,
   CloudAgentAcpPlanPayload,
+  CloudAgentAcpTaskPayload,
   CloudAgentEventPayload,
   CloudAgentEvent,
   CloudAgentConfig,

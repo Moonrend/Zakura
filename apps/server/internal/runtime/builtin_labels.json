@@ -39,6 +39,7 @@
   "list_automation_runs": "查看自动化运行记录",
   "space_bots": "管理空间机器人",
   "delegate_agent": "委派任务给 Agent",
+  "acp_task": "管理 ACP 任务",
   "list_mcp_resources": "列出 MCP 资源",
   "list_mcp_resource_templates": "列出 MCP 资源模板",
   "read_mcp_resource": "读取 MCP 资源",
