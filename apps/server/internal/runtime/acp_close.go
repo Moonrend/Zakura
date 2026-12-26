@@ -31,6 +31,10 @@ func (h *handler) closeACPRuntime(w http.ResponseWriter, r *http.Request) {
 // Closing is independent from deleting a conversation or reconnecting it. It
 // revokes the process grant, but never drains its queue or removes credentials.
 func (h *handler) closeACP(ctx context.Context, p httpx.Principal, agent, sid string) (map[string]any, error) {
+	return h.closeACPIfIdle(ctx, p, agent, sid, nil, nil)
+}
+
+func (h *handler) closeACPIfIdle(ctx context.Context, p httpx.Principal, agent, sid string, expected *acpLiveRuntime, timer *time.Timer) (map[string]any, error) {
 	if err := httpx.AuthorizeResource(ctx, h.deps, p, "", agent); err != nil {
 		return nil, err
 	}
@@ -38,7 +42,9 @@ func (h *handler) closeACP(ctx context.Context, p httpx.Principal, agent, sid st
 		return nil, errors.New("ACP runtime unavailable")
 	}
 	mu := h.service.sessionLock(sid)
-	mu.Lock()
+	if !mu.TryLock() {
+		return nil, errors.New("ACP session operation in progress")
+	}
 	defer mu.Unlock()
 	sess, err := h.store.GetSession(ctx, p.TenantID, agent, sid)
 	if err != nil {
@@ -50,6 +56,9 @@ func (h *handler) closeACP(ctx context.Context, p httpx.Principal, agent, sid st
 	h.acp.mu.Lock()
 	rt, starting := h.acp.runtimes[p.TenantID+"\x00"+sid], h.acp.starting[p.TenantID+"\x00"+sid] != nil
 	h.acp.mu.Unlock()
+	if expected != nil && rt != expected {
+		return nil, nil
+	}
 	if starting {
 		return nil, errors.New("ACP runtime is still starting")
 	}
@@ -109,6 +118,9 @@ func (h *handler) closeACP(ctx context.Context, p httpx.Principal, agent, sid st
 		return nil, errors.New("ACP authentication or prompt is active")
 	}
 	defer rt.authMu.Unlock()
+	if expected != nil && !rt.canReap(timer) {
+		return nil, errors.New("ACP runtime is not idle")
+	}
 	if rt.remote != nil && rt.remote.workspace != nil {
 		err := rt.validateWorkspace(ctx)
 		if errors.Is(err, workspaces.ErrTargetRevoked) {
@@ -123,14 +135,19 @@ func (h *handler) closeACP(ctx context.Context, p httpx.Principal, agent, sid st
 			return nil, err
 		}
 	}
-	lease, authToken, quarantined, err := h.claimACPClose(ctx, p, rt)
+	claimant := p
+	if expected != nil { // Idle cleanup may never initiate privileged recovery.
+		claimant.Role = ""
+		claimant.IsPlatformAdmin = false
+	}
+	lease, authToken, quarantined, err := h.claimACPClose(ctx, claimant, rt)
 	if err != nil {
 		return nil, err
 	}
 	defer lease.release()
 	// Admission on another server must observe the same infrastructure fence.
 	sess, err = h.store.GetSession(ctx, p.TenantID, agent, sid)
-	if err != nil || sess.ActiveRunID != nil {
+	if err != nil || sess.ActiveRunID != nil || expected != nil && !rt.canReap(timer) {
 		if !quarantined {
 			_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, rt.spaceID, rt.profileID, authToken)
 		}

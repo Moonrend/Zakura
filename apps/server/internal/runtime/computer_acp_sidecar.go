@@ -20,11 +20,12 @@ import (
 const acpSidecarImage = "sunwuyuan/zakura-acp-sidecar-dev:latest"
 
 type acpSidecarContainer struct {
-	DockerID string            `json:"dockerId"`
-	Name     string            `json:"name"`
-	Image    string            `json:"image"`
-	Status   string            `json:"status"`
-	Labels   map[string]string `json:"labels"`
+	ACPShellHealthy bool              `json:"acpShellHealthy,omitempty"`
+	DockerID        string            `json:"dockerId"`
+	Name            string            `json:"name"`
+	Image           string            `json:"image"`
+	Status          string            `json:"status"`
+	Labels          map[string]string `json:"labels"`
 }
 
 // acpSidecarIdentity names the per-computer sidecar deterministically. The

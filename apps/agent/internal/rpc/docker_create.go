@@ -32,7 +32,11 @@ func (h *Handler) dockerCreate(ctx context.Context, raw json.RawMessage) (docker
 		return docker.ContainerInfo{}, err
 	}
 	if request.Operation == nil {
-		return docker.Create(ctx, request.RunSpec)
+		c, err := docker.Create(ctx, request.RunSpec)
+		if err == nil && request.ACPShell {
+			h.rememberACPShell(c, nil)
+		}
+		return c, err
 	}
 	if request.Operation.InstanceID != "" {
 		return docker.ContainerInfo{}, fmt.Errorf("workspace v2 creation requires a pinned workspace binding")

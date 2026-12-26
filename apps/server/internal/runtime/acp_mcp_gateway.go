@@ -116,6 +116,13 @@ func sameACPMCPActor(a, b httpx.Principal) bool {
 // Cache and in-flight reuse must not lend the original actor's tools to another
 // caller. Missing background identity can only revalidate this grant's source.
 func (rt *acpLiveRuntime) validateMCPCaller(ctx context.Context) error {
+	// A shell lease is actor-bound even for an adapter without MCP tools.
+	if rt.shell != nil {
+		caller, ok := httpx.PrincipalFrom(ctx)
+		if !ok || rt.mcpActor == nil || !sameACPMCPActor(caller, *rt.mcpActor) || caller.Role != rt.mcpActor.Role || caller.IsPlatformAdmin != rt.mcpActor.IsPlatformAdmin {
+			return errors.New("ACP login changed, reconnect the runtime")
+		}
+	}
 	if err := rt.validateWorkspace(ctx); err != nil {
 		return err
 	}

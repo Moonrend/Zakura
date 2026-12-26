@@ -96,5 +96,14 @@ func (h *Handler) workspaceDockerCreate(ctx context.Context, binding protocol.Bi
 	if err := guard.RecordEffect(effect); err != nil {
 		return docker.ContainerInfo{}, err
 	}
+	if request.ACPShell {
+		// Receipt labels intentionally omit custom fields. Return live inspection
+		// only after recording the effect and checking its binding and receipt.
+		container, err = h.workspaceContainer(ctx, guard, binding, container.DockerID)
+		if err != nil {
+			return docker.ContainerInfo{}, err
+		}
+		h.rememberACPShell(container, &binding)
+	}
 	return container, nil
 }

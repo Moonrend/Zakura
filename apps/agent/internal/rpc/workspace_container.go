@@ -88,6 +88,9 @@ func (h *Handler) workspaceDocker(ctx context.Context, b protocol.Binding, metho
 	}
 	if p.Remove {
 		err := h.cleanupWorkspaceContainer(ctx, b, p.ID)
+		if err == nil {
+			h.forgetACPShell(p.ID)
+		}
 		return map[string]bool{"ok": err == nil}, err
 	}
 	if p.TimeoutMS < 0 || p.TimeoutMS > int64((24*time.Hour)/time.Millisecond) {
@@ -200,7 +203,7 @@ func (h *Handler) workspaceStream(ctx context.Context, b protocol.Binding, metho
 	}
 	switch method {
 	case "docker.exec.write":
-		err = h.ptyWrite(raw)
+		err = h.ptyWrite(ctx, raw)
 	case "docker.exec.resize":
 		err = h.ptyResize(raw)
 	case "docker.exec.close":

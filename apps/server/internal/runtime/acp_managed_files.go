@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,11 +25,15 @@ type acpManagedRecord struct {
 }
 
 type acpManagedFS struct {
+	shell                *acpShellEligibility
 	call                 func(context.Context, string, any, any) error
 	space, home, scope   string
 	secret               []byte
 	onMutate             func(bool)
 	capabilitiesVerified bool
+	managedRead          bool
+	shellV1              bool
+	insecureMode         *bool
 }
 
 func (f acpManagedFS) markMutating(active bool) {
@@ -37,13 +42,15 @@ func (f acpManagedFS) markMutating(active bool) {
 	}
 }
 
-func (f acpManagedFS) verifyCapabilities(ctx context.Context) error {
+func (f *acpManagedFS) verifyCapabilities(ctx context.Context) error {
 	var info struct {
 		Capabilities map[string]any `json:"capabilities"`
 	}
-	if err := f.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
+	if err := f.call(ctx, "sys.info", map[string]any{"acpCapabilities": true}, &info); err != nil {
 		return errors.New("cannot verify ACP filesystem safety capabilities")
 	}
+	f.managedRead = info.Capabilities["managedReadV1"] == true
+	f.shellV1 = info.Capabilities["acpShellV1"] == true
 	if info.Capabilities["privateAtomicFS"] != true || info.Capabilities["filesystemNoFollowStat"] != true {
 		return errors.New("runtime node requires an update for safe ACP authentication mode changes")
 	}
@@ -126,6 +133,25 @@ func (f acpManagedFS) inspect(ctx context.Context, target string) (runnerFSEntry
 
 func (f acpManagedFS) read(ctx context.Context, name string) ([]byte, bool, error) {
 	target := f.home + "/" + name
+	if f.managedRead {
+		var reply struct {
+			Exists *bool  `json:"exists"`
+			Base64 string `json:"base64"`
+			Mode   string `json:"mode"`
+		}
+		if err := f.call(ctx, "host.fs.managedRead", f.params(target), &reply); err != nil || reply.Exists == nil {
+			return nil, false, acpManagedConflict()
+		}
+		if !*reply.Exists {
+			return nil, false, nil
+		}
+		data, err := base64.StdEncoding.DecodeString(reply.Base64)
+		if err != nil || len(data) > acpManagedMax {
+			return nil, false, acpManagedConflict()
+		}
+		f.noteMode(reply.Mode)
+		return data, true, nil
+	}
 	before, exists, err := f.inspect(ctx, target)
 	if err != nil || !exists {
 		return nil, exists, err
@@ -142,7 +168,14 @@ func (f acpManagedFS) read(ctx context.Context, name string) ([]byte, bool, erro
 	if err != nil || !exists || before.Mode != after.Mode || before.Size != after.Size || fmt.Sprint(before.ModTime) != fmt.Sprint(after.ModTime) || int64(len(result.Content)) != after.Size {
 		return nil, false, acpManagedConflict()
 	}
+	f.noteMode(after.Mode)
 	return []byte(result.Content), true, nil
+}
+
+func (f acpManagedFS) noteMode(mode string) {
+	if f.insecureMode != nil && mode != "-rw-------" {
+		*f.insecureMode = true
+	}
 }
 
 func (f acpManagedFS) sign(record acpManagedRecord) string {
@@ -189,6 +222,8 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			return err
 		}
 	}
+	insecureMode := false
+	f.insecureMode = &insecureMode
 	record := acpManagedRecord{Version: 1, Files: map[string][]string{}}
 	raw, exists, err := f.read(ctx, acpManagedManifest)
 	if err != nil {
@@ -264,6 +299,26 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		} else if _, replacing := desired[name]; replacing || !acpUnmanagedOAuthSafe(setup.ID, name, data) {
 			return acpManagedConflict()
 		}
+	}
+	// Include external OAuth/config changes in the reuse boundary without
+	// retaining their contents or doing additional remote reads.
+	if f.shell != nil && f.shellV1 && f.managedRead {
+		encoded, _ := json.Marshal(observed)
+		f.shell.files = sha256.Sum256(encoded)
+		f.shell.enabled = true
+	}
+	// A signed final receipt plus verified content and private mode is
+	// already reconciled. A two-digest intent must still be finalized.
+	unchanged := exists && !insecureMode && len(record.Files) == len(desired)
+	for name, content := range desired {
+		hashes := record.Files[name]
+		if len(hashes) != 1 || hashes[0] != observed[name] || hashes[0] != acpManagedDigest(content) {
+			unchanged = false
+			break
+		}
+	}
+	if unchanged {
+		return nil
 	}
 	intent := acpManagedRecord{Version: 1, Files: map[string][]string{}}
 	for name := range record.Files {

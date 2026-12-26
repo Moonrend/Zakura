@@ -464,16 +464,18 @@ func (h *handler) probeACPProfile(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	command, _ := profile["command"].(string)
 	if image, _ := profile["image"].(string); image != "" {
-		runner, _, runErr := h.acpSpaceRunner(r.Context(), s.TenantID, s.ID)
+		runner, _, runErr := h.acpSpaceRunner(ctx, s.TenantID, s.ID)
 		var images []struct {
 			Image string `json:"image"`
 			ID    string `json:"id"`
 			Error string `json:"error"`
 		}
 		if runErr == nil {
-			runErr = runner.call(r.Context(), "docker.images", map[string]any{"images": []string{image}}, &images)
+			runErr = runner.call(ctx, "docker.images", map[string]any{"images": []string{image}, "presenceOnly": true}, &images)
 		}
 		ready := false
 		for _, state := range images {
@@ -488,8 +490,7 @@ func (h *handler) probeACPProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"installed": runErr == nil && ready, "command": command, "output": output})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
+
 	result, err := h.probeSpaceACPCommand(ctx, s.TenantID, s.ID, command)
 	output := ""
 	if result != nil {
@@ -737,7 +738,8 @@ func (h *handler) getACPRuntime(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, state)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	// An uncached GET can start a resumable adapter, but need not block on its handshake.
+	ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
 	defer cancel()
 	live, err := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if err != nil {
@@ -754,18 +756,20 @@ func (h *handler) getACPRuntime(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) patchACPRuntime(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
 	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
 	var patch map[string]any
 	if httpx.DecodeJSON(r, &patch) != nil {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	live, e := h.acp.ensure(r.Context(), p.TenantID, agent, sid)
+	live, e := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
-	if e = live.patch(r.Context(), patch); e != nil {
+	if e = live.patch(ctx, patch); e != nil {
 		httpx.Error(w, http.StatusConflict, e.Error())
 		return
 	}
@@ -779,7 +783,9 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	live, e := h.acp.ensure(r.Context(), p.TenantID, agent, sid)
+	// A stale decision must never start an adapter or wait through a pull.
+	ctx := context.WithValue(r.Context(), acpExistingOnlyKey{}, true)
+	live, e := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -884,6 +890,10 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = live.authenticate(ctx, body.MethodID); err != nil {
+		if errors.Is(err, errACPRuntimeBusy) {
+			httpx.Error(w, http.StatusConflict, err.Error())
+			return
+		}
 		// An RPC error or cancellation is not proof that shared HOME was untouched.
 		retain = true
 		_ = lease.uncertain(err)
@@ -962,6 +972,10 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = live.logout(ctx); err != nil {
+		if errors.Is(err, errACPRuntimeBusy) {
+			httpx.Error(w, http.StatusConflict, err.Error())
+			return
+		}
 		retain = true
 		_ = lease.uncertain(err)
 		httpx.Error(w, http.StatusConflict, "ACP logout outcome unknown; reconcile profile authentication: "+err.Error())

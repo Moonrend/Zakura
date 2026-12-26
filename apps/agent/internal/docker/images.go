@@ -51,9 +51,25 @@ func InspectImages(ctx context.Context, names []string) []ImageStatus {
 	return out
 }
 
+// ImagePresence is intentionally independent of the running container inventory.
+func ImagePresence(ctx context.Context, names []string) []ImageStatus {
+	out := make([]ImageStatus, 0, len(names))
+	for _, name := range names {
+		if !ValidateArgToken(name) || ctx.Err() != nil {
+			continue
+		}
+		id, digest, err := imageID(ctx, name)
+		st := ImageStatus{Image: name, ID: id, Digest: digest}
+		if err != nil {
+			st.Error = err.Error()
+		}
+		out = append(out, st)
+	}
+	return out
+}
 func imageID(ctx context.Context, name string) (id, digest string, err error) {
-	if err := Require(); err != nil {
-		return "", "", err
+	if !ValidateArgToken(name) {
+		return "", "", fmt.Errorf("invalid image name")
 	}
 	cmd := CommandContext(ctx, "image", "inspect", name, "--format", "{{.Id}}\t{{json .RepoDigests}}")
 	out, errOut, err := runDockerOutput(cmd)

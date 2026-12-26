@@ -34,7 +34,7 @@ func TestStartResumesExistingContainerWithoutReplacingIt(t *testing.T) {
 		}
 		calls = append(calls, args)
 	}
-	want := [][]string{{"version", "--format", "{{.Server.Version}}"}, {"start", "exact-container-id"}, {"version", "--format", "{{.Server.Version}}"}, {"inspect", "exact-container-id"}}
+	want := [][]string{{"start", "exact-container-id"}, {"inspect", "exact-container-id"}}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("start mutated or replaced container: %v", calls)
 	}

@@ -15,8 +15,11 @@ import (
 // The name is also the operation identity: an uncertain retry cannot create a
 // second writer with the same name but a different receipt.
 func (h *handler) createWorkspaceSidecar(ctx context.Context, runner *runnerSession, exec *resolvedExecution, params map[string]any, out any) error {
+	defer acpPhase(ctx, "mount+create")()
 	if exec.workspace == nil {
+		end := acpPhase(ctx, "mount.resolve")
 		root, err := h.serverComputerHostRoot(ctx, exec)
+		end()
 		if err != nil {
 			return err
 		}
@@ -30,7 +33,9 @@ func (h *handler) createWorkspaceSidecar(ctx context.Context, runner *runnerSess
 	if remote.runner != runner {
 		return errors.New("workspace node connection changed")
 	}
+	end := acpPhase(ctx, "mount.resolve")
 	mount, err := remote.mount(ctx)
+	end()
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +99,25 @@ func TestRunnerStreamBacklogOverflowFailsInsteadOfDropping(t *testing.T) {
 	case <-s.done:
 	case <-time.After(time.Second):
 		t.Fatal("overflow silently dropped output")
+	}
+}
+
+func TestRunnerStreamLateExitAfterDetach(t *testing.T) {
+	s := &runnerSession{done: make(chan struct{}), pending: map[string]chan runnerReply{}}
+	defer s.close(context.Canceled)
+	for i := 0; i < runnerStreamMaxPending*3; i++ {
+		id := strconv.Itoa(i)
+		detach := s.onStream(id, func(string, []byte) { t.Error("late callback") })
+		detach()
+		s.queueStream(id, "stdout", []byte("late"))
+		s.queueStream(id, "exit", nil)
+		select {
+		case <-s.done:
+			t.Fatalf("late exits disconnected the entire node at iteration %d", i)
+		default:
+		}
+	}
+	if len(s.streamQueues) != 0 || s.streamBytes != 0 {
+		t.Fatal("detached stream leaked startup buffers")
 	}
 }

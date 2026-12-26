@@ -95,8 +95,11 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
+		// Release blocked writes before waiting. Sweep again for late registrations.
+		cfg.Handler.CloseStreams()
 		workers.Wait()
 		cfg.Handler.CloseStreams()
+		cfg.Handler.CloseACPShells()
 	}()
 	c.SetReadLimit(16 << 20)
 	for {
@@ -143,7 +146,17 @@ func connectOnce(ctx context.Context, cfg Config) error {
 			defer workers.Done()
 			defer stop()
 			defer func() { requestMu.Lock(); delete(requests, msg.ID); requestMu.Unlock() }()
-			cfg.Handler.Dispatch(requestCtx, msg, send)
+			reply := send
+			if msg.TimeDevice {
+				start := time.Now()
+				reply = func(out rpc.Msg) {
+					if out.Type == "res" {
+						out.DeviceMicros = max(1, time.Since(start).Microseconds())
+					}
+					send(out)
+				}
+			}
+			cfg.Handler.Dispatch(requestCtx, msg, reply)
 		}(msg)
 	}
 }

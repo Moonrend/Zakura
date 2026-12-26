@@ -15,12 +15,23 @@ var errACPAuthBusy = errors.New("another profile authentication is active")
 var errACPAuthLockLost = errors.New("profile authentication lock expired or was replaced")
 
 func (h *handler) acquireACPTransientAuthLock(ctx context.Context, tenant, space, profile, kind, token string, ttl time.Duration, targets ...*resolvedExecution) error {
+	defer acpPhase(ctx, "profile.lock")()
 	const retryInterval = 150 * time.Millisecond
 	const defaultMaxWait = 15 * time.Second
 	const inFlightStartMaxWait = 2 * time.Minute
 	started := time.Now()
 	settledDevice := false
 	for {
+		// Subscribe before attempting the database lock to avoid a lost wakeup.
+		var changed <-chan struct{}
+		if h.acp != nil {
+			h.acp.mu.Lock()
+			if h.acp.authChanged == nil {
+				h.acp.authChanged = make(chan struct{})
+			}
+			changed = h.acp.authChanged
+			h.acp.mu.Unlock()
+		}
 		err := h.acquireACPAuthLock(ctx, tenant, space, profile, kind, token, ttl, targets...)
 		if err == nil || !errors.Is(err, errACPAuthBusy) {
 			return err
@@ -52,6 +63,8 @@ func (h *handler) acquireACPTransientAuthLock(ctx context.Context, tenant, space
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-changed:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -221,5 +234,13 @@ func (h *handler) renewACPAuthLock(ctx context.Context, tenant, space, profile, 
 
 func (h *handler) releaseACPAuthLock(ctx context.Context, tenant, space, profile, token string) error {
 	_, err := h.deps.DB.ExecContext(ctx, h.deps.Rebind(`DELETE FROM acp_profile_auth_locks WHERE tenant_id=? AND space_id=? AND profile_id=? AND token=?`), tenant, space, profile, token)
+	if err == nil && h.acp != nil {
+		h.acp.mu.Lock()
+		if h.acp.authChanged != nil {
+			close(h.acp.authChanged)
+			h.acp.authChanged = nil
+		}
+		h.acp.mu.Unlock()
+	}
 	return err
 }

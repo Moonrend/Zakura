@@ -36,12 +36,16 @@ func (h *handler) reconnectACPRuntime(w http.ResponseWriter, r *http.Request) {
 // renewal. It closes the old process before loading the same durable session
 // using the current request's identity; queued receipts retain their old fence.
 func (h *handler) reconnectACP(ctx context.Context, p httpx.Principal, agent, sid string) (*acpLiveRuntime, error) {
+	ctx, finishTrace := traceACP(ctx, "reconnect")
+	defer finishTrace()
 	if err := httpx.AuthorizeResource(ctx, h.deps, p, "", agent); err != nil {
 		return nil, err
 	}
 	ctx = httpx.WithPrincipal(ctx, p)
 	mu := h.service.sessionLock(sid)
-	mu.Lock()
+	if !mu.TryLock() {
+		return nil, errors.New("ACP session operation in progress")
+	}
 	defer mu.Unlock()
 	sess, err := h.store.GetSession(ctx, p.TenantID, agent, sid)
 	if err != nil {

@@ -53,7 +53,16 @@ func (h *handler) runACP(ctx context.Context, tenant, agent, session, runID, con
 	if err = validateACPQueueExecution(ctx, rt); err != nil {
 		return err
 	}
-	return rt.prompt(ctx, runID, content)
+	err = rt.prompt(ctx, runID, content)
+	// Only the committed successful task may release a warm slot. Cancellation,
+	// late success and an unknown dispatch outcome take the teardown path above.
+	if err == nil && rt.shell != nil && strings.HasPrefix(session, acpTaskPrefix) && ctx.Err() == nil {
+		var count int64
+		if e := h.deps.Gorm.WithContext(ctx).Table("acp_tasks").Where("tenant_id=? AND id=? AND run_id=? AND status='completed'", tenant, session, runID).Count(&count).Error; e == nil && count == 1 && ctx.Err() == nil {
+			_ = rt.close(nil)
+		}
+	}
+	return err
 }
 
 // Mark the remote effect BEFORE sending. Even a lost response, cancellation

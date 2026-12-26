@@ -31,6 +31,7 @@ type Handler struct {
 	sandboxEnforced  bool
 	ptys             map[string]*host.LiveStream
 	workspaceStreams map[string]protocol.Binding
+	acpShells        map[string]*protocol.Binding
 	streamOwner      string
 	mu               sync.Mutex
 	migrationMu      sync.Mutex
@@ -119,10 +120,13 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		result = map[string]any{"enforced": h.sandboxEnforced, "defaultExecutionMode": map[bool]string{true: "sandbox", false: "host"}[h.sandboxEnforced], "hostModeIsolated": false, "sandbox": sandbox.Policy()}
 	case "sys.info":
 		var p struct {
-			Light bool `json:"light"`
+			Light           bool `json:"light"`
+			ACPCapabilities bool `json:"acpCapabilities"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
-		if p.Light {
+		if p.ACPCapabilities {
+			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
+		} else if p.Light {
 			result = sys.VersionInfo()
 		} else {
 			info := sys.Collect(h.Kind, h.StorageRoot)
@@ -159,6 +163,14 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		result, err = h.fsStat(msg.Params)
 	case "host.fs.list":
 		result, err = h.fsList(msg.Params)
+	case "host.fs.managedRead":
+		var p spacePath
+		if err = decodeDockerCreate(msg.Params, &p); err == nil {
+			var root string
+			if root, err = h.resolveRoot(p); err == nil {
+				result, err = host.ReadManaged(root, p.Path)
+			}
+		}
 	case "host.fs.read":
 		result, err = h.fsRead(msg.Params)
 	case "host.fs.write":
@@ -189,7 +201,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 			}
 		}
 	case "host.pty.write":
-		err = h.ptyWrite(msg.Params)
+		err = h.ptyWrite(ctx, msg.Params)
 		result = map[string]bool{"ok": err == nil}
 	case "host.pty.resize":
 		err = h.ptyResize(msg.Params)
@@ -237,6 +249,9 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		err = docker.Stop(ctx, p.ID, p.Remove)
+		if err == nil && p.Remove {
+			h.forgetACPShell(p.ID)
+		}
 		result = map[string]bool{"ok": err == nil}
 	case "docker.inspect":
 		var p struct {
@@ -274,10 +289,15 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		result, err = docker.List(ctx, p.Label)
 	case "docker.images":
 		var p struct {
-			Images []string `json:"images"`
+			Images       []string `json:"images"`
+			PresenceOnly bool     `json:"presenceOnly"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
-		result = docker.InspectImages(ctx, p.Images)
+		if p.PresenceOnly {
+			result = docker.ImagePresence(ctx, p.Images)
+		} else {
+			result = docker.InspectImages(ctx, p.Images)
+		}
 	case "docker.recreate":
 		var p struct {
 			Image string `json:"image"`
@@ -289,7 +309,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 	case "docker.attach":
 		result, err = h.dockerAttach(msg.Params, send)
 	case "docker.exec.write":
-		err = h.ptyWrite(msg.Params)
+		err = h.ptyWrite(ctx, msg.Params)
 		result = map[string]bool{"ok": err == nil}
 	case "docker.exec.resize":
 		err = h.ptyResize(msg.Params)
@@ -707,7 +727,7 @@ func (h *Handler) ptyStart(raw json.RawMessage, send func(Msg)) (any, error) {
 	return map[string]any{"id": sess.ID, "mode": sess.Mode}, nil
 }
 
-func (h *Handler) ptyWrite(raw json.RawMessage) error {
+func (h *Handler) ptyWrite(ctx context.Context, raw json.RawMessage) error {
 	var p struct {
 		ID     string `json:"id"`
 		Base64 string `json:"base64"`
@@ -728,8 +748,7 @@ func (h *Handler) ptyWrite(raw json.RawMessage) error {
 			return err
 		}
 	}
-	_, err := s.Write(b)
-	return err
+	return s.WriteContext(ctx, b)
 }
 
 func (h *Handler) ptyResize(raw json.RawMessage) error {
@@ -771,9 +790,6 @@ func (h *Handler) ptyClose(raw json.RawMessage) error {
 }
 
 func (h *Handler) dockerStdioStart(raw json.RawMessage, send func(Msg)) (any, error) {
-	if err := docker.Require(); err != nil {
-		return nil, err
-	}
 	var p struct {
 		ID         string            `json:"id"`
 		Command    []string          `json:"command"`
@@ -834,9 +850,6 @@ func (h *Handler) dockerStdioStart(raw json.RawMessage, send func(Msg)) (any, er
 }
 
 func (h *Handler) dockerAttach(raw json.RawMessage, send func(Msg)) (any, error) {
-	if err := docker.Require(); err != nil {
-		return nil, err
-	}
 	var p struct {
 		ID string `json:"id"`
 	}

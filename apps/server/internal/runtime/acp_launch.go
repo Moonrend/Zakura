@@ -50,6 +50,65 @@ func ensureACPAdapterImage(ctx context.Context, runner *runnerSession, image str
 	return pullACPAdapterImage(ctx, runner, image, "")
 }
 
+type acpStartupKey struct{}
+type acpImageKey struct {
+	runner *runnerSession
+	image  string
+}
+type acpImageLookup struct {
+	done chan struct{}
+	id   string
+	err  error
+}
+
+// Only coalesce overlapping requests on this exact runner connection. Never
+// memoize mutable tags or the result of starting an adapter.
+func (m *acpRuntimeManager) resolveImage(ctx context.Context, r *runnerSession, image string) (string, error) {
+	k := acpImageKey{r, image}
+	m.mu.Lock()
+	if other := m.images[k]; other != nil {
+		m.mu.Unlock()
+		defer acpPhase(ctx, "image.queue")()
+		select {
+		case <-other.done:
+			return other.id, other.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if m.images == nil {
+		m.images = make(map[acpImageKey]*acpImageLookup)
+	}
+	lookup := &acpImageLookup{done: make(chan struct{})}
+	m.images[k] = lookup
+	m.mu.Unlock()
+	lookup.id, lookup.err = probeACPImage(ctx, r, image)
+	m.mu.Lock()
+	delete(m.images, k)
+	close(lookup.done)
+	m.mu.Unlock()
+	return lookup.id, lookup.err
+}
+
+func probeACPImage(ctx context.Context, runner *runnerSession, image string) (string, error) {
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 10*time.Second)
+	var statuses []computerImageStatus
+	probeErr := runner.call(probeCtx, "docker.images", map[string]any{"images": []string{image}, "presenceOnly": true}, &statuses)
+	cancelProbe()
+	if probeErr != nil {
+		return "", fmt.Errorf("image query: %w", probeErr)
+	}
+	for _, st := range statuses {
+		if st.Image == image && st.Error != "" && !strings.Contains(strings.ToLower(st.Error), "no such image") && !strings.Contains(strings.ToLower(st.Error), "no such object") {
+			return "", errors.New("cannot determine ACP adapter image presence")
+		}
+		if st.Image == image && st.ID != "" && st.Error == "" {
+			return st.ID, nil
+		}
+	}
+	return "", nil
+}
+
 func (h *handler) acpSpaceRunner(ctx context.Context, tenant, space string) (*runnerSession, *resolvedExecution, error) {
 	computer, err := h.serverComputerRecord(ctx, tenant, space)
 	if err != nil {
@@ -153,10 +212,11 @@ func (h *handler) requirePrivateAtomicFS(ctx context.Context, runner *runnerSess
 }
 
 func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string) (map[string]string, error) {
-	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, nil)
+	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, nil, nil)
 }
 
-func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, onMutate func(bool)) (map[string]string, error) {
+func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, onMutate func(bool), shell *acpShellEligibility) (map[string]string, error) {
+	defer acpPhase(ctx, "profile.files")()
 	markMutating := func(active bool) {
 		if onMutate != nil {
 			onMutate(active)
@@ -198,6 +258,7 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		return nil, err
 	}
 	fs.capabilitiesVerified = true
+	fs.shell = shell
 	// The managed disk must already exist; its pinned mkdir never allocates it.
 	markMutating(true)
 	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": "/"}, nil); err != nil {
@@ -212,7 +273,11 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	if len(files) == 0 {
 		var result map[string]any
 		markMutating(true)
-		if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(home, "/workspace")}, &result); err != nil {
+		dir := home
+		if profileID == "codex" && env["CODEX_HOME"] == home+"/.codex" {
+			dir = env["CODEX_HOME"]
+		}
+		if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(dir, "/workspace")}, &result); err != nil {
 			return nil, err
 		}
 		markMutating(false)

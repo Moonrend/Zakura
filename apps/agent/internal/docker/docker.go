@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,7 @@ func Require() error {
 }
 
 type RunSpec struct {
+	ACPShell   bool              `json:"acpShell,omitempty"`
 	Name       string            `json:"name"`
 	Image      string            `json:"image"`
 	Command    []string          `json:"command"`
@@ -112,12 +114,13 @@ type Volume struct {
 }
 
 type ContainerInfo struct {
-	DockerID string            `json:"dockerId"`
-	Name     string            `json:"name"`
-	Image    string            `json:"image"`
-	Status   string            `json:"status"`
-	Ports    []Port            `json:"ports"`
-	Labels   map[string]string `json:"labels"`
+	ACPShellHealthy bool              `json:"acpShellHealthy,omitempty"`
+	DockerID        string            `json:"dockerId"`
+	Name            string            `json:"name"`
+	Image           string            `json:"image"`
+	Status          string            `json:"status"`
+	Ports           []Port            `json:"ports"`
+	Labels          map[string]string `json:"labels"`
 }
 
 func (v Volume) validate() error {
@@ -240,6 +243,14 @@ func validateRunSpec(spec RunSpec) error {
 	if spec.Name != "" && !ValidateArgToken(spec.Name) {
 		return fmt.Errorf("invalid container name")
 	}
+	if spec.ACPShell {
+		if raw, err := hex.DecodeString(strings.TrimPrefix(spec.Image, "sha256:")); err != nil || len(raw) != 32 {
+			return fmt.Errorf("invalid ACP image ID")
+		}
+	}
+	if spec.ACPShell && (spec.Labels["zakura.purpose"] != "acp-adapter" || spec.Labels["zakura.acp-shell"] != "v1" || len(spec.Env) > 0 || len(spec.Command) > 0 || spec.Restart != "no" || len(spec.Volumes) != 1 || spec.Volumes[0].ContainerPath != "/workspace" || !strings.HasPrefix(spec.Image, "sha256:") || spec.StdinOpen || spec.Privileged || spec.WorkingDir != "/workspace" || len(spec.Ports) != 0 || spec.Network != "") {
+		return fmt.Errorf("invalid ACP shell configuration")
+	}
 	if spec.Privileged {
 		return fmt.Errorf("privileged containers are not allowed")
 	}
@@ -295,6 +306,9 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	if err := Require(); err != nil {
 		return ContainerInfo{}, err
 	}
+	if replace && spec.ACPShell {
+		return ContainerInfo{}, fmt.Errorf("ACP shell requires non-replacing create")
+	}
 	if replace && spec.Name != "" {
 		_ = CommandContext(ctx, "rm", "-f", spec.Name).Run()
 	}
@@ -307,6 +321,15 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		"--memory", containerLimitEnv("ZAKURA_CONTAINER_MEMORY", defaultContainerMemory),
 		"--cpus", containerLimitEnv("ZAKURA_CONTAINER_CPUS", defaultContainerCPUs),
 		"--log-opt", "max-size=" + containerLimitEnv("ZAKURA_CONTAINER_LOG_MAX_SIZE", defaultContainerLogSize),
+	}
+	if spec.ACPShell {
+		// PID 1 never sees adapter credentials. Restart between exclusive leases
+		// kills every exec descendant and discards both private writable mounts.
+		args = append(args, "--pull=never", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m", "--tmpfs", "/home/acp:rw,nosuid,nodev,size=64m", "--entrypoint", "/bin/sleep", "--stop-timeout=0")
+	} else if spec.Labels["zakura.purpose"] == "acp-adapter" {
+		// The server has a bounded cleanup window. Do not spend Docker's
+		// default ten seconds waiting for a PID 1 that ignores SIGTERM.
+		args = append(args, "--stop-timeout=1")
 	}
 	if spec.StdinOpen {
 		args = append(args, "-i")
@@ -354,7 +377,11 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		}
 	}
 	args = append(args, spec.Image)
-	args = append(args, spec.Command...)
+	if spec.ACPShell {
+		args = append(args, "infinity")
+	} else {
+		args = append(args, spec.Command...)
+	}
 	cmd := CommandContext(ctx, args...)
 	// Keep stdout separate from stderr: on Apple Silicon (arm64), running a
 	// linux/amd64 image prints a platform mismatch WARNING to stderr while
@@ -376,12 +403,9 @@ func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if !ValidateArgToken(idOrName) {
 		return ContainerInfo{}, fmt.Errorf("container identity is required")
 	}
-	if err := Require(); err != nil {
-		return ContainerInfo{}, err
-	}
 	out, err := CommandContext(ctx, "start", idOrName).CombinedOutput()
 	if err != nil {
-		return ContainerInfo{}, fmt.Errorf("docker start: %s", strings.TrimSpace(string(out)))
+		return ContainerInfo{}, fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	return Inspect(ctx, idOrName)
 }
@@ -389,9 +413,6 @@ func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 func Stop(ctx context.Context, idOrName string, remove bool) error {
 	if !ValidateArgToken(idOrName) {
 		return fmt.Errorf("container identity is required")
-	}
-	if err := Require(); err != nil {
-		return err
 	}
 	out, err := CommandContext(ctx, "stop", idOrName).CombinedOutput()
 	if err != nil {
@@ -420,9 +441,6 @@ func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if !ValidateArgToken(idOrName) {
 		return ContainerInfo{}, fmt.Errorf("invalid container identity")
 	}
-	if err := Require(); err != nil {
-		return ContainerInfo{}, err
-	}
 	rows, err := inspectContainers(ctx, []string{idOrName})
 	if err != nil {
 		return ContainerInfo{}, err
@@ -445,9 +463,16 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 		return nil, err
 	}
 	var raw []struct {
-		Id    string `json:"Id"`
-		Name  string `json:"Name"`
-		State struct {
+		Id         string `json:"Id"`
+		Image      string `json:"Image"`
+		Path       string `json:"Path"`
+		HostConfig struct {
+			ReadonlyRootfs bool
+			Tmpfs          map[string]string
+		}
+		Mounts []struct{ Type, Destination string }
+		Name   string `json:"Name"`
+		State  struct {
 			Status string `json:"Status"`
 		} `json:"State"`
 		Config struct {
@@ -472,6 +497,17 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 			Image:    c.Config.Image,
 			Status:   c.State.Status,
 			Labels:   c.Config.Labels,
+		}
+		if c.Config.Labels["zakura.acp-shell"] == "v1" && c.State.Status == "running" && c.Image == c.Config.Image && c.Path == "/bin/sleep" && c.HostConfig.ReadonlyRootfs && c.HostConfig.Tmpfs["/tmp"] != "" && c.HostConfig.Tmpfs["/home/acp"] != "" {
+			mounted, valid := false, true
+			for _, mount := range c.Mounts {
+				if mount.Destination == "/workspace" {
+					mounted = true
+				} else if mount.Type != "tmpfs" {
+					valid = false
+				}
+			}
+			info.ACPShellHealthy = mounted && valid
 		}
 		for k, binds := range c.NetworkSettings.Ports {
 			var cp int

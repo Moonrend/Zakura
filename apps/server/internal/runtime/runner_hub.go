@@ -36,21 +36,24 @@ type runnerHub struct {
 }
 
 type runnerFrame struct {
-	Type   string          `json:"type"`
-	ID     string          `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	OK     *bool           `json:"ok,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  string          `json:"error,omitempty"`
-	Stream string          `json:"stream,omitempty"`
-	Chan   string          `json:"chan,omitempty"`
-	Data   string          `json:"data,omitempty"`
+	TimeDevice   bool            `json:"timeDevice,omitempty"`
+	DeviceMicros int64           `json:"deviceMicros,omitempty"`
+	Type         string          `json:"type"`
+	ID           string          `json:"id,omitempty"`
+	Method       string          `json:"method,omitempty"`
+	Params       json.RawMessage `json:"params,omitempty"`
+	OK           *bool           `json:"ok,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Stream       string          `json:"stream,omitempty"`
+	Chan         string          `json:"chan,omitempty"`
+	Data         string          `json:"data,omitempty"`
 }
 
 type runnerReply struct {
-	result json.RawMessage
-	err    error
+	deviceMicros int64
+	result       json.RawMessage
+	err          error
 }
 
 // Stream delivery is serialized per stream, but never runs on the runner read
@@ -73,19 +76,22 @@ type runnerStream struct {
 }
 
 type runnerSession struct {
-	hub          *runnerHub
-	nodeID       string
-	conn         net.Conn
-	rw           *bufio.ReadWriter
-	writeGate    chan struct{}
-	mu           sync.Mutex
-	pending      map[string]chan runnerReply
-	streamQueues map[string]*runnerStream
-	streamBytes  int
-	done         chan struct{}
-	closeOne     sync.Once
-	ready        atomic.Bool
-	lastSeen     atomic.Int64
+	hub            *runnerHub
+	nodeID         string
+	conn           net.Conn
+	rw             *bufio.ReadWriter
+	writeGate      chan struct{}
+	mu             sync.Mutex
+	pending        map[string]chan runnerReply
+	streamQueues   map[string]*runnerStream
+	streamBytes    int
+	retiredStreams map[string]uint64
+	retiredIDs     [2 * runnerStreamMaxPending]string
+	retiredSeq     uint64
+	done           chan struct{}
+	closeOne       sync.Once
+	ready          atomic.Bool
+	lastSeen       atomic.Int64
 }
 
 func newRunnerHub(deps *appdeps.Dependencies) *runnerHub {
@@ -500,9 +506,9 @@ func (s *runnerSession) readLoop() {
 			s.mu.Unlock()
 			if pending != nil {
 				if frame.OK != nil && !*frame.OK {
-					pending <- runnerReply{err: errors.New(frame.Error)}
+					pending <- runnerReply{deviceMicros: frame.DeviceMicros, err: errors.New(frame.Error)}
 				} else {
-					pending <- runnerReply{result: frame.Result}
+					pending <- runnerReply{deviceMicros: frame.DeviceMicros, result: frame.Result}
 				}
 			}
 		case "stream":
@@ -516,6 +522,16 @@ func (s *runnerSession) readLoop() {
 }
 
 func (s *runnerSession) call(ctx context.Context, method string, params any, out any) error {
+	defer acpPhase(ctx, "rpc."+method)()
+	if ctx.Value(acpStartupKey{}) != nil && method != "docker.pull" {
+		budget := 10 * time.Second
+		if method == "docker.create" {
+			budget = 30 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -534,7 +550,11 @@ func (s *runnerSession) call(ctx context.Context, method string, params any, out
 	}
 	s.pending[id] = pending
 	s.mu.Unlock()
-	if err := s.writeJSONContext(ctx, runnerFrame{Type: "req", ID: id, Method: method, Params: raw}); err != nil {
+	tr, _ := ctx.Value(acpTimingKey{}).(*acpTimings)
+	endWrite := acpPhase(ctx, "rpc.queue+write")
+	writeErr := s.writeJSONContext(ctx, runnerFrame{Type: "req", ID: id, Method: method, Params: raw, TimeDevice: tr != nil})
+	endWrite()
+	if err := writeErr; err != nil {
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
@@ -542,6 +562,9 @@ func (s *runnerSession) call(ctx context.Context, method string, params any, out
 	}
 	select {
 	case reply := <-pending:
+		if tr != nil && reply.deviceMicros > 0 && reply.deviceMicros <= computerImagePullTimeout.Microseconds() {
+			tr.record("device."+method, time.Duration(reply.deviceMicros)*time.Microsecond)
+		}
 		if reply.err != nil {
 			return reply.err
 		}
@@ -573,6 +596,10 @@ func (s *runnerSession) queueStream(id, channel string, data []byte) {
 		s.mu.Unlock()
 		return
 	default:
+	}
+	if _, retired := s.retiredStreams[id]; retired {
+		s.mu.Unlock()
+		return
 	}
 	if s.streamQueues == nil {
 		s.streamQueues = map[string]*runnerStream{}
@@ -640,6 +667,7 @@ func (s *runnerSession) onStream(id string, callback func(string, []byte)) func(
 	if s.streamQueues == nil {
 		s.streamQueues = map[string]*runnerStream{}
 	}
+	delete(s.retiredStreams, id)
 	q := s.streamQueues[id]
 	if q == nil {
 		q = &runnerStream{}
@@ -653,6 +681,20 @@ func (s *runnerSession) onStream(id string, callback func(string, []byte)) func(
 		if s.streamQueues[id] == q {
 			s.streamBytes -= q.bytes
 			delete(s.streamQueues, id)
+			// Exit often races explicit detach. Do not turn late frames back into
+			// never-subscribed startup queues, which eventually disconnect the node.
+			if s.retiredStreams == nil {
+				s.retiredStreams = make(map[string]uint64)
+			}
+			seq := s.retiredSeq
+			slot := seq % uint64(len(s.retiredIDs))
+			old := s.retiredIDs[slot]
+			if n, ok := s.retiredStreams[old]; ok && n+uint64(len(s.retiredIDs)) == seq {
+				delete(s.retiredStreams, old)
+			}
+			s.retiredStreams[id] = seq
+			s.retiredIDs[slot] = id
+			s.retiredSeq++
 		}
 		s.mu.Unlock()
 	}

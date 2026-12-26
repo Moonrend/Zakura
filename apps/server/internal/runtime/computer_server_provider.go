@@ -127,7 +127,7 @@ func ensureComputerImage(ctx context.Context, runner *runnerSession, image strin
 
 func computerImagePresent(ctx context.Context, runner *runnerSession, image string) (bool, error) {
 	var statuses []computerImageStatus
-	if err := runner.call(ctx, "docker.images", map[string]any{"images": []string{image}}, &statuses); err != nil {
+	if err := runner.call(ctx, "docker.images", map[string]any{"images": []string{image}, "presenceOnly": true}, &statuses); err != nil {
 		return false, err
 	}
 	for _, status := range statuses {
