@@ -24,7 +24,7 @@ func acpProfileStorageEnv(profile, home string) map[string]string {
 		}
 	}
 	for name, value := range agent.Storage.Env {
-		value = strings.NewReplacer("${RUNTIME_DIR}", home, "${STATE_DIR}", state).Replace(value)
+		value = strings.NewReplacer("${RUNTIME_DIR}", home, "${HOME_DIR}", home, "${STATE_DIR}", state).Replace(value)
 		if strings.HasPrefix(value, home) && !strings.Contains(value, "${") {
 			env[name] = value
 		}

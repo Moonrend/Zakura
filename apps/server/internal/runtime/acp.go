@@ -901,7 +901,13 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 			writeACPAuthError(w, err, err.Error())
 			return
 		}
-		// An RPC error or cancellation is not proof that shared HOME was untouched.
+		if h.finishDefiniteACPAuthFailure(ctx, w, live, "authentication", body.MethodID, exec, token, err) {
+			return
+		}
+		// A timeout, cancellation or lost adapter is not proof that shared HOME
+		// was untouched. Stop the adapter so a later reconciliation can confirm.
+		logACPAuthFailure(live, "authentication", body.MethodID, exec.nodeID, err, false)
+		_ = live.close(errors.New("ACP authentication outcome unknown"))
 		retain = true
 		_ = lease.uncertain(err)
 		httpx.JSON(w, http.StatusConflict, map[string]any{"error": "ACP authentication outcome unknown; reconcile profile authentication: " + err.Error(), "code": acpAuthCodeUnknown})
@@ -983,6 +989,11 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, err.Error())
 			return
 		}
+		if h.finishDefiniteACPAuthFailure(ctx, w, live, "logout", "", exec, token, err) {
+			return
+		}
+		logACPAuthFailure(live, "logout", "", exec.nodeID, err, false)
+		_ = live.close(errors.New("ACP logout outcome unknown"))
 		retain = true
 		_ = lease.uncertain(err)
 		httpx.Error(w, http.StatusConflict, "ACP logout outcome unknown; reconcile profile authentication: "+err.Error())

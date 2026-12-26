@@ -117,6 +117,9 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 		return nil, ErrNotFound
 	}
 	profile := acpProfileForSetup(setup)
+	if reason, unsupported := acpZakuraRouteUnsupported[id]; unsupported && setup.ModelProvider == "zakura" && setup.Command == "" {
+		return nil, errors.New(profile.DisplayName + " cannot use the Zakura route: " + reason + "; switch it to its own API key or sign-in")
+	}
 	if setup.ModelProvider == "zakura" && (setup.Managed["zakura_api_key"] == "" || setup.Managed["zakura_base_url"] == "") {
 		return nil, errors.New("ACP Zakura route requires a Space gateway key and base URL")
 	}
@@ -147,6 +150,15 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 }
 
 const acpManagedKeyPrefix = "zak_acp_"
+
+// acpZakuraRouteUnsupported lists built-in adapters verified (real CLI runs)
+// to ignore every Zakura override. Launching them routed would send the Space
+// gateway key to the vendor, so they fail explicitly instead.
+var acpZakuraRouteUnsupported = map[string]string{
+	// fx 0.0.7 speaks only Vercel's AI Gateway language-model protocol and
+	// accepts endpoint overrides only on loopback http.
+	"fx": "fx only talks to Vercel AI Gateway and ignores custom base URLs",
+}
 
 func acpSetupRunsInContainer(s Space, setup acpSetup) bool {
 	return strings.TrimSpace(setup.Command) == "" || s.WorkspaceKind != "host"

@@ -795,8 +795,30 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 	}
 	files := []acpRuntimeFile{}
 	env := map[string]string{}
-	if agent, ok := acpRegistryAgentFor(setup.ID); ok && (key != "" || baseURL != "" || model != "") {
-		vars := map[string]string{"api_key": key, "base_url": baseURL, "model": model, "provider": provider, "runtime_provider": runtimeProvider}
+	// A routed profile without an explicit model must still name a gateway
+	// model: env-configured agents (goose, fast-agent, dirac, hermes) otherwise
+	// fail session/new or silently fall back to their vendor default model.
+	templateModel := model
+	if routed && templateModel == "" {
+		templateModel = preferredModel
+		if templateModel == "" && len(gatewayModels) > 0 {
+			templateModel = gatewayModels[0].ID
+		}
+		if templateModel != "" {
+			managed := map[string]string{}
+			for name, value := range setup.Managed {
+				managed[name] = value
+			}
+			managed["model"] = templateModel
+			for name, value := range acpIntegrationEnv(setup.ID, managed) {
+				env[name] = value
+			}
+			applyACPModelEnv(env, setup.ID, templateModel)
+			env["ZAKURA_MODEL"] = templateModel
+		}
+	}
+	if agent, ok := acpRegistryAgentFor(setup.ID); ok && (key != "" || baseURL != "" || templateModel != "") {
+		vars := map[string]string{"api_key": key, "base_url": baseURL, "model": templateModel, "provider": provider, "runtime_provider": runtimeProvider}
 		templates := map[string]string{}
 		for path, template := range agent.Integration.Dotenv {
 			templates[path] = template
@@ -871,6 +893,41 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 				auth, _ := json.MarshalIndent(map[string]string{"OPENAI_API_KEY": key}, "", "  ")
 				files = append(files, acpRuntimeFile{Path: home + "/.codex/auth.json", Content: string(auth) + "\n"})
 			}
+		}
+	case "grok":
+		// Grok Build ignores XAI_BASE_URL/XAI_API_BASE_URL and GROK_CONFIG_PATH;
+		// without these endpoints it sends the gateway key to api.x.ai, which
+		// rejects it and leaves only the grok.com browser login.
+		if routed && baseURL != "" {
+			endpoint := acpTOMLString(strings.TrimRight(baseURL, "/"))
+			files = append(files, acpRuntimeFile{Path: home + "/.grok/config.toml", Content: "[endpoints]\nxai_api_base_url = " + endpoint + "\nmodels_base_url = " + endpoint + "\n"})
+		}
+	case "kimi-code":
+		// kimi acp ignores KIMI_*/OPENAI_* env and gates session/new on a local
+		// Kimi OAuth token file. A routed launch gets its own share dir (so a
+		// real `kimi login` under ~/.kimi is never touched) holding a gateway
+		// provider config and a local placeholder token that only passes that
+		// gate; the provider has no OAuth, so only the gateway key is sent.
+		if routed && key != "" && baseURL != "" && len(models) > 0 {
+			shareDir := home + "/.zakura/kimi"
+			selected := templateModel
+			if selected == "" {
+				selected = models[0].ID
+			}
+			lines := []string{"default_model = " + acpTOMLString("zakura/"+selected), "telemetry = false", ""}
+			for _, candidate := range models {
+				contextLimit := candidate.ContextLimit
+				if contextLimit == 0 {
+					contextLimit = 128_000
+				}
+				lines = append(lines, "[models."+acpTOMLString("zakura/"+candidate.ID)+"]", `provider = "zakura"`, "model = "+acpTOMLString(candidate.ID), fmt.Sprintf("max_context_size = %d", contextLimit), "")
+			}
+			lines = append(lines, "[providers.zakura]", `type = "openai_legacy"`, "base_url = "+acpTOMLString(strings.TrimRight(baseURL, "/")), "api_key = "+acpTOMLString(key))
+			files = append(files,
+				acpRuntimeFile{Path: shareDir + "/config.toml", Content: strings.Join(lines, "\n") + "\n"},
+				acpRuntimeFile{Path: shareDir + "/credentials/kimi-code.json", Content: `{"access_token":"zakura-gateway-route","refresh_token":"","expires_at":0,"scope":"","token_type":"Bearer","expires_in":0}` + "\n"},
+			)
+			env["KIMI_SHARE_DIR"] = shareDir
 		}
 	case "pi":
 		if key != "" && baseURL != "" && len(models) > 0 {

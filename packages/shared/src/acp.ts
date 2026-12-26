@@ -650,7 +650,7 @@ function curatedAcpProfiles(): AcpPublicProfile[] {
           command: "fx",
           args: ["acp"],
           setupModes: ["api_key", "oauth", "self"],
-          supportsZakuraRoute: true,
+          supportsZakuraRoute: false,
           managedFields: [
             {
               id: "api_key",

@@ -33,6 +33,8 @@ type fakeACPAdapter struct {
 	authenticated bool
 	failClose     bool
 	onRPC         func(string, map[string]any, func(any)) bool
+	// exit emits a process exit frame, simulating an adapter lost mid-request.
+	exit func(process string)
 }
 
 func (f *fakeACPAdapter) record(method string) {
@@ -86,6 +88,10 @@ func startACPRunner(t *testing.T, serverURL, token string, fake *fakeACPAdapter)
 			raw, _ := json.Marshal(message)
 			raw = append(raw, '\n')
 			frame, _ := json.Marshal(map[string]any{"type": "stream", "stream": process, "chan": "stdout", "data": base64.StdEncoding.EncodeToString(raw)})
+			writeMaskedText(t, conn, string(frame))
+		}
+		fake.exit = func(process string) {
+			frame, _ := json.Marshal(map[string]any{"type": "stream", "stream": process, "chan": "exit", "data": ""})
 			writeMaskedText(t, conn, string(frame))
 		}
 		for {

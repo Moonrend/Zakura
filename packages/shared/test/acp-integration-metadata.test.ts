@@ -125,7 +125,8 @@ test("Hermes runtime config selects the custom OpenAI-compatible gateway", () =>
   assert.match(files.get(".env") ?? "", /^OPENAI_API_KEY=zk-test$/m);
   assert.equal(
     files.get("config.yaml"),
-    "model:\n  provider: custom\n  default: qwen/qwen3-coder\n  base_url: http://zakura-dev:8787/v1\n",
+    // Hermes reads the key for a custom host only from model.api_key.
+    "model:\n  provider: custom\n  default: qwen/qwen3-coder\n  base_url: http://zakura-dev:8787/v1\n  api_key: zk-test\n",
   );
   assert.ok(!files.get("config.yaml")?.includes("${"), "left an unresolved placeholder");
 });

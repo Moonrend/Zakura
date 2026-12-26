@@ -176,7 +176,7 @@ func TestACPInfrastructureProtocolRejectsAgentKeysBeforeEnsure(t *testing.T) {
 
 func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 	for _, operation := range []string{"authenticate", "logout"} {
-		for _, outcome := range []string{"success", "busy", "unknown"} {
+		for _, outcome := range []string{"success", "busy", "rejected", "unknown"} {
 			t.Run(operation+"/"+outcome, func(t *testing.T) {
 				fake := &fakeACPAdapter{}
 				manager, agent, session := acpAuthHarness(t, fake)
@@ -198,8 +198,14 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 					}
 					reached.Store(true)
 					assertACPInfrastructureClaims(t, h, agent.SpaceID, true)
+					if outcome == "rejected" {
+						// A JSON-RPC error reply means the adapter's handler returned.
+						send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "error": map[string]any{"code": -32603, "message": "Internal error", "data": map[string]any{"details": "spawn xdg-open ENOENT"}}})
+						return true
+					}
 					if outcome == "unknown" {
-						send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "error": map[string]any{"code": -32603, "message": "credential write outcome unknown"}})
+						// No reply: the adapter is lost mid-request.
+						fake.exit(process)
 						return true
 					}
 					return false
@@ -219,6 +225,14 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 				}
 				if !reached.Load() {
 					t.Fatalf("protocol RPC not reached: %d %s", w.Code, w.Body.String())
+				}
+				if outcome == "rejected" {
+					body := w.Body.String()
+					if w.Code != http.StatusConflict || !strings.Contains(body, `"code":"auth_failed"`) || !strings.Contains(body, "spawn xdg-open ENOENT") || strings.Contains(body, "outcome unknown") {
+						t.Fatalf("rejected RPC not reported as a definite, readable failure: %d %s", w.Code, body)
+					}
+					assertACPInfrastructureClaims(t, h, agent.SpaceID, false)
+					return
 				}
 				if outcome == "unknown" {
 					if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "outcome unknown") {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,11 +55,21 @@ type acpRPCReply struct {
 }
 
 type acpRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-func (e *acpRPCError) Error() string { return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message) }
+// Error includes the adapter's data detail (ACP SDKs report a thrown handler
+// error as -32603 "Internal error" with the real cause in data.details), after
+// secret redaction and truncation, so users and logs see an actionable reason.
+func (e *acpRPCError) Error() string {
+	text := fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
+	if detail := acpRPCErrorDetail(e.Data); detail != "" && !strings.Contains(e.Message, detail) {
+		text += " (" + detail + ")"
+	}
+	return text
+}
 
 // Only JSON-RPC rejections known to precede execution authorize a fallback.
 // An internal error, timeout or lost response may follow a remote effect.
@@ -122,6 +133,8 @@ type acpLiveRuntime struct {
 	mcpSkipped               bool
 	mcpActor                 *httpx.Principal
 	mcpGrantHash             string
+	stderr                   acpStderrTail
+	zakuraRouted             bool
 }
 
 func newACPRuntimeManager(h *handler) *acpRuntimeManager {
@@ -659,6 +672,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		for key, value := range fileEnv {
 			env[key] = value
 		}
+		if setup.ModelProvider == "zakura" && preferred == "" {
+			// Agents with their own model registry (pi) start on a vendor default
+			// unless the session selects the gateway model resolved for the launch.
+			preferred = strings.TrimSpace(env["ZAKURA_MODEL"])
+		}
 		if inFlight != nil && inFlight.deleted.Load() {
 			return nil, context.Canceled
 		}
@@ -748,6 +766,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.remote, rt.streamOwner = remote, streamOwner
 	rt.spaceID, rt.workingDir, rt.previousSessionID, rt.preferredModel = exec.spaceID, workingDir, previousACPSessionID, preferred
 	rt.adapterImage, _ = profile["image"].(string)
+	if routeSetup, ok := profile["setup"].(acpSetup); ok {
+		rt.zakuraRouted = routeSetup.ModelProvider == "zakura"
+	}
 	if actor, exists := httpx.PrincipalFrom(ctx); exists {
 		rt.mcpActor = &actor
 	}
@@ -760,6 +781,10 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	var firstOnce sync.Once
 	lines := make(chan runnerStreamEvent, 128)
 	rt.detach = runner.onStream(started.ID, func(channel string, data []byte) {
+		if channel == "stderr" {
+			rt.stderr.append(data)
+			return
+		}
 		if channel == "stdout" || channel == "exit" || channel == "error" {
 			firstOnce.Do(first)
 			select {
@@ -819,6 +844,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		rt.mu.Lock()
 		rt.state["state"], rt.state["authRequired"] = "auth_required", true
 		rt.mu.Unlock()
+		rt.flagZakuraRouteNotApplied()
 	} else {
 		rt.restorePreferredModel(initCtx)
 	}
@@ -841,6 +867,7 @@ func normalizeACPAuthMethods(profileID, adapterImage string, raw any) []any {
 	if !ok || methods == nil {
 		return []any{}
 	}
+	methods = acpAuthMethodsWithTypes(methods, nil)
 	if profileID != "codex" || adapterImage == "" {
 		return methods
 	}
@@ -873,6 +900,7 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 		params["sessionId"] = rt.previousSessionID
 		err = rt.call(ctx, "session/load", params, &opened)
 		if acpAuthRequired(err) {
+			rt.refineAuthMethods(err)
 			return &acpRPCError{Code: -32000, Message: "ACP authentication required"}
 		}
 	}
@@ -881,12 +909,19 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 		err = rt.call(ctx, "session/new", params, &opened)
 	}
 	if err != nil {
+		rt.refineAuthMethods(err)
 		if len(servers) != 0 {
 			if acpAuthRequired(err) {
 				return &acpRPCError{Code: -32000, Message: "ACP authentication required"}
 			}
 			// An adapter error may echo request headers or env. Never persist a grant
 			// through lifecycle snapshots/events or return it to the dashboard.
+			// Keep the JSON-RPC code (without message/data) so callers can still
+			// tell an adapter reply from a lost response.
+			var rpcErr *acpRPCError
+			if errors.As(err, &rpcErr) {
+				return &acpRPCError{Code: rpcErr.Code, Message: "ACP session initialization with MCP failed; reopen the session"}
+			}
 			return errors.New("ACP session initialization with MCP failed; reopen the session")
 		}
 		return err
@@ -947,7 +982,7 @@ func (rt *acpLiveRuntime) authenticate(ctx context.Context, methodID string) err
 		return errACPRuntimeBusy
 	}
 	if err := rt.call(ctx, "authenticate", map[string]any{"methodId": methodID}, nil); err != nil {
-		return err
+		return &acpAuthStepError{Step: "authenticate", Err: err}
 	}
 	rt.mu.Lock()
 	rt.state["authenticated"], rt.state["authRequired"] = true, false
@@ -962,7 +997,7 @@ func (rt *acpLiveRuntime) authenticate(ctx context.Context, methodID string) err
 			}
 			rt.mu.Unlock()
 			_ = rt.persistSnapshot(context.WithoutCancel(ctx))
-			return err
+			return &acpAuthStepError{Step: "session/new", Err: err}
 		}
 		rt.restorePreferredModel(ctx)
 	}
@@ -986,7 +1021,7 @@ func (rt *acpLiveRuntime) logout(ctx context.Context) error {
 	}
 	rt.revokeMCPGrant()
 	if err := rt.call(ctx, "logout", map[string]any{}, nil); err != nil {
-		return err
+		return &acpAuthStepError{Step: "logout", Err: err}
 	}
 	rt.mu.Lock()
 	rt.acpSessionID = ""
@@ -1419,13 +1454,32 @@ func acpMatchAvailableModelID(preferred string, available []acpOption) string {
 			return item.ID
 		}
 	}
-	wantStripped := acpNormalizeGatewayPreferredModel(want, true, nil)
+	wantStripped := acpNormalizeGatewayPreferredModel(acpCoreModelID(want), true, nil)
 	for _, item := range available {
-		if acpNormalizeGatewayPreferredModel(item.ID, true, nil) == wantStripped {
+		if acpNormalizeGatewayPreferredModel(acpCoreModelID(item.ID), true, nil) == wantStripped {
 			return item.ID
 		}
 	}
 	return ""
+}
+
+var acpQwenRuntimeModelID = regexp.MustCompile(`^\$runtime\|[^|]+\|(.+)\([^()]*\)$`)
+
+// acpCoreModelID strips adapter-specific qualifiers from a model id: Hermes
+// reports "custom:<model>" and Qwen Code "$runtime|openai|<model>(openai)".
+// Only known provider prefixes are removed so ids like "x:free" survive.
+func acpCoreModelID(id string) string {
+	id = strings.TrimSpace(id)
+	if match := acpQwenRuntimeModelID.FindStringSubmatch(id); match != nil {
+		return match[1]
+	}
+	if provider, model, ok := strings.Cut(id, ":"); ok && model != "" {
+		switch provider {
+		case "custom", "openai", "zakura", "gateway":
+			return model
+		}
+	}
+	return id
 }
 
 func (rt *acpLiveRuntime) snapshot() map[string]any {
@@ -1487,10 +1541,18 @@ func (rt *acpLiveRuntime) restorePreferredModel(ctx context.Context) {
 	}
 	rt.mu.Unlock()
 	target := acpMatchAvailableModelID(want, available)
-	if target == "" || target == current {
+	if target == current && target != "" {
 		return
 	}
-	_ = rt.applyPatchLocked(ctx, map[string]any{"modelId": target})
+	if target == "" {
+		if rt.zakuraRouted && len(available) > 0 {
+			rt.setRouteWarning(fmt.Sprintf("Zakura gateway model %q is not offered by this agent; it is using its own model %q", want, current))
+		}
+		return
+	}
+	if err := rt.applyPatchLocked(ctx, map[string]any{"modelId": target}); err != nil && rt.zakuraRouted {
+		rt.setRouteWarning(fmt.Sprintf("could not select Zakura gateway model %q; the agent is using %q: %s", target, current, acpRedactSecrets(err.Error())))
+	}
 }
 
 func (rt *acpLiveRuntime) patch(ctx context.Context, patch map[string]any) error {
