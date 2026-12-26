@@ -22,6 +22,10 @@ type botFileRef struct {
 }
 
 func (h *handler) botAttachments(ctx context.Context, actor httpx.Principal, agent, binding string, refs []botFileRef) (json.RawMessage, error) {
+	return h.store.resolveBotAttachments(ctx, actor, agent, binding, refs)
+}
+
+func (h *Store) resolveBotAttachments(ctx context.Context, actor httpx.Principal, agent, binding string, refs []botFileRef) (json.RawMessage, error) {
 	if len(refs) > 10 {
 		return nil, errors.New("use at most 10 attachments per message")
 	}

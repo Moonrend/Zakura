@@ -25,7 +25,10 @@ func isBuiltinToolName(name string) bool {
 }
 
 func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session, toolCallID, name string, args json.RawMessage) (json.RawMessage, error) {
-	var policyErr error
+	ctx, policyErr := h.botToolContext(ctx, tenant, agent, session, name, args)
+	if policyErr != nil {
+		return nil, policyErr
+	}
 	args, policyErr = h.sandboxToolPolicy(ctx, tenant, agent, name, args)
 	if policyErr != nil {
 		return nil, policyErr
@@ -71,6 +74,8 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 		return h.runChatDM(ctx, tenant, agent, session, toolCallID, args)
 	case name == "acp_task":
 		return h.runACPTask(ctx, tenant, agent, session, toolCallID, args)
+	case name == "bot_work":
+		return h.runBotWork(ctx, tenant, agent, session, toolCallID, args)
 	case name == "bot_talk":
 		return h.runBotTalk(ctx, tenant, agent, session, toolCallID, args)
 	case name == "ask_user":

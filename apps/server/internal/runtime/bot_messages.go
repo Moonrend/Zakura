@@ -15,18 +15,22 @@ import (
 )
 
 type botOrigin struct {
-	Source            string `json:"source,omitempty"`
-	ParentAgent       string `json:"parentAgentId,omitempty"`
-	ParentSession     string `json:"parentSessionId,omitempty"`
-	ParentRun         string `json:"parentRunId,omitempty"`
-	SenderAgentID     string `json:"senderAgentId,omitempty"`
-	GroupID           string `json:"groupId,omitempty"`
-	GroupName         string `json:"groupName,omitempty"`
-	SpaceID           string `json:"spaceId,omitempty"`
-	Platform          string `json:"platform"`
-	BindingID         string `json:"bindingId"`
-	ExternalThreadKey string `json:"externalThreadKey,omitempty"`
-	UserID            string `json:"userId"`
+	DisabledTools     []string `json:"disabledTools,omitempty"`
+	BotMode           bool     `json:"botMode,omitempty"`
+	ProjectID         string   `json:"projectId,omitempty"`
+	Source            string   `json:"source,omitempty"`
+	ParentAgent       string   `json:"parentAgentId,omitempty"`
+	ParentSession     string   `json:"parentSessionId,omitempty"`
+	ParentRun         string   `json:"parentRunId,omitempty"`
+	SenderAgentID     string   `json:"senderAgentId,omitempty"`
+	RecipientAgentID  string   `json:"recipientAgentId,omitempty"`
+	GroupID           string   `json:"groupId,omitempty"`
+	GroupName         string   `json:"groupName,omitempty"`
+	SpaceID           string   `json:"spaceId,omitempty"`
+	Platform          string   `json:"platform"`
+	BindingID         string   `json:"bindingId"`
+	ExternalThreadKey string   `json:"externalThreadKey,omitempty"`
+	UserID            string   `json:"userId"`
 }
 
 func isRemoteSessionOrigin(raw json.RawMessage) bool {
@@ -55,7 +59,7 @@ func botOriginTx(tx *gorm.DB, session string) (botOrigin, error) {
 
 func (s *Store) persistBotUserTx(ctx context.Context, tx *gorm.DB, tenant, agent, session, messageID, content string, attachments json.RawMessage) error {
 	origin, err := botOriginTx(tx, session)
-	if err != nil || origin.Platform != "zakurabot" {
+	if err != nil || origin.Platform != "zakurabot" || origin.ProjectID != "" {
 		return err
 	}
 	var count int64
@@ -68,7 +72,7 @@ func (s *Store) persistBotUserTx(ctx context.Context, tx *gorm.DB, tenant, agent
 
 func (s *Store) persistBotFailureTx(ctx context.Context, tx *gorm.DB, tenant, agent, session, runID string) error {
 	origin, err := botOriginTx(tx, session)
-	if err != nil || origin.Platform != "zakurabot" {
+	if err != nil || origin.Platform != "zakurabot" || origin.ProjectID != "" {
 		return err
 	}
 	var start struct {
@@ -95,12 +99,10 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 	if err != nil {
 		return err
 	}
-	var origin struct {
-		Platform  string `json:"platform"`
-		BindingID string `json:"bindingId"`
-		UserID    string `json:"userId"`
+	origin := sessionBotOrigin(sess)
+	if origin.ProjectID != "" && len(attachments) > 0 {
+		return ErrNotFound
 	}
-	_ = json.Unmarshal(sess.Origin, &origin)
 	if origin.Platform != "zakurabot" || origin.BindingID == "" || origin.UserID == "" {
 		return errors.New("this session has no bot conversation")
 	}
@@ -122,7 +124,15 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		}
 		id := "zbo:" + session + ":" + messageID
 		var count int64
-		if err := tx.Table("zakurabot_messages").Where("id=?", id).Count(&count).Error; err != nil || count > 0 {
+		if origin.ProjectID != "" {
+			field := "payload_json->>'$.messageId'"
+			if tx.Dialector.Name() == "postgres" {
+				field = "payload_json::jsonb->>'messageId'"
+			}
+			if err := tx.Table("cloud_agent_events").Where("session_id=? AND type='bot_message' AND "+field+"=?", session, messageID).Count(&count).Error; err != nil || count > 0 {
+				return err
+			}
+		} else if err := tx.Table("zakurabot_messages").Where("id=?", id).Count(&count).Error; err != nil || count > 0 {
 			return err
 		}
 		files, err := s.replyFiles(tx, tenant, origin.UserID, origin.BindingID, agent, attachments)
@@ -139,6 +149,9 @@ func (s *Store) publishBotMessage(ctx context.Context, tenant, agent, session, r
 		ev, err := s.appendEventTx(ctx, tx, session, "bot_message", &runID, payload)
 		if err != nil {
 			return err
+		}
+		if origin.ProjectID != "" {
+			return nil
 		}
 		frame := map[string]any{"type": "chat_reply", "agentId": agent, "messageId": messageID, "createdAt": ev.CreatedAt.UnixMilli(), "payload": map[string]any{"attachments": botPublicAttachments(s.deps.PublicURL, agent, files), "text": content, "format": "markdown", "senderAgentId": author}}
 		return s.insertBotFrame(ctx, tx, id, tenant, origin.UserID, origin.BindingID, agent, "", frame)
@@ -198,9 +211,10 @@ func (h *handler) runChatReply(ctx context.Context, tenant, agent, session, call
 		}
 		waitFalse := false
 		return h.deliverPeerBotMessage(ctx, tenant, agent, session, runID, callID, peerSendInput{
-			Target:  origin.SenderAgentID,
-			Message: input.Text,
-			Wait:    &waitFalse,
+			Target:           origin.SenderAgentID,
+			Message:          input.Text,
+			ReplyToMessageID: input.ReplyToMessageID,
+			Wait:             &waitFalse,
 		}, false)
 	} else if isRemoteSessionOrigin(sess.Origin) {
 		if strings.TrimSpace(input.Text) == "" {
@@ -503,13 +517,8 @@ func (h *handler) runChatSkip(ctx context.Context, tenant, agent, session string
 				if grp, grpErr := h.store.GetBotGroup(ctx, tenant, origin.GroupID); grpErr == nil {
 					h.advanceMemberSeenSeq(ctx, tenant, grp.ID, agent, grp.LastSeq)
 				}
-			} else if origin.Platform == "agent-peer" && strings.HasPrefix(session, "peer-") {
-				if meta, ok := h.store.readRunPeerMeta(ctx, session, runID); ok && meta.SyncWaiterID != "" {
-					if waiter := peerCoordinator.lookup(meta.SyncWaiterID); waiter != nil {
-						waiter.resolve(peerWaitOutcome{Skipped: true, Reason: strings.TrimSpace(input.Reason)})
-					}
-				}
 			}
+			// Peer skips settle against the exact run at completion, after the log is durable.
 		}
 	}
 	if runID != "" {

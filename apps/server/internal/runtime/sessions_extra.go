@@ -38,7 +38,7 @@ func (h *handler) forkSession(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	if acpOrigin(source).Platform == "acp-task" {
+	if sessionBotOrigin(source).BotMode || acpOrigin(source).Platform == "acp-task" {
 		statusErr(w, ErrConflict)
 		return
 	}

@@ -346,7 +346,8 @@ func (h *handler) zakuraSpaceRoster(ctx context.Context, actor httpx.Principal, 
 }
 
 func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, actor httpx.Principal, agentID, bindingID, clientMessageID, text string, refs ...botFileRef) error {
-	sessionID, err := h.zakuraBotSession(ctx, actor, agentID, bindingID)
+	main, err := h.openBotMain(httpx.WithPrincipal(ctx, actor), actor, agentID, bindingID, "")
+	sessionID := main.ID
 	if err != nil {
 		return err
 	}
@@ -391,7 +392,7 @@ func (h *handler) zakuraBotSend(ctx context.Context, socket *zakuraBotSocket, ac
 		Name string `gorm:"column:name"`
 	}
 	_ = h.deps.Gorm.WithContext(ctx).Table("users").Select("name").Where("id=?", actor.UserID).Take(&user).Error
-	h.store.touchBotUserProfile(ctx, actor.TenantID, agentID, actor.UserID, user.Name, "dm", "", "")
+
 	_, _, err = h.service.Start(httpx.WithPrincipal(ctx, actor), TurnRequest{Tenant: actor.TenantID, Agent: agentID, Session: sessionID, Content: text, Attachments: attachments, MessageID: clientMessageID, UserID: actor.UserID, UserName: user.Name, QueueOnConflict: true, FollowUpMode: queueModeQueue})
 	if err != nil {
 		return err

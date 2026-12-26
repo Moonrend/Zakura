@@ -13,6 +13,7 @@ import (
 func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg cloudConfig, model, reply string) {
 	ctx, cancel := context.WithTimeout(s.store.deps.RunContext(), 45*time.Second)
 	defer cancel()
+	ctx = withSessionMemoryScope(ctx, sess)
 	var origin struct {
 		Platform  string `json:"platform"`
 		GroupID   string `json:"groupId"`
@@ -161,7 +162,7 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 			imp = "3"
 		}
 		var count int64
-		if err := s.store.deps.Gorm.WithContext(ctx).Table("memories").Where("tenant_id=? AND agent_id=? AND content=?", req.Tenant, req.Agent, content).Count(&count).Error; err != nil || count > 0 {
+		if err := memoryRows(ctx, s.store.deps.Gorm, req.Tenant, req.Agent).Where("content = ?", content).Count(&count).Error; err != nil || count > 0 {
 			continue
 		}
 		meta := map[string]any{"sessionId": req.Session, "channel": channel}

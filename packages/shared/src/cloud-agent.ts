@@ -116,6 +116,7 @@ export const CLOUD_AGENT_SESSION_KINDS = [
   "subagent",
   "delegate",
   "acp",
+  "bot-work", // Server-managed worker. Follow up through the originating Bot main.
   "system",
 ] as const;
 
@@ -154,6 +155,12 @@ export type CloudAgentSessionOrigin = {
   callerAgentName?: string;
   /** 子代理嵌套深度：1=主循环直接派生，2=子代理再派生，… */
   depth?: number;
+  /** Server-assigned scope for Bot mains, tasks and private peer inboxes. */
+  botMode?: boolean;
+  projectId?: string;
+  parentAgentId?: string;
+  senderAgentId?: string;
+  recipientAgentId?: string;
   /** 远程连接平台及其稳定外部标识 */
   platform?: string;
   connectionId?: string;
@@ -182,7 +189,12 @@ export function parseCloudAgentSessionOrigin(raw: unknown): CloudAgentSessionOri
   ) {
     out.source = o.source;
   }
+  if (o.botMode === true) out.botMode = true;
   for (const key of [
+    "projectId",
+    "parentAgentId",
+    "senderAgentId",
+    "recipientAgentId",
     "channel",
     "clientSessionKey",
     "harness",
@@ -236,6 +248,13 @@ export type CloudAgentBotMessagePayload = {
   replyTo?: string;
   toolCallId?: string;
   sourceMessageId?: string;
+  senderAgentId?: string;
+  recipientAgentId?: string;
+  taskId?: string;
+  taskRunId?: string;
+  sourceRunId?: string;
+  projectId?: string;
+  status?: "completed" | "failed" | "cancelled";
 };
 
 export type CloudAgentUserMessagePayload = {

@@ -74,6 +74,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	h.service.toolRunner = h.dispatchAgentTool
 	h.service.toolAuthorizer = h.authorizeAgentTool
 	h.wireAgentService()
+	h.service.recoverBotQueues(deps.RunContext())
 	h.service.wakeACPTasks(deps.RunContext(), "")
 	r.Post("/api/routines/{id}/hook", h.routineHook)
 	r.Get("/api/files/shared/{token}", h.downloadSharedFile)
@@ -690,8 +691,8 @@ func (h *handler) createSession(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	var origin acpConversationOrigin
-	if len(in.Origin) > 0 && json.Unmarshal(in.Origin, &origin) != nil || origin.Platform == "acp-task" || origin.Platform == "zakurabot" {
+	var origin botOrigin
+	if len(in.Origin) > 0 && json.Unmarshal(in.Origin, &origin) != nil || origin.BotMode || origin.Platform == "zakurabot" || origin.Platform == "agent-peer" || origin.Platform == "bot-work" || origin.Platform == "group-member" || origin.Platform == "zakurabot-group" || origin.Platform == "acp-task" || in.Kind == "bot-work" {
 		httpx.Error(w, 400, "reserved conversation origin")
 		return
 	}
@@ -883,6 +884,10 @@ func (h *handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 202, map[string]any{"runId": run.ID})
 }
 func (h *handler) cancelRun(w http.ResponseWriter, r *http.Request) {
+	if h.internalBotSession(r) {
+		statusErr(w, ErrNotFound)
+		return
+	}
 	p := principal(r)
 	x, e := h.service.Cancel(r.Context(), p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "sid"))
 	if e != nil {
@@ -925,6 +930,10 @@ func (h *handler) restartRun(w http.ResponseWriter, r *http.Request, resume bool
 	httpx.JSON(w, 202, map[string]any{"runId": run.ID})
 }
 func (h *handler) patchQueue(w http.ResponseWriter, r *http.Request) {
+	if h.internalBotSession(r) {
+		statusErr(w, ErrNotFound)
+		return
+	}
 	var b messageBody
 	if httpx.DecodeJSON(r, &b) != nil {
 		httpx.Error(w, 400, "invalid JSON")
@@ -939,6 +948,10 @@ func (h *handler) patchQueue(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true, "item": x})
 }
 func (h *handler) deleteQueue(w http.ResponseWriter, r *http.Request) {
+	if h.internalBotSession(r) {
+		statusErr(w, ErrNotFound)
+		return
+	}
 	p := principal(r)
 	a, sid, mid := chi.URLParam(r, "id"), chi.URLParam(r, "sid"), chi.URLParam(r, "messageId")
 	items, e := h.store.PendingQueue(r.Context(), p.TenantID, a, sid)
@@ -965,6 +978,10 @@ func (h *handler) deleteQueue(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true, "removed": true, "item": hit})
 }
 func (h *handler) interruptQueue(w http.ResponseWriter, r *http.Request) {
+	if h.internalBotSession(r) {
+		statusErr(w, ErrNotFound)
+		return
+	}
 	p := principal(r)
 	a, sid, mid := chi.URLParam(r, "id"), chi.URLParam(r, "sid"), chi.URLParam(r, "messageId")
 	if e := h.service.Interrupt(r.Context(), p.TenantID, a, sid, mid); e != nil {
@@ -1183,7 +1200,7 @@ func (h *handler) memoryOverview(w http.ResponseWriter, r *http.Request) {
 		Count       int    `gorm:"column:count"`
 		PinnedCount int    `gorm:"column:pinned_count"`
 	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Table("memories").Select("layer,COUNT(*) AS count,SUM(CASE WHEN pinned<>0 THEN 1 ELSE 0 END) AS pinned_count").Where("tenant_id=? AND agent_id=?", p.TenantID, agent.ID).Group("layer").Find(&statRows).Error; e == nil {
+	if e := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, agent.ID).Select("layer,COUNT(*) AS count,SUM(CASE WHEN pinned<>0 THEN 1 ELSE 0 END) AS pinned_count").Group("layer").Find(&statRows).Error; e == nil {
 		for _, row := range statRows {
 			byLayer[row.Layer], total, pinned = row.Count, total+row.Count, pinned+row.PinnedCount
 		}

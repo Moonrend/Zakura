@@ -83,6 +83,9 @@ func (h *handler) readAgentAttachment(ctx context.Context, tenant, agent, name s
 		}
 		return h.store.readBotFile(ctx, tenant, origin.UserID, origin.BindingID, agent, name, max)
 	}
+	if origin, ok := ctx.Value(botFileOriginKey{}).(botOrigin); ok && origin.BotMode {
+		return nil, ErrNotFound
+	}
 	if max < 1 {
 		return nil, errors.New("attachment size limit required")
 	}

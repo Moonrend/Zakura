@@ -21,6 +21,9 @@ func seedBotUser(t *testing.T, store *Store) {
 	if err := store.deps.Gorm.Exec(`INSERT INTO users(id,email,password_hash,name,status,created_at,updated_at) VALUES('user','bot-user@example.test','unused','User','active',?,?)`, now, now).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := store.deps.Gorm.Exec(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,created_at,updated_at) VALUES('member','tenant','user','member',?,?)`, now, now).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestBotMessageDeliveryPersistsWithoutSocket(t *testing.T) {

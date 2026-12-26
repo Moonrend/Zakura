@@ -14,6 +14,9 @@ import (
 // Authorization is read-only: no provider allocation, hooks, MCP initialization
 // or runner RPC may happen while deciding whether a call can reach approval.
 func (h *handler) authorizeAgentTool(ctx context.Context, tenant, agent, session, name string, args json.RawMessage) error {
+	if _, err := h.botToolContext(ctx, tenant, agent, session, name, args); err != nil {
+		return err
+	}
 	if _, err := h.sandboxToolPolicy(ctx, tenant, agent, name, args); err != nil {
 		return err
 	}

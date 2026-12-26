@@ -36,7 +36,7 @@ export const DRAFT_KEY_PREFIX = "zakura_chat_draft";
 /** 默认展示的对话类型：日常对话 + ACP 对话（均为用户主动发起的会话） */
 export const DEFAULT_VISIBLE_KINDS: readonly CloudAgentSessionKind[] = ["chat", "acp"];
 
-/** 全部会话类型（按用户关注度排序） */
+/** 会话筛选器中的类型。Bot 工作线程通过原对话的后台任务面板访问。 */
 export const ALL_SESSION_KINDS: readonly CloudAgentSessionKind[] = [
   "chat",
   "acp",

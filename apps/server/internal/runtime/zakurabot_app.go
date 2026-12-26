@@ -34,6 +34,8 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/spaces", h.zakuraBotSpaces)
 	r.Get("/zakurabot/agents/{id}", h.zakuraBotAgent)
 	r.Get("/zakurabot/agents/{id}/history", h.zakuraBotHistory)
+	r.Get("/zakurabot/agents/{id}/work", h.botWorkHTTP)
+	r.Post("/zakurabot/agents/{id}/work", h.botWorkHTTP)
 	r.Post("/zakurabot/agents/{id}/files", h.zakuraBotUpload)
 	r.Get("/zakurabot/agents/{id}/files/{fileId}", h.zakuraBotDownload)
 	r.Get("/zakurabot/agents/{id}/desktop", h.zakuraBotDesktop)
@@ -1061,7 +1063,8 @@ func (h *handler) manageZakuraBotSession(w http.ResponseWriter, r *http.Request)
 	zakuraNoStore(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	var body struct {
-		Action string `json:"action"`
+		Action  string `json:"action"`
+		Project string `json:"project"`
 	}
 	if httpx.DecodeJSON(r, &body) != nil || (body.Action != "start" && body.Action != "stop" && body.Action != "new") {
 		httpx.Error(w, http.StatusBadRequest, "Choose start, stop or new")
@@ -1086,6 +1089,23 @@ func (h *handler) manageZakuraBotSession(w http.ResponseWriter, r *http.Request)
 	binding, err := h.zakuraAccess(r, agent)
 	if err != nil {
 		statusErr(w, ErrNotFound)
+		return
+	}
+	if body.Project != "" && (body.Action != "start" || p.APIKey || p.UserID == "") {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	if (body.Action == "start" || body.Action == "new") && !p.APIKey && p.UserID != "" {
+		sess, err := h.openBotThread(r.Context(), p, agent, binding, body.Project, body.Action == "new")
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		status := "started"
+		if sess.ActiveRunID != nil {
+			status = "running"
+		}
+		httpx.JSON(w, 200, map[string]any{"session": map[string]any{"agentId": agent, "sessionId": sess.ID, "status": status, "activeRunId": sess.ActiveRunID, "project": sess.Project}})
 		return
 	}
 	if body.Action == "new" {

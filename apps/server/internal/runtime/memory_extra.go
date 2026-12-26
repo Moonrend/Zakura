@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
@@ -30,26 +29,24 @@ func (h *handler) patchMemory(w http.ResponseWriter, r *http.Request) {
 			m["pinned"] = 0
 		}
 	}
-	sets := []string{}
-	args := []any{}
+	updates := map[string]any{}
 	for k, col := range map[string]string{"content": "content", "layer": "layer", "pinned": "pinned", "importance": "importance", "tags": "tags_json", "metadata": "metadata_json"} {
 		if v, ok := m[k]; ok {
 			if k == "tags" || k == "metadata" {
 				b, _ := json.Marshal(v)
 				v = string(b)
 			}
-			sets = append(sets, col+"=?")
-			args = append(args, v)
+			updates[col] = v
 		}
 	}
-	if len(sets) == 0 {
+	if len(updates) == 0 {
 		httpx.Error(w, 400, "no supported fields")
 		return
 	}
-	sets = append(sets, "content_hash=NULL", "updated_at=?")
+	updates["content_hash"] = nil
+	updates["updated_at"] = runtimeTimeString(h.store.now())
 	p := principal(r)
-	args = append(args, runtimeTimeString(h.store.now()), p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "memId"))
-	res := h.deps.Gorm.WithContext(r.Context()).Exec(`UPDATE memories SET `+strings.Join(sets, ",")+` WHERE tenant_id=? AND agent_id=? AND id=?`, args...)
+	res := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, chi.URLParam(r, "id")).Where("id = ?", chi.URLParam(r, "memId")).Updates(updates)
 	if res.Error != nil {
 		statusErr(w, res.Error)
 		return
@@ -80,7 +77,8 @@ func (h *handler) memoryGraph(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	rows, e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,from_memory_id,to_memory_id,relation,weight,created_at FROM memory_edges WHERE tenant_id=? AND agent_id=? ORDER BY created_at`, p.TenantID, agent).Rows()
+	rows, e := memoryEdges(r.Context(), h.deps.Gorm, p.TenantID, agent).
+		Select("id,from_memory_id,to_memory_id,relation,weight,created_at").Order("created_at").Rows()
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -125,11 +123,10 @@ func (h *handler) createMemoryEdge(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	agent := chi.URLParam(r, "id")
-	var countRow struct {
-		Count int64 `gorm:"column:total"`
-	}
-	e := h.deps.Gorm.WithContext(r.Context()).Table("memories").Select("COUNT(*) AS total").Where("tenant_id = ? AND agent_id = ? AND id IN (?,?)", p.TenantID, agent, b.FromMemoryID, b.ToMemoryID).Take(&countRow).Error
-	if e != nil || countRow.Count != 2 {
+	var count int64
+	e := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, agent).
+		Where("id IN (?,?)", b.FromMemoryID, b.ToMemoryID).Count(&count).Error
+	if e != nil || count != 2 {
 		httpx.Error(w, 404, "memory not found")
 		return
 	}
@@ -143,7 +140,7 @@ func (h *handler) createMemoryEdge(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) deleteMemoryEdge(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	res := h.deps.Gorm.WithContext(r.Context()).Table("memory_edges").Where("tenant_id = ? AND agent_id = ? AND id = ?", p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "edgeId")).Delete(nil)
+	res := memoryEdges(r.Context(), h.deps.Gorm, p.TenantID, chi.URLParam(r, "id")).Where("id = ?", chi.URLParam(r, "edgeId")).Delete(nil)
 	if res.Error != nil {
 		statusErr(w, res.Error)
 		return
@@ -167,7 +164,8 @@ func (h *handler) reembedMemory(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "enable embedding on a Built-in memory provider first")
 		return
 	}
-	rows, e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,content FROM memories WHERE tenant_id=? AND agent_id=? AND (embedding IS NULL OR content_hash IS NULL) ORDER BY updated_at LIMIT 100`, p.TenantID, agent).Rows()
+	rows, e := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, agent).
+		Select("id,content").Where("embedding IS NULL OR content_hash IS NULL").Order("updated_at").Limit(100).Rows()
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -227,6 +225,7 @@ func (h *handler) memoryEmbeddingCounts(ctx context.Context, tenant, agent strin
 		Embedded int `gorm:"column:embedded"`
 		Stale    int `gorm:"column:stale"`
 	}
-	_ = h.deps.Gorm.WithContext(ctx).Raw(`SELECT COUNT(*) AS total,COALESCE(SUM(CASE WHEN embedding IS NOT NULL THEN 1 ELSE 0 END),0) AS embedded,COALESCE(SUM(CASE WHEN embedding IS NOT NULL AND content_hash IS NULL THEN 1 ELSE 0 END),0) AS stale FROM memories WHERE tenant_id=? AND agent_id=?`, tenant, agent).Scan(&stats).Error
+	_ = memoryRows(ctx, h.deps.Gorm, tenant, agent).
+		Select(`COUNT(*) AS total,COALESCE(SUM(CASE WHEN embedding IS NOT NULL THEN 1 ELSE 0 END),0) AS embedded,COALESCE(SUM(CASE WHEN embedding IS NOT NULL AND content_hash IS NULL THEN 1 ELSE 0 END),0) AS stale`).Scan(&stats).Error
 	return map[string]any{"total": stats.Total, "withEmbedding": stats.Embedded, "missing": stats.Total - stats.Embedded, "stale": stats.Stale}
 }

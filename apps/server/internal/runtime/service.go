@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -31,16 +32,16 @@ type Service struct {
 	loadedTools       func(context.Context, string, string, string) map[string]bool
 
 	// Optional collaborators wired by RegisterRoutes; tests leave them nil.
-	memoryRecall     func(ctx context.Context, tenant, agent, query string) []promptMemory
-	memoryWriter     func(ctx context.Context, tenant, agent string, m Memory) (Memory, error)
+	memoryRecall       func(ctx context.Context, tenant, agent, query string) []promptMemory
+	memoryWriter       func(ctx context.Context, tenant, agent string, m Memory) (Memory, error)
 	crossChatContext   func(ctx context.Context, tenant, agent string, sess Session, userID string) string
 	onGroupRunEnd      func(tenant, groupID, agentID, sessionID, runID, status string)
 	onRemoteRunStart   func(ctx context.Context, tenant, agentID, sessionID, runID string, origin json.RawMessage, done <-chan struct{})
 	onRemoteRunEnd     func(tenant, agentID, sessionID, runID, status string, errText *string, origin json.RawMessage)
 	deliverRemoteReply func(ctx context.Context, tenant, bindingID, threadKey, text string) error
 	skillsProvider     func(ctx context.Context, tenant, agent string) []promptSkill
-	projectContext   func(ctx context.Context, tenant, space, agent, project string, requested []string, available []promptSkill) (*agentProjectContext, error)
-	attachmentReader func(ctx context.Context, tenant, agent, path string, max int64) ([]byte, error)
+	projectContext     func(ctx context.Context, tenant, space, agent, project string, requested []string, available []promptSkill) (*agentProjectContext, error)
+	attachmentReader   func(ctx context.Context, tenant, agent, path string, max int64) ([]byte, error)
 	// postRun enables the model calls made after a run completes (session
 	// title, memory extraction).
 	postRun bool
@@ -143,6 +144,25 @@ func (s *Service) startNext(ctx context.Context, tenant, agent, session string) 
 	defer mu.Unlock()
 	sess, err := s.store.GetSession(ctx, tenant, agent, session)
 	if err != nil || sess.ActiveRunID != nil {
+		return
+	}
+	o := sessionBotOrigin(sess)
+	if o.BotMode || o.Platform == "agent-peer" {
+		items, err := s.store.PendingQueue(ctx, tenant, agent, session)
+		if err != nil || len(items) == 0 {
+			return
+		}
+		m := items[0]
+		if o.BotMode {
+			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: o.UserID})
+		} else if _, ok := httpx.PrincipalFrom(ctx); !ok && m.UserID != "" {
+			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: m.UserID})
+		}
+		// Peek only. Admission consumes the matching item in the run transaction.
+		_, _, err = s.startLocked(ctx, TurnRequest{Tenant: tenant, Agent: agent, Session: session, Content: m.Content, Context: m.Context, Attachments: m.Attachments, Options: m.Options, MessageID: m.ID, UserID: m.UserID, UserName: m.UserName, internalBot: true, fromBotQueue: true})
+		if err != nil && !errors.Is(err, ErrConflict) {
+			slog.Warn("Bot queue admission deferred", "session", session, "message", m.ID, "error", err)
+		}
 		return
 	}
 	m, err := s.store.TakeQueued(ctx, tenant, agent, session)

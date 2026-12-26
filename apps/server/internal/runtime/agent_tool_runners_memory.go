@@ -111,8 +111,9 @@ func (h *handler) memorySearchTrigram(ctx context.Context, tenant, agent, query 
 		CreatedAt  string  `gorm:"column:created_at"`
 		Score      float64 `gorm:"column:score"`
 	}
-	const trigramSQL = `SELECT id,content,tags_json,pinned,importance,layer,created_at,similarity(content, ?) AS score FROM memories WHERE tenant_id=? AND agent_id=? AND similarity(content, ?) > 0.2 ORDER BY score DESC LIMIT ?`
-	if err := h.deps.Gorm.WithContext(ctx).Raw(trigramSQL, query, tenant, agent, query, limit).Scan(&rows).Error; err != nil {
+	if err := memoryRows(ctx, h.deps.Gorm, tenant, agent).
+		Select("id,content,tags_json,pinned,importance,layer,created_at,similarity(content, ?) AS score", query).
+		Where("similarity(content, ?) > 0.2", query).Order("score DESC").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	hits := make([]memorySearchHit, 0, len(rows))
@@ -147,7 +148,9 @@ func (h *handler) memoryEmbeddingHits(ctx context.Context, tenant, agent string,
 		Embedding  string `gorm:"column:embedding"`
 		Dim        *int   `gorm:"column:embedding_dim"`
 	}
-	err := h.deps.Gorm.WithContext(ctx).Table("memories").Select("id,content,tags_json,pinned,importance,layer,created_at,embedding,embedding_dim").Where("tenant_id = ? AND agent_id = ? AND embedding IS NOT NULL AND embedding <> ''", tenant, agent).Order("pinned DESC, updated_at DESC").Limit(500).Scan(&rows).Error
+	err := memoryRows(ctx, h.deps.Gorm, tenant, agent).
+		Select("id,content,tags_json,pinned,importance,layer,created_at,embedding,embedding_dim").
+		Where("embedding IS NOT NULL AND embedding <> ''").Order("pinned DESC, updated_at DESC").Limit(500).Scan(&rows).Error
 	if err != nil {
 		return nil
 	}

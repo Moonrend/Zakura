@@ -85,6 +85,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { api, ApiError } from "@/lib/api";
+import { startBotMain } from "@/lib/bot-work";
 import { type AgentListItem } from "@/lib/agents";
 import { BotThread, type BotProfileMeta, type BotReplyTarget } from "./bot-thread";
 import {
@@ -236,6 +237,9 @@ export function ChatApp() {
     acpReasoning: undefined as string | undefined,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
+  // The filtered Agent sidebar may not include Bot sessions, even when viewing one.
+  const [botProject, setBotProject] = useState<string | null>(null);
+  const [botFiles, setBotFiles] = useState<Record<string, CloudAgentAttachment[]>>({});
   const [activeBotGroup, setActiveBotGroup] = useState<SpaceBot | null>(null);
   const [spaceBotList, setSpaceBotList] = useState<SpaceBot[]>([]);
   const [spaceGroupList, setSpaceGroupList] = useState<SpaceBot[]>([]);
@@ -742,6 +746,14 @@ export function ChatApp() {
       Array.isArray(agent?.config?.botGroupMembers) ||
       agent?.description === "Bot group",
   );
+  const botSessionId = botTab && sessionMatchesAgent && (sessionId === botThreadId || activeSession?.origin?.platform === "zakurabot")
+    ? sessionId
+    : null;
+  // During the render before the restore effect, never display another main's draft.
+  const botInput = botSessionId && draftKeyRef.current !== botSessionId
+    ? draftsRef.current.get(`${agentId ?? ""}:${botSessionId}`) ?? ""
+    : input;
+  const botAttachments = botSessionId && !botProject ? botFiles[botSessionId] ?? [] : [];
   const currentAgentColor =
     agent?.avatarColor ||
     (typeof agent?.config?.avatarColor === "string"
@@ -1221,11 +1233,17 @@ export function ChatApp() {
     if (!agentId || gatewaySpaceId(agentId) || agentId.startsWith("grp_")) return;
     try {
       const res = await listAgentProjects(agentId);
-      setProjects(res.projects);
+      if (acpAuthAgentRef.current === agentId) setProjects(res.projects);
     } catch {
-      setProjects([]);
+      if (acpAuthAgentRef.current === agentId) setProjects([]);
     }
   }, [agentId]);
+
+  useEffect(() => {
+    if (!botTab || !agentId || isCurrentBotGroup) return;
+    setProjects([]);
+    void refreshProjects();
+  }, [botTab, agentId, isCurrentBotGroup, refreshProjects]);
 
   const mergeEvent = useCallback(
     (ev: CloudAgentEvent) => {
@@ -1377,6 +1395,7 @@ export function ChatApp() {
           setTranscriptSwitchTick((n) => n + 1);
         }
         setBotThreadId(sid);
+        setBotProject(null);
         setBotGroupMembers(res.group.members ?? []);
         setBotGroupActiveMembers(res.activeMembers ?? []);
         setBotGroupReactions(res.reactions ?? {});
@@ -1407,6 +1426,7 @@ export function ChatApp() {
       if (requestId !== pendingSessionRequestRef.current) return;
       const isZakuraBot = res.session.origin?.platform === "zakurabot";
       setBotThreadId(isZakuraBot ? sid : null);
+      setBotProject(isZakuraBot ? res.session.project || null : null);
       if (autoBotFromInitialSessionRef.current) {
         autoBotFromInitialSessionRef.current = false;
         if (isZakuraBot) {
@@ -1455,7 +1475,18 @@ export function ChatApp() {
               : "default",
         );
       }
-      draftsRef.current.set(`${aid}:${sid}`, res.session.draftText ?? "");
+      // A quick return can beat the debounced server write. Even an empty local
+      // draft is intentional (for example just after sending a message).
+      const slot = `${aid}:${sid}`;
+      if (!isZakuraBot || !draftsRef.current.has(slot)) {
+        let draft = res.session.draftText ?? "";
+        if (isZakuraBot) {
+          try {
+            draft = localStorage.getItem(`${DRAFT_KEY_PREFIX}:${slot}`) ?? draft;
+          } catch { /* fall back to server */ }
+        }
+        draftsRef.current.set(slot, draft);
+      }
       setDraftRuntimeId(
         res.session.kind === "acp" && res.session.origin?.acpProfileId
           ? res.session.origin.acpProfileId
@@ -2035,7 +2066,9 @@ export function ChatApp() {
     }
     setRealtimeOffline(false);
     return subscribeCloudEvents(targetId, sessionId, seqRef.current, {
-      onEvent: mergeEvent,
+      onEvent: (event) => {
+        if (sessionIdRef.current === sessionId) mergeEvent(event);
+      },
       onReady: () => setRealtimeOffline(false),
       onError: (msg) => {
         console.warn("[chat realtime]", msg);
@@ -2206,7 +2239,7 @@ export function ChatApp() {
     const stash = editStashRef.current;
     const pending = stash ? stash.input : latestInputRef.current;
     const prevDraftSlot = `${draftAgentRef.current ?? ""}:${draftKeyRef.current}`;
-    if (pending.trim()) draftsRef.current.set(prevDraftSlot, pending);
+    if (pending.trim() || draftKeyRef.current !== "__new__") draftsRef.current.set(prevDraftSlot, pending);
     else draftsRef.current.delete(prevDraftSlot);
     if (stash) {
       editStashRef.current = null;
@@ -2217,7 +2250,7 @@ export function ChatApp() {
     draftAgentRef.current = agentId;
     const nextDraftSlot = `${agentId ?? ""}:${nextKey}`;
     let restored = draftsRef.current.get(nextDraftSlot) ?? "";
-    if (!restored && agentId) {
+    if (!restored && agentId && (!botSessionId || !draftsRef.current.has(nextDraftSlot))) {
       try {
         restored = localStorage.getItem(`${DRAFT_KEY_PREFIX}:${agentId}:${nextKey}`) ?? "";
       } catch {
@@ -2226,7 +2259,7 @@ export function ChatApp() {
     }
     latestInputRef.current = restored;
     setInput(restored);
-  }, [agentId, sessionId, setPaused]);
+  }, [agentId, sessionId, botSessionId, setPaused]);
 
   // 卸载时释放尚未发送的图片预览地址
   useEffect(() => {
@@ -2248,6 +2281,66 @@ export function ChatApp() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  async function openBotMain(targetId: string, space: string) {
+    const navigation = ++botNavigation.current;
+    // Invalidate any pending GET immediately, not after the next start POST.
+    pendingSessionRequestRef.current += 1;
+    pendingSessionRef.current = null;
+    setPendingSessionId(null);
+    const current = () => navigation === botNavigation.current && botTabRef.current;
+    try {
+      const sid = await startBotMain(targetId);
+      if (!current()) return;
+      lastBotBySpaceRef.current.set(space, targetId);
+      setBotSpaceId(space);
+      setActiveBotGroup(null);
+      goPane("chat");
+      if (targetId === agentId) {
+        if (sessionIdRef.current !== sid) await loadSession(targetId, sid);
+        return;
+      }
+      setAgentReady(false);
+      setSessionId(null);
+      setSessionAgentId(null);
+      sessionIdRef.current = null;
+      setBotThreadId(null);
+      resetConversationEvents();
+      pendingSessionRef.current = { agentId: targetId, sessionId: sid };
+      setAgentId(targetId);
+    } catch (err) {
+      if (current()) toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openBotConversation(bot: SpaceBot, options?: { auto?: boolean }) {
+    // The inbox and configuration load in parallel. A deep link (including a
+    // project main) must win even before its first page has finished loading.
+    if (options?.auto && (pendingSessionRef.current || pendingSessionId || sessionIdRef.current || activeBotGroup)) return;
+    if (isSpaceBotGroup(bot)) {
+      botNavigation.current++;
+      lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
+      setBotSpaceId(bot.spaceId);
+      pendingSessionRequestRef.current += 1;
+      pendingSessionRef.current = null;
+      setPendingSessionId(null);
+      setAgentId(null);
+      setActiveBotGroup(bot);
+      if (sessionIdRef.current === bot.id) {
+        await loadSession(bot.id, bot.id);
+      } else {
+        setSessionId(null);
+        setSessionAgentId(null);
+        sessionIdRef.current = null;
+        setBotThreadId(null);
+        resetConversationEvents();
+      }
+      goPane("chat");
+    } else {
+      await openBotMain(bot.id, bot.spaceId);
+    }
+    if (!options?.auto) closeNavOnMobile();
+  }
 
   async function openSearchHit(hit: CloudSearchHit) {
     autoBotFromInitialSessionRef.current = false;
@@ -2798,6 +2891,10 @@ export function ChatApp() {
   }
 
   function removeAttachment(path: string) {
+    if (botSessionId) {
+      setBotFiles((prev) => ({ ...prev, [botSessionId]: prev[botSessionId]?.filter((a) => a.path !== path) ?? [] }));
+      return;
+    }
     dropPreview(path);
     setAttachments((prev) => prev.filter((a) => a.path !== path));
   }
@@ -2813,7 +2910,7 @@ export function ChatApp() {
    */
   async function handleAttachFiles(files: File[]) {
     const uploadTargetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
-    if (files.length === 0 || !uploadTargetId) return;
+    if (files.length === 0 || !uploadTargetId || (botSessionId && botProject)) return;
     if (!activeBotGroup && !agent?.enableComputer && !(sessionId && botThreadId === sessionId)) {
       toast.error("该 Agent 未开启电脑环境，无法上传文件");
       return;
@@ -2833,7 +2930,7 @@ export function ChatApp() {
     }
     if (accepted.length === 0) return;
 
-    const room = MAX_ATTACHMENTS - attachments.length - uploads.length;
+    const room = MAX_ATTACHMENTS - (botSessionId ? botAttachments : attachments).length - uploads.length;
     if (room <= 0) {
       toast.error(`一条消息最多 ${MAX_ATTACHMENTS} 个附件`);
       return;
@@ -2859,9 +2956,20 @@ export function ChatApp() {
       const uploadEndpoint = targetAgentId.startsWith("grp_")
         ? `/api/zakurabot/groups/${encodeURIComponent(targetAgentId)}/files`
         : `/api/zakurabot/agents/${encodeURIComponent(targetAgentId)}/files`;
-      const botFile = sessionId && botThreadId === sessionId
-        ? (await api<{file: {id: string; path: string}}>(uploadEndpoint, {method: "POST", body: form, signal: controller.signal})).file : null;
-      const res = botFile ?? await fsUploadWithProgress(
+      const isImage = file.type.startsWith("image/");
+      if (botSessionId) {
+        const { file: uploaded } = await api<{ file: { id: string; path: string } }>(uploadEndpoint, {
+          method: "POST", body: form, signal: controller.signal,
+        });
+        // The upload may finish after navigation. Only add it to the originating draft.
+        const attachment = {
+          id: uploaded.id, path: uploaded.path, name: file.name, size: file.size,
+          mime: file.type || "application/octet-stream", kind: isImage ? "image" as const : "file" as const,
+        };
+        setBotFiles((prev) => ({ ...prev, [botSessionId]: [...(prev[botSessionId] ?? []), attachment] }));
+        return;
+      }
+      const res = await fsUploadWithProgress(
         targetAgentId,
         `/uploads/${id}-${safeName}`,
         file,
@@ -2873,13 +2981,11 @@ export function ChatApp() {
             ),
         },
       );
-      const isImage = file.type.startsWith("image/");
       setAttachments((prev) => [
         ...prev,
         {
           name: file.name,
           path: res.path,
-          ...(botFile ? { id: botFile.id } : {}),
           mime: file.type || "application/octet-stream",
           size: file.size,
           kind: isImage ? "image" : "file",
@@ -2952,7 +3058,8 @@ export function ChatApp() {
         return;
       }
       if (!agentId) return;
-      let sid = sessionIdRef.current;
+      // The serialized send may run after a project switch; never retarget a Bot message.
+      let sid = botSessionId ?? sessionIdRef.current;
       if (sid && sessions.find((s) => s.id === sid)?.origin?.channel === "openai-gateway") {
         sid = await forkToWritableSession(sid);
       }
@@ -2997,6 +3104,7 @@ export function ChatApp() {
         sentAttachments,
         runOptions,
       );
+      if (botSessionId && sessionIdRef.current !== botSessionId) return;
       if (draftRuntimeId !== ZAKURA_RUNTIME_ID) {
         const targetSid = sid;
         void fetchAcpRuntime(agentId, targetSid)
@@ -3026,10 +3134,28 @@ export function ChatApp() {
               ],
         );
       }
-      await refreshSessions();
+      // Do not turn a failed sidebar refresh into a second send of an accepted message.
+      if (botSessionId) void refreshSessions().catch(() => {});
+      else await refreshSessions();
       scrollToBottom("smooth");
       for (const url of Object.values(sentPreviews)) URL.revokeObjectURL(url);
     } catch (err) {
+      if (botSessionId) {
+        const slot = `${agentId ?? ""}:${botSessionId}`;
+        const here = sessionIdRef.current === botSessionId && draftKeyRef.current === botSessionId;
+        const pending = here ? latestInputRef.current : draftsRef.current.get(slot);
+        const recovered = [content, pending].filter(Boolean).join("\n");
+        draftsRef.current.set(slot, recovered);
+        if (here) {
+          bindValueChange(recovered);
+          latestInputRef.current = recovered;
+        }
+        if (sentAttachments.length) {
+          setBotFiles((prev) => ({ ...prev, [botSessionId]: [...sentAttachments, ...(prev[botSessionId] ?? [])] }));
+        }
+        toast.error(err instanceof Error ? err.message : String(err));
+        return;
+      }
       // 还原输入与附件（含图片预览），用户可修改后重发
       bindValueChange(content);
       latestInputRef.current = content;
@@ -3049,9 +3175,10 @@ export function ChatApp() {
    */
   function handleSend() {
     if (!agentId && !(botTab && activeBotGroup)) return;
+    if (botTab && (!botSessionId || draftKeyRef.current !== botSessionId)) return;
     const content = input.trim();
-    if ((!content && attachments.length === 0) || uploads.length > 0) return;
-    const sentAttachments = attachments;
+    const sentAttachments = botSessionId ? botAttachments : attachments;
+    if ((!content && sentAttachments.length === 0) || uploads.length > 0) return;
     const sentPreviews = previewsRef.current;
     const sentSkills = selectedSkills;
     const sentReplyTo = botReplyTarget;
@@ -3069,7 +3196,13 @@ export function ChatApp() {
 
     bindValueChange("");
     latestInputRef.current = "";
-    draftsRef.current.delete(`${draftAgentRef.current ?? ""}:${draftKeyRef.current}`);
+    const slot = `${draftAgentRef.current ?? ""}:${draftKeyRef.current}`;
+    if (botSessionId) {
+      draftsRef.current.set(slot, "");
+      if (sentAttachments.length) setBotFiles((prev) => ({ ...prev, [botSessionId]: [] }));
+    } else {
+      draftsRef.current.delete(slot);
+    }
     previewsRef.current = {};
     setAttachmentPreviews({});
     setAttachments([]);
@@ -3368,54 +3501,11 @@ export function ChatApp() {
             transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} onGroupsLoaded={setSpaceGroupList} onCanManageLoaded={setCanManageSpaceBots} createWithBotId={createGroupWithBotId} onClearCreateWithBot={() => setCreateGroupWithBotId(null)} refreshNonce={botInboxRefreshNonce} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={sessionMatchesAgent && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") ? activeConversationTargetId : null} open={async (bot, options) => {
-              const navigation = ++botNavigation.current;
-              const isGroupConversation = isSpaceBotGroup(bot);
-              if (isGroupConversation) {
-                lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
-                setBotSpaceId(bot.spaceId);
-                pendingSessionRequestRef.current += 1;
-                pendingSessionRef.current = null;
-                setPendingSessionId(null);
-                setAgentId(null);
-                setActiveBotGroup(bot);
-                if (sessionIdRef.current === bot.id) {
-                  await loadSession(bot.id, bot.id);
-                } else {
-                  setSessionId(null);
-                  setSessionAgentId(null);
-                  sessionIdRef.current = null;
-                  setBotThreadId(null);
-                  resetConversationEvents();
-                }
-                goPane("chat");
-                if (!options?.auto) closeNavOnMobile();
-                return;
-              }
-              const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(bot.id)}`, { method: "POST", json: { action: "start" } });
-              if (navigation !== botNavigation.current || !botTabRef.current) return;
-              lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
-              setBotSpaceId(bot.spaceId);
-              setActiveBotGroup(null);
-              if (bot.id === agentId) {
-                await loadSession(bot.id, session.sessionId);
-              } else {
-                pendingSessionRequestRef.current += 1;
-                setPendingSessionId(null);
-                setSessionId(null);
-                setSessionAgentId(null);
-                sessionIdRef.current = null;
-                setBotThreadId(null);
-                resetConversationEvents();
-                if (!agentsRef.current.some(item => item.id === bot.id)) {
-                  setAgents(items => [...items, { ...bot, slug: bot.id, enableComputer: false, enableMemory: true }]);
-                }
-                pendingSessionRef.current = { agentId: bot.id, sessionId: session.sessionId };
-                setAgentId(bot.id);
-              }
-              goPane("chat");
-              if (!options?.auto) closeNavOnMobile();
-            }} />}
+            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} onGroupsLoaded={setSpaceGroupList} onCanManageLoaded={setCanManageSpaceBots} createWithBotId={createGroupWithBotId} onClearCreateWithBot={() => setCreateGroupWithBotId(null)} refreshNonce={botInboxRefreshNonce} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={
+              botSessionId || activeBotGroup || pendingSessionId || pendingSessionRef.current
+                ? activeConversationTargetId
+                : null
+            } open={openBotConversation} />}
           </motion.div>
         ) : (
           <motion.div
@@ -3689,35 +3779,15 @@ export function ChatApp() {
         </div>
       </aside>
 
-      {botTab && sessionId && (botThreadId === sessionId || activeSession?.origin?.platform === "zakurabot") && mainPane === "chat" ? <BotThread sessionKey={`${activeConversationTargetId ?? ""}:${sessionMatchesAgent ? sessionId : "pending"}`} mood={displayMood} agentId={activeConversationTargetId ?? ""} viewer={meUser?.id} name={(isCurrentBotGroup ? activeBotGroup?.name : agent?.name) ?? "Bot"} avatar={isCurrentBotGroup ? activeBotGroup?.avatarUrl : agent?.avatarUrl} color={isCurrentBotGroup ? (activeBotGroup?.avatarColor ?? null) : currentAgentColor} shape={isCurrentBotGroup ? (activeBotGroup?.avatarShape ?? null) : currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} groupMembers={botGroupMembers} initialActiveMembers={botGroupActiveMembers} initialReactions={botGroupReactions} replyTarget={botReplyTarget} onReplyTargetChange={setBotReplyTarget} sharedGroups={!isCurrentBotGroup ? spaceBotList.find((b) => b.id === agentId)?.sharedGroups : undefined} allSpaceBots={spaceBotList} canManageGroup={canManageSpaceBots} onOpenBotDM={(targetBotId) => {
-        const matchedBot = spaceBotList.find((b) => b.id === targetBotId);
-        const space = currentSpaceId ?? activeBotGroup?.spaceId ?? "";
-        void (async () => {
-          const navigation = ++botNavigation.current;
-          const { session } = await api<{ session: { sessionId: string } }>(`/api/zakurabot/sessions/${encodeURIComponent(targetBotId)}`, { method: "POST", json: { action: "start" } });
-          if (navigation !== botNavigation.current || !botTabRef.current) return;
-          if (space) {
-            lastBotBySpaceRef.current.set(space, targetBotId);
-            setBotSpaceId(space);
-          }
-          setActiveBotGroup(null);
-          if (targetBotId === agentId) {
-            await loadSession(targetBotId, session.sessionId);
-          } else {
-            pendingSessionRequestRef.current += 1;
-            setPendingSessionId(null);
-            setSessionId(null);
-            setSessionAgentId(null);
-            sessionIdRef.current = null;
-            setBotThreadId(null);
-            resetConversationEvents();
-            if (matchedBot && !agentsRef.current.some((item) => item.id === matchedBot.id)) {
-              setAgents((items) => [...items, { ...matchedBot, slug: matchedBot.id, enableComputer: false, enableMemory: true }]);
-            }
-            pendingSessionRef.current = { agentId: targetBotId, sessionId: session.sessionId };
-            setAgentId(targetBotId);
-          }
-        })().catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+      {botSessionId && mainPane === "chat" ? <BotThread
+        key={botSessionId}
+        sessionKey={`${activeConversationTargetId}:${botSessionId}`}
+        main={!isCurrentBotGroup && agentId && currentSpaceId ? {
+          sessionId: botSessionId,
+          allowAttachments: !botProject,
+        } : undefined}
+        mood={displayMood} agentId={activeConversationTargetId ?? ""} viewer={meUser?.id} name={(isCurrentBotGroup ? activeBotGroup?.name : agent?.name) ?? "Bot"} avatar={isCurrentBotGroup ? activeBotGroup?.avatarUrl : agent?.avatarUrl} color={isCurrentBotGroup ? (activeBotGroup?.avatarColor ?? null) : currentAgentColor} shape={isCurrentBotGroup ? (activeBotGroup?.avatarShape ?? null) : currentAgentShape} botProfiles={botProfiles} group={isCurrentBotGroup} groupMembers={botGroupMembers} initialActiveMembers={botGroupActiveMembers} initialReactions={botGroupReactions} replyTarget={botReplyTarget} onReplyTargetChange={setBotReplyTarget} sharedGroups={!isCurrentBotGroup ? spaceBotList.find((b) => b.id === agentId)?.sharedGroups : undefined} allSpaceBots={spaceBotList} canManageGroup={canManageSpaceBots} onOpenBotDM={(targetBotId) => {
+        void openBotMain(targetBotId, currentSpaceId ?? activeBotGroup?.spaceId ?? "");
       }} onOpenGroup={(targetGroupId) => {
         const matchedGrp = spaceGroupList.find((g) => g.id === targetGroupId);
         const nextGrp: SpaceBot = matchedGrp ?? {
@@ -3728,21 +3798,7 @@ export function ChatApp() {
           spaceId: currentSpaceId ?? "",
           spaceName: "",
         };
-        botNavigation.current += 1;
-        if (nextGrp.spaceId) {
-          lastBotBySpaceRef.current.set(nextGrp.spaceId, nextGrp.id);
-          setBotSpaceId(nextGrp.spaceId);
-        }
-        pendingSessionRequestRef.current += 1;
-        pendingSessionRef.current = null;
-        setPendingSessionId(null);
-        setAgentId(null);
-        setActiveBotGroup(nextGrp);
-        setSessionId(null);
-        setSessionAgentId(null);
-        sessionIdRef.current = null;
-        setBotThreadId(null);
-        resetConversationEvents();
+        void openBotConversation(nextGrp);
       }} onCreateGroupWithBot={(targetBotId) => {
         setSidebarOpen(true);
         setCreateGroupWithBotId(targetBotId);
@@ -3772,7 +3828,7 @@ export function ChatApp() {
           setBotGroupMembers(updated.group.members);
         }
         setBotInboxRefreshNonce((n) => n + 1);
-      } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={input} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={attachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
+      } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={botInput} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={botAttachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -3835,10 +3891,12 @@ export function ChatApp() {
               </motion.span>
             )}
           </AnimatePresence>
-          <PresenceAvatars
-            peers={othersOnSession(peers, sessionId, meUser?.id ?? "")}
-            onPick={goToPeer}
-          />
+          {!botTab && (
+            <PresenceAvatars
+              peers={othersOnSession(peers, sessionId, meUser?.id ?? "")}
+              onPick={goToPeer}
+            />
+          )}
           {realtimeOffline ? (
             <span
               role="status"
@@ -3850,7 +3908,7 @@ export function ChatApp() {
             </span>
           ) : null}
           <div className="flex-1" />
-          <DropdownMenu>
+          {!botTab && <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="size-11 rounded-full data-popup-open:bg-muted md:size-9" aria-label="更多操作" title="更多操作" />}>
               <Ellipsis className="size-5" />
             </DropdownMenuTrigger>
@@ -3886,7 +3944,7 @@ export function ChatApp() {
                 <DropdownMenuItem variant="destructive" onClick={() => void handleCancel()}><Square />停止生成</DropdownMenuItem>
               </>}
             </DropdownMenuContent>
-          </DropdownMenu>
+          </DropdownMenu>}
         </header>
 
         <div

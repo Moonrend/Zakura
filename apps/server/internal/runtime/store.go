@@ -22,17 +22,25 @@ func canAccessSession(p httpx.Principal, originJSON string) bool {
 	if strings.TrimSpace(originJSON) == "" {
 		return true
 	}
-	var origin struct {
-		Platform string `json:"platform"`
-		UserID   string `json:"userId"`
-	}
+	var origin botOrigin
 	if json.Unmarshal([]byte(originJSON), &origin) != nil {
 		return true
 	}
-	if origin.Platform == "acp-task" || origin.Platform == "zakurabot" && origin.UserID != "" {
+	if origin.Platform == "acp-task" || origin.BotMode || origin.Platform == "zakurabot" && origin.UserID != "" {
 		return !p.APIKey && p.UserID != "" && p.UserID == origin.UserID
 	}
 	return true
+}
+
+type historyToolKey struct{}
+
+// Cross-session model tools never inherit the human viewer's access to
+// private Bot transcripts, including when invoked by unattended automation.
+func historyViewer(ctx context.Context) (httpx.Principal, bool) {
+	if ctx.Value(historyToolKey{}) == true {
+		return httpx.Principal{}, true
+	}
+	return httpx.PrincipalFrom(ctx)
 }
 
 func zakuraBotSessionVisibilitySQL(pg bool, alias string, p httpx.Principal) (string, []any) {
@@ -42,7 +50,11 @@ func zakuraBotSessionVisibilitySQL(pg bool, alias string, p httpx.Principal) (st
 		platformExpr = "coalesce(" + alias + ".origin_json::jsonb->>'platform','')"
 		userExpr = "coalesce(" + alias + ".origin_json::jsonb->>'userId','')"
 	}
-	private := platformExpr + " = 'acp-task'"
+	private := "coalesce(" + alias + ".origin_json->>'$.botMode',0) = 1"
+	if pg {
+		private = "coalesce(" + alias + ".origin_json::jsonb->>'botMode','') = 'true'"
+	}
+	private = "(" + private + " OR " + platformExpr + " = 'acp-task')"
 	if p.APIKey || p.UserID == "" {
 		return "NOT (" + private + ") AND (" + platformExpr + " <> 'zakurabot' OR " + userExpr + " = '')", nil
 	}
@@ -620,7 +632,7 @@ func (s *Store) ListSessions(ctx context.Context, tenant, agent string, kinds []
 	if len(kinds) > 0 {
 		query = query.Where("s.kind IN ?", kinds)
 	}
-	actor, hasActor := httpx.PrincipalFrom(ctx)
+	actor, hasActor := historyViewer(ctx)
 	if hasActor {
 		cond, condArgs := zakuraBotSessionVisibilitySQL(db.Dialector.Name() == "postgres", "s", actor)
 		query = query.Where(cond, condArgs...)
@@ -655,7 +667,7 @@ func (s *Store) UpdateSession(ctx context.Context, tenant, agent, id string, pat
 	if err != nil {
 		return Session{}, err
 	}
-	if _, moving := patch["project"]; moving && (strings.HasPrefix(sess.ID, acpTaskPrefix)) {
+	if _, moving := patch["project"]; moving && (sessionBotOrigin(sess).BotMode || strings.HasPrefix(sess.ID, acpTaskPrefix)) {
 		return Session{}, ErrConflict
 	}
 	allowed := map[string]string{"title": "title", "status": "status", "project": "project", "model": "model", "modelRouteId": "model_route_id", "reasoning": "reasoning", "draftText": "draft_text"}
@@ -692,9 +704,9 @@ func (s *Store) DeleteSession(ctx context.Context, tenant, agent, id string) err
 		}
 		return nil
 	}
-	if _, err := s.GetSession(ctx, tenant, agent, id); err != nil {
+	if sess, err := s.GetSession(ctx, tenant, agent, id); err != nil {
 		return err
-	} else if strings.HasPrefix(id, acpTaskPrefix) {
+	} else if sessionBotOrigin(sess).BotMode || strings.HasPrefix(id, acpTaskPrefix) {
 		return ErrConflict
 	}
 	return s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -871,6 +883,7 @@ func (s *Store) StartRun(ctx context.Context, tenant, agent, session, content st
 type runStartSpec struct {
 	acpDispatch     *acpTask
 	acpWake         string
+	fromBotQueue    bool
 	MessageID       string
 	Content         string
 	Context         *MessageContext
@@ -940,6 +953,27 @@ func (s *Store) StartRunWith(ctx context.Context, tenant, agent, session string,
 		if spec.acpDispatch != nil {
 			if err := s.insertACPTaskTx(ctx, tx, *spec.acpDispatch, run.ID); err != nil {
 				return err
+			}
+		}
+		if spec.fromBotQueue {
+			items, err := queueState(tx, session)
+			if err != nil {
+				return err
+			}
+			if len(items) == 0 || items[0].ID != spec.MessageID || items[0].Content != spec.Content {
+				return ErrConflict
+			}
+			if _, err = s.appendEventTx(ctx, tx, session, "queue_update", nil, map[string]any{"items": items[1:]}); err != nil {
+				return err
+			}
+		}
+		if sess.Kind == "bot-work" {
+			res := tx.Table("bot_work_requests").Where("task_id=? AND message_id=? AND run_id IS NULL", session, spec.MessageID).Update("run_id", run.ID)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return ErrConflict
 			}
 		}
 		if !spec.SkipUserMessage {
@@ -1038,10 +1072,11 @@ func (s *Store) FinishRun(ctx context.Context, tenant, agent, session, runID, st
 	if status != "completed" && status != "failed" && status != "cancelled" {
 		return errors.New("invalid terminal status")
 	}
-	if _, e := s.GetSession(ctx, tenant, agent, session); e != nil {
+	sess, e := s.GetSession(ctx, tenant, agent, session)
+	if e != nil {
 		return e
 	}
-	e := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	e = s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := s.now()
 		res := tx.Table("cloud_agent_runs").Where("id = ? AND session_id = ? AND status IN ('running','queued')", runID, session).Updates(map[string]any{"status": status, "error": errText, "completed_at": runtimeTimeString(now)})
 		if res.Error != nil {
@@ -1055,6 +1090,11 @@ func (s *Store) FinishRun(ctx context.Context, tenant, agent, session, runID, st
 		}
 		if e := s.cancelApprovalsTx(ctx, tx, tenant, agent, session, runID); e != nil {
 			return e
+		}
+		if sess.Kind == "bot-work" && sessionBotOrigin(sess).BotMode {
+			if err := s.reportBotWorkTx(ctx, tx, tenant, sess, runID, status, ""); err != nil {
+				return err
+			}
 		}
 		if strings.HasPrefix(session, acpTaskPrefix) {
 			if err := s.finishACPTaskTx(ctx, tx, session, runID, status, errText); err != nil {
@@ -1216,7 +1256,7 @@ func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	query := s.deps.Gorm.WithContext(ctx).Table("memories").Select("id,agent_id,provider_id,user_id,scope_kind,scope_id,layer,content,tags_json,pinned,importance,source,metadata_json,recall_count,last_recalled_at,created_at,updated_at").Where("tenant_id = ? AND agent_id = ?", tenant, agent)
+	query := memoryRows(ctx, s.deps.Gorm, tenant, agent).Select(memoryCandidateColumns)
 	if q != "" {
 		pattern := literalSearchPattern(q)
 		query = query.Where("(LOWER(content) LIKE LOWER(?) ESCAPE '!' OR LOWER(tags_json) LIKE LOWER(?) ESCAPE '!' OR LOWER(metadata_json) LIKE LOWER(?) ESCAPE '!')", pattern, pattern, pattern)
@@ -1276,8 +1316,15 @@ func (s *Store) ListMemories(ctx context.Context, tenant, agent, q, layer string
 	return out, nil
 }
 func (s *Store) CreateMemory(ctx context.Context, tenant, agent string, in Memory) (Memory, error) {
-	if _, e := s.GetAgent(ctx, tenant, agent); e != nil {
-		return Memory{}, e
+	a, err := s.GetAgent(ctx, tenant, agent)
+	if err != nil {
+		return Memory{}, err
+	}
+	if scope := memoryTurnScopeFromContext(ctx); scope.ScopeKind == botMemoryScope && scope.SpaceID != a.SpaceID {
+		return Memory{}, ErrNotFound
+	}
+	if err := bindMemoryScope(ctx, agent, &in); err != nil {
+		return Memory{}, err
 	}
 	in.Content = strings.TrimSpace(in.Content)
 	if in.Content == "" {
@@ -1342,7 +1389,7 @@ func (s *Store) CreateMemory(ctx context.Context, tenant, agent string, in Memor
 	return in, e
 }
 func (s *Store) DeleteMemory(ctx context.Context, tenant, agent, id string) error {
-	res := s.deps.Gorm.WithContext(ctx).Table("memories").Where("tenant_id = ? AND agent_id = ? AND id = ?", tenant, agent, id).Delete(nil)
+	res := memoryRows(ctx, s.deps.Gorm, tenant, agent).Where("id = ?", id).Delete(nil)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -1352,7 +1399,7 @@ func (s *Store) DeleteMemory(ctx context.Context, tenant, agent, id string) erro
 	return nil
 }
 func (s *Store) ClearMemories(ctx context.Context, tenant, agent string) (int64, error) {
-	res := s.deps.Gorm.WithContext(ctx).Table("memories").Where("tenant_id = ? AND agent_id = ?", tenant, agent).Delete(nil)
+	res := memoryRows(ctx, s.deps.Gorm, tenant, agent).Delete(nil)
 	if res.Error != nil {
 		return 0, res.Error
 	}

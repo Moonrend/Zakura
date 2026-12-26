@@ -41,7 +41,7 @@ export type CloudSession = {
   agentId: string;
   title: string;
   status: string;
-  /** 会话类型标记：chat | subagent | delegate | acp | system */
+  /** 会话类型由服务端指定，bot-work 仅用于追踪后台任务。 */
   kind: CloudAgentSessionKind;
   /** 绑定的工作区项目 slug；空 = 未绑定 */
   project: string | null;
@@ -61,6 +61,7 @@ export const SESSION_KIND_LABELS: Record<CloudAgentSessionKind, string> = {
   chat: "对话",
   subagent: "子代理",
   delegate: "委派",
+  "bot-work": "Bot 后台任务",
   acp: "ACP",
   system: "系统",
 };

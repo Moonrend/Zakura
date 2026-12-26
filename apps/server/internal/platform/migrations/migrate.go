@@ -142,6 +142,9 @@ var groupRoomContinuityPostgresSQL string
 //go:embed sql/0042_peer_bot_messaging.postgres.sql
 var peerBotMessagingPostgresSQL string
 
+//go:embed sql/0043_bot_work.sql
+var botWorkSQL string
+
 //go:embed sql/0044_acp_tasks.sql
 var acpTasksSQL string
 
@@ -193,6 +196,7 @@ var ordered = []migration{
 	{40, "decentralized_bot_groups", decentralizedBotGroupsSQL, decentralizedBotGroupsPostgresSQL},
 	{41, "group_room_continuity", groupRoomContinuitySQL, groupRoomContinuityPostgresSQL},
 	{42, "peer_bot_messaging", "", peerBotMessagingPostgresSQL},
+	{43, "bot_work", botWorkSQL, ""},
 	{44, "acp_tasks", acpTasksSQL, ""},
 }
 

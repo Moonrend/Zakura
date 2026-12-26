@@ -22,6 +22,7 @@ import { resolveToolApproval } from "@/lib/cloud-agent";
 import { ToolApprovalTray } from "./tool-approval-card";
 import { toast } from "sonner";
 import { BotFile } from "./bot-file";
+import { BotMainControls, type BotMain } from "./bot-main-controls";
 import {
   BotCollapsibleText,
   BotFloatingCollapseButton,
@@ -75,6 +76,7 @@ export type BotReplyTarget = {
 
 export function BotThread({
   sessionKey,
+  main,
   mood,
   events,
   hasMore = false,
@@ -113,6 +115,7 @@ export function BotThread({
   onUpdateGroup,
 }: {
   sessionKey: string;
+  main?: BotMain;
   mood: Mood;
   group: boolean;
   groupMembers?: ReadonlyArray<SpaceBotMember>;
@@ -168,6 +171,7 @@ export function BotThread({
   const [draftMemberIds, setDraftMemberIds] = useState<string[]>([]);
   const [savingGroup, setSavingGroup] = useState(false);
   const [sharedGroupsOpen, setSharedGroupsOpen] = useState(false);
+  const [workTarget, setWorkTarget] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const pendingJumpRef = useRef<{ messageId: string; attempts: number } | null>(null);
@@ -321,7 +325,10 @@ export function BotThread({
         if (
           p.acpTaskId ||
           event.type !== "user_message" &&
-          !(event.type === "bot_message" && p.toolCallId && !p.sourceMessageId)
+          !(event.type === "bot_message" && (
+            (p.toolCallId && !p.sourceMessageId) ||
+            (!group && (p.taskId || (p.sourceMessageId && String(p.messageId).startsWith("final:"))))
+          ))
         )
           return [];
         const files = Array.isArray(p.attachments)
@@ -378,6 +385,8 @@ export function BotThread({
             mine,
             isUserMsg,
             viaDmBridge: p.via === "dm_bridge",
+            taskId: !isUserMsg && typeof p.taskId === "string" ? p.taskId : null,
+            taskRunId: typeof p.taskRunId === "string" ? p.taskRunId : null,
             text: typeof p.content === "string" ? p.content : "",
           },
         ];
@@ -1170,6 +1179,15 @@ export function BotThread({
             ) : null}
           </div>
         )}
+        {!group && main && (
+          <BotMainControls
+            main={main}
+            agentId={agentId}
+            viewer={viewer ?? ""}
+            target={workTarget}
+            setTarget={setWorkTarget}
+          />
+        )}
       </header>
 
       <div
@@ -1356,6 +1374,16 @@ export function BotThread({
                         ) : null}
                       </span>
                     )}
+                    {main && m.taskId && (
+                      <button
+                        type="button"
+                        title={`任务 ID：${m.taskId}${m.taskRunId ? ` · 运行 ID：${m.taskRunId}` : ""}`}
+                        onClick={() => setWorkTarget(m.taskId)}
+                        className="min-h-7 text-[13px] font-medium underline decoration-current/40 underline-offset-4 hover:decoration-current"
+                      >
+                        查看任务并追问
+                      </button>
+                    )}
                     {showReplyQuote && m.replyTo && (
                       m.replyTo.messageId ? (
                         <button
@@ -1534,33 +1562,37 @@ export function BotThread({
             triggerSend();
           }}
         >
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              attach(Array.from(e.target.files || []));
-              e.target.value = "";
-            }}
-          />
-          <motion.div
-            whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
-            whileHover={prefersReducedMotion ? undefined : { scale: 1.05 }}
-            transition={SEND_SPRING}
-            className="md:absolute md:bottom-2 md:left-2"
-          >
-            <Button
-              variant="ghost"
-              size="icon"
-              type="button"
-              aria-label="选择图片或文件"
-              className="bot-round"
-              onClick={() => picker.current?.click()}
-            >
-              <Plus size={20} />
-            </Button>
-          </motion.div>
+          {main?.allowAttachments !== false && (
+            <>
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  attach(Array.from(e.target.files || []));
+                  e.target.value = "";
+                }}
+              />
+              <motion.div
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
+                whileHover={prefersReducedMotion ? undefined : { scale: 1.05 }}
+                transition={SEND_SPRING}
+                className="md:absolute md:bottom-2 md:left-2"
+              >
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  aria-label="选择图片或文件"
+                  className="bot-round"
+                  onClick={() => picker.current?.click()}
+                >
+                  <Plus size={20} />
+                </Button>
+              </motion.div>
+            </>
+          )}
 
           <div className="bot-editor min-w-0 flex-1 rounded-2xl border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
             <AnimatePresence initial={false}>

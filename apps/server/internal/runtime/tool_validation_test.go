@@ -150,6 +150,7 @@ func TestAllBuiltinToolsCompleteInputAndOutputSchemas(t *testing.T) {
 		"list_automation_runs":        `{"runs":[{"id":"ar1","kind":"manual","status":"completed","prompt":"check","resultText":"ok","error":null,"createdAt":"2026-01-01T00:00:00Z"}]}`,
 		"delegate_agent":              `{"childSessionId":"cs1","childAgentId":"a2","status":"completed","response":"done"}`,
 		"acp_task":                    `{"executors":[{"profileId":"runner","online":true}]}`,
+		"bot_work":                    `{"tasks":[{"id":"s1","title":"Review","status":"running","queued":1,"runId":"r1","updatedAt":"2026-01-01T00:00:00Z"}]}`,
 		"list_mcp_resources":          `{"resources":[{"server":"Docs","uri":"docs://a","name":"A"}]}`,
 		"list_mcp_resource_templates": `{"templates":[{"server":"Docs","uriTemplate":"docs://{id}","name":"Doc"}]}`,
 		"read_mcp_resource":           `{"server":"Docs","uri":"docs://a","contents":[{"uri":"docs://a","mimeType":"text/plain","text":"hello"}]}`,
@@ -164,6 +165,7 @@ func TestAllBuiltinToolsCompleteInputAndOutputSchemas(t *testing.T) {
 		tools []agentTool
 	}{
 		{"full", all},
+		{"bot", scopedBotCatalog(agentCatalog{Tools: all}, botOrigin{BotMode: true, Platform: "zakurabot"}).Tools},
 		{"sandbox", sandboxAgentCatalog().Tools},
 	} {
 		for _, tool := range group.tools {

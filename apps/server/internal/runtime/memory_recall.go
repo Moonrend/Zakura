@@ -26,8 +26,10 @@ type memoryRecallContextKey struct{}
 type memoryTurnScope struct {
 	UserID    string
 	UserName  string
-	ScopeKind string // "dm", "group", "chat"
-	ScopeID   string // groupId or sessionId
+	AgentID   string
+	SpaceID   string
+	ScopeKind string // "dm", "group", "chat", or botMemoryScope
+	ScopeID   string // groupId, sessionId, or Bot space/project tuple
 	GroupName string
 }
 
@@ -266,36 +268,22 @@ func (c memoryCandidateRow) toMemory() Memory {
 const memoryCandidateColumns = "id,agent_id,provider_id,user_id,scope_kind,scope_id,layer,content,tags_json,pinned,importance,source,metadata_json,recall_count,last_recalled_at,created_at,updated_at"
 
 func (h *handler) loadRecallCandidates(ctx context.Context, tenant, agent string, opts memoryRecallOptions) ([]Memory, error) {
-	db := h.deps.Gorm.WithContext(ctx)
-	var pinnedRows []memoryCandidateRow
-	pinnedQuery := db.Table("memories").Select(memoryCandidateColumns).
-		Where("tenant_id = ? AND agent_id = ? AND (pinned = ? OR layer = 'core')", tenant, agent, true)
+	query := memoryRows(ctx, h.deps.Gorm, tenant, agent).Select(memoryCandidateColumns)
 	if opts.Layer != "" {
-		pinnedQuery = pinnedQuery.Where("layer = ?", opts.Layer)
+		query = query.Where("layer = ?", opts.Layer)
 	}
 	if opts.StrictScope && opts.ScopeKind != "" && opts.ScopeKind != "all" {
-		pinnedQuery = pinnedQuery.Where("scope_kind = ?", opts.ScopeKind)
+		query = query.Where("scope_kind = ?", opts.ScopeKind)
 	}
 	if opts.StrictScope && opts.ScopeID != "" {
-		pinnedQuery = pinnedQuery.Where("scope_id = ?", opts.ScopeID)
+		query = query.Where("scope_id = ?", opts.ScopeID)
 	}
-	if err := pinnedQuery.Order("pinned DESC, updated_at DESC").Limit(20).Scan(&pinnedRows).Error; err != nil {
+	query = query.Order("pinned DESC, updated_at DESC").Session(&gorm.Session{})
+	var pinnedRows, recentRows []memoryCandidateRow
+	if err := query.Where("pinned <> 0 OR layer = 'core'").Limit(20).Scan(&pinnedRows).Error; err != nil {
 		return nil, err
 	}
-
-	var recentRows []memoryCandidateRow
-	recentQuery := db.Table("memories").Select(memoryCandidateColumns).
-		Where("tenant_id = ? AND agent_id = ?", tenant, agent)
-	if opts.Layer != "" {
-		recentQuery = recentQuery.Where("layer = ?", opts.Layer)
-	}
-	if opts.StrictScope && opts.ScopeKind != "" && opts.ScopeKind != "all" {
-		recentQuery = recentQuery.Where("scope_kind = ?", opts.ScopeKind)
-	}
-	if opts.StrictScope && opts.ScopeID != "" {
-		recentQuery = recentQuery.Where("scope_id = ?", opts.ScopeID)
-	}
-	if err := recentQuery.Order("pinned DESC, updated_at DESC").Limit(400).Scan(&recentRows).Error; err != nil {
+	if err := query.Limit(400).Scan(&recentRows).Error; err != nil {
 		return nil, err
 	}
 
@@ -381,6 +369,9 @@ func computeBM25Scores(queryTokens []string, candidates []Memory) map[string]flo
 }
 
 func (h *handler) recallMemoriesHybrid(ctx context.Context, tenant, agent string, opts memoryRecallOptions) ([]memorySearchHit, error) {
+	if scope := memoryTurnScopeFromContext(ctx); scope.ScopeKind == botMemoryScope {
+		opts.UserID = scope.UserID
+	}
 	limit := opts.Limit
 	if limit < 1 {
 		limit = 8
@@ -533,8 +524,7 @@ func (h *handler) recallMemoriesHybrid(ctx context.Context, tenant, agent string
 			ids = append(ids, hit.Memory.ID)
 		}
 		nowStr := runtimeTimeString(now)
-		_ = h.deps.Gorm.WithContext(ctx).Table("memories").
-			Where("tenant_id = ? AND agent_id = ? AND id IN ?", tenant, agent, ids).
+		_ = memoryRows(ctx, h.deps.Gorm, tenant, agent).Where("id IN ?", ids).
 			Updates(map[string]any{
 				"recall_count":     gormExprAddOne("recall_count"),
 				"last_recalled_at": nowStr,
@@ -560,9 +550,9 @@ func (h *handler) expandMemoryGraphNeighbors(ctx context.Context, tenant, agent 
 		ToID   string `gorm:"column:to_memory_id"`
 		Weight string `gorm:"column:weight"`
 	}
-	err := h.deps.Gorm.WithContext(ctx).Table("memory_edges").
+	err := memoryEdges(ctx, h.deps.Gorm, tenant, agent).
 		Select("from_memory_id,to_memory_id,weight").
-		Where("tenant_id = ? AND agent_id = ? AND (from_memory_id IN ? OR to_memory_id IN ?)", tenant, agent, seedIDs, seedIDs).
+		Where("from_memory_id IN ? OR to_memory_id IN ?", seedIDs, seedIDs).
 		Limit(24).Scan(&edgeRows).Error
 	if err != nil || len(edgeRows) == 0 {
 		return seeds
@@ -597,9 +587,8 @@ func (h *handler) expandMemoryGraphNeighbors(ctx context.Context, tenant, agent 
 	}
 	if len(missingIDs) > 0 {
 		var fetched []memoryCandidateRow
-		_ = h.deps.Gorm.WithContext(ctx).Table("memories").Select(memoryCandidateColumns).
-			Where("tenant_id = ? AND agent_id = ? AND id IN ?", tenant, agent, missingIDs).
-			Scan(&fetched).Error
+		_ = memoryRows(ctx, h.deps.Gorm, tenant, agent).Select(memoryCandidateColumns).
+			Where("id IN ?", missingIDs).Scan(&fetched).Error
 		for _, row := range fetched {
 			mem := row.toMemory()
 			if memoryVisibleToUser(mem, opts.UserID) {
@@ -619,6 +608,9 @@ func (h *handler) expandMemoryGraphNeighbors(ctx context.Context, tenant, agent 
 		if opts.StrictScope && opts.ScopeKind != "" && opts.ScopeKind != "all" && mem.ScopeKind != opts.ScopeKind {
 			continue
 		}
+		if opts.StrictScope && opts.ScopeID != "" && (mem.ScopeID == nil || *mem.ScopeID != opts.ScopeID) {
+			continue
+		}
 		extras = append(extras, memorySearchHit{Memory: mem, Score: score, Semantic: true})
 	}
 	sort.SliceStable(extras, func(i, j int) bool { return extras[i].Score > extras[j].Score })
@@ -636,16 +628,16 @@ func (h *handler) expandMemoryGraphNeighbors(ctx context.Context, tenant, agent 
 // 1-on-1 DM/Chat and Space Group Chats for this specific agent, strictly scoped
 // to authorized user/Space boundaries.
 func (h *handler) buildCrossChatDigest(ctx context.Context, tenant, agentID string, sess Session, userID string) string {
+	// Legacy profiles, DM excerpts and group summaries have no project key.
+	var origin botOrigin
+	_ = json.Unmarshal(sess.Origin, &origin)
+	if origin.BotMode || memoryTurnScopeFromContext(ctx).ScopeKind == botMemoryScope {
+		return ""
+	}
 	agent, err := h.store.GetAgent(ctx, tenant, agentID)
 	if err != nil || agent.SpaceID == "" {
 		return ""
 	}
-	var origin struct {
-		Platform string `json:"platform"`
-		GroupID  string `json:"groupId"`
-		UserID   string `json:"userId"`
-	}
-	_ = json.Unmarshal(sess.Origin, &origin)
 	if userID == "" {
 		userID = origin.UserID
 	}
@@ -735,12 +727,8 @@ func (h *handler) recentPeerDiscussionsForAgent(ctx context.Context, tenant stri
 
 	var out []string
 	for _, ps := range peerSessions {
-		var origin struct {
-			SenderAgentID string `json:"senderAgentId"`
-			SpaceID       string `json:"spaceId"`
-		}
-		_ = json.Unmarshal([]byte(ps.Origin), &origin)
-		if origin.SpaceID != "" && origin.SpaceID != self.SpaceID {
+		var origin botOrigin
+		if json.Unmarshal([]byte(ps.Origin), &origin) != nil || origin.BotMode || (origin.SpaceID != "" && origin.SpaceID != self.SpaceID) {
 			continue
 		}
 		peerLabel := strings.TrimPrefix(strings.TrimSpace(ps.Title), "From ")
@@ -795,12 +783,15 @@ func (h *handler) recentUserDMExcerpts(ctx context.Context, tenant, agentID, use
 	prefix := "zakurabot:" + tenant + ":" + userID + ":%:" + agentID
 	var thread struct {
 		SessionID string `gorm:"column:session_id"`
+		Origin    string `gorm:"column:origin_json"`
 	}
-	err := h.deps.Gorm.WithContext(ctx).Table("agent_channel_threads").
-		Select("session_id").
-		Where("tenant_id = ? AND external_thread_key LIKE ?", tenant, prefix).
-		Order("updated_at DESC").Take(&thread).Error
-	if err != nil || thread.SessionID == "" {
+	err := h.deps.Gorm.WithContext(ctx).Table("agent_channel_threads AS t").
+		Select("t.session_id, s.origin_json").
+		Joins("JOIN cloud_agent_sessions s ON s.id = t.session_id AND s.tenant_id = t.tenant_id").
+		Where("t.tenant_id = ? AND s.agent_id = ? AND t.external_thread_key LIKE ?", tenant, agentID, prefix).
+		Order("t.updated_at DESC").Take(&thread).Error
+	var origin botOrigin
+	if err != nil || thread.SessionID == "" || json.Unmarshal([]byte(thread.Origin), &origin) != nil || origin.BotMode || origin.UserID != userID {
 		return nil
 	}
 	var events []struct {
@@ -950,7 +941,7 @@ type botUserProfileRow struct {
 func (s *Store) touchBotUserProfile(ctx context.Context, tenant, agentID, userID, userName, channelKind, groupID, note string) {
 	userID = strings.TrimSpace(userID)
 	agentID = strings.TrimSpace(agentID)
-	if tenant == "" || agentID == "" || userID == "" || ctx.Err() != nil {
+	if tenant == "" || agentID == "" || userID == "" || ctx.Err() != nil || memoryTurnScopeFromContext(ctx).ScopeKind == botMemoryScope {
 		return
 	}
 	nowStr := runtimeTimeString(s.now())
@@ -1118,20 +1109,21 @@ func (h *handler) upsertConsolidatedMemory(ctx context.Context, tenant, agent st
 	if in.Content == "" {
 		return Memory{}, ErrNotFound
 	}
-	userID := ""
-	if in.UserID != nil {
-		userID = strings.TrimSpace(*in.UserID)
+	if err := bindMemoryScope(ctx, agent, &in); err != nil {
+		return Memory{}, err
 	}
 	if in.Layer == "preference" || in.Layer == "fact" || in.Layer == "social" || in.Layer == "episode" {
 		var existing []memoryCandidateRow
-		q := h.deps.Gorm.WithContext(ctx).Table("memories").Select(memoryCandidateColumns).
-			Where("tenant_id = ? AND agent_id = ? AND layer = ?", tenant, agent, in.Layer)
-		if userID != "" {
-			q = q.Where("(user_id = ? OR user_id IS NULL OR user_id = '')", userID)
+		q := memoryRows(ctx, h.deps.Gorm, tenant, agent).Select(memoryCandidateColumns).Where("layer = ?", in.Layer)
+		// Never merge private details into a shared row.
+		if in.UserID != nil && strings.TrimSpace(*in.UserID) != "" {
+			q = q.Where("user_id = ?", strings.TrimSpace(*in.UserID))
 		} else {
 			q = q.Where("(user_id IS NULL OR user_id = '')")
 		}
-		_ = q.Order("updated_at DESC").Limit(60).Scan(&existing).Error
+		if err := q.Order("updated_at DESC").Limit(60).Scan(&existing).Error; err != nil {
+			return Memory{}, err
+		}
 
 		threshold := 0.65
 		if in.Layer == "episode" {
@@ -1166,9 +1158,7 @@ func (h *handler) upsertConsolidatedMemory(ctx context.Context, tenant, agent st
 			if in.Importance != "" {
 				updates["importance"] = in.Importance
 			}
-			if err := h.deps.Gorm.WithContext(ctx).Table("memories").
-				Where("tenant_id = ? AND agent_id = ? AND id = ?", tenant, agent, target.ID).
-				Updates(updates).Error; err == nil {
+			if result := memoryRows(ctx, h.deps.Gorm, tenant, agent).Where("id = ?", target.ID).Updates(updates); result.Error == nil && result.RowsAffected > 0 {
 				if cfg, cfgErr := h.agentEmbeddingConfig(ctx, tenant, agent); cfgErr == nil && cfg != nil {
 					if vector, model, embedErr := h.embedMemoryText(ctx, tenant, cfg, in.Content); embedErr == nil {
 						_ = h.setMemoryEmbedding(ctx, tenant, agent, target.ID, in.Content, vector, model)

@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, raw json.RawMessage) (json.RawMessage, error) {
+func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, raw json.RawMessage, callIDs ...string) (json.RawMessage, error) {
 	var input struct {
 		Action, Target, Name, Message, Instructions string
 		Members                                     []string
@@ -50,6 +50,26 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			return nil, err
 		}
 	}
+	caller, err := h.store.GetSession(ctx, tenant, id, session)
+	if err != nil {
+		return nil, err
+	}
+	var origin botOrigin
+	if err := json.Unmarshal(caller.Origin, &origin); err != nil {
+		return nil, err
+	}
+	if origin.BotMode {
+		if err := h.store.validateBotScope(ctx, tenant, caller, origin); err != nil {
+			return nil, err
+		}
+		switch input.Action {
+		case "list":
+			return h.listSpaceBots(ctx, tenant, source.SpaceID, id, false)
+		case "send":
+		default:
+			return nil, errors.New("Bot sessions support only space_bots list and send")
+		}
+	}
 	switch input.Action {
 	case "list":
 		if hasActor && actor.UserID != "" {
@@ -77,10 +97,14 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 			}
 			return builtinJSON(roster)
 		}
-		return h.listSpacePeersWithoutUserActor(ctx, tenant, source.SpaceID, id)
+		return h.listSpaceBots(ctx, tenant, source.SpaceID, id, true)
 	case "send":
 		runID, _ := ctx.Value(computerRunKey{}).(string)
-		return h.deliverPeerBotMessage(ctx, tenant, id, session, runID, "", peerSendInput{
+		var callID string
+		if len(callIDs) != 0 {
+			callID = callIDs[0]
+		}
+		return h.deliverPeerBotMessage(ctx, tenant, id, session, runID, callID, peerSendInput{
 			Target:         input.Target,
 			Message:        input.Message,
 			Wait:           input.Wait,
@@ -204,17 +228,55 @@ func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 // Each receiving agent has its own execution context for this peer. Neither
 // admission nor publication touches a person's device binding or chat thread.
 func (s *Store) peerInbox(ctx context.Context, tenant string, sender Agent, recipient string) (string, error) {
-	key, _ := json.Marshal([]string{tenant, sender.SpaceID, sender.ID, recipient})
-	sid := fmt.Sprintf("peer-%x", sha256.Sum256(key))
-	origin, _ := json.Marshal(map[string]string{"platform": "agent-peer", "senderAgentId": sender.ID, "recipientAgentId": recipient, "spaceId": sender.SpaceID})
+	return s.ensurePeerInbox(ctx, tenant, sender, recipient, peerScope{})
+}
+
+type peerScope struct {
+	userID, projectID string
+	project           *string
+}
+
+func (scope peerScope) inboxID(tenant, space, sender, recipient string) string {
+	parts := []string{tenant, space, sender, recipient}
+	if scope.userID != "" {
+		parts = append(parts, scope.userID, scope.projectID)
+	}
+	key, _ := json.Marshal(parts)
+	return fmt.Sprintf("peer-%x", sha256.Sum256(key))
+}
+
+func (s *Store) ensurePeerInbox(ctx context.Context, tenant string, sender Agent, recipient string, scope peerScope) (string, error) {
+	sid := scope.inboxID(tenant, sender.SpaceID, sender.ID, recipient)
+	fields := map[string]any{"platform": "agent-peer", "senderAgentId": sender.ID, "recipientAgentId": recipient, "spaceId": sender.SpaceID}
+	if scope.userID != "" {
+		fields["botMode"], fields["userId"], fields["projectId"] = true, scope.userID, scope.projectID
+	}
+	origin, _ := json.Marshal(fields)
 	now := runtimeTimeString(s.now())
 	err := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO cloud_agent_sessions(id,tenant_id,agent_id,title,status,kind,origin_json,draft_text,last_seq,created_at,updated_at) VALUES(?,?,?,?,'active','system',?,'',0,?,?) ON CONFLICT(id) DO NOTHING`, sid, tenant, recipient, "From "+sender.Name, string(origin), now, now).Error; err != nil {
+		if err := tx.Exec(`INSERT INTO cloud_agent_sessions(id,tenant_id,agent_id,title,status,kind,origin_json,project,created_by_user_id,draft_text,last_seq,created_at,updated_at) VALUES(?,?,?,?,'active','system',?,?,?,'',0,?,?) ON CONFLICT(id) DO NOTHING`, sid, tenant, recipient, "From "+sender.Name, string(origin), scope.project, nullString(scope.userID), now, now).Error; err != nil {
 			return err
 		}
 		return tx.Exec(computers.InitializeSessionDefaultSQL, sid, tenant).Error
 	})
-	return sid, err
+	if err != nil {
+		return "", err
+	}
+	sess, err := s.GetSession(ctx, tenant, recipient, sid)
+	if err != nil {
+		return "", err
+	}
+	var saved botOrigin
+	if json.Unmarshal(sess.Origin, &saved) != nil || saved.Platform != "agent-peer" || saved.SenderAgentID != sender.ID || saved.RecipientAgentID != recipient || saved.SpaceID != sender.SpaceID ||
+		saved.BotMode != (scope.userID != "") || saved.UserID != scope.userID || saved.ProjectID != scope.projectID {
+		return "", ErrConflict
+	}
+	if saved.BotMode {
+		if err := s.validateBotScope(ctx, tenant, sess, saved); err != nil {
+			return "", err
+		}
+	}
+	return sid, nil
 }
 
 func (h *handler) resolveSpaceGroupMembers(ctx context.Context, tenant, spaceID string, rawMembers []string, bindings map[string]string) []string {
@@ -277,11 +339,7 @@ func (h *handler) resolveSpaceGroupMembers(ctx context.Context, tenant, spaceID 
 	return out
 }
 
-func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, spaceID string, selfID ...string) (json.RawMessage, error) {
-	currentID := ""
-	if len(selfID) > 0 {
-		currentID = selfID[0]
-	}
+func (h *handler) listSpaceBots(ctx context.Context, tenant, spaceID, currentID string, includeGroups bool) (json.RawMessage, error) {
 	var rows []agentColumns
 	if err := h.deps.Gorm.WithContext(ctx).Table("agents").
 		Select(agentColumnsList).
@@ -293,7 +351,7 @@ func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, sp
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		a := r.agent()
-		if strings.TrimSpace(a.Description) == "Bot group" {
+		if strings.TrimSpace(a.Description) == "Bot group" || strings.Contains(string(a.Config), `"botGroupMembers"`) {
 			continue
 		}
 		entry := map[string]any{
@@ -308,6 +366,9 @@ func (h *handler) listSpacePeersWithoutUserActor(ctx context.Context, tenant, sp
 			entry["isSelf"] = true
 		}
 		out = append(out, entry)
+	}
+	if !includeGroups {
+		return builtinJSON(out)
 	}
 	if groups, err := h.store.ListBotGroups(ctx, tenant, spaceID); err == nil {
 		for _, g := range groups {

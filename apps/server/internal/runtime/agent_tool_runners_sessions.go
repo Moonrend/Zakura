@@ -96,7 +96,7 @@ func (h *handler) runListSessions(ctx context.Context, tenant, agent string, arg
 	if kind != "" {
 		kinds = []string{kind}
 	}
-	sessions, err := h.store.ListSessions(ctx, tenant, agent, kinds, limit, 0)
+	sessions, err := h.store.ListSessions(context.WithValue(ctx, historyToolKey{}, true), tenant, agent, kinds, limit, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (h *handler) runSearchSessions(ctx context.Context, tenant, agent string, a
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := h.store.searchHistory(ctx, tenant, owner, query, kind, builtinStringArg(args, "session_id"), limit)
+	sessions, err := h.store.searchHistory(context.WithValue(ctx, historyToolKey{}, true), tenant, owner, query, kind, builtinStringArg(args, "session_id"), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +203,24 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		return nil, ErrNotFound
 	}
 	source := strings.TrimSpace(builtinStringArg(parsed, "source"))
+	var peerCtx peerScope
+	var callerOrigin botOrigin
+	if session != "" {
+		caller, err := h.store.GetSession(ctx, tenant, agent, session)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(caller.Origin, &callerOrigin); err != nil {
+			return nil, err
+		}
+		peerCtx, err = h.store.peerScopeFor(ctx, tenant, caller, callerOrigin)
+		if err != nil {
+			return nil, err
+		}
+		if callerOrigin.BotMode && ((source != "" && source != "agent") || strings.HasPrefix(sessionID, "grp_")) {
+			return nil, ErrNotFound
+		}
+	}
 	if peerRef := strings.TrimSpace(builtinStringArg(parsed, "peer_agent")); peerRef != "" {
 		selfAgent, err := h.store.GetAgent(ctx, tenant, agent)
 		if err != nil {
@@ -212,7 +230,10 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 		if err != nil {
 			return nil, err
 		}
-		peerSID, err := h.store.peerInbox(ctx, tenant, peerAgent, selfAgent.ID)
+		if callerOrigin.BotMode && callerOrigin.Platform == "agent-peer" && callerOrigin.SenderAgentID != peerAgent.ID {
+			return nil, ErrNotFound
+		}
+		peerSID, err := h.store.ensurePeerInbox(ctx, tenant, peerAgent, selfAgent.ID, peerCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -258,14 +279,38 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 	if err != nil {
 		return nil, err
 	}
-	if _, err := h.store.GetSession(ctx, tenant, owner, sessionID); err != nil {
+	targetSess, err := h.store.GetSession(ctx, tenant, owner, sessionID)
+	if err != nil {
 		return nil, err
+	}
+	var targetOrigin botOrigin
+	if len(targetSess.Origin) != 0 && json.Unmarshal(targetSess.Origin, &targetOrigin) != nil {
+		return nil, ErrNotFound
+	}
+	if targetOrigin.BotMode || callerOrigin.BotMode {
+		if !callerOrigin.BotMode || !targetOrigin.BotMode || owner != agent {
+			return nil, ErrNotFound
+		}
+		if sessionID != session {
+			if callerOrigin.Platform == "agent-peer" || targetOrigin.Platform != "agent-peer" || targetOrigin.UserID != peerCtx.userID || targetOrigin.ProjectID != peerCtx.projectID || targetOrigin.SpaceID != callerOrigin.SpaceID {
+				return nil, ErrNotFound
+			}
+			if _, err := h.store.peerScopeFor(ctx, tenant, targetSess, targetOrigin); err != nil {
+				return nil, err
+			}
+		}
 	}
 	from := " FROM cloud_agent_events e JOIN cloud_agent_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.agent_id=? AND s.id=?"
 	scope := agent
 	if space, ok := gatewaySpace(owner); ok {
 		from = " FROM gateway_events e JOIN gateway_sessions s ON s.id=e.session_id WHERE s.tenant_id=? AND s.space_id=? AND s.id=?"
 		scope = space
+	}
+	messageTypes, aroundTypes := `('user_message','agent_message','assistant_message','bot_message')`, searchableEventTypesSQL
+	if targetOrigin.BotMode && targetOrigin.Platform == "agent-peer" {
+		// Neither query may reveal private completions or tool calls in a peer inbox.
+		messageTypes = `('agent_message','bot_message')`
+		aroundTypes = messageTypes
 	}
 	if seq := builtinIntArg(parsed, "around_seq", 0); seq > 0 {
 		body := sqliteHistoryText
@@ -278,13 +323,13 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 			Text string `json:"text" gorm:"column:body"`
 		}
 		rows := make([]eventRow, 0)
-		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body`+from+` AND e.seq BETWEEN ? AND ? AND e.type IN `+searchableEventTypesSQL+` ORDER BY e.seq`, tenant, scope, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
+		err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT e.seq,e.type,substr(`+body+`,1,8192) AS body`+from+` AND e.seq BETWEEN ? AND ? AND e.type IN `+aroundTypes+` ORDER BY e.seq`, tenant, scope, sessionID, max(1, seq-4), int64(seq)+4).Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}
 		return builtinJSON(map[string]any{"events": rows, "sessionId": sessionID})
 	}
-	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ('user_message','agent_message','assistant_message','bot_message')`
+	query := `SELECT e.seq,e.type,e.payload_json,e.created_at` + from + ` AND e.type IN ` + messageTypes
 	params := []any{tenant, scope, sessionID}
 	if text := strings.TrimSpace(builtinStringArg(parsed, "query")); text != "" {
 		field := "json_extract(e.payload_json,'$.content')"
@@ -326,17 +371,31 @@ func (h *handler) runGetMessages(ctx context.Context, tenant, agent, session str
 			continue
 		}
 		var payload struct {
-			Content          string `json:"content"`
-			BotName          string `json:"botName"`
-			SenderAgentID    string `json:"senderAgentId"`
-			SenderName       string `json:"senderName"`
-			RecipientAgentID string `json:"recipientAgentId"`
-			PeerDirection    string `json:"peerDirection"`
+			Options          json.RawMessage `json:"options"`
+			MessageID        string          `json:"messageId"`
+			Content          string          `json:"content"`
+			BotName          string          `json:"botName"`
+			SenderAgentID    string          `json:"senderAgentId"`
+			SenderName       string          `json:"senderName"`
+			RecipientAgentID string          `json:"recipientAgentId"`
+			PeerDirection    string          `json:"peerDirection"`
 		}
 		if json.Unmarshal([]byte(ev.Payload), &payload) != nil {
 			continue
 		}
 		entry := map[string]any{"seq": ev.Seq, "role": role, "content": payload.Content, "createdAt": ev.CreatedAt}
+		if targetOrigin.Platform == "agent-peer" && (ev.Type == "agent_message" || ev.Type == "bot_message") {
+			entry["messageId"] = payload.MessageID
+			entry["senderAgentId"] = payload.SenderAgentID
+			entry["recipientAgentId"] = payload.RecipientAgentID
+			if meta, ok := extractPeerMetaFromOptions(payload.Options); ok {
+				entry["threadId"] = meta.ThreadID
+				if meta.ReplyToMessageID != "" {
+					entry["replyToMessageId"] = meta.ReplyToMessageID
+				}
+				entry["expectsReply"] = !meta.Conclude
+			}
+		}
 		if ev.Type == "agent_message" {
 			speaker := strings.TrimSpace(payload.SenderName)
 			if speaker == "" {

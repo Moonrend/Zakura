@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 const searchableEventTypesSQL = "('user_message','agent_message','assistant_message','bot_message','tool_call_start','tool_call_args','tool_call_result','run_error','context_compacted')"
@@ -82,7 +80,7 @@ func (s *Store) searchHistory(ctx context.Context, tenant, owner, term, kind, se
 	if !gateway {
 		scoped += " AND s.id NOT LIKE 'acp-task-%'"
 	}
-	actor, hasActor := httpx.PrincipalFrom(ctx)
+	actor, hasActor := historyViewer(ctx)
 	var visibilityArgs []any
 	if hasActor && !gateway {
 		cond, condArgs := zakuraBotSessionVisibilitySQL(pg, "s", actor)
