@@ -76,6 +76,8 @@ export function useSessionDoc(opts: {
     const ytext = doc.getText("draft");
     ytextRef.current = ytext;
     let alive = true;
+    let subscribed = false;
+    let generation = 0;
 
     const onYText = (_event: Y.YTextEvent, tr: Y.Transaction) => {
       if (!alive || tr.origin === LOCAL) return;
@@ -84,7 +86,9 @@ export function useSessionDoc(opts: {
     ytext.observe(onYText);
 
     const onDoc = (update: Uint8Array, txOrigin: unknown) => {
-      if (txOrigin === "remote") return;
+      // Offline changes are sent as a single state-vector diff after rejoining.
+      // Socket.IO buffers would otherwise flush before sync:sub on reconnect.
+      if (txOrigin === "remote" || !subscribed || !socket.connected) return;
       socket.emit("sync:update", { sessionId, update: u8ToB64(update) });
     };
     doc.on("update", onDoc);
@@ -98,12 +102,13 @@ export function useSessionDoc(opts: {
 
     const subscribe = () => {
       if (!alive) return;
-      socket.emit(
+      const attempt = ++generation;
+      socket.timeout(8000).emit(
         "sync:sub",
         { agentId, sessionId, sv: u8ToB64(Y.encodeStateVector(doc)) },
-        (res: { ok: true; update: string; sv?: string } | { ok: false; error: string }) => {
-          if (!alive) return;
-          if (!res?.ok) {
+        (error: Error | null, res?: { ok: true; update: string; sv?: string } | { ok: false; error: string }) => {
+          if (!alive || generation !== attempt) return;
+          if (error || !res?.ok || typeof res.update !== "string") {
             setReady(false);
             return;
           }
@@ -115,11 +120,18 @@ export function useSessionDoc(opts: {
             }
           }
           applyRemoteValue(ytext.toString(), false);
+          subscribed = true;
           setReady(true);
         },
       );
     };
 
+    const disconnect = () => {
+      generation++;
+      subscribed = false;
+      setReady(false);
+    };
+    socket.on("disconnect", disconnect);
     socket.on("connect", subscribe);
     if (socket.connected) subscribe();
 
@@ -142,7 +154,10 @@ export function useSessionDoc(opts: {
       document.removeEventListener("compositionend", onCompEnd, true);
       socket.off("connect", subscribe);
       socket.off("sync:update", onSyncUpdate);
-      socket.emit("sync:unsub", { sessionId });
+      socket.off("disconnect", disconnect);
+      if (socket.connected) socket.emit("sync:unsub", { sessionId });
+      composingRef.current = false;
+      pendingRemoteRef.current = null;
       ytext.unobserve(onYText);
       doc.off("update", onDoc);
       doc.destroy();

@@ -271,6 +271,8 @@ export function Composer({
   onStop,
   textareaRef,
   routeReady,
+  switching,
+  preparing,
   sending: _sending,
   runActive,
   /** 运行中发送按钮的提示（注入 / 排队） */
@@ -340,6 +342,8 @@ export function Composer({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** 是否已配置 chat 模型路由 */
   routeReady: boolean;
+  switching?: boolean;
+  preparing?: boolean;
   sending: boolean;
   runActive: boolean;
   /** 运行中且有内容时，发送按钮的 tooltip */
@@ -465,7 +469,7 @@ export function Composer({
   const uploading = uploads.length > 0;
   // 不因 sending 禁用：首条 POST 进行中也可把下一句入队
   const canSend =
-    routeReady && !uploading && (value.trim().length > 0 || attachments.length > 0);
+    !switching && !preparing && routeReady && !uploading && (value.trim().length > 0 || attachments.length > 0);
 
   const maxTextareaHeight = useMemo(
     () => computeComposerMaxHeight(viewportHeight, keyboardOpen, MAX_TEXTAREA_HEIGHT),
@@ -506,7 +510,7 @@ export function Composer({
   }, [resize, textareaRef]);
 
   /** 运行中有内容时改为「入队」；无内容时仍是停止 */
-  const showStop = runActive && !canSend;
+  const showStop = !switching && runActive && !canSend;
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (slashOpen) {
@@ -649,7 +653,7 @@ export function Composer({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={!routeReady}
+                disabled={switching || !routeReady}
                 onClick={() => onContinue?.()}
                 className="h-7 gap-1 rounded-md border-0 bg-background px-2.5 text-xs font-normal text-foreground/80 shadow-surface-2 hover:text-foreground"
               >
@@ -842,9 +846,11 @@ export function Composer({
           value={value}
           rows={1}
           /* 发送中不禁用输入框：禁用会抢走焦点，且用户常要接着敲下一句 */
-          disabled={!routeReady}
+          disabled={!switching && !routeReady}
           placeholder={
-            !routeReady
+            switching ? "可先编辑，加载完成后发送…"
+              : preparing ? "正在准备 Agent，可先编辑…"
+              : !routeReady
               ? "请先配置 chat 模型路由"
               : editing
                 ? "编辑消息…"
@@ -1055,7 +1061,7 @@ export function Composer({
             <ContextWindowButton
               info={contextWindow}
               open={contextWindowOpen}
-              disabled={!routeReady}
+              disabled={switching || !routeReady}
               compacting={compactingContext}
               onOpenChange={onContextWindowOpenChange}
               onCompact={onCompactContext}

@@ -53,6 +53,8 @@ export type PlatformInfo = {
 
 type ApiInit = RequestInit & {
   json?: unknown;
+  /** Includes response body consumption. Never retries a write. */
+  timeoutMs?: number;
   /**
    * GET 缓存 TTL（毫秒）。默认 2000；`false` / `0` 仅做 in-flight 去重不落缓存。
    * 轮询类接口（如 progress）请传 `false`。
@@ -117,14 +119,24 @@ async function executeRequest<T>(path: string, init?: ApiInit): Promise<T> {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(init.json);
   }
-  const { json: _json, cacheTtlMs: _ttl, ...fetchInit } = init ?? {};
+  const { json: _json, cacheTtlMs: _ttl, timeoutMs, ...fetchInit } = init ?? {};
+  if (timeoutMs) {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    fetchInit.signal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  }
   const res = await fetch(apiUrl(path), {
     credentials: "include",
     ...fetchInit,
     headers,
     body,
   });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const data = (await res.json().catch((error) => {
+    // A broken connection after headers is not an empty successful response.
+    fetchInit.signal?.throwIfAborted();
+    if (res.ok && res.status !== 204 && !(error instanceof SyntaxError)) throw error;
+    if (res.ok && timeoutMs && res.status !== 204) throw new Error("响应不完整，请刷新状态");
+    return {};
+  })) as Record<string, unknown>;
   if (!res.ok) {
     // 封号后旧会话仍能过签名校验，但中间件会回 403；清掉本地 token 并踢回登录页。
     if (
@@ -167,7 +179,7 @@ export async function api<T = unknown>(path: string, init?: ApiInit): Promise<T>
     return executeRequest<T>(path, init);
   }
 
-  const key = requestKey(method, path);
+  const key = `${requestKey(method, path)}:${init?.timeoutMs ?? 0}`;
   const ttl =
     init?.cacheTtlMs === false || init?.cacheTtlMs === 0
       ? 0

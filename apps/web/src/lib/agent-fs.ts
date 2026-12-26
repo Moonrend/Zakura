@@ -325,7 +325,7 @@ export type AgentProject = {
 
 export async function listAgentProjects(agentId: WorkspaceTarget) {
   return api<{ projects: AgentProject[] }>(`${workspaceAPI(agentId)}/projects`, {
-    cacheTtlMs: false,
+    cacheTtlMs: false, timeoutMs: 12000,
   });
 }
 

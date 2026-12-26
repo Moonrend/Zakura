@@ -56,10 +56,10 @@ export function BotMainControls({
     const { signal } = controller;
     let polling = false;
     async function refresh() {
-      if (document.hidden || polling || submitting.current) return;
+      if (signal.aborted || document.hidden || polling || submitting.current) return;
       polling = true;
       try {
-        const latest = await listBotWork(agentId, sessionId, signal);
+        const latest = await listBotWork(agentId, sessionId, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
         if (signal.aborted || submitting.current) return;
         setTasks(latest);
         setLoadError("");
@@ -69,7 +69,7 @@ export function BotMainControls({
         polling = false;
       }
     }
-    void refresh();
+    queueMicrotask(refresh);
     const timer = window.setInterval(refresh, open ? 4000 : 15000);
     document.addEventListener("visibilitychange", refresh);
     return () => {

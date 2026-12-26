@@ -20,7 +20,7 @@ export type BotWorkAction =
 export async function startBotMain(agentId: string, project?: string) {
   const { session } = await api<{ session: { sessionId: string } }>(
     `/api/zakurabot/sessions/${encodeURIComponent(agentId)}`,
-    { method: "POST", json: { action: "start", ...(project ? { project } : {}) } },
+    { method: "POST", timeoutMs: 30000, json: { action: "start", ...(project ? { project } : {}) } },
   );
   if (!session.sessionId) throw new Error("无法打开主会话");
   return session.sessionId;
@@ -45,7 +45,7 @@ export async function submitBotWork(
   requestId: string,
 ) {
   const { task } = await api<{ task: BotWorkTask }>(workPath(agentId), {
-    method: "POST",
+    method: "POST", timeoutMs: 30000,
     json: { sessionId, ...command, requestId },
   });
   return task;

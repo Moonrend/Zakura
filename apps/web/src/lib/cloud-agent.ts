@@ -1127,14 +1127,13 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       items.push({
         kind: "error",
         id: ev.id,
-        message: typeof p.message === "string" ? p.message : "未知错误",
+        message: typeof p.message === "string" ? p.message : typeof p.error === "string" ? p.error : "未知错误",
         seq: ev.seq,
       });
-      continue;
     }
     // Run 结束：把该 Run 里仍挂着的工具调用收尾，避免永远显示「运行中」
     // （服务端已为取消补发结果事件；这里兜底历史数据与进程中断的情况）
-    if (ev.type === "run_end") {
+    if (ev.type === "run_end" || ev.type === "run_error") {
       const status = typeof p.status === "string" ? p.status : "";
       if (status === "completed") continue;
       for (const [id, call] of toolMap) {
@@ -1480,7 +1479,7 @@ export function buildGatewayConversationTurns(events: CloudAgentEvent[]): Conver
   let latestRun: string | null = null;
   for (const ev of events) {
     if (ev.type === "run_start") latestRun = ev.runId;
-    else if (ev.type === "run_end" && ev.runId === latestRun) latestRun = null;
+    else if ((ev.type === "run_end" || ev.type === "run_error") && ev.runId === latestRun) latestRun = null;
   }
   if (latestRun && turns.length) turns[turns.length - 1]!.activeRunId = latestRun;
   return turns;
@@ -1498,7 +1497,7 @@ export async function listCloudSessions(
   const qs = params.toString();
   return api<{ sessions: CloudSession[] }>(
     `${sessionBase(agentId)}${qs ? `?${qs}` : ""}`,
-    { cacheTtlMs: false },
+    { cacheTtlMs: false, timeoutMs: 12000 },
   );
 }
 
@@ -1519,6 +1518,7 @@ export async function createCloudSession(
   },
 ) {
   return api<CloudSession>(`/api/agents/${agentId}/cloud/sessions`, {
+    timeoutMs: 30000,
     method: "POST",
     json: {
       title,
@@ -1532,7 +1532,7 @@ export async function createCloudSession(
 export async function getCloudSession(
   agentId: string,
   sessionId: string,
-  opts: number | { afterSeq?: number; beforeSeq?: number; aroundSeq?: number } = 0,
+  opts: number | { afterSeq?: number; beforeSeq?: number; aroundSeq?: number; signal?: AbortSignal } = 0,
 ) {
   const afterSeq = typeof opts === "number" ? opts : (opts.afterSeq ?? 0);
   const beforeSeq = typeof opts === "number" ? undefined : opts.beforeSeq;
@@ -1550,6 +1550,8 @@ export async function getCloudSession(
     /** 服务端排队中的后续消息（跨设备同步） */
     queue?: CloudAgentQueuedMessage[];
   }>(`${sessionBase(agentId)}/${sessionId}?${qs}`, {
+    signal: typeof opts === "number" ? undefined : opts.signal,
+    timeoutMs: 12000,
     cacheTtlMs: false,
   });
 }
@@ -1597,18 +1599,19 @@ export async function forkCloudSession(agentId: string, sessionId: string, title
     mode: "copy";
     session: CloudSession | null;
   }>(`/api/agents/${agentId}/cloud/sessions/${sessionId}/fork`, {
+    timeoutMs: 30000,
     method: "POST",
     json: title ? { title } : {},
   });
 }
 
 export async function deleteCloudSession(agentId: string, sessionId: string) {
-  return api(`${sessionBase(agentId)}/${sessionId}`, { method: "DELETE" });
+  return api(`${sessionBase(agentId)}/${sessionId}`, { method: "DELETE", timeoutMs: 12000 });
 }
 
 export async function fetchComposerCapabilities(agentId: string) {
   return api<ComposerCapabilities>(`/api/agents/${agentId}/cloud/composer`, {
-    cacheTtlMs: false,
+    cacheTtlMs: false, timeoutMs: 12000,
   });
 }
 
@@ -1639,6 +1642,7 @@ export async function sendCloudMessage(
     messageId?: string;
     mode?: CloudAgentFollowUpMode;
   }>(`/api/agents/${agentId}/cloud/sessions/${sessionId}/messages`, {
+    timeoutMs: 30000,
     method: "POST",
     json,
   });
@@ -1656,12 +1660,13 @@ export async function regenerateCloudRun(
   if (options && Object.keys(options).length > 0) json.options = options;
   return api<{ runId: string }>(
     `/api/agents/${agentId}/cloud/sessions/${sessionId}/regenerate`,
-    { method: "POST", json },
+    { method: "POST", timeoutMs: 30000, json },
   );
 }
 
 export async function cancelCloudRun(agentId: string, sessionId: string, runId?: string) {
   return api<{ ok: boolean }>(`/api/agents/${agentId}/cloud/sessions/${sessionId}/cancel`, {
+    timeoutMs: 30000,
     method: "POST",
     json: { runId },
   });
@@ -1742,7 +1747,7 @@ export type CloudSessionCompactionResult = {
 export async function compactCloudSession(agentId: string, sessionId: string, runId?: string) {
   return api<CloudSessionCompactionResult>(
     `/api/agents/${agentId}/cloud/sessions/${sessionId}/compact`,
-    { method: "POST", json: runId ? { runId } : {} },
+    { method: "POST", timeoutMs: 30000, json: runId ? { runId } : {} },
   );
 }
 
@@ -1753,7 +1758,7 @@ export async function retryCloudRun(
   options?: CloudAgentRunOptions,
 ) {
   return api<{ runId: string }>(`/api/agents/${agentId}/cloud/sessions/${sessionId}/retry`, {
-    method: "POST",
+    method: "POST", timeoutMs: 30000,
     json: options && Object.keys(options).length > 0 ? { options } : {},
   });
 }
@@ -1767,6 +1772,7 @@ export async function continueCloudRun(
   return api<{ runId: string }>(
     `/api/agents/${agentId}/cloud/sessions/${sessionId}/continue`,
     {
+      timeoutMs: 30000,
       method: "POST",
       json: options && Object.keys(options).length > 0 ? { options } : {},
     },
@@ -1790,6 +1796,7 @@ export async function updateCloudSession(
   },
 ) {
   return api<CloudSession>(`${sessionBase(agentId)}/${sessionId}`, {
+    timeoutMs: 30000,
     method: "PATCH",
     json: patch,
   });
@@ -1857,7 +1864,7 @@ export async function listModelsByCapability(
         meta?: unknown;
         upstream?: { name?: unknown } | null;
       } | null>;
-    }>(`/api/model-routes?capability=${encodeURIComponent(capability)}`);
+    }>(`/api/model-routes?capability=${encodeURIComponent(capability)}`, { timeoutMs: 12000 });
     const byAlias = new Map<
       string,
       {
@@ -1964,7 +1971,7 @@ export async function listChatModels(): Promise<ChatModelOption[]> {
 export async function getCloudConfig(agentId: string) {
   if (gatewaySpaceId(agentId)) return { cloud: {} as CloudAgentConfig, hasChatRoute: false };
   return api<{ cloud: CloudAgentConfig; hasChatRoute: boolean }>(
-    `/api/agents/${agentId}/cloud/config`,
+    `/api/agents/${agentId}/cloud/config`, { timeoutMs: 12000 },
   );
 }
 
@@ -2027,12 +2034,15 @@ export function subscribeCloudEvents(
   handlers: {
     onEvent: (ev: CloudAgentEvent) => void;
     onReady?: (afterSeq: number) => void;
+    onDisconnect?: () => void;
     onError?: (message: string) => void;
   },
 ): () => void {
   const { socket, release } = acquireSocket();
   let closed = false;
   let lastSeq = afterSeq;
+  let generation = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
 
   const onCloud = (ev: CloudAgentEvent) => {
     if (closed || ev.sessionId !== sessionId) return;
@@ -2041,15 +2051,19 @@ export function subscribeCloudEvents(
   };
 
   const armSubscription = () => {
-    if (closed) return;
-    socket.emit(
+    if (closed || !socket.connected) return;
+    clearTimeout(retry);
+    const attempt = ++generation;
+    socket.timeout(8000).emit(
       "subscribe:session",
       { agentId, sessionId, afterSeq: lastSeq },
-      (res: { ok: true; afterSeq: number } | { ok: false; error: string }) => {
-        if (closed) return;
-        if (res?.ok) {
-          if (res.afterSeq > lastSeq) lastSeq = res.afterSeq;
-          handlers.onReady?.(lastSeq);
+      (error: Error | null, res?: { ok: true; afterSeq: number } | { ok: false; error: string }) => {
+        if (closed || generation !== attempt || !socket.connected) return;
+        if (error) {
+          handlers.onDisconnect?.();
+          retry = setTimeout(armSubscription, 3000);
+        } else if (res?.ok) {
+          handlers.onReady?.(res.afterSeq);
         } else {
           handlers.onError?.(res?.error ?? "subscribe failed");
         }
@@ -2057,21 +2071,31 @@ export function subscribeCloudEvents(
     );
   };
 
+  const onDisconnect = () => {
+    generation++;
+    clearTimeout(retry);
+    if (!closed) handlers.onDisconnect?.();
+  };
   const onConnectError = (err: Error) => {
     if (closed) return;
     // 中间件拒绝（鉴权失败）：socket.active 为 false，不会自动重试，属终态需上报。
     // 传输错误：active 仍为 true，Socket.IO 正在退避重连，保持安静 —— 否则调用方
     // 的 toast.error 会随每次重试刷屏。
     if (!socket.active) handlers.onError?.(err.message);
+    else handlers.onDisconnect?.();
   };
 
   socket.on("cloud", onCloud);
+  socket.on("disconnect", onDisconnect);
   socket.on("connect", armSubscription);
   socket.on("connect_error", onConnectError);
   if (socket.connected) armSubscription();
+  else if (!socket.active) socket.connect();
 
   return () => {
     closed = true;
+    clearTimeout(retry);
+    socket.off("disconnect", onDisconnect);
     socket.off("cloud", onCloud);
     socket.off("connect", armSubscription);
     socket.off("connect_error", onConnectError);

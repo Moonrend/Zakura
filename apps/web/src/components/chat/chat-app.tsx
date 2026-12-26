@@ -138,6 +138,7 @@ import {
   type SessionKindsFilter,
 } from "@/lib/cloud-agent";
 import { formatSize, fsUploadWithProgress, listAgentProjects, createAgentProject, deleteAgentProject, type AgentProject } from "@/lib/agent-fs";
+import { activeRun, mergeEvents, sessionFeed } from "@/lib/session-feed";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { ChatMessages } from "./chat-messages";
@@ -247,6 +248,8 @@ export function ChatApp() {
   const [createGroupWithBotId, setCreateGroupWithBotId] = useState<string | null>(null);
   const [botInboxRefreshNonce, setBotInboxRefreshNonce] = useState(0);
   const [botGroupMembers, setBotGroupMembers] = useState<SpaceBotMember[]>([]);
+  const [groupActivitySeq, setGroupActivitySeq] = useState(0);
+  const [groupRunning, setGroupRunning] = useState(false);
   const [botGroupActiveMembers, setBotGroupActiveMembers] = useState<SpaceBotActiveMember[]>([]);
   const [botGroupReactions, setBotGroupReactions] = useState<Record<string, BotMessageReaction[]>>({});
   const [botReplyTarget, setBotReplyTarget] = useState<BotReplyTarget | null>(null);
@@ -303,9 +306,22 @@ export function ChatApp() {
    */
   const [pendingSessionId, setPendingSessionId] = useState<string | null>(null);
   const pendingSessionRequestRef = useRef(0);
+  const historyRequest = useRef<AbortController | null>(null);
+  const olderRequest = useRef<AbortController | null>(null);
+  const feedRef = useRef<ReturnType<typeof sessionFeed> | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const retryStream = useRef(false);
+  const [streamAttempt, setStreamAttempt] = useState(0);
+  const [checkedRun, setCheckedRun] = useState<{ sid: string; seq: number; id: string | null } | null>(null);
   const [transcriptSwitchTick, setTranscriptSwitchTick] = useState(0);
   const [input, setInput] = useState("");
+  // Do not edit the previous session's Y.Doc while its replacement is loading.
+  const [openingDrafts, setOpeningDrafts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [historyError, setHistoryError] = useState<{ aid: string; sid: string; message: string } | null>(null);
+  const [configError, setConfigError] = useState(false);
   const [agentReady, setAgentReady] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mainPane, setMainPane] = useState<"chat" | "files" | "tasks" | "projects" | "project-settings">(
@@ -358,6 +374,7 @@ export function ChatApp() {
   ]);
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
   const [draftProject, setDraftProject] = useState<string | null>(null);
+  const [preparingDraft, setPreparingDraft] = useState(false);
   const [acpPreparingProfileId, setAcpPreparingProfileId] = useState<string | null>(null);
   const [acpControlPending, setAcpControlPending] = useState<
     "mode" | "model" | "reasoning" | null
@@ -390,37 +407,46 @@ export function ChatApp() {
     return () => { acpAuthRefreshRef.current += 1; };
   }, [agentId, sessionId]);
 
-  // 防止 prepareAcpDraft 返回后 Socket.IO 加入房间前丢失 acp.runtime.updated 事件，
-  // 在 starting 状态下做轻量级兜底轮询，就绪或失败后立即停止。
-  const acpStarting = acpRuntime?.state === "starting" || Boolean(acpPreparingProfileId);
+  const [acpCheck, setAcpCheck] = useState(0);
+  const [acpNotice, setAcpNotice] = useState<string | null>(null);
+  const acpRevision = useRef(0);
+  const acpStarting = acpRuntime?.state === "starting";
+  // A live runtime update supersedes any status read already in flight. Check
+  // once on entry, then back off while starting rather than polling forever at 1 Hz.
   useEffect(() => {
-    if (!agentId || !sessionId || sessionAgentId !== agentId || !acpStarting || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
+    setAcpNotice(null);
+    if (!agentId || !sessionId || sessionAgentId !== agentId || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
     let cancelled = false;
     let timer: number | undefined;
-    const aid = agentId;
-    const sid = sessionId;
-    const poll = async () => {
+    const controller = new AbortController();
+    const revision = acpRevision.current;
+    const poll = async (attempt: number) => {
+      if (cancelled || revision !== acpRevision.current) return;
       try {
-        const status = await fetchAcpRuntime(aid, sid);
-        if (cancelled || sessionIdRef.current !== sid || acpAuthAgentRef.current !== aid) return;
-        setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+        const status = await fetchAcpRuntime(agentId, sessionId, controller.signal);
+        if (cancelled || sessionIdRef.current !== sessionId || revision !== acpRevision.current) return;
+        setAcpRuntime(prev => mergeAcpRuntime(prev, status, { authoritative: true }));
         if (status.state !== "starting") {
           setAcpPreparingProfileId(null);
+          setAcpNotice(null);
+          if (shouldReportAcpStartupError(status) && isLikelyAcpImageUpgradeError(status.error)) notifyAcpStartFailed();
           return;
         }
+        setAcpNotice(attempt >= 3 ? "Agent 仍在启动，可继续编辑或重新检查。" : null);
       } catch {
-        // 瞬时网络波动不中断轮询
+        if (cancelled || revision !== acpRevision.current) return;
+        setAcpNotice("无法确认 Agent 状态，请检查连接。");
+        if (attempt >= 3) return;
       }
-      if (!cancelled) {
-        timer = window.setTimeout(() => void poll(), 1200);
-      }
+      timer = window.setTimeout(() => void poll(attempt + 1), Math.min(15000, 1200 * 2 ** attempt));
     };
-    timer = window.setTimeout(() => void poll(), 900);
+    void poll(0);
     return () => {
       cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
+      controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [agentId, sessionId, acpStarting, draftRuntimeId]);
+  }, [agentId, sessionId, sessionAgentId, draftRuntimeId, acpCheck]);
 
   async function refreshAcpAfterAuthentication(aid: string, sid: string) {
     const generation = ++acpAuthRefreshRef.current;
@@ -471,6 +497,8 @@ export function ChatApp() {
     try {
       const status = await reconnectAcpRuntime(aid, sid);
       if (current()) {
+        acpRevision.current++;
+        if (status.state === "starting") setAcpCheck(n => n + 1);
         setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
         setAcpAuthDetail(null);
       }
@@ -493,6 +521,9 @@ export function ChatApp() {
     try {
       const status = await closeAcpRuntime(aid, sid);
       if (current()) {
+        acpRevision.current++;
+        setAcpNotice(null);
+        setAcpPreparingProfileId(null);
         setAcpRuntime(status);
         setAcpAuthDetail("Agent 进程已关闭，对话、凭据和队列已保留；需要时请显式重新连接。");
       }
@@ -516,7 +547,7 @@ export function ChatApp() {
     setAcpAuthPending(true);
     try {
       const status = await api<ChatAcpAuthStatus>(`/api/agents/${encodeURIComponent(aid)}/sessions/${encodeURIComponent(sid)}/acp/authenticate`, {
-        method: "POST", json: { methodId: method.id },
+        method: "POST", timeoutMs: 30000, json: { methodId: method.id },
       });
       if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
       setAcpRuntime(status);
@@ -563,6 +594,7 @@ export function ChatApp() {
   /** 已应用的队列快照 seq：重放/乱序事件不回退队列 */
   const queueSeqRef = useRef(0);
   /** 发送串行链：多次快速发送按序到达服务端（顺序由服务端队列保证） */
+  const cancelling = useRef(false);
   const sendChainRef = useRef<Promise<unknown>>(Promise.resolve());
   /** 当前会话 id 的同步镜像：串行链内的发送不能读过期的 state */
   const sessionIdRef = useRef<string | null>(null);
@@ -617,6 +649,24 @@ export function ChatApp() {
     textareaRef: composerRef,
     onValueChange: setInput,
   });
+  // A locally created session inherits the current composer. Seed its new
+  // Y.Text before the first sync ACK can replace early edits with an empty doc.
+  const createdDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId || sessionId !== createdDraftRef.current || agentId !== sessionAgentId) return;
+    createdDraftRef.current = null;
+    if (input) bindValueChange(input);
+  }, [agentId, sessionId, sessionAgentId, input, bindValueChange]);
+
+  function carryDraftTo(sid: string) {
+    createdDraftRef.current = sid;
+    if (agentId && draftKeyRef.current === "__new__") {
+      draftsRef.current.delete(`${agentId}:__new__`);
+      try { localStorage.removeItem(`${DRAFT_KEY_PREFIX}:${agentId}:__new__`); } catch { /* storage unavailable */ }
+    }
+    draftKeyRef.current = sid;
+  }
+
   const goPane = useCallback((next: PresencePane) => {
     setMainPane(next);
   }, []);
@@ -691,17 +741,11 @@ export function ChatApp() {
    * 事件窗口里没有 run_start（刚加载/Gateway 会话）时回退会话快照。
    */
   const activeRunId = useMemo(() => {
-    let latest: { runId: string; ended: boolean } | null = null;
-    for (const ev of visibleEvents) {
-      if (ev.type === "run_start" && ev.runId) {
-        latest = { runId: ev.runId, ended: false };
-      } else if (ev.type === "run_end" && ev.runId && latest?.runId === ev.runId) {
-        latest.ended = true;
-      }
+    if (checkedRun && checkedRun.sid === sessionId && checkedRun.seq >= (visibleEvents.at(-1)?.seq ?? 0)) {
+      return checkedRun.id;
     }
-    if (latest) return latest.ended ? null : latest.runId;
-    return activeSession?.activeRunId ?? null;
-  }, [visibleEvents, activeSession?.activeRunId]);
+    return activeRun(visibleEvents, activeSession?.activeRunId ?? null);
+  }, [visibleEvents, activeSession?.activeRunId, checkedRun, sessionId]);
   /**
    * 队列只在运行期存在（停止/完成后服务端自动继续出队），
    * 因此「有排队消息」也按运行中展示，避免出队间隙闪成空闲。
@@ -710,7 +754,7 @@ export function ChatApp() {
   const displayMood = realtimeOffline ? "sleeping" : uploads.length ? "uploading" : sending ? "sending" : mood;
   const runActive = Boolean(activeRunId) || queue.length > 0;
   const canContinue =
-    Boolean(sessionId) && sessionMatchesAgent && hasChatRoute && !runActive && !sending && Boolean(lastCancelledRunId(visibleEvents));
+    Boolean(sessionId) && sessionMatchesAgent && (hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID) && !runActive && !sending && Boolean(lastCancelledRunId(visibleEvents));
 
   // 串行发送链在 state 提交前就可能读取会话 id，保持同步镜像
   useEffect(() => {
@@ -922,6 +966,8 @@ export function ChatApp() {
    * view does not flash placeholders over content the user is already reading.
    */
   const switchingSession = pendingSessionId !== null && pendingSessionId !== sessionId;
+  const openingKey = !botTab && agentId && (switchingSession || (!sessionId && historyError))
+    ? `${agentId}:${pendingSessionId ?? historyError?.sid}` : null;
   const isNewSession = !events.some((ev) => ev.type === "user_message");
   const sessionProject = activeSession?.project ?? draftProject;
   liveRef.current = {
@@ -997,19 +1043,21 @@ export function ChatApp() {
     let cancelled = false;
     (async () => {
       try {
-                    const me = await api<{
-                      user: { id: string; name?: string | null; email: string; avatarRev?: number };
-                      tenant?: { onboardingSteps?: Record<string, unknown> | string };
-                    }>("/api/me");
-                    const preferredDefaultMode = resolveStoredDefaultChatMode(
-                      me.tenant?.onboardingSteps ?? null,
-                    );
-                    setMeUser({
-                      id: me.user.id,
-                      name: me.user.name?.trim() || me.user.email,
-                      email: me.user.email,
-                      avatarRev: me.user.avatarRev ?? 0,
-                    });
+        setBootError(null);
+        const me = await api<{
+          user: { id: string; name?: string | null; email: string; avatarRev?: number };
+          tenant?: { onboardingSteps?: Record<string, unknown> | string };
+        }>("/api/me", { timeoutMs: 12000 });
+        if (cancelled) return;
+        const preferredDefaultMode = resolveStoredDefaultChatMode(
+          me.tenant?.onboardingSteps ?? null,
+        );
+        setMeUser({
+          id: me.user.id,
+          name: me.user.name?.trim() || me.user.email,
+          email: me.user.email,
+          avatarRev: me.user.avatarRev ?? 0,
+        });
         const params = new URLSearchParams(window.location.search);
         const rawFromUrl = params.get("agent");
         const fromUrlGroup =
@@ -1062,7 +1110,10 @@ export function ChatApp() {
         const [spaces, matched, matchedGroup] = await Promise.all([
           fetchSpaces(),
           ref && !ref.startsWith("gateway:") && !ref.startsWith("grp_")
-            ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`).catch(() => [])
+            ? api<AgentListItem[]>(`/api/agents?ref=${encodeURIComponent(ref)}`, { timeoutMs: 12000 }).catch(error => {
+                if (fromUrl && fromUrlSession) throw error;
+                return [];
+              })
             : Promise.resolve([]),
           initialGroupTarget
             ? api<{
@@ -1073,9 +1124,12 @@ export function ChatApp() {
                   description?: string;
                   members?: SpaceBotMember[];
                 };
-              }>(`/api/zakurabot/groups/${encodeURIComponent(initialGroupTarget)}?limit=1`)
+              }>(`/api/zakurabot/groups/${encodeURIComponent(initialGroupTarget)}?limit=1`, { timeoutMs: 12000 })
                 .then((res) => res.group)
-                .catch(() => null)
+                .catch(error => {
+                  if (fromUrlGroup) throw error;
+                  return null;
+                })
             : Promise.resolve(null),
         ]);
         const matchedRef = ref
@@ -1104,7 +1158,7 @@ export function ChatApp() {
           spaces.find((item) => item.isDefault) ||
           spaces[0];
         const agentList = space
-          ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`)
+          ? await api<AgentListItem[]>(`/api/agents?spaceId=${encodeURIComponent(space.id)}`, { timeoutMs: 12000 })
           : [];
         const list: AgentListItem[] = [
           ...agentList.filter((a) => !a.id.startsWith("grp_") && a.description !== "Bot group"),
@@ -1180,6 +1234,9 @@ export function ChatApp() {
             pendingSessionRef.current = { agentId: initial.id, sessionId: fromUrlSession };
           }
         }
+        if (fromUrl && fromUrlSession && !pendingSessionRef.current && !hasPendingPrompt) {
+          throw new Error("无法访问链接中的对话，请检查 Agent 和权限。");
+        }
         autoBotFromInitialSessionRef.current =
           !initialBotMode &&
           !fromUrlMode &&
@@ -1206,72 +1263,99 @@ export function ChatApp() {
           setAgentId(initial?.id ?? null);
         }
       } catch (err) {
+        if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/login");
           return;
         }
-        toast.error(err instanceof Error ? err.message : String(err));
+        setBootError(err instanceof Error ? err.message : String(err));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, bootAttempt]);
 
+  const listRevision = useRef(0);
   const refreshSessions = useCallback(async () => {
     if (!agentId || agentId.startsWith("grp_")) return [];
+    const revision = ++listRevision.current;
     const targetAgent = agentId;
     const kinds = kindsForSidebar(visibleKindsRef.current);
     const res = await listCloudSessions(targetAgent, { kinds, limit: 200 });
-    if (acpAuthAgentRef.current === targetAgent) {
-      setSessions(res.sessions);
-    }
+    if (revision !== listRevision.current || acpAuthAgentRef.current !== targetAgent) return [];
+    const server = res.sessions.find(item => item.id === sessionIdRef.current);
+    if (server && server.lastSeq > seqRef.current && server.activeRunId) feedRef.current?.confirm(seqRef.current);
+    setSessions((prev) => {
+      // A slow sidebar response must not remove a deep-linked session or roll back its metadata.
+      const current = prev.find(item => item.id === sessionIdRef.current);
+      if (!current) return res.sessions;
+      const listed = res.sessions.find(item => item.id === current.id);
+      if (!listed) return [current, ...res.sessions];
+      return listed.lastSeq < current.lastSeq
+        ? res.sessions.map(item => item.id === current.id ? current : item) : res.sessions;
+    });
     return res.sessions;
   }, [agentId]);
+
+  const refreshConfig = useCallback(async (flash = false) => {
+    if (!agentId || botTabRef.current) return;
+    try {
+      const cfg = await getCloudConfig(agentId);
+      if (acpAuthAgentRef.current !== agentId || botTabRef.current) return;
+      setConfigError(false);
+      setHasChatRoute(cfg.hasChatRoute);
+      const defaults = { model: cfg.cloud.model ?? "", modelRouteId: cfg.cloud.modelRouteId ?? null };
+      agentDefaultsRef.current = defaults;
+      const live = liveRef.current;
+      if (!sessionIdRef.current || (live.runtimeId === ZAKURA_RUNTIME_ID && !live.model)) {
+        if (flash && (live.model !== defaults.model || live.modelRouteId !== defaults.modelRouteId)) bumpFlash(["model"]);
+        setModel(defaults.model);
+        setModelRouteId(defaults.modelRouteId);
+      }
+      setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
+    } catch {
+      if (acpAuthAgentRef.current === agentId && !botTabRef.current) setConfigError(true);
+    }
+  }, [agentId, bumpFlash]);
 
   const refreshProjects = useCallback(async () => {
     if (!agentId || gatewaySpaceId(agentId) || agentId.startsWith("grp_")) return;
     try {
       const res = await listAgentProjects(agentId);
-      if (acpAuthAgentRef.current === agentId) setProjects(res.projects);
+      if (acpAuthAgentRef.current === agentId && !botTabRef.current) setProjects(res.projects);
     } catch {
       if (acpAuthAgentRef.current === agentId) setProjects([]);
     }
   }, [agentId]);
 
-  useEffect(() => {
-    if (!botTab || !agentId || isCurrentBotGroup) return;
-    setProjects([]);
-    void refreshProjects();
-  }, [botTab, agentId, isCurrentBotGroup, refreshProjects]);
+  // user_message, run_start, run_end and the POST response can arrive together.
+  const refreshTimer = useRef<number | undefined>(undefined);
+  const scheduleList = useCallback(() => {
+    if (botTabRef.current || !agentId || acpAuthAgentRef.current !== agentId) return;
+    window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(() => void refreshSessions().catch(() => {}), 250);
+  }, [agentId, refreshSessions]);
+  useEffect(() => () => window.clearTimeout(refreshTimer.current), [agentId]);
 
   const mergeEvent = useCallback(
     (ev: CloudAgentEvent) => {
-      setRealtimeOffline(false);
-      setEvents((prev) => {
-        // 事件基本按 seq 顺序到达：尾部追加是 O(1)，只有乱序才走排序兜底。
-        const last = prev[prev.length - 1];
-        if (!last || ev.seq > last.seq) return [...prev, ev];
-        if (prev.some((e) => e.id === ev.id || e.seq === ev.seq)) return prev;
-        return [...prev, ev].sort((a, b) => a.seq - b.seq);
-      });
-      if (ev.seq > seqRef.current) seqRef.current = ev.seq;
+      if (ev.seq <= seqRef.current) return;
+      seqRef.current = ev.seq;
+      if (ev.type === "run_error" && botTabRef.current) toast.error("本次回复失败，请检查对话后重试。");
       if (ev.type === "queue.authorization_required") {
         setAcpAuthDetail("排队消息的原授权已无法确认；请移除该消息，再以当前身份重新发送。重连不会自动重发。");
       }
       if (ev.type === "acp.runtime.updated") {
         const payload = ev.payload as ChatAcpAuthStatus;
+        acpRevision.current++;
+        setAcpNotice(null);
+        if (payload.state === "starting") setAcpCheck(n => n + 1);
         setAcpRuntime((prev) => mergeAcpRuntime(prev, payload, { authoritative: true }));
         if (payload.state !== "starting") setAcpPreparingProfileId(null);
       }
       if ((ev.type === "run_error" || ev.type === "run_end") && liveRef.current.runtimeId !== ZAKURA_RUNTIME_ID) {
-        const aid = acpAuthAgentRef.current;
-        const sid = ev.sessionId;
-        if (aid) void fetchAcpRuntime(aid, sid).then((status) => {
-          if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
-            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
-          }
-        }).catch(() => { /* The persisted run error remains visible. */ });
+        setAcpCheck(n => n + 1);
       }
       // 服务端队列快照：全量替换（只认更新的 seq，重放不回退）
       if (ev.type === "queue_update") {
@@ -1346,6 +1430,11 @@ export function ChatApp() {
             bumpFlash(flashes);
           }
         }
+        if (p.acpState || p.acpError) {
+          acpRevision.current++;
+          setAcpNotice(null);
+          if (p.acpState === "starting") setAcpCheck(n => n + 1);
+        }
         if (p.acpError) {
           setAcpPreparingProfileId(null);
           toast.error(`Agent 启动失败：${p.acpError}`);
@@ -1365,14 +1454,14 @@ export function ChatApp() {
         ev.type === "run_error" ||
         ev.type === "user_message"
       ) {
-        void refreshSessions();
+        scheduleList();
       }
     },
-    [refreshSessions, bumpFlash],
+    [scheduleList, bumpFlash],
   );
 
   const loadSessionInner = useCallback(
-    async (aid: string, sid: string, requestId: number) => {
+    async (aid: string, sid: string, requestId: number, signal: AbortSignal) => {
       if (aid.startsWith("grp_") || sid.startsWith("grp_")) {
         const res = await api<{
           group: {
@@ -1387,9 +1476,10 @@ export function ChatApp() {
           activeMembers?: SpaceBotActiveMember[];
           reactions?: Record<string, BotMessageReaction[]>;
         }>(`/api/zakurabot/groups/${encodeURIComponent(sid)}`, {
-          cacheTtlMs: false,
+          cacheTtlMs: false, signal, timeoutMs: 12000,
         });
         if (requestId !== pendingSessionRequestRef.current) return;
+        if (!Array.isArray(res.events) || res.group?.id !== sid) throw new Error("群聊记录不完整");
         const prevSid = sessionIdRef.current;
         if (prevSid !== null && prevSid !== sid) {
           setTranscriptSwitchTick((n) => n + 1);
@@ -1398,12 +1488,13 @@ export function ChatApp() {
         setBotProject(null);
         setBotGroupMembers(res.group.members ?? []);
         setBotGroupActiveMembers(res.activeMembers ?? []);
+        setGroupActivitySeq(res.events.at(-1)?.seq ?? 0);
         setBotGroupReactions(res.reactions ?? {});
         setBotReplyTarget(null);
         setSessionId(sid);
         setSessionAgentId(aid);
         sessionIdRef.current = sid;
-        setEvents(res.events);
+        setEvents(prev => prevSid === sid ? mergeEvents(prev, res.events) : res.events);
         const hasMore = Boolean(res.hasMore);
         setHasMoreHistory(hasMore);
         hasMoreHistoryRef.current = hasMore;
@@ -1412,18 +1503,19 @@ export function ChatApp() {
         setVariantByMessage({});
         setBranchByParent({});
         setEditingTarget(null);
-        const maxSeq = res.events.reduce((m, e) => Math.max(m, e.seq), 0);
+        const maxSeq = Math.max(prevSid === sid ? seqRef.current : 0, res.events.at(-1)?.seq ?? 0);
         seqRef.current = maxSeq;
         setQueue([]);
         queueSeqRef.current = maxSeq;
         return;
       }
+      const res = await getCloudSession(aid, sid, { signal });
+      if (requestId !== pendingSessionRequestRef.current) return;
+      if (!Array.isArray(res.events) || res.session?.id !== sid) throw new Error("会话记录不完整");
       setBotGroupMembers([]);
       setBotGroupActiveMembers([]);
       setBotGroupReactions({});
       setBotReplyTarget(null);
-      const res = await getCloudSession(aid, sid, 0);
-      if (requestId !== pendingSessionRequestRef.current) return;
       const isZakuraBot = res.session.origin?.platform === "zakurabot";
       setBotThreadId(isZakuraBot ? sid : null);
       setBotProject(isZakuraBot ? res.session.project || null : null);
@@ -1442,10 +1534,14 @@ export function ChatApp() {
       if (prevSid !== null && prevSid !== sid) {
         setTranscriptSwitchTick((n) => n + 1);
       }
+      if (prevSid !== sid) {
+        clearAttachments();
+        setSelectedSkills([]);
+      }
       setSessionId(sid);
       setSessionAgentId(aid);
       sessionIdRef.current = sid;
-      setEvents(res.events);
+      setEvents(prev => prevSid === sid ? mergeEvents(prev, res.events) : res.events);
       const hasMore = Boolean(res.hasMore);
       setHasMoreHistory(hasMore);
       hasMoreHistoryRef.current = hasMore;
@@ -1478,7 +1574,7 @@ export function ChatApp() {
       // A quick return can beat the debounced server write. Even an empty local
       // draft is intentional (for example just after sending a message).
       const slot = `${aid}:${sid}`;
-      if (!isZakuraBot || !draftsRef.current.has(slot)) {
+      if (!draftsRef.current.has(slot)) {
         let draft = res.session.draftText ?? "";
         if (isZakuraBot) {
           try {
@@ -1525,32 +1621,6 @@ export function ChatApp() {
           });
         }
         setAcpRuntime(hydrated);
-        void fetchAcpRuntime(aid, sid)
-          .then((status) => {
-            if (requestId !== pendingSessionRequestRef.current || sessionIdRef.current !== sid) {
-              return;
-            }
-            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
-            if (status.state === "idle" || status.state === "active") {
-              setAcpPreparingProfileId(null);
-            }
-            if (shouldReportAcpStartupError(status)) {
-              toast.error(`Agent 启动失败：${status.error}`);
-              if (isLikelyAcpImageUpgradeError(status.error)) {
-                notifyAcpStartFailed();
-              }
-            }
-          })
-          .catch((err) => {
-            if (requestId !== pendingSessionRequestRef.current || sessionIdRef.current !== sid) {
-              return;
-            }
-            console.warn("[acp runtime]", err);
-            const msg = err instanceof Error ? err.message : String(err);
-            if (!/^HTTP 5\d\d$/.test(msg)) {
-              toast.error(`Agent 状态获取失败：${msg}`);
-            }
-          });
       } else {
         setAcpRuntime(null);
       }
@@ -1568,17 +1638,17 @@ export function ChatApp() {
         }
       }
       setEditingTarget(null);
-      const maxSeq = res.events.reduce((m, e) => Math.max(m, e.seq), 0);
+      const maxSeq = Math.max(prevSid === sid ? seqRef.current : 0, res.events.at(-1)?.seq ?? 0);
       seqRef.current = maxSeq;
       // 服务端队列随会话加载（其它设备排的消息也在这里）
-      setQueue(res.queue ?? []);
+      if (prevSid !== sid || queueSeqRef.current <= (res.events.at(-1)?.seq ?? 0)) setQueue(res.queue ?? []);
       queueSeqRef.current = maxSeq;
       setSessions((prev) => {
         const others = prev.filter((s) => s.id !== sid);
         return [res.session, ...others].sort(
           (a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt),
         );
-        });
+      });
     },
     [setPaused],
   );
@@ -1591,18 +1661,43 @@ export function ChatApp() {
    * tell it had failed. The request counter drops stale responses when the user
    * clicks through several sessions quickly.
    */
+  const invalidateSelection = useCallback(() => {
+    pendingSessionRequestRef.current++;
+    historyRequest.current?.abort();
+    olderRequest.current?.abort();
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
+    setHistoryError(null);
+    setPreparingDraft(false);
+    setCompactingContext(false);
+    setAcpPreparingProfileId(null);
+    setAcpControlPending(null);
+    setSending(false);
+    cancelling.current = false;
+    for (const controller of uploadAbortsRef.current.values()) controller.abort();
+    setUploads([]);
+    sendChainRef.current = Promise.resolve();
+  }, []);
+  useEffect(() => () => {
+    pendingSessionRequestRef.current++;
+    historyRequest.current?.abort();
+    olderRequest.current?.abort();
+  }, []);
+
   const loadSession = useCallback(
     async (aid: string, sid: string) => {
-      const requestId = ++pendingSessionRequestRef.current;
+      invalidateSelection();
+      const requestId = pendingSessionRequestRef.current;
+      const controller = new AbortController();
+      historyRequest.current = controller;
       setPendingSessionId(sid);
       setMainPane("chat");
       try {
-        await loadSessionInner(aid, sid, requestId);
+        await loadSessionInner(aid, sid, requestId, controller.signal);
       } catch (err) {
         if (requestId === pendingSessionRequestRef.current) {
-          toast.error(
-            `会话加载失败：${err instanceof Error ? err.message : String(err)}`,
-          );
+          const message = err instanceof Error && err.name === "TimeoutError" ? "请求超时，请检查网络" : err instanceof Error ? err.message : String(err);
+          setHistoryError({ aid, sid, message });
         }
       } finally {
         if (requestId === pendingSessionRequestRef.current) {
@@ -1610,15 +1705,17 @@ export function ChatApp() {
         }
       }
     },
-    [loadSessionInner],
+    [invalidateSelection, loadSessionInner],
   );
 
   const loadOlderMessages = useCallback(async () => {
     const aid = botTab && activeBotGroup ? activeBotGroup.id : agentId;
     const sid = sessionIdRef.current;
     const beforeSeq = oldestSeqRef.current;
-    if (!aid || !sid || sessionAgentIdRef.current !== aid || beforeSeq <= 0) return;
+    if (switchingSession || !aid || !sid || sessionAgentIdRef.current !== aid || beforeSeq <= 0) return;
     if (loadingOlderRef.current || !hasMoreHistoryRef.current) return;
+    const controller = new AbortController();
+    olderRequest.current = controller;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     const prevHeight = scrollEl?.scrollHeight ?? 0;
@@ -1631,10 +1728,10 @@ export function ChatApp() {
             reactions?: Record<string, BotMessageReaction[]>;
           }>(
             `/api/zakurabot/groups/${encodeURIComponent(sid)}?beforeSeq=${encodeURIComponent(String(beforeSeq))}&limit=100`,
-            { cacheTtlMs: false },
+            { cacheTtlMs: false, timeoutMs: 12000, signal: controller.signal },
           )
-        : await getCloudSession(aid, sid, { beforeSeq });
-      if (sessionIdRef.current !== sid) return;
+        : await getCloudSession(aid, sid, { beforeSeq, signal: controller.signal });
+      if (controller.signal.aborted || sessionIdRef.current !== sid) return;
       if ("reactions" in res && res.reactions) {
         const olderReactions = res.reactions;
         setBotGroupReactions((prev) => ({ ...olderReactions, ...prev }));
@@ -1656,16 +1753,27 @@ export function ChatApp() {
         return merged;
       });
       requestAnimationFrame(() => {
-        if (!scrollEl) return;
+        if (!scrollEl || controller.signal.aborted) return;
         scrollEl.scrollTop = prevTop + (scrollEl.scrollHeight - prevHeight);
       });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载更早消息失败");
+      if (!controller.signal.aborted) {
+        hasMoreHistoryRef.current = false;
+        setHasMoreHistory(false);
+        toast.error("加载更早消息失败", { action: { label: "重试", onClick: () => {
+          if (controller.signal.aborted) return;
+          hasMoreHistoryRef.current = true;
+          setHasMoreHistory(true);
+          void loadOlderMessages();
+        } } });
+      }
     } finally {
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
+      if (!controller.signal.aborted) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
     }
-  }, [agentId, botTab, activeBotGroup, scrollEl]);
+  }, [agentId, botTab, activeBotGroup, scrollEl, switchingSession]);
 
   const resetConversationEvents = useCallback(() => {
     setEvents([]);
@@ -1697,7 +1805,7 @@ export function ChatApp() {
         if (peer.sessionId !== sessionId) void loadSession(peer.agentId, peer.sessionId);
         return;
       }
-      pendingSessionRequestRef.current += 1;
+      invalidateSelection();
       setPendingSessionId(null);
       setSessionId(null);
       setSessionAgentId(null);
@@ -1761,22 +1869,10 @@ export function ChatApp() {
     } catch {
       /* ignore */
     }
-    (async () => {
-      try {
-        const chatModels = await listChatModels();
-        if (cancelled) return;
-        setHasChatRoute(chatModels.length > 0);
-        setModels(chatModels);
-        if (sessionIdRef.current !== targetGroupId) {
-          await loadSession(targetGroupId, targetGroupId);
-        }
-        if (!cancelled) setAgentReady(true);
-      } catch (err) {
-        if (!cancelled) {
-          toast.error(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
+    setConfigError(false);
+    void loadSession(targetGroupId, targetGroupId).then(() => {
+      if (!cancelled) setAgentReady(true);
+    });
     return () => {
       cancelled = true;
     };
@@ -1798,7 +1894,7 @@ export function ChatApp() {
     }
     // 切换目标 Agent 时立刻清掉上一个 Agent 的会话状态，避免异步加载窗口内任何请求带着旧 sessionId 命中 404
     if (sessionAgentIdRef.current !== agentId) {
-      pendingSessionRequestRef.current += 1;
+      invalidateSelection();
       setPendingSessionId(null);
       setSessionId(null);
       setSessionAgentId(null);
@@ -1826,71 +1922,41 @@ export function ChatApp() {
     setDisabledGroupIds([]);
     setComposerCap({ skills: [], groups: [] });
     setFileRequest(null);
-    const reqAtStart = pendingSessionRequestRef.current;
     let cancelled = false;
-    (async () => {
-      try {
-        if (inBotMode) {
-          if (agentId.startsWith("grp_")) {
-            const chatModels = await listChatModels();
-            if (cancelled) return;
-            setHasChatRoute(chatModels.length > 0);
-            setModels(chatModels);
-            const pending = pendingSessionRef.current;
-            pendingSessionRef.current = null;
-            const targetSid = pending && pending.agentId === agentId ? pending.sessionId : agentId;
-            if (sessionIdRef.current !== targetSid) {
-              await loadSession(agentId, targetSid);
-            }
-            if (!cancelled) setAgentReady(true);
-            return;
-          }
-          const [cfg, chatModels] = await Promise.all([
-            getCloudConfig(agentId),
-            listChatModels(),
-          ]);
-          if (cancelled) return;
-          setHasChatRoute(cfg.hasChatRoute);
-          setModel(cfg.cloud.model ?? "");
-          setModelRouteId(cfg.cloud.modelRouteId ?? null);
-          agentDefaultsRef.current = {
-            model: cfg.cloud.model ?? "",
-            modelRouteId: cfg.cloud.modelRouteId ?? null,
-          };
-          setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
-          setModels(chatModels);
-          const pending = pendingSessionRef.current;
-          pendingSessionRef.current = null;
-          if (pending && pending.agentId === agentId) {
-            if (sessionIdRef.current !== pending.sessionId) {
-              await loadSession(agentId, pending.sessionId);
-            }
-          }
-          if (!cancelled) setAgentReady(true);
-          return;
-        }
-        const [list, cfg, chatModels, projectRes] = await Promise.all([
-          listCloudSessions(agentId, {
-            kinds: kindsForSidebar(visibleKindsRef.current),
-            limit: 200,
-          }).then((r) => r.sessions),
-          getCloudConfig(agentId),
-          listChatModels(),
-          gatewaySpaceId(agentId) ? Promise.resolve({ projects: [] as AgentProject[] }) : listAgentProjects(agentId).catch(() => ({ projects: [] as AgentProject[] })),
-        ]);
-        if (cancelled) return;
-        void (gatewaySpaceId(agentId) ? Promise.resolve({ skills: [], groups: [] } as ComposerCapabilities) : fetchComposerCapabilities(agentId))
-          .then((cap) => {
-            if (!cancelled) setComposerCap(cap);
-          })
-          .catch(() => {});
-        if (gatewaySpaceId(agentId)) {
-          setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
-          defaultRuntimeRef.current = ZAKURA_RUNTIME_ID;
-          setDraftRuntimeId(ZAKURA_RUNTIME_ID);
-          setAcpRuntime(null);
-        }
-        if (!gatewaySpaceId(agentId)) void fetchAcpConfig(agentId)
+    const pending = pendingSessionRef.current;
+    pendingSessionRef.current = null;
+    const sid = pending?.agentId === agentId ? pending.sessionId : inBotMode && agentId.startsWith("grp_") ? agentId : null;
+    const opening = sid && !pendingPromptRef.current && sessionIdRef.current !== sid
+      ? loadSession(agentId, sid) : Promise.resolve();
+    void opening.then(() => { if (!cancelled) setAgentReady(true); });
+
+    // History, sidebar and optional capabilities are independent. Never gate a
+    // conversation on workspace I/O, model discovery or ACP startup.
+    setConfigError(false);
+    setHasChatRoute(true);
+    setModels([]);
+    agentDefaultsRef.current = { model: "", modelRouteId: null };
+    setModel("");
+    setModelRouteId(null);
+    if (!sessionIdRef.current) setDraftRuntimeId(ZAKURA_RUNTIME_ID);
+    if (!inBotMode) void listChatModels().then(models => {
+      if (!cancelled) setModels(models);
+    });
+    if (!inBotMode) {
+      void refreshConfig();
+      setActiveProject(null);
+      setSettingsProject(null);
+      void refreshSessions().catch(() => {
+        if (!cancelled) toast.error("侧栏会话加载失败", { action: { label: "重试", onClick: scheduleList } });
+      });
+      setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
+      defaultRuntimeRef.current = ZAKURA_RUNTIME_ID;
+      if (!gatewaySpaceId(agentId)) {
+        void refreshProjects();
+        void fetchComposerCapabilities(agentId).then(cap => {
+          if (!cancelled) setComposerCap(cap);
+        }).catch(() => {});
+        void fetchAcpConfig(agentId)
           .then((res) => {
             if (cancelled) return;
             const extras = Object.values(res.config.agents)
@@ -1907,55 +1973,18 @@ export function ChatApp() {
             defaultRuntimeRef.current = extras.some((e) => e.id === def) || def === ZAKURA_RUNTIME_ID
               ? def
               : ZAKURA_RUNTIME_ID;
-            if (!sessionIdRef.current) setDraftRuntimeId(defaultRuntimeRef.current);
+            if (!sessionIdRef.current && !acpPreparingProfileIdRef.current && liveRef.current.runtimeId === ZAKURA_RUNTIME_ID) setDraftRuntimeId(defaultRuntimeRef.current);
           })
           .catch(() => {
             if (!cancelled) setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
           });
-        setSessions(list);
-        setProjects(projectRes.projects);
-        setActiveProject(null);
-        setSettingsProject(null);
-        setHasChatRoute(cfg.hasChatRoute);
-        setModel(cfg.cloud.model ?? "");
-        setModelRouteId(cfg.cloud.modelRouteId ?? null);
-        agentDefaultsRef.current = {
-          model: cfg.cloud.model ?? "",
-          modelRouteId: cfg.cloud.modelRouteId ?? null,
-        };
-        setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
-        setModels(chatModels);
-        const pending = pendingSessionRef.current;
-        pendingSessionRef.current = null;
-        // 有待发送 prompt 时开新会话草稿，避免挂在旧对话上
-        if (pendingPromptRef.current && !gatewaySpaceId(agentId)) {
-          setSessionId(null);
-          setSessionAgentId(null);
-          resetConversationEvents();
-          seqRef.current = 0;
-          setSessions(list);
-        } else if (pending && pending.agentId === agentId) {
-          if (sessionIdRef.current !== pending.sessionId) {
-            await loadSession(agentId, pending.sessionId);
-          }
-        } else if (pendingSessionRequestRef.current === reqAtStart) {
-          setSessionId(null);
-          setSessionAgentId(null);
-          setAcpRuntime(null);
-          resetConversationEvents();
-          seqRef.current = 0;
-        }
-        if (!cancelled) setAgentReady(true);
-      } catch (err) {
-        if (!cancelled) {
-          toast.error(err instanceof Error ? err.message : String(err));
-        }
       }
-    })();
+    }
     return () => {
       cancelled = true;
+      listRevision.current++;
     };
-  }, [agentId, authed, agentReloadTick, loadSession, resetConversationEvents]);
+  }, [agentId, authed, agentReloadTick, loadSession, resetConversationEvents, invalidateSelection, refreshSessions, refreshProjects, refreshConfig, scheduleList]);
 
   useEffect(() => {
     if (!authed) return;
@@ -1972,13 +2001,14 @@ export function ChatApp() {
   // agentReady 后再同步 URL，避免首屏加载深链 session 前被清掉；Bot 模式空 Space（无 agentId）也同步
   useEffect(() => {
     if (!authed) return;
+    if (historyError || pendingSessionId) return;
     if (!agentReady && !(botTab && currentSpaceId && !agentId && !activeBotGroup)) return;
     syncChatUrl(agentId, sessionId, {
       botMode: botTab,
       spaceId: botTab ? currentSpaceId : null,
       groupId: botTab && activeBotGroup ? activeBotGroup.id : null,
     });
-  }, [authed, agentReady, agentId, sessionId, botTab, currentSpaceId, activeBotGroup]);
+  }, [authed, agentReady, agentId, sessionId, botTab, currentSpaceId, activeBotGroup, historyError, pendingSessionId]);
 
   // 引导深链：Agent 就绪后自动发送首条消息
   useEffect(() => {
@@ -1987,38 +2017,38 @@ export function ChatApp() {
     if (!prompt) return;
     autoPromptSentRef.current = true;
     pendingPromptRef.current = null;
+    const selection = pendingSessionRequestRef.current;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("prompt");
+    window.history.replaceState({}, "", url.pathname + url.search);
     setInput(prompt);
     void (async () => {
       setSending(true);
       try {
         const created = await createCloudSession(agentId);
+        if (selection !== pendingSessionRequestRef.current) return;
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setSessionId(created.id);
         setSessionAgentId(agentId);
+        sessionIdRef.current = created.id;
+        draftKeyRef.current = created.id;
         seqRef.current = 0;
         resetConversationEvents();
         await sendCloudMessage(agentId, created.id, prompt, null);
-        await refreshSessions();
-        await loadSession(agentId, created.id);
+        if (selection !== pendingSessionRequestRef.current) return;
+        feedRef.current?.confirm(0);
+        scheduleList();
         focusComposerAfterPromptRef.current = true;
-        // 清掉 URL 上的 prompt，避免刷新重复发送
-        try {
-          const url = new URL(window.location.href);
-          url.searchParams.delete("prompt");
-          window.history.replaceState({}, "", url.pathname + url.search);
-        } catch {
-          /* ignore */
-        }
+        if (latestInputRef.current === prompt) bindValueChange("");
       } catch (err) {
-        autoPromptSentRef.current = false;
-        pendingPromptRef.current = prompt;
+        if (selection !== pendingSessionRequestRef.current) return;
+        void feedRef.current?.check();
         toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setSending(false);
-        bindValueChange("");
+        if (selection === pendingSessionRequestRef.current) setSending(false);
       }
     })();
-  }, [agentId, agentReady, authed, loadSession, refreshSessions, resetConversationEvents]);
+  }, [agentId, agentReady, authed, scheduleList, resetConversationEvents, bindValueChange]);
 
   useEffect(() => {
     if (sending || !focusComposerAfterPromptRef.current) return;
@@ -2057,33 +2087,101 @@ export function ChatApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅响应过滤变化
   }, [visibleKinds]);
 
-  // —— 会话事件订阅（重连与 afterSeq 续传由传输层处理）——
+  // Keep one subscription per conversation, not per group object or render.
   useEffect(() => {
-    const targetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
-    if (!sessionId || !targetId || sessionAgentId !== targetId) {
-      setRealtimeOffline(false);
-      return;
-    }
+    const target = activeConversationTargetId;
     setRealtimeOffline(false);
-    return subscribeCloudEvents(targetId, sessionId, seqRef.current, {
-      onEvent: (event) => {
-        if (sessionIdRef.current === sessionId) mergeEvent(event);
+    setSyncNotice(null);
+    setCheckedRun(null);
+    if (!target || !sessionId || target !== sessionAgentId) return;
+    const feed = sessionFeed({
+      sessionId,
+      afterSeq: seqRef.current,
+      read: async (afterSeq, signal) => {
+        if (!sessionId.startsWith("grp_")) return getCloudSession(target, sessionId, { afterSeq, signal });
+        const result = await api<{ events: CloudAgentEvent[]; activeMembers?: SpaceBotActiveMember[]; reactions?: Record<string, BotMessageReaction[]> }>(
+          `/api/zakurabot/groups/${encodeURIComponent(sessionId)}?afterSeq=${afterSeq}&limit=100`,
+          { signal, timeoutMs: 12000, cacheTtlMs: false },
+        );
+        const end = result.events.at(-1)?.seq ?? afterSeq;
+        if (!signal.aborted && sessionIdRef.current === sessionId && end >= seqRef.current) {
+          setGroupActivitySeq(end);
+          setBotGroupActiveMembers(result.activeMembers ?? []);
+          setBotGroupReactions(prev => ({ ...prev, ...result.reactions }));
+        }
+        return { events: result.events, hasMoreAfter: afterSeq > 0 && result.events.length === 100 };
       },
-      onReady: () => setRealtimeOffline(false),
-      onError: (msg) => {
-        console.warn("[chat realtime]", msg);
+      append: batch => {
+        if (sessionIdRef.current !== sessionId) return;
+        setEvents(prev => mergeEvents(prev, batch));
+        for (const event of batch) mergeEvent(event);
+      },
+      snapshot: (page, seq) => {
+        if (sessionIdRef.current !== sessionId || seq < seqRef.current) return;
+        if (page.queue && seq >= queueSeqRef.current) {
+          queueSeqRef.current = seq;
+          setQueue(page.queue);
+        }
+        // The server may read session metadata before the events in this same GET.
+        // Do not let a pre-terminal snapshot hide an end/error or a newer start.
+        if (page.session && (page.session.lastSeq >= seq || !page.events.length)) {
+          setCheckedRun({ sid: sessionId, seq, id: page.session.activeRunId ?? null });
+        }
+      },
+      notice: setSyncNotice,
+    });
+    feedRef.current = feed;
+    const unsubscribe = subscribeCloudEvents(target, sessionId, seqRef.current, {
+      onEvent: feed.event,
+      onReady: ack => { setRealtimeOffline(false); feed.ready(ack); },
+      onDisconnect: () => {
         setRealtimeOffline(true);
+        feed.disconnected("实时连接已断开，正在重连。");
+      },
+      onError: () => {
+        setRealtimeOffline(true);
+        feed.disconnected("无法订阅会话，请检查权限或重新连接。");
       },
     });
-  }, [agentId, botTab, activeBotGroup, sessionId, sessionAgentId, mergeEvent]);
+    if (retryStream.current) {
+      retryStream.current = false;
+      void feed.check();
+    }
+    const offline = () => {
+      setRealtimeOffline(true);
+      feed.disconnected("网络已断开，将在恢复后同步。");
+    };
+    const online = () => {
+      setRealtimeOffline(false);
+      feed.online();
+      if (liveRef.current.runtimeId !== ZAKURA_RUNTIME_ID) setAcpCheck(n => n + 1);
+    };
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    if (!navigator.onLine) offline();
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+      feed.close();
+      feedRef.current = null;
+      unsubscribe();
+    };
+  }, [activeConversationTargetId, sessionId, sessionAgentId, mergeEvent, streamAttempt]);
+
+  useEffect(() => {
+    feedRef.current?.setActive(runActive || Boolean(activeBotGroup && groupRunning));
+  }, [runActive, activeBotGroup?.id, groupRunning, sessionId, sessionAgentId, streamAttempt]);
 
   // —— 平台事件：其它会话新建/更新（含 Gateway）同步侧栏 ——
   useEffect(() => {
     if (!agentId || !authed) return;
     return subscribePlatformEvents(
       (ev) => {
-        if (ev.type === "cloud_session_changed" && ev.agentId === agentId) {
+        if (ev.type === "cloud_session_changed" && ev.agentId === agentId && !botTabRef.current) {
+          window.clearTimeout(refreshTimer.current);
+          const selection = pendingSessionRequestRef.current;
           void refreshSessions().then((list) => {
+            if (selection !== pendingSessionRequestRef.current) return;
             const cur = list.find((s) => s.id === sessionIdRef.current);
             if (!cur) return;
             const live = liveRef.current;
@@ -2115,58 +2213,25 @@ export function ChatApp() {
               setDraftProject(nextProject);
             }
             bumpFlash(flashes);
-          });
+          }).catch(() => {});
         }
         if (ev.type === "agent_fs_changed" && ev.agentId === agentId) {
-          if (ev.path === "/projects" || ev.path.startsWith("/projects/")) {
+          if (!botTabRef.current && (ev.path === "/projects" || ev.path.startsWith("/projects/"))) {
             void refreshProjects();
           }
         }
-        if (ev.type === "agent_config_changed" && ev.agentId === agentId) {
-          void getCloudConfig(agentId)
-            .then((cfg) => {
-              setHasChatRoute(cfg.hasChatRoute);
-                            agentDefaultsRef.current = {
-                model: cfg.cloud.model ?? "",
-                modelRouteId: cfg.cloud.modelRouteId ?? null,
-              };
-              if (!sessionIdRef.current) {
-                const nextModel = cfg.cloud.model ?? "";
-                const nextRoute = cfg.cloud.modelRouteId ?? null;
-                const live = liveRef.current;
-                if (nextModel !== live.model || nextRoute !== live.modelRouteId) {
-                  live.model = nextModel;
-                  live.modelRouteId = nextRoute;
-                  bumpFlash(["model"]);
-                }
-                setModel(nextModel);
-                setModelRouteId(nextRoute);
-              }
-                                                        setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
-                          })
-            .catch(() => {});
+        if (ev.type === "agent_config_changed" && ev.agentId === agentId && !botTabRef.current) {
+          void refreshConfig(true);
         }
       },
       () => {
-        void refreshSessions();
+        if (botTabRef.current) return;
+        scheduleList();
         void refreshProjects();
-        void getCloudConfig(agentId)
-          .then((cfg) => {
-            setHasChatRoute(cfg.hasChatRoute);
-                        agentDefaultsRef.current = {
-              model: cfg.cloud.model ?? "",
-              modelRouteId: cfg.cloud.modelRouteId ?? null,
-            };
-            if (!sessionIdRef.current) {
-              setModel(cfg.cloud.model ?? "");
-              setModelRouteId(cfg.cloud.modelRouteId ?? null);
-            }
-                                                setFollowUpMode(cfg.cloud.followUpMode === "queue" ? "queue" : "steer");
-                      })
-          .catch(() => {});
+        void refreshConfig();
       },
     );
-  }, [agentId, authed, refreshSessions, refreshProjects, bumpFlash]);
+  }, [agentId, authed, refreshSessions, refreshProjects, refreshConfig, bumpFlash, scheduleList]);
 
   // 新内容到达时跟随到底部（用户已向上翻阅时不打扰）
   useEffect(() => {
@@ -2257,9 +2322,19 @@ export function ChatApp() {
         // Ignore unavailable local storage.
       }
     }
-    latestInputRef.current = restored;
-    setInput(restored);
-  }, [agentId, sessionId, botSessionId, setPaused]);
+    const typed = openingDrafts[nextDraftSlot];
+    if (typed) {
+      // The independent draft will be reconciled with the remote Yjs state
+      // by sync:sub. Do not copy the previous session's text into this doc.
+      bindValueChange(typed);
+      setOpeningDrafts(prev => {
+        const next = { ...prev };
+        delete next[nextDraftSlot];
+        return next;
+      });
+    } else setInput(restored);
+    latestInputRef.current = typed || restored;
+  }, [agentId, sessionId, botSessionId, setPaused, bindValueChange, openingDrafts]);
 
   // 卸载时释放尚未发送的图片预览地址
   useEffect(() => {
@@ -2285,10 +2360,11 @@ export function ChatApp() {
   async function openBotMain(targetId: string, space: string) {
     const navigation = ++botNavigation.current;
     // Invalidate any pending GET immediately, not after the next start POST.
-    pendingSessionRequestRef.current += 1;
+    invalidateSelection();
     pendingSessionRef.current = null;
     setPendingSessionId(null);
     const current = () => navigation === botNavigation.current && botTabRef.current;
+    setPendingSessionId(targetId);
     try {
       const sid = await startBotMain(targetId);
       if (!current()) return;
@@ -2298,6 +2374,7 @@ export function ChatApp() {
       goPane("chat");
       if (targetId === agentId) {
         if (sessionIdRef.current !== sid) await loadSession(targetId, sid);
+        else setPendingSessionId(null);
         return;
       }
       setAgentReady(false);
@@ -2309,19 +2386,22 @@ export function ChatApp() {
       pendingSessionRef.current = { agentId: targetId, sessionId: sid };
       setAgentId(targetId);
     } catch (err) {
-      if (current()) toast.error(err instanceof Error ? err.message : String(err));
+      if (current()) {
+        setPendingSessionId(null);
+        toast.error("无法打开 Bot 对话，请重新选择。");
+      }
     }
   }
 
   async function openBotConversation(bot: SpaceBot, options?: { auto?: boolean }) {
     // The inbox and configuration load in parallel. A deep link (including a
     // project main) must win even before its first page has finished loading.
-    if (options?.auto && (pendingSessionRef.current || pendingSessionId || sessionIdRef.current || activeBotGroup)) return;
+    if (options?.auto && (historyError || pendingSessionRef.current || pendingSessionId || sessionIdRef.current || activeBotGroup)) return;
     if (isSpaceBotGroup(bot)) {
       botNavigation.current++;
       lastBotBySpaceRef.current.set(bot.spaceId, bot.id);
       setBotSpaceId(bot.spaceId);
-      pendingSessionRequestRef.current += 1;
+      invalidateSelection();
       pendingSessionRef.current = null;
       setPendingSessionId(null);
       setAgentId(null);
@@ -2353,7 +2433,7 @@ export function ChatApp() {
     setDraftProject(hit.project ?? null);
     setMainPane("chat");
     if (hit.agentId !== agentId) {
-      pendingSessionRequestRef.current += 1;
+      invalidateSelection();
       setPendingSessionId(null);
       setSessionId(null);
       setSessionAgentId(null);
@@ -2379,7 +2459,7 @@ export function ChatApp() {
     if (sid && current?.kind === "acp" && !events.some((e) => e.type === "user_message")) {
       void discardUnusedAcpDraft(agentId, sid);
     }
-    pendingSessionRequestRef.current += 1;
+    invalidateSelection();
     setPendingSessionId(null);
     setAcpPreparingProfileId(null);
     if (sid !== null) {
@@ -2414,7 +2494,7 @@ export function ChatApp() {
       return;
     }
     // 切换 Agent / 退出 Bot 模式时同步清空当前会话状态，二者互不对应、互不串台
-    pendingSessionRequestRef.current += 1;
+    invalidateSelection();
     pendingSessionRef.current = null;
     setPendingSessionId(null);
     setBotTab(false);
@@ -2461,7 +2541,7 @@ export function ChatApp() {
     }
     // Bot 模式与 Agent 模式彼此独立：进入 Bot 模式只绑定目标 Space，不沿用 Agent 模式的会话或 Agent 选中态
     botNavigation.current++;
-    pendingSessionRequestRef.current += 1;
+    invalidateSelection();
     pendingSessionRef.current = null;
     setPendingSessionId(null);
     setBotTab(true);
@@ -2534,12 +2614,14 @@ export function ChatApp() {
     ].join("\n");
     setMainPane("chat");
     handleNewSession();
+    const selection = pendingSessionRequestRef.current;
     closeNavOnMobile();
     void (async () => {
       setSending(true);
       setInput(prompt);
       try {
         const created = await createCloudSession(agentId);
+        if (selection !== pendingSessionRequestRef.current) return;
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         draftKeyRef.current = created.id;
         setSessionId(created.id);
@@ -2548,29 +2630,37 @@ export function ChatApp() {
         seqRef.current = 0;
         resetConversationEvents();
         await sendCloudMessage(agentId, created.id, prompt, null, undefined, runOptions);
-        await refreshSessions();
+        if (selection !== pendingSessionRequestRef.current) return;
+        feedRef.current?.confirm(0);
+        scheduleList();
         focusComposerAfterPromptRef.current = true;
+        if (latestInputRef.current === prompt) bindValueChange("");
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (selection === pendingSessionRequestRef.current) toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setSending(false);
-        bindValueChange("");
+        if (selection === pendingSessionRequestRef.current) setSending(false);
       }
     })();
   }
 
   async function handleDeleteSession(sid: string) {
     if (!agentId) return;
+    const selection = pendingSessionRequestRef.current;
     if (!(await confirm({ title: "删除该对话？", confirmLabel: "删除" }))) return;
     try {
       await deleteCloudSession(agentId, sid);
+      if (acpAuthAgentRef.current !== agentId) return;
       const next = sessions.filter((s) => s.id !== sid);
-      setSessions(next);
-      if (sessionId === sid) {
+      setSessions(prev => prev.filter(s => s.id !== sid));
+      if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
+          invalidateSelection();
           setSessionId(null);
+          sessionIdRef.current = null;
           setSessionAgentId(null);
+          setQueue([]);
+          setAcpRuntime(null);
           resetConversationEvents();
           seqRef.current = 0;
         }
@@ -2581,16 +2671,22 @@ export function ChatApp() {
   }
 
   async function handleArchiveSession(sid: string) {
+    const selection = pendingSessionRequestRef.current;
     if (!agentId) return;
     try {
       await updateCloudSession(agentId, sid, { status: "archived" });
+      if (acpAuthAgentRef.current !== agentId) return;
       const next = sessions.filter((s) => s.id !== sid);
-      setSessions(next);
-      if (sessionId === sid) {
+      setSessions(prev => prev.filter(s => s.id !== sid));
+      if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
+          invalidateSelection();
           setSessionId(null);
+          sessionIdRef.current = null;
           setSessionAgentId(null);
+          setQueue([]);
+          setAcpRuntime(null);
           resetConversationEvents();
           seqRef.current = 0;
         }
@@ -2603,7 +2699,9 @@ export function ChatApp() {
   async function handleForkSession(sid: string) {
     if (!agentId) return;
     try {
+      const selection = pendingSessionRequestRef.current;
       const result = await forkCloudSession(agentId, sid);
+      if (selection !== pendingSessionRequestRef.current) return;
       const forked = result.session;
       if (!forked) throw new Error("Fork 会话创建成功，但无法读取新会话");
       setSessions((prev) => [forked, ...prev.filter((s) => s.id !== forked.id)]);
@@ -2617,11 +2715,14 @@ export function ChatApp() {
   /** 锁定会话（Gateway）操作前自动 Fork，返回可写会话 id */
   async function forkToWritableSession(sourceSid: string): Promise<string> {
     if (!agentId) throw new Error("未选择 Agent");
+    const selection = pendingSessionRequestRef.current;
     const result = await forkCloudSession(agentId, sourceSid);
+    if (selection !== pendingSessionRequestRef.current) throw new Error("已切换对话");
     const forked = result.session;
     if (!forked) throw new Error("Fork 成功，但无法读取新会话");
     setSessions((prev) => [forked, ...prev.filter((s) => s.id !== forked.id)]);
     await loadSession(agentId, forked.id);
+    if (pendingSessionRequestRef.current !== selection + 1 || sessionIdRef.current !== forked.id) throw new Error("无法打开新会话");
     toast.success("已自动 Fork，在新会话中继续");
     return forked.id;
   }
@@ -2652,6 +2753,7 @@ export function ChatApp() {
   }
 
   async function handleSessionProjectChange(next: string | null) {
+    if (openingKey || preparingDraft || acpPreparingProfileId) return;
     setDraftProject(next);
     setActiveProject(next);
     liveRef.current.project = next;
@@ -2661,16 +2763,20 @@ export function ChatApp() {
     const unusedAcp =
       current?.kind === "acp" && !events.some((e) => e.type === "user_message");
     if (unusedAcp && draftRuntimeId !== ZAKURA_RUNTIME_ID) {
+      const selection = pendingSessionRequestRef.current;
       try {
+        setPreparingDraft(true);
         setAcpPreparingProfileId(draftRuntimeId);
         await discardUnusedAcpDraft(agentId, sid);
+        if (selection !== pendingSessionRequestRef.current) return;
         const prepared = await prepareAcpDraft(agentId, draftRuntimeId, next);
+        if (selection !== pendingSessionRequestRef.current) return;
         const created = prepared.session;
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
         setSessionId(created.id);
         setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
-        draftKeyRef.current = created.id;
+        carryDraftTo(created.id);
         setAcpRuntime(prepared.runtime);
         resetConversationEvents();
         seqRef.current = 0;
@@ -2680,8 +2786,20 @@ export function ChatApp() {
           setAcpPreparingProfileId(null);
         }
       } catch (err) {
+        if (selection !== pendingSessionRequestRef.current) return;
         toast.error(err instanceof Error ? err.message : String(err));
         setAcpPreparingProfileId(null);
+        draftKeyRef.current = "__new__";
+        setSessionId(null);
+        sessionIdRef.current = null;
+        setSessionAgentId(null);
+        setAcpRuntime(null);
+        resetConversationEvents();
+        seqRef.current = 0;
+        queueSeqRef.current = 0;
+        setQueue([]);
+      } finally {
+        if (selection === pendingSessionRequestRef.current) setPreparingDraft(false);
       }
       return;
     }
@@ -2910,7 +3028,7 @@ export function ChatApp() {
    */
   async function handleAttachFiles(files: File[]) {
     const uploadTargetId = botTab && activeBotGroup ? activeBotGroup.id : agentId;
-    if (files.length === 0 || !uploadTargetId || (botSessionId && botProject)) return;
+    if (openingKey || files.length === 0 || !uploadTargetId || (botSessionId && botProject)) return;
     if (!activeBotGroup && !agent?.enableComputer && !(sessionId && botThreadId === sessionId)) {
       toast.error("该 Agent 未开启电脑环境，无法上传文件");
       return;
@@ -2981,6 +3099,7 @@ export function ChatApp() {
             ),
         },
       );
+      if (controller.signal.aborted) return;
       setAttachments((prev) => [
         ...prev,
         {
@@ -3026,6 +3145,7 @@ export function ChatApp() {
    * （steer 项在下一工具批后注入，queue 项等回合结束按 FIFO 发出）。
    */
   async function dispatchOutbound(
+    selection: number,
     content: string,
     sentAttachments: CloudAgentAttachment[],
     parentRunId: string | null | undefined,
@@ -3035,6 +3155,18 @@ export function ChatApp() {
   ) {
     const groupTargetId = botTab && activeBotGroup ? activeBotGroup.id : (agentId?.startsWith("grp_") ? agentId : null);
     if (!groupTargetId && !agentId) return;
+    const current = () => selection === pendingSessionRequestRef.current;
+    const slot = `${agentId ?? ""}:${botSessionId ?? sessionId ?? "__new__"}`;
+    const releasePreviews = () => Object.values(sentPreviews).forEach(url => URL.revokeObjectURL(url));
+    if (!current()) {
+      // This item was still waiting behind a previous POST when navigation won.
+      draftsRef.current.set(slot, [content, draftsRef.current.get(slot)].filter(Boolean).join("\n"));
+      releasePreviews();
+      toast.message("已切换对话，未发送的文本已保留在原草稿。");
+      return;
+    }
+    let before = seqRef.current;
+    let submitted = false;
     setSending(true);
     try {
       if (groupTargetId) {
@@ -3045,23 +3177,28 @@ export function ChatApp() {
             typeof item.id === "string" && item.id.length > 0,
           )
           .map((item) => ({ fileId: item.id }));
+        submitted = true;
         await api(`/api/zakurabot/groups/${encodeURIComponent(groupTargetId)}/messages`, {
-          method: "POST",
+          method: "POST", timeoutMs: 30000,
           json: {
             content,
             ...(sentReplyTo?.messageId ? { replyToMessageId: sentReplyTo.messageId } : {}),
             ...(groupAtts.length > 0 ? { attachments: groupAtts } : {}),
           },
         });
+        releasePreviews();
+        if (!current()) return;
+        feedRef.current?.confirm(before);
         scrollToBottom("smooth");
-        for (const url of Object.values(sentPreviews)) URL.revokeObjectURL(url);
         return;
       }
       if (!agentId) return;
       // The serialized send may run after a project switch; never retarget a Bot message.
-      let sid = botSessionId ?? sessionIdRef.current;
+      let sid = botSessionId ?? sessionId ?? sessionIdRef.current;
       if (sid && sessions.find((s) => s.id === sid)?.origin?.channel === "openai-gateway") {
         sid = await forkToWritableSession(sid);
+        selection = pendingSessionRequestRef.current;
+        before = seqRef.current;
       }
       if (!sid) {
         const acpProfile =
@@ -3079,14 +3216,9 @@ export function ChatApp() {
               : {}),
           },
         );
+        if (!current()) throw new Error("对话已切换，消息未发送");
         setSessions((prev) => [created, ...prev]);
-        await updateCloudSession(agentId, created.id, {
-          // ACP 会话的模型/思考强度由所选 Agent 自己管理，
-          // 写入 Zakura 的值会在下次加载时误导 composer。
-          ...(acpProfile ? {} : { model: model || null, modelRouteId, reasoning }),
-          draftText: "",
-        });
-        draftKeyRef.current = created.id;
+        carryDraftTo(created.id);
         setSessionId(created.id);
         setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
@@ -3095,7 +3227,15 @@ export function ChatApp() {
         resetConversationEvents();
         setQueue([]);
         sid = created.id;
+        before = 0;
+        // New sessions already have an empty draft. Only persist actual
+        // overrides before the first turn; ACP owns its model and reasoning.
+        if (!acpProfile && (model || modelRouteId || reasoning !== "default")) {
+          await updateCloudSession(agentId, created.id, { model: model || null, modelRouteId, reasoning });
+          if (!current()) throw new Error("对话已切换，消息未发送");
+        }
       }
+      submitted = true;
       const res = await sendCloudMessage(
         agentId,
         sid,
@@ -3104,20 +3244,11 @@ export function ChatApp() {
         sentAttachments,
         runOptions,
       );
-      if (botSessionId && sessionIdRef.current !== botSessionId) return;
-      if (draftRuntimeId !== ZAKURA_RUNTIME_ID) {
-        const targetSid = sid;
-        void fetchAcpRuntime(agentId, targetSid)
-          .then((status) => {
-            if (sessionIdRef.current !== targetSid) return;
-            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
-          })
-          .catch((err) => {
-            console.warn("[acp runtime]", err);
-          });
-      }
-      // 服务端入队：乐观补一条占位，快照事件到达后全量对齐
-      if (res.queued && res.messageId) {
+      releasePreviews();
+      if (!current() || sessionIdRef.current !== sid) return;
+      feedRef.current?.confirm(before);
+      // A queue snapshot may already have dequeued this item before POST returned.
+      if (res.queued && res.messageId && queueSeqRef.current <= before) {
         const mid = res.messageId;
         setQueue((prev) =>
           prev.some((m) => m.messageId === mid)
@@ -3134,38 +3265,40 @@ export function ChatApp() {
               ],
         );
       }
-      // Do not turn a failed sidebar refresh into a second send of an accepted message.
-      if (botSessionId) void refreshSessions().catch(() => {});
-      else await refreshSessions();
+      scheduleList();
       scrollToBottom("smooth");
-      for (const url of Object.values(sentPreviews)) URL.revokeObjectURL(url);
     } catch (err) {
-      if (botSessionId) {
-        const slot = `${agentId ?? ""}:${botSessionId}`;
-        const here = sessionIdRef.current === botSessionId && draftKeyRef.current === botSessionId;
-        const pending = here ? latestInputRef.current : draftsRef.current.get(slot);
-        const recovered = [content, pending].filter(Boolean).join("\n");
-        draftsRef.current.set(slot, recovered);
-        if (here) {
-          bindValueChange(recovered);
-          latestInputRef.current = recovered;
-        }
-        if (sentAttachments.length) {
-          setBotFiles((prev) => ({ ...prev, [botSessionId]: [...sentAttachments, ...(prev[botSessionId] ?? [])] }));
-        }
-        toast.error(err instanceof Error ? err.message : String(err));
+      const uncertain = submitted && (!(err instanceof ApiError) || err.status >= 500);
+      if (!current()) {
+        if (!uncertain) draftsRef.current.set(slot, [content, draftsRef.current.get(slot)].filter(Boolean).join("\n"));
+        releasePreviews();
+        toast.error(uncertain ? "原对话的发送结果未知，请先检查历史。" : "原对话发送失败，文本已保留。");
         return;
       }
-      // 还原输入与附件（含图片预览），用户可修改后重发
-      bindValueChange(content);
-      latestInputRef.current = content;
-      setAttachments(sentAttachments);
-      previewsRef.current = { ...previewsRef.current, ...sentPreviews };
-      setAttachmentPreviews({ ...previewsRef.current });
-      setSelectedSkills(sentSkills);
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (uncertain) {
+        feedRef.current?.confirm(before);
+        void feedRef.current?.check();
+        toast.error("发送结果未知，请先同步历史，避免重复发送。");
+        const visible = eventsRef.current.some(e => e.seq > before && e.type === "user_message" &&
+          (e.payload as { content?: string }).content === content);
+        if (visible) { releasePreviews(); return; }
+      } else toast.error(err instanceof Error ? err.message : String(err));
+      // Preserve anything typed while waiting for the failed request.
+      const recovered = [content, latestInputRef.current].filter(Boolean).join("\n");
+      bindValueChange(recovered);
+      latestInputRef.current = recovered;
+      if (botSessionId) {
+        draftsRef.current.set(slot, recovered);
+        setBotReplyTarget(sentReplyTo ?? null);
+        setBotFiles(prev => ({ ...prev, [botSessionId]: [...sentAttachments, ...(prev[botSessionId] ?? [])] }));
+      } else {
+        setAttachments(prev => [...sentAttachments, ...prev]);
+        previewsRef.current = { ...previewsRef.current, ...sentPreviews };
+        setAttachmentPreviews({ ...previewsRef.current });
+        setSelectedSkills(sentSkills);
+      }
     } finally {
-      setSending(false);
+      if (current()) setSending(false);
     }
   }
 
@@ -3174,6 +3307,8 @@ export function ChatApp() {
    * 运行中无需特判——服务端统一决定注入 / 排队 / 直接开新回合。
    */
   function handleSend() {
+    if (openingKey || switchingSession || preparingDraft) return;
+    const selection = pendingSessionRequestRef.current;
     if (!agentId && !(botTab && activeBotGroup)) return;
     if (botTab && (!botSessionId || draftKeyRef.current !== botSessionId)) return;
     const content = input.trim();
@@ -3190,7 +3325,7 @@ export function ChatApp() {
       leaveEditMode(true);
       sendChainRef.current = sendChainRef.current
         .catch(() => {})
-        .then(() => handleEditSend(editing.parentKey, content, sentAttachments));
+        .then(() => selection === pendingSessionRequestRef.current ? handleEditSend(editing.parentKey, content, sentAttachments) : undefined);
       return;
     }
 
@@ -3212,7 +3347,7 @@ export function ChatApp() {
     sendChainRef.current = sendChainRef.current
       .catch(() => {})
       .then(() =>
-        dispatchOutbound(content, sentAttachments, parentRunId, sentPreviews, sentSkills, sentReplyTo),
+        dispatchOutbound(selection, content, sentAttachments, parentRunId, sentPreviews, sentSkills, sentReplyTo),
       );
   }
 
@@ -3223,13 +3358,16 @@ export function ChatApp() {
       if (isGatewaySession) {
         sid = await forkToWritableSession(sessionId);
       }
+      const before = seqRef.current;
       await regenerateCloudRun(agentId, sid, messageId, runOptions);
+      if (sessionIdRef.current !== sid) return;
+      feedRef.current?.confirm(before);
       setVariantByMessage((prev) => {
         const next = { ...prev };
         delete next[messageId];
         return next;
       });
-      await refreshSessions();
+      scheduleList();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -3247,6 +3385,7 @@ export function ChatApp() {
       if (isGatewaySession) {
         sid = await forkToWritableSession(sessionId);
       }
+      const before = seqRef.current;
       await sendCloudMessage(
         agentId,
         sid,
@@ -3258,57 +3397,67 @@ export function ChatApp() {
         undefined,
         turns.find((turn) => turn.message.id === editingTarget?.messageId)?.items.filter((item) => item.kind === "user").find((item) => item.id === editingTarget?.messageId)?.context,
       );
+      if (sessionIdRef.current !== sid) return;
+      feedRef.current?.confirm(before);
       setBranchByParent((prev) => {
         const next = { ...prev };
         delete next[parentKey];
         return next;
       });
-      await refreshSessions();
+      scheduleList();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }
 
   async function handleCancel() {
-    const groupTargetId = botTab && activeBotGroup ? activeBotGroup.id : (agentId?.startsWith("grp_") ? agentId : null);
-    if (groupTargetId) {
-      try {
-        await api(`/api/zakurabot/groups/${encodeURIComponent(groupTargetId)}/stop`, { method: "POST" });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    if (!agentId || !sessionId) return;
+    if (switchingSession || cancelling.current || !sessionId || !activeConversationTargetId) return;
+    const selection = pendingSessionRequestRef.current;
+    cancelling.current = true;
     try {
-      await cancelCloudRun(agentId, sessionId);
+      if (isCurrentBotGroup) {
+        await api(`/api/zakurabot/groups/${encodeURIComponent(sessionId)}/stop`, { method: "POST", timeoutMs: 15000 });
+      } else {
+        await cancelCloudRun(activeConversationTargetId, sessionId, activeRunId ?? undefined);
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (selection === pendingSessionRequestRef.current) toast.error(`停止未确认：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (selection === pendingSessionRequestRef.current) {
+        cancelling.current = false;
+        void feedRef.current?.check();
+      }
     }
   }
 
   async function handleContinue() {
     if (!agentId || !sessionId || runActive || sending) return;
+    const selection = pendingSessionRequestRef.current;
     setSending(true);
     try {
       let sid = sessionId;
       if (isGatewaySession) {
         sid = await forkToWritableSession(sessionId);
       }
+      const before = seqRef.current;
       await continueCloudRun(agentId, sid, runOptions);
-      await refreshSessions();
+      if (sessionIdRef.current !== sid) return;
+      feedRef.current?.confirm(before);
+      scheduleList();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setSending(false);
+      if (selection === pendingSessionRequestRef.current) setSending(false);
     }
   }
 
   async function handleCompactContext() {
     if (!agentId || !sessionId || runActive || compactingContext) return;
+    const selection = pendingSessionRequestRef.current;
     setCompactingContext(true);
     try {
       const result = await compactCloudSession(agentId, sessionId);
+      if (selection !== pendingSessionRequestRef.current) return;
       await loadSession(agentId, sessionId);
       const saved = Math.max(0, result.beforeTokens - result.afterTokens);
       toast.success(
@@ -3321,12 +3470,12 @@ export function ChatApp() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setCompactingContext(false);
+      if (selection === pendingSessionRequestRef.current) setCompactingContext(false);
     }
   }
 
   async function handleModelSelection(value: string | null, routeId: string | null) {
-    if (!agentId || !value) return;
+    if (!agentId || !value || openingKey) return;
     setModel(value);
     setModelRouteId(routeId);
     liveRef.current.model = value;
@@ -3422,8 +3571,32 @@ export function ChatApp() {
   }, [reasoning, reasoningItems]);
 
   if (!authed) {
-    return <PageLoading />;
+    if (!bootError) return <PageLoading />;
+    return <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+      无法加载对话：{bootError}
+      <Button size="sm" variant="outline" onClick={() => setBootAttempt(n => n + 1)}>重试加载</Button>
+    </div>;
   }
+
+  const connectionStatus = historyError || syncNotice || configError || (switchingSession && botSessionId) ? (
+    <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+      {historyError ? <>
+        会话加载失败：{historyError.message}
+        <Button size="sm" variant="ghost" onClick={() => void loadSession(historyError.aid, historyError.sid)}>重试加载</Button>
+      </> : switchingSession ? "正在切换对话…" : syncNotice ? <>
+        {syncNotice}
+        <Button size="sm" variant="ghost" onClick={() => {
+          if (realtimeOffline) {
+            retryStream.current = true;
+            setStreamAttempt(n => n + 1);
+          } else void feedRef.current?.check();
+        }}>{realtimeOffline ? "重新连接" : "立即同步"}</Button>
+      </> : <>
+        对话配置加载失败
+        <Button size="sm" variant="ghost" onClick={() => void refreshConfig()}>重试</Button>
+      </>}
+    </div>
+  ) : null;
 
   /** 侧边栏会话行：把 ChatApp 的状态与操作绑到独立的展示组件上 */
   function sessionRow(s: CloudSession) {
@@ -3781,6 +3954,9 @@ export function ChatApp() {
 
       {botSessionId && mainPane === "chat" ? <BotThread
         key={botSessionId}
+        connectionStatus={connectionStatus}
+        initialActivitySeq={groupActivitySeq}
+        onGroupRunning={setGroupRunning}
         sessionKey={`${activeConversationTargetId}:${botSessionId}`}
         main={!isCurrentBotGroup && agentId && currentSpaceId ? {
           sessionId: botSessionId,
@@ -3828,7 +4004,7 @@ export function ChatApp() {
           setBotGroupMembers(updated.group.members);
         }
         setBotInboxRefreshNonce((n) => n + 1);
-      } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={botInput} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={botAttachments} removeAttachment={removeAttachment} active={activeRunId} pending={sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
+      } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={botInput} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={botAttachments} removeAttachment={removeAttachment} active={activeRunId} pending={switchingSession || sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
@@ -3897,16 +4073,6 @@ export function ChatApp() {
               onPick={goToPeer}
             />
           )}
-          {realtimeOffline ? (
-            <span
-              role="status"
-              className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
-              title="实时事件流已断开，正在自动重连；重连后会从断点继续同步"
-            >
-              <Loader2 className="size-3 animate-spin" />
-              重连中
-            </span>
-          ) : null}
           <div className="flex-1" />
           {!botTab && <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="size-11 rounded-full data-popup-open:bg-muted md:size-9" aria-label="更多操作" title="更多操作" />}>
@@ -3953,10 +4119,11 @@ export function ChatApp() {
             mainPane === "chat" ? "animate-session-switch" : "hidden",
           )}
         >
+        {connectionStatus}
         {botTab ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
             <Bot className="size-7 text-muted-foreground/60" />
-            <p>{agentId ? "正在载入 Bot 对话…" : "从左侧选择一个 Bot 开始对话"}</p>
+            <p>{pendingSessionId ? "正在载入 Bot 对话…" : "从左侧选择一个 Bot 开始对话"}</p>
           </div>
         ) : <>
         <div
@@ -4010,8 +4177,9 @@ export function ChatApp() {
                 const parentRunId = source.runId ?? parentForSend();
                 const task = sendChainRef.current.catch(() => {}).then(async () => {
                   const content = `${message}\n\n表单内容：\n${JSON.stringify(state, null, 2)}`;
+                  const before = seqRef.current;
                   await sendCloudMessage(targetAgent, targetSession, content, parentRunId, undefined, runOptions, undefined, source.submissionId);
-                  if (sessionIdRef.current === targetSession) { await refreshSessions(); scrollToBottom("smooth"); }
+                  if (sessionIdRef.current === targetSession) { feedRef.current?.confirm(before); scheduleList(); scrollToBottom("smooth"); }
                 });
                 sendChainRef.current = task.catch(() => {});
                 return task;
@@ -4113,10 +4281,10 @@ export function ChatApp() {
             </div>
           )}
           {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID
-            && (acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail) && (
+            && (acpNotice || acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail) && (
             <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="text-muted-foreground" role="status">{acpAuthDetail || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : acpRuntime?.error || "Agent 需要认证")}</span>
+                <span className="text-muted-foreground" role="status">{acpAuthDetail || acpNotice || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : acpRuntime?.error || (acpRuntime?.state === "closed" ? "Agent 已关闭" : acpRuntime?.state === "error" ? "Agent 启动失败" : "Agent 需要认证"))}</span>
                 {(acpRuntime?.authMethods ?? [])
                   .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
                   .map((method) => (
@@ -4129,8 +4297,8 @@ export function ChatApp() {
                   ))}
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
                   disabled={acpAuthPending}
-                  onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>
-                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}刷新状态
+                  onClick={() => { setAcpAuthDetail(null); setAcpCheck(n => n + 1); }}>
+                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}重新检查
                 </Button>
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
                   disabled={acpAuthPending || Boolean(activeRunId) || sending}
@@ -4173,8 +4341,8 @@ export function ChatApp() {
               <div className="mt-1 text-xs">此对话来自您的客户端 {activeSession?.origin?.harness || "外部客户端"} 的调用</div>
             </div>
           ) : <Composer
-            value={input}
-            onValueChange={bindValueChange}
+            value={openingKey ? openingDrafts[openingKey] ?? "" : input}
+            onValueChange={openingKey ? value => setOpeningDrafts(prev => ({ ...prev, [openingKey]: value })) : bindValueChange}
             remoteFlash={remoteFlash}
             onSend={() => void handleSend()}
             onStop={() => void handleCancel()}
@@ -4183,15 +4351,16 @@ export function ChatApp() {
             textareaRef={composerRef}
             keyboardOpen={keyboardOpen}
             viewportHeight={viewportHeight}
+            switching={Boolean(openingKey)}
+            preparing={preparingDraft}
             routeReady={hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID}
             runtimes={acpRuntimes}
             runtimeId={draftRuntimeId}
             runtimeDisabled={
-              Boolean(sessionId && !isNewSession) || Boolean(acpPreparingProfileId)
+              Boolean(openingKey) || preparingDraft || Boolean(sessionId && !isNewSession) || Boolean(acpPreparingProfileId)
             }
             runtimeLoading={
-              Boolean(acpPreparingProfileId)
-              || acpRuntime?.state === "starting"
+              ((Boolean(acpPreparingProfileId) || acpStarting) && !acpNotice)
               || Boolean(acpControlPending)
             }
             runtimeDisabledHint={
@@ -4209,6 +4378,7 @@ export function ChatApp() {
                   toast.message("当前对话已绑定 Agent，不能切换；请新建对话");
                   return;
                 }
+                const selection = pendingSessionRequestRef.current;
                 const previousSessionId = sessionIdRef.current;
                 const previousUnused =
                   previousSessionId &&
@@ -4219,7 +4389,11 @@ export function ChatApp() {
                 if (id === ZAKURA_RUNTIME_ID) {
                   setAcpRuntime(null);
                   if (agentId && previousSessionId && previousUnused) {
+                    setPreparingDraft(true);
                     await discardUnusedAcpDraft(agentId, previousSessionId);
+                    if (selection !== pendingSessionRequestRef.current) return;
+                    setPreparingDraft(false);
+                    draftKeyRef.current = "__new__";
                     setSessionId(null);
                     setSessionAgentId(null);
                     sessionIdRef.current = null;
@@ -4232,21 +4406,25 @@ export function ChatApp() {
                   return;
                 }
                 if (agentId) {
+                  setPreparingDraft(true);
                   setAcpPreparingProfileId(id);
                   try {
                     if (previousSessionId && previousUnused) {
                       await discardUnusedAcpDraft(agentId, previousSessionId);
+                      if (selection !== pendingSessionRequestRef.current) return;
+                      draftKeyRef.current = "__new__";
                       setSessionId(null);
                       setSessionAgentId(null);
                       sessionIdRef.current = null;
                     }
                     const prepared = await prepareAcpDraft(agentId, id, draftProject);
+                    if (selection !== pendingSessionRequestRef.current) return;
                     const created = prepared.session;
                     setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
                     setSessionId(created.id);
                     setSessionAgentId(agentId);
                     sessionIdRef.current = created.id;
-                    draftKeyRef.current = created.id;
+                    carryDraftTo(created.id);
                     setAcpRuntime(prepared.runtime);
                     resetConversationEvents();
                     // 新会话 seq 从 1 开始；游标不重置会让订阅按旧 seq 续传，
@@ -4258,11 +4436,15 @@ export function ChatApp() {
                       setAcpPreparingProfileId(null);
                     }
                   } catch (err) {
+                    if (selection !== pendingSessionRequestRef.current) return;
                     setDraftRuntimeId(ZAKURA_RUNTIME_ID);
                     liveRef.current.runtimeId = ZAKURA_RUNTIME_ID;
                     setAcpRuntime(null);
                     setAcpPreparingProfileId(null);
-                    toast.error(err instanceof Error ? err.message : String(err));
+                    toast.error("Agent 准备未确认，请检查会话列表后重新选择执行方。");
+                    scheduleList();
+                  } finally {
+                    if (selection === pendingSessionRequestRef.current) setPreparingDraft(false);
                   }
                 }
               })();
@@ -4278,6 +4460,7 @@ export function ChatApp() {
             onAcpModeChange={(modeId) => {
               if (!agentId || !sessionId || acpControlPending) return;
               const targetSid = sessionId;
+              const selection = pendingSessionRequestRef.current;
               const prevSnapshot = acpRuntime;
               liveRef.current.acpMode = modeId;
               setAcpControlPending("mode");
@@ -4288,21 +4471,23 @@ export function ChatApp() {
               );
               void setAcpMode(agentId, targetSid, modeId)
                 .then((status) => {
-                  if (sessionIdRef.current !== targetSid) return;
+                  if (selection !== pendingSessionRequestRef.current || sessionIdRef.current !== targetSid) return;
                   setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
                 })
                 .catch((err) => {
+                  if (selection !== pendingSessionRequestRef.current) return;
                   if (sessionIdRef.current === targetSid) {
                     setAcpRuntime(prevSnapshot);
                     liveRef.current.acpMode = prevSnapshot?.modes?.currentId;
                   }
                   toast.error(err instanceof Error ? err.message : String(err));
                 })
-                .finally(() => setAcpControlPending(null));
+                .finally(() => { if (selection === pendingSessionRequestRef.current) setAcpControlPending(null); });
             }}
             onAcpModelChange={(modelId) => {
               if (!agentId || !sessionId || acpControlPending) return;
               const targetSid = sessionId;
+              const selection = pendingSessionRequestRef.current;
               const prevSnapshot = acpRuntime;
               liveRef.current.acpModel = modelId;
               setAcpControlPending("model");
@@ -4313,26 +4498,28 @@ export function ChatApp() {
               );
               void setAcpModel(agentId, targetSid, modelId)
                 .then((status) => {
-                  if (sessionIdRef.current !== targetSid) return;
+                  if (selection !== pendingSessionRequestRef.current || sessionIdRef.current !== targetSid) return;
                   setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
                   if (status.modelChange === "restart") {
                     toast.success("模型已切换，Agent 已自动重启并创建新会话");
                   }
                 })
                 .catch((err) => {
+                  if (selection !== pendingSessionRequestRef.current) return;
                   if (sessionIdRef.current === targetSid) {
                     setAcpRuntime(prevSnapshot);
                     liveRef.current.acpModel = prevSnapshot?.models?.currentId;
                   }
                   toast.error(err instanceof Error ? err.message : String(err));
                 })
-                .finally(() => setAcpControlPending(null));
+                .finally(() => { if (selection === pendingSessionRequestRef.current) setAcpControlPending(null); });
             }}
             onAcpReasoningChange={(value) => {
               if (!agentId || !sessionId || acpControlPending) return;
               const configId = acpRuntime?.reasoning?.configId;
               if (!configId) return;
               const targetSid = sessionId;
+              const selection = pendingSessionRequestRef.current;
               const prevSnapshot = acpRuntime;
               liveRef.current.acpReasoning = value;
               setAcpControlPending("reasoning");
@@ -4343,17 +4530,18 @@ export function ChatApp() {
               );
               void setAcpConfigOption(agentId, targetSid, configId, value)
                 .then((status) => {
-                  if (sessionIdRef.current !== targetSid) return;
+                  if (selection !== pendingSessionRequestRef.current || sessionIdRef.current !== targetSid) return;
                   setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
                 })
                 .catch((err) => {
+                  if (selection !== pendingSessionRequestRef.current) return;
                   if (sessionIdRef.current === targetSid) {
                     setAcpRuntime(prevSnapshot);
                     liveRef.current.acpReasoning = prevSnapshot?.reasoning?.current;
                   }
                   toast.error(err instanceof Error ? err.message : String(err));
                 })
-                .finally(() => setAcpControlPending(null));
+                .finally(() => { if (selection === pendingSessionRequestRef.current) setAcpControlPending(null); });
             }}
             sending={sending}
             runActive={runActive}

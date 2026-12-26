@@ -159,7 +159,7 @@ export function SpaceBotInbox({
     const controller = new AbortController();
     let pending = false;
     async function refresh() {
-      if (pending || document.hidden) return;
+      if (pending || document.hidden || controller.signal.aborted) return;
       pending = true;
       try {
         const result = await api<{
@@ -168,7 +168,7 @@ export function SpaceBotInbox({
           canManage: boolean;
         }>(
           `/api/zakurabot/bots?spaceId=${encodeURIComponent(space)}`,
-          { cacheTtlMs: false, signal: controller.signal },
+          { cacheTtlMs: false, signal: controller.signal, timeoutMs: 12000 },
         );
         if (!controller.signal.aborted) {
           const rawBots = result.bots.filter((bot) => bot.spaceId === space);
@@ -215,7 +215,7 @@ export function SpaceBotInbox({
         pending = false;
       }
     }
-    void refresh();
+    queueMicrotask(refresh);
     const timer = window.setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -530,7 +530,7 @@ export function SpaceBotInbox({
                       }
                       type="button"
                       key={bot.id}
-                      disabled={opening !== null}
+                      disabled={isOpening || opening === "group"}
                       aria-busy={isOpening}
                       aria-pressed={isSelected}
                       className={cn(
@@ -551,7 +551,7 @@ export function SpaceBotInbox({
                             cause instanceof Error ? cause.message : String(cause),
                           );
                         } finally {
-                          setOpening(null);
+                          setOpening(current => current === bot.id ? null : current);
                         }
                       }}
                     >

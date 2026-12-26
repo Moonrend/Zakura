@@ -139,3 +139,30 @@ test("api resolves split-domain runtime apiBaseUrl and sends credentials include
   assert.equal(seenUrl, "https://api.moonrend.com/api/mcp/upstream-oauth/start");
   assert.equal(seenCredentials, "include");
 });
+
+test("a timed out request releases in-flight deduplication and never replays a POST", async (t) => {
+  let calls = 0;
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  t.mock.method(globalThis, "fetch", abortableFetch(async (_, call) => {
+    calls++;
+    if (call <= 2) return new Promise<Response>(() => {});
+    return Response.json({ ok: true });
+  }));
+  const url = "/api/test/session-timeout";
+  const first = api(url, { timeoutMs: 50 });
+  const post = api(url, { method: "POST", timeoutMs: 50, json: {} });
+  deadline.abort(new DOMException("deadline", "TimeoutError"));
+  await assert.rejects(first, { name: "TimeoutError" });
+  await assert.rejects(post, { name: "TimeoutError" });
+  assert.equal(calls, 2);
+  t.mock.restoreAll();
+  const retry = t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  assert.deepEqual(await api(url, { timeoutMs: 50 }), { ok: true });
+  assert.equal(retry.mock.callCount(), 1);
+});
+
+test("interrupted JSON after successful headers is not cached as an empty response", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response('{"events":['));
+  await assert.rejects(api("/api/test/broken-body", { timeoutMs: 100 }), /响应不完整/);
+});

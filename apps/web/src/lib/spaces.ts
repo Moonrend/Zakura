@@ -99,7 +99,7 @@ export type SpaceKey = {
 };
 
 export async function fetchSpaces(): Promise<SpaceItem[]> {
-  return api<SpaceItem[]>("/api/spaces");
+  return api<SpaceItem[]>("/api/spaces", { timeoutMs: 12000 });
 }
 
 export async function fetchSpace(id: string): Promise<SpaceItem> {

@@ -21,7 +21,7 @@ function acpSettingsPath(target: AcpSettingsTarget): string {
 }
 
 export async function fetchAcpConfig(agentId: AcpSettingsTarget) {
-  return api<AcpConfigResponse>(`${acpSettingsPath(agentId)}/config`, { cacheTtlMs: false });
+  return api<AcpConfigResponse>(`${acpSettingsPath(agentId)}/config`, { cacheTtlMs: false, timeoutMs: 12000 });
 }
 
 export async function saveAcpConfig(agentId: AcpSettingsTarget, config: AcpAgentConfig) {
@@ -33,6 +33,7 @@ export async function saveAcpConfig(agentId: AcpSettingsTarget, config: AcpAgent
 
 export async function setAcpMode(agentId: string, sessionId: string, modeId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/mode`, {
+    timeoutMs: 30000,
     method: "PATCH",
     json: { modeId },
   });
@@ -40,6 +41,7 @@ export async function setAcpMode(agentId: string, sessionId: string, modeId: str
 
 export async function setAcpModel(agentId: string, sessionId: string, modelId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/model`, {
+    timeoutMs: 30000,
     method: "PATCH",
     json: { modelId },
   });
@@ -52,25 +54,28 @@ export async function setAcpConfigOption(
   value: string | boolean,
 ) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/config`, {
+    timeoutMs: 30000,
     method: "PATCH",
     json: { configId, value },
   });
 }
 
-export async function fetchAcpRuntime(agentId: string, sessionId: string) {
+export async function fetchAcpRuntime(agentId: string, sessionId: string, signal?: AbortSignal) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime`, {
-    cacheTtlMs: false,
+    cacheTtlMs: false, timeoutMs: 8000, signal,
   });
 }
 
 export async function reconnectAcpRuntime(agentId: string, sessionId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/acp-runtime/reconnect`, {
+    timeoutMs: 30000,
     method: "POST",
   });
 }
 
 export async function closeAcpRuntime(agentId: string, sessionId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/acp-runtime/close`, {
+    timeoutMs: 30000,
     method: "POST",
   });
 }
@@ -80,6 +85,7 @@ export async function prepareAcpDraft(agentId: string, profileId: string, projec
     session: import("./cloud-agent").CloudSession;
     runtime: AcpRuntimeStatus;
   }>(`/api/agents/${agentId}/acp/draft`, {
+    timeoutMs: 30000,
     method: "POST",
     json: { profileId, ...(project !== undefined ? { project } : {}) },
   });

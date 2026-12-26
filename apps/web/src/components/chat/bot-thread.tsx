@@ -90,12 +90,15 @@ export function BotThread({
   removeAttachment,
   active,
   pending,
+  connectionStatus,
   inboxOpen = false,
   openInbox,
   keyboardOpen = false,
   group,
   groupMembers,
   initialActiveMembers,
+  initialActivitySeq = 0,
+  onGroupRunning,
   initialReactions,
   replyTarget,
   onReplyTargetChange,
@@ -120,6 +123,8 @@ export function BotThread({
   group: boolean;
   groupMembers?: ReadonlyArray<SpaceBotMember>;
   initialActiveMembers?: ReadonlyArray<SpaceBotActiveMember>;
+  initialActivitySeq?: number;
+  onGroupRunning?: (running: boolean) => void;
   initialReactions?: Readonly<Record<string, BotMessageReaction[]>>;
   replyTarget?: BotReplyTarget | null;
   onReplyTargetChange?: (target: BotReplyTarget | null) => void;
@@ -149,6 +154,7 @@ export function BotThread({
   removeAttachment: (path: string) => void;
   active: string | null;
   pending: boolean;
+  connectionStatus?: React.ReactNode;
   inboxOpen?: boolean;
   openInbox: () => void;
   keyboardOpen?: boolean;
@@ -221,7 +227,7 @@ export function BotThread({
     for (const ev of sortedEvents) {
       const t = ev.type as string;
       const p = ev.payload as Record<string, unknown>;
-      if (t === "group_activity") {
+      if (t === "group_activity" && ev.seq > initialActivitySeq) {
         const sid = typeof p.senderAgentId === "string" ? p.senderAgentId : "";
         if (!sid) continue;
         if (p.active === true) {
@@ -248,7 +254,11 @@ export function BotThread({
       }
     }
     return Array.from(map.values());
-  }, [group, initialActiveMembers, sortedEvents, effectiveMembers, botProfiles]);
+  }, [group, initialActiveMembers, initialActivitySeq, sortedEvents, effectiveMembers, botProfiles]);
+
+  useEffect(() => {
+    onGroupRunning?.(liveActiveBots.length > 0);
+  }, [liveActiveBots.length, onGroupRunning]);
 
   const reactionsByMessageId = useMemo(() => {
     const map = new Map<string, BotMessageReaction[]>();
@@ -1189,6 +1199,7 @@ export function BotThread({
           />
         )}
       </header>
+      {connectionStatus}
 
       <div
         ref={list}
