@@ -87,3 +87,11 @@ func TestPostgresWorkspaceAuthRetirementSerializesNewWriters(t *testing.T) {
 		})
 	}
 }
+
+func TestPostgresACPAuthLockConcurrentExpiredTakeoverHasOneWinner(t *testing.T) {
+	d := runtimePostgresDeps(t)
+	seedTenant(t, d, "tenant")
+	for n := range 5 {
+		runConcurrentExpiredTakeover(t, d, fmt.Sprintf("space-%d", n))
+	}
+}

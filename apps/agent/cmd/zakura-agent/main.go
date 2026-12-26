@@ -59,36 +59,35 @@ func main() {
 	}
 	log.Printf("zakura-agent %s 启动 kind=%s goos=%s/%s data=%s", sys.Version, *kind, runtime.GOOS, runtime.GOARCH, *data)
 	h := rpc.New(*kind, *data)
-	run := func(ctx context.Context) {
+	// Startup failures must stop the process with a non-zero status so that
+	// supervisors and operators see a crash instead of a clean exit.
+	run := func(ctx context.Context) error {
 		nodeToken := *token
 		var heartbeat func()
 		if *bootstrapDir != "" {
 			if volume != "" {
 				if err := docker.VerifyWorkspaceVolume(ctx, volume, *data); err != nil {
-					log.Printf("node storage preflight: %v", err)
-					return
+					return fmt.Errorf("node storage preflight: %w", err)
 				}
 			}
 			store := workspacestate.Store{StateRoot: state, DataRoot: *data, VolumeName: volume}
 			identity, err := store.Identity(ctx)
 			if err != nil {
-				log.Printf("node storage identity: %v", err)
-				return
+				return fmt.Errorf("node storage identity: %w", err)
 			}
 			beat, closeHealth, err := startHealth(state)
 			if err != nil {
-				log.Printf("node health state: %v", err)
-				return
+				return fmt.Errorf("node health state: %w", err)
 			}
 			defer closeHealth()
 			heartbeat = beat
 			log.Print("node enrollment: waiting for administrator setup")
 			credential, err := bootstrap.Wait(ctx, *server, *bootstrapDir, state, identity.Incarnation)
 			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("node enrollment: %v", err)
+				if ctx.Err() != nil {
+					return nil
 				}
-				return
+				return fmt.Errorf("node enrollment: %w", err)
 			}
 			nodeToken = credential.Token
 		}
@@ -99,15 +98,23 @@ func main() {
 			Handler:   h,
 			Heartbeat: heartbeat,
 		})
+		return nil
 	}
-	if managed, err := runService(run); err != nil {
+	if managed, err := runService(func(ctx context.Context) {
+		if err := run(ctx); err != nil {
+			log.Fatalf("zakura-agent fatal: %v", err)
+		}
+	}); err != nil {
 		log.Fatal(err)
 	} else if managed {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	run(ctx)
+	err := run(ctx)
+	stop()
+	if err != nil {
+		log.Fatalf("zakura-agent fatal: %v", err)
+	}
 }
 
 func env(key, fallback string) string {

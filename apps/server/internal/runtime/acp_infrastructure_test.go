@@ -52,9 +52,10 @@ func TestACPInfrastructureStartRejectsExistingProfileWriter(t *testing.T) {
 			if err := manager.h.acquireACPAuthLock(ctx, "tenant", agent.SpaceID, "codex", kind, "existing", time.Minute); err != nil {
 				t.Fatal(err)
 			}
-			if kind != "device" {
-				// Active/unknown protocol and terminal writers are not stealable,
-				// even when their nominal lease time has elapsed.
+			if kind == "terminal" {
+				// An activated terminal login is not stealable even when its
+				// nominal lease time has elapsed. Expired protocol locks are
+				// recoverable unless quarantined; see acp_auth_lock_takeover_test.go.
 				if _, err := manager.h.deps.DB.Exec(`UPDATE acp_profile_auth_locks SET expires_at=0`); err != nil {
 					t.Fatal(err)
 				}

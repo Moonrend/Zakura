@@ -3,9 +3,12 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -18,7 +21,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	}
 	version, err := CommandContext(ctx, "version", "--format", "{{json .}}").Output()
 	if err != nil {
-		return fmt.Errorf("workspace Docker version preflight failed")
+		return fmt.Errorf("workspace Docker version preflight failed: %s", commandFailure(err))
 	}
 	var versions struct {
 		Client struct {
@@ -32,15 +35,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	if json.Unmarshal(version, &versions) != nil || !supportsVolumeSubpath(versions.Client.APIVersion) || !supportsVolumeSubpath(versions.Server.APIVersion) || versions.Server.OS != "linux" {
 		return fmt.Errorf("workspace named volumes require Linux Docker with client and server API 1.45 or newer")
 	}
-	hostname, err := os.Hostname()
-	if err != nil || !createName.MatchString(hostname) {
-		return fmt.Errorf("node container identity is unavailable")
-	}
-	raw, err := CommandContext(ctx, "container", "inspect", hostname).Output()
-	if err != nil {
-		return fmt.Errorf("cannot inspect node container; keep its default Docker hostname")
-	}
-	var containers []struct {
+	type inspectedContainer struct {
 		ID     string `json:"Id"`
 		Config struct {
 			Hostname string `json:"Hostname"`
@@ -50,8 +45,46 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 			RW                      bool
 		} `json:"Mounts"`
 	}
-	if json.Unmarshal(raw, &containers) != nil || len(containers) != 1 || containers[0].Config.Hostname != hostname || !strings.HasPrefix(containers[0].ID, hostname) {
-		return fmt.Errorf("node container identity could not be verified")
+	inspect := func(ref string) ([]inspectedContainer, error) {
+		out, err := CommandContext(ctx, "container", "inspect", ref).Output()
+		if err != nil {
+			return nil, fmt.Errorf("docker container inspect %s: %s", ref, commandFailure(err))
+		}
+		var rows []inspectedContainer
+		if json.Unmarshal(out, &rows) != nil || len(rows) != 1 {
+			return nil, fmt.Errorf("docker container inspect %s returned an unexpected result", ref)
+		}
+		return rows, nil
+	}
+	// The kernel mount table names this container's own runtime directory and
+	// stays correct when the hostname was customized or copied from an older
+	// container during recreation. The default hostname remains a fallback.
+	var containers []inspectedContainer
+	var failures []string
+	if id := selfContainerID(); id != "" {
+		rows, err := inspect(id)
+		if err == nil && rows[0].ID == id {
+			containers = rows
+		} else if err != nil {
+			failures = append(failures, err.Error())
+		} else {
+			failures = append(failures, "container ID from mountinfo did not match inspect result")
+		}
+	}
+	if containers == nil {
+		hostname, err := os.Hostname()
+		if err != nil || !createName.MatchString(hostname) {
+			failures = append(failures, "node hostname is not a container identity")
+		} else if rows, err := inspect(hostname); err != nil {
+			failures = append(failures, err.Error())
+		} else if rows[0].Config.Hostname != hostname || !strings.HasPrefix(rows[0].ID, hostname) {
+			failures = append(failures, "hostname "+hostname+" is not this container's ID; it may have been copied from an older container")
+		} else {
+			containers = rows
+		}
+	}
+	if containers == nil {
+		return fmt.Errorf("cannot identify the node container through Docker (%s)", strings.Join(failures, "; "))
 	}
 	matched := false
 	for _, mount := range containers[0].Mounts {
@@ -67,7 +100,7 @@ func VerifyWorkspaceVolume(ctx context.Context, name, dataRoot string) error {
 	if !matched {
 		return fmt.Errorf("node is not mounted on the configured workspace volume")
 	}
-	raw, err = CommandContext(ctx, "volume", "inspect", name).Output()
+	raw, err := CommandContext(ctx, "volume", "inspect", name).Output()
 	if err != nil {
 		return fmt.Errorf("workspace volume inspection failed")
 	}
@@ -89,4 +122,42 @@ func supportsVolumeSubpath(api string) bool {
 	a, errA := strconv.Atoi(major)
 	b, errB := strconv.Atoi(minor)
 	return errA == nil && errB == nil && (a > 1 || a == 1 && b >= 45)
+}
+
+var containerIDPattern = regexp.MustCompile(`/containers/([0-9a-f]{64})/(?:hostname|hosts|resolv\.conf) /etc/(?:hostname|hosts|resolv\.conf) `)
+
+var mountInfoPath = "/proc/self/mountinfo"
+
+// selfContainerID reads the Docker-managed /etc/hostname bind mount source.
+func selfContainerID() string {
+	raw, err := os.ReadFile(mountInfoPath)
+	if err != nil {
+		return ""
+	}
+	return parseSelfContainerID(string(raw))
+}
+
+func parseSelfContainerID(mountinfo string) string {
+	found := ""
+	for _, line := range strings.Split(mountinfo, "\n") {
+		m := containerIDPattern.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if found != "" && found != m[1] {
+			return ""
+		}
+		found = m[1]
+	}
+	return found
+}
+
+func commandFailure(err error) string {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if detail := strings.TrimSpace(string(exitErr.Stderr)); detail != "" {
+			return detail
+		}
+	}
+	return err.Error()
 }
