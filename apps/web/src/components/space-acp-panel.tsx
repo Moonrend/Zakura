@@ -59,6 +59,7 @@ import {
   type AcpAdapterStatus,
   type AcpDeviceAttempt,
 } from "@/lib/acp";
+import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
@@ -1357,7 +1358,19 @@ function CodexDeviceAttemptPanel({
         })
         .catch((err) => {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-          setError(err instanceof Error ? err.message : String(err));
+          const failure = classifyAcpAuthError(err);
+          const expiresAt = Date.parse(snap.expiresAt);
+          // The server polls in the background too; a concurrent poll returns a
+          // version conflict and a dropped request may still finish server-side.
+          // Neither is a failure: re-read later, until the code's own expiry.
+          if ((failure.kind === "conflict" || failure.kind === "timeout")
+            && (!Number.isFinite(expiresAt) || Date.now() < expiresAt + 60_000)) {
+            setSnap((previous) => previous?.attemptId === attemptId
+              ? { ...previous, nextPollAt: new Date(Date.now() + interval * 1000).toISOString() }
+              : previous);
+            return;
+          }
+          setError(failure.message);
         })
         .finally(() => {
           if (request.current === controller) request.current = null;
@@ -1389,7 +1402,7 @@ function CodexDeviceAttemptPanel({
           setSnap(existing);
           setError(null);
         } else {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(describeAcpAuthError(err));
         }
       }
     } finally {
@@ -1423,7 +1436,7 @@ function CodexDeviceAttemptPanel({
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
         // Keep the attempt, its code and retry controls until cancellation is
         // confirmed. Aborting a browser fetch does not cancel server-side work.
-        setError(`取消未确认：${err instanceof Error ? err.message : String(err)}`);
+        setError(`取消未确认：${describeAcpAuthError(err)}`);
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -1442,7 +1455,7 @@ function CodexDeviceAttemptPanel({
     : snap.status === "complete" ? "已安全写入 Space 工作区 auth.json"
     : snap.status === "cancelled" ? "设备登录已取消"
     : snap.status === "expired" ? "设备码已过期，请重新开始"
-    : snap.error || "设备登录失败";
+    : describeAcpDeviceAttemptError(snap.error);
 
   return (
     <div className="space-y-2 px-1">

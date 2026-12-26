@@ -6,6 +6,8 @@ import "@wterm/react/css";
 import { Loader2, Maximize2, RotateCcw, Unplug } from "lucide-react";
 import { acpAdapterLoginBootScript } from "@zakura/shared";
 import { api } from "@/lib/api";
+import { cancelAcpTerminalTicket } from "@/lib/acp";
+import { ACP_AUTH_REQUEST_TIMEOUT_MS, describeAcpAuthError } from "@/lib/acp-auth-errors";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,6 +43,14 @@ export function WorkspaceTerminalDialogInner({
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
   const ticketMethodId = ticketBody?.methodId;
+  // An issued ACP auth ticket holds the profile lock until it attaches or its
+  // TTL ends. Track it so closing/reconnecting releases the lock right away.
+  const pendingTicketRef = useRef<{ path: string; ticket: string } | null>(null);
+  const releasePendingTicket = useCallback(() => {
+    const pending = pendingTicketRef.current;
+    pendingTicketRef.current = null;
+    if (pending) void cancelAcpTerminalTicket(pending.path, pending.ticket).catch(() => {});
+  }, []);
   const [state, setState] = useState<State>("idle");
   const [detail, setDetail] = useState("等待建立动态会话");
   // Which boot script applies depends on where the shell lands. A profile id
@@ -61,6 +71,7 @@ export function WorkspaceTerminalDialogInner({
 
   const disconnect = useCallback((next: State = "closed") => {
     generationRef.current += 1;
+    releasePendingTicket();
     if (bootTimerRef.current !== null) window.clearTimeout(bootTimerRef.current);
     bootTimerRef.current = null;
     const socket = socketRef.current;
@@ -68,7 +79,7 @@ export function WorkspaceTerminalDialogInner({
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "client closed");
     setState(next);
     setDetail(next === "closed" ? "会话已关闭" : "连接已断开");
-  }, []);
+  }, [releasePendingTicket]);
 
   const connect = useCallback(async () => {
     disconnect("idle");
@@ -88,14 +99,23 @@ export function WorkspaceTerminalDialogInner({
           : `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket`;
       const ticket = await api<Ticket>(path, {
         method: "POST",
+        timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS,
         ...(ticketMethodId ? { json: { methodId: ticketMethodId } } : {}),
       });
-      if (generation !== generationRef.current) return;
+      // Only ACP session auth tickets (methodId) support explicit release.
+      const cancellable = ticketPath && ticketMethodId ? { path: ticketPath, ticket: ticket.ticket } : null;
+      if (generation !== generationRef.current) {
+        if (cancellable) void cancelAcpTerminalTicket(cancellable.path, cancellable.ticket).catch(() => {});
+        return;
+      }
+      pendingTicketRef.current = cancellable;
       const socket = new WebSocket(runtimeSocketUrl(ticket.url));
       socketRef.current = socket;
       let reportedExit = false;
       socket.onopen = () => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
+        // The upgrade consumed the ticket; the server bridge now owns the lock.
+        pendingTicketRef.current = null;
         setDetail("凭据已验证，正在启动容器 PTY…");
         socket.send(JSON.stringify({ type: "resize", ...sizeRef.current }));
       };
@@ -133,7 +153,7 @@ export function WorkspaceTerminalDialogInner({
           write("\x1bc");
         } else if (message.type === "error") {
           setState("error");
-          setDetail(message.message || "终端连接失败");
+          setDetail(message.message ? describeAcpAuthError(new Error(message.message)) : "终端连接失败");
         } else if (message.type === "exit" && !reportedExit) {
           reportedExit = true;
           const code = typeof message.code === "number" && Number.isInteger(message.code) ? message.code : null;
@@ -144,12 +164,14 @@ export function WorkspaceTerminalDialogInner({
       };
       socket.onerror = () => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
+        releasePendingTicket();
         setState("error");
         setDetail("WebSocket 无法连接到 reCloud Server");
       };
       socket.onclose = (event) => {
         if (socketRef.current !== socket) return;
         socketRef.current = null;
+        releasePendingTicket();
         setState((current) => (current === "error" ? current : "closed"));
         if (event.reason) setDetail(event.reason);
         if (!reportedExit) {
@@ -160,9 +182,9 @@ export function WorkspaceTerminalDialogInner({
     } catch (error) {
       if (generation !== generationRef.current) return;
       setState("error");
-      setDetail(error instanceof Error ? error.message : String(error));
+      setDetail(ticketMethodId ? describeAcpAuthError(error) : error instanceof Error ? error.message : String(error));
     }
-  }, [agentId, disconnect, focus, request?.profileId, sendInput, ticketMethodId, ticketPath, write]);
+  }, [agentId, disconnect, focus, releasePendingTicket, request?.profileId, sendInput, ticketMethodId, ticketPath, write]);
 
   useEffect(() => {
     if (open) void connect();

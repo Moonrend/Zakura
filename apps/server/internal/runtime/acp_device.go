@@ -245,7 +245,7 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 	}); err != nil {
 		return empty, err
 	}
-	if err = h.acquireACPTransientAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
+	if err = h.acquireInteractiveACPAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
 		return empty, err
 	}
 	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
@@ -520,8 +520,8 @@ func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
 		return
 	}
 	sanitized := errors.New("Codex device authentication operation failed")
-	if errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) {
-		httpx.Error(w, 409, err.Error())
+	if errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
+		writeACPAuthError(w, err, sanitized.Error())
 		return
 	}
 	httpx.Error(w, 400, sanitized.Error())
@@ -601,7 +601,11 @@ func (h *handler) codexDeviceCurrent(w http.ResponseWriter, r *http.Request) {
 		h.codexDeviceError(w, err)
 		return
 	}
-	attempt, err := h.currentACPDeviceAttempt(r.Context(), user, space.TenantID, space.ID, profile)
+	// Reading the current attempt may advance it; a closed tab must not cancel
+	// an in-flight grant redemption into a failed or unknown attempt.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpDevicePollTimeout)
+	defer cancel()
+	attempt, err := h.currentACPDeviceAttempt(ctx, user, space.TenantID, space.ID, profile)
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return
@@ -638,7 +642,9 @@ func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "attemptId required")
 		return
 	}
-	attempt, err := h.pollACPDeviceAttempt(r.Context(), user, space.TenantID, space.ID, profile, body.AttemptID)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpDevicePollTimeout)
+	defer cancel()
+	attempt, err := h.pollACPDeviceAttempt(ctx, user, space.TenantID, space.ID, profile, body.AttemptID)
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return

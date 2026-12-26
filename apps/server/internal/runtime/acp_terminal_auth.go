@@ -234,7 +234,7 @@ func (h *handler) issueACPTerminalAuth(ctx context.Context, attempt *acpTerminal
 		delete(acpTerminalAuthPending.items, ticket.Nonce)
 		acpTerminalAuthPending.Unlock()
 	}
-	if err := h.acquireACPTransientAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, attempt.target.exec); err != nil {
+	if err := h.acquireInteractiveACPAuthLock(ctx, ticket.Tenant, ticket.Space, ticket.Profile, "terminal-pending", ticket.Nonce, acpLoginTTL, attempt.target.exec); err != nil {
 		remove()
 		return "", err
 	}
@@ -342,12 +342,16 @@ func (h *handler) acpTerminalAuthTicket(w http.ResponseWriter, r *http.Request) 
 	}
 	attempt, err := h.resolveACPTerminalAuth(r.Context(), p.TenantID, agent, sid, body.MethodID)
 	if err != nil {
-		httpx.Error(w, 409, "terminal authentication is unavailable")
+		if errors.Is(err, errACPRuntimeBusy) || err.Error() == "ACP runtime is active" {
+			writeACPAuthError(w, errACPRuntimeBusy, "")
+			return
+		}
+		writeACPAuthError(w, err, "terminal authentication is unavailable")
 		return
 	}
 	token, err := h.issueACPTerminalAuth(r.Context(), attempt, p)
 	if err != nil {
-		httpx.Error(w, 409, "profile authentication is busy or unavailable")
+		writeACPAuthError(w, err, "terminal authorization is unavailable")
 		return
 	}
 	url := strings.TrimRight(h.deps.PublicURL, "/") + "/api/agents/" + agent + "/sessions/" + sid + "/acp/terminal-proxy?token=" + token

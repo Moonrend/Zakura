@@ -4,6 +4,7 @@ import type {
   AcpRuntimeStatus,
 } from "@zakura/shared";
 import { api } from "@/lib/api";
+import { ACP_AUTH_REQUEST_TIMEOUT_MS } from "@/lib/acp-auth-errors";
 
 export type AcpConfigResponse = {
   config: AcpAgentConfig;
@@ -113,6 +114,15 @@ export async function resolveAcpElicitation(
   });
 }
 
+/** Releases an issued-but-unattached terminal auth ticket so its lock does not wait out the TTL. */
+export async function cancelAcpTerminalTicket(ticketPath: string, ticket: string) {
+  return api<{ released: boolean }>(`${ticketPath}/cancel`, {
+    method: "POST",
+    json: { ticket },
+    timeoutMs: 10_000,
+  });
+}
+
 export type AcpDeviceAttempt = {
   attemptId: string;
   status: "pending" | "complete" | "cancelled" | "expired" | "failed" | "unknown";
@@ -143,7 +153,7 @@ export async function startAcpDeviceLogin(
 ): Promise<AcpDeviceAttempt> {
   const result = await api<{ device: AcpDeviceAttempt }>(
     `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/start`,
-    { method: "POST", signal },
+    { method: "POST", signal, timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS },
   );
   return result.device;
 }
@@ -156,7 +166,8 @@ export async function pollAcpDeviceLogin(
 ): Promise<AcpDeviceAttempt> {
   const result = await api<{ device: AcpDeviceAttempt }>(
     `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/poll`,
-    { method: "POST", json: { attemptId }, signal },
+    // The server bounds one poll at 75 s and keeps going if this request is dropped.
+    { method: "POST", json: { attemptId }, signal, timeoutMs: 90_000 },
   );
   return result.device;
 }

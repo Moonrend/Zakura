@@ -103,6 +103,7 @@ import {
 import { fetchSpaces } from "@/lib/spaces";
 import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
 import { CodexDevicePanel } from "@/components/space-acp-panel";
+import { ACP_PROTOCOL_AUTH_TIMEOUT_MS, describeAcpAuthError, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
 import {
   buildConversationTurns,
   buildGatewayConversationTurns,
@@ -547,13 +548,23 @@ export function ChatApp() {
     setAcpAuthPending(true);
     try {
       const status = await api<ChatAcpAuthStatus>(`/api/agents/${encodeURIComponent(aid)}/sessions/${encodeURIComponent(sid)}/acp/authenticate`, {
-        method: "POST", timeoutMs: 30000, json: { methodId: method.id },
+        // The server finishes (or fails) authentication on its own bound even
+        // if this request is dropped; never give up before that bound.
+        method: "POST", timeoutMs: ACP_PROTOCOL_AUTH_TIMEOUT_MS, json: { methodId: method.id },
       });
       if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
       setAcpRuntime(status);
       await refreshAcpAfterAuthentication(aid, sid);
     } catch (error) {
-      if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) setAcpAuthDetail(error instanceof Error ? error.message : String(error));
+      if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
+        setAcpAuthDetail(describeAcpAuthError(error));
+        // Show the runtime's settled state (e.g. still auth_required) so retry is offered.
+        void fetchAcpRuntime(aid, sid).then((status) => {
+          if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
+            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+          }
+        }).catch(() => {});
+      }
     } finally {
       if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) setAcpAuthPending(false);
     }
@@ -565,7 +576,7 @@ export function ChatApp() {
     if (code === 0) {
       void refreshAcpAfterAuthentication(terminal.agentId, terminal.sessionId);
     } else {
-      setAcpAuthDetail(code === null ? "终端连接已关闭，未收到退出状态；认证未确认。" : `登录命令退出（code ${code}），认证未完成。`);
+      setAcpAuthDetail(code === null ? "终端连接已关闭，未收到退出状态；认证未确认，可重新打开终端重试。" : `登录命令退出（code ${code}），认证未完成，可重试。`);
     }
   }
 
@@ -4284,7 +4295,7 @@ export function ChatApp() {
             && (acpNotice || acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail) && (
             <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="text-muted-foreground" role="status">{acpAuthDetail || acpNotice || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : acpRuntime?.error || (acpRuntime?.state === "closed" ? "Agent 已关闭" : acpRuntime?.state === "error" ? "Agent 启动失败" : "Agent 需要认证"))}</span>
+                <span className="text-muted-foreground" role="status">{acpAuthDetail || acpNotice || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : (acpRuntime?.error ? describeAcpRuntimeError(acpRuntime.error) : null) || (acpRuntime?.state === "closed" ? "Agent 已关闭" : acpRuntime?.state === "error" ? "Agent 启动失败" : "Agent 需要认证"))}</span>
                 {(acpRuntime?.authMethods ?? [])
                   .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
                   .map((method) => (

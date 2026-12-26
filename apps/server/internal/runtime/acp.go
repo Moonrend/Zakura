@@ -52,6 +52,7 @@ func (h *handler) registerACP(r chi.Router) {
 	r.Post("/agents/{id}/sessions/{sid}/acp/elicitation", h.resolveACPDecision)
 	r.Post("/agents/{id}/sessions/{sid}/acp/authenticate", h.acpAuthenticate)
 	r.Post("/agents/{id}/sessions/{sid}/acp/terminal-ticket", h.acpTerminalAuthTicket)
+	r.Post("/agents/{id}/sessions/{sid}/acp/terminal-ticket/cancel", h.acpTerminalAuthTicketCancel)
 	r.Post("/agents/{id}/sessions/{sid}/acp/logout", h.acpLogout)
 	r.Get("/agents/{id}/acp/agents/{profileId}/oauth/device", h.codexDeviceCurrent)
 	r.Post("/agents/{id}/acp/agents/{profileId}/oauth/device/start", h.codexDeviceStart)
@@ -825,17 +826,23 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "ACP authentication methodId required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	// Detach from the browser request: a client timeout or closed tab must not
+	// cancel the authenticate RPC into an unknown outcome that retains the lock.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpProtocolAuthTimeout)
 	defer cancel()
 	live, err := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if err != nil {
+		if acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
+			writeACPAuthError(w, err, "ACP runtime is unavailable")
+			return
+		}
 		statusErr(w, err)
 		return
 	}
 	ctx = live.workspaceContext(ctx)
 	lease, err := h.acquireSpaceInfrastructure(ctx, p.TenantID, live.spaceID)
 	if err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPAuthError(w, err, err.Error())
 		return
 	}
 	defer lease.release()
@@ -853,8 +860,8 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := h.store.id()
-	if err = h.acquireACPTransientAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+	if err = h.acquireInteractiveACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
+		writeACPAuthError(w, err, "profile authentication is unavailable")
 		return
 	}
 	if err = lease.bindSharedProfile(ctx, live.profileID); err != nil {
@@ -891,13 +898,13 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err = live.authenticate(ctx, body.MethodID); err != nil {
 		if errors.Is(err, errACPRuntimeBusy) {
-			httpx.Error(w, http.StatusConflict, err.Error())
+			writeACPAuthError(w, err, err.Error())
 			return
 		}
 		// An RPC error or cancellation is not proof that shared HOME was untouched.
 		retain = true
 		_ = lease.uncertain(err)
-		httpx.Error(w, http.StatusConflict, "ACP authentication outcome unknown; reconcile profile authentication: "+err.Error())
+		httpx.JSON(w, http.StatusConflict, map[string]any{"error": "ACP authentication outcome unknown; reconcile profile authentication: " + err.Error(), "code": acpAuthCodeUnknown})
 		return
 	}
 	if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token); err != nil {
