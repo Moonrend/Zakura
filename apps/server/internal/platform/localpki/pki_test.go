@@ -13,7 +13,7 @@ import (
 
 func TestComposeRenewalAndBridgePin(t *testing.T) {
 	dir := t.TempDir()
-	for _, d := range []string{"issuer", "server", "node", "web", "postgres"} {
+	for _, d := range []string{"issuer", "server", "node", "web", "postgres", "redis"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0700); err != nil {
 			t.Fatal(err)
 		}

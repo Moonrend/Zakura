@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libsqlite3-0 tzdata && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home zakura && mkdir -p /data /app /node-bootstrap && chown zakura:zakura /data /app /node-bootstrap && chmod 0700 /node-bootstrap
-RUN mkdir -p /pki/issuer /pki/server /pki/web /pki/node /pki/postgres && chown -R 10001:10001 /pki && chmod 0700 /pki/issuer /pki/node /pki/server /pki/postgres
+RUN mkdir -p /pki/issuer /pki/server /pki/web /pki/node /pki/postgres /pki/redis && chown -R 10001:10001 /pki && chmod 0700 /pki/issuer /pki/node /pki/server /pki/postgres /pki/redis
 COPY --from=build /out/zakura-server /usr/local/bin/zakura-server
 COPY --from=build /out/zakura-db /usr/local/bin/zakura-db
 COPY --from=build /out/zakura-stdio-bridge /usr/local/bin/zakura-stdio-bridge

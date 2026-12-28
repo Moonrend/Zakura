@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/config"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
@@ -42,9 +43,8 @@ func (a *routes) putRedisInfra(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]any{"configured": false})
 		return
 	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "redis" && parsed.Scheme != "rediss") {
-		httpx.Error(w, 400, "invalid redis url")
+	if !config.ValidRedisURL(raw) {
+		httpx.Error(w, 400, "expected a verified rediss URL")
 		return
 	}
 	sealed, err := sealAdmin(a.d.Secret, []byte(raw))

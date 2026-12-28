@@ -5,11 +5,26 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
+
+// ValidRedisURL also checks existing sealed settings before the first dial.
+// go-redis supports disabling peer verification through a URL option.
+func ValidRedisURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.Fragment != "" {
+		return false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || q.Has("skip_verify") {
+		return false
+	}
+	return u.Scheme == "rediss" || u.Scheme == "redis" && transport.AllowHTTP(u)
+}
 
 // No proxy header is a substitute for a TLS connection. The node listener has
 // its own verifier so that an ordinary HTTPS proxy cannot assert node identity.

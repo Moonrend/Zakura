@@ -103,12 +103,13 @@ func TestMaskRedisURL(t *testing.T) {
 func TestRedisInfraRoutes(t *testing.T) {
 	a := infraTestRoutes(t)
 
-	put := infraCall(t, a.putRedisInfra, http.MethodPut, `{"url":"redis://user:secret@host:6379"}`)
+	const target = "rediss://user:secret@host:6379"
+	put := infraCall(t, a.putRedisInfra, http.MethodPut, `{"url":"`+target+`"}`)
 	if put.Code != http.StatusOK {
 		t.Fatalf("put valid: %d %s", put.Code, put.Body.String())
 	}
 	body := infraDecode(t, put)
-	if body["configured"] != true || body["url"] != "redis://user:****@host:6379" {
+	if body["configured"] != true || body["url"] != "rediss://user:****@host:6379" {
 		t.Fatalf("put valid body: %v", body)
 	}
 
@@ -116,11 +117,11 @@ func TestRedisInfraRoutes(t *testing.T) {
 	if err := a.d.DB.QueryRow(`SELECT value FROM settings WHERE owner_key='platform' AND key=?`, redisURLSettingKey).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored == "" || stored == "redis://user:secret@host:6379" {
+	if stored == "" || stored == target {
 		t.Fatalf("stored value is not sealed: %q", stored)
 	}
 	plain, err := openAdmin(a.d.Secret, stored)
-	if err != nil || plain != "redis://user:secret@host:6379" {
+	if err != nil || plain != target {
 		t.Fatalf("stored value unseal: %q err=%v", plain, err)
 	}
 
@@ -129,11 +130,11 @@ func TestRedisInfraRoutes(t *testing.T) {
 		t.Fatalf("get: %d %s", get.Code, get.Body.String())
 	}
 	body = infraDecode(t, get)
-	if body["configured"] != true || body["url"] != "redis://user:****@host:6379" {
+	if body["configured"] != true || body["url"] != "rediss://user:****@host:6379" {
 		t.Fatalf("get body: %v", body)
 	}
 
-	for _, invalid := range []string{`{"url":"http://host:6379"}`, `{"url":"ftp://host"}`, `{"url":"not a url"}`, `{"url":":::"}`} {
+	for _, invalid := range []string{`{"url":"redis://host:6379"}`, `{"url":"rediss://host:6379?skip_verify=true"}`, `{"url":"http://host:6379"}`, `{"url":"ftp://host"}`, `{"url":"not a url"}`, `{"url":":::"}`} {
 		bad := infraCall(t, a.putRedisInfra, http.MethodPut, invalid)
 		if bad.Code != http.StatusBadRequest {
 			t.Fatalf("invalid %s: %d %s", invalid, bad.Code, bad.Body.String())

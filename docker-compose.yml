@@ -28,6 +28,7 @@ services:
       - tls-node:/pki/node
       - tls-web:/pki/web
       - tls-postgres:/pki/postgres
+      - tls-redis:/pki/redis
 
   server:
     image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
@@ -43,6 +44,8 @@ services:
       ZAKURA_RUNNER_URL: ${ZAKURA_RUNNER_URL:-https://localhost:8788}
       ZAKURA_RUNNER_REVOKED_SERIALS: ${ZAKURA_RUNNER_REVOKED_SERIALS:-}
       ZAKURA_NODE_UPDATE_URL: https://server:8787
+      ZAKURA_REDIS_CA_FILE: ${ZAKURA_REDIS_CA_FILE-/pki/server/ca.pem}
+      ZAKURA_REDIS_PASSWORD: ${ZAKURA_REDIS_PASSWORD:-}
       # 默认 SQLite，Postgres TCP 连接要求 sslmode=verify-full。
       DATABASE_URL: ${DATABASE_URL:-file:/data/zakura.db}
       DATA_DIR: /data
@@ -75,6 +78,9 @@ services:
       tls-init:
         condition: service_completed_successfully
       postgres:
+        condition: service_healthy
+        required: false
+      redis:
         condition: service_healthy
         required: false
     networks:
@@ -179,21 +185,43 @@ services:
       retries: 10
 
   redis:
-    # 预留：Go 后端当前不使用 Redis（会话/事件直接落 SQL），此项仅为兼容旧栈
-    # 或未来演进保留，默认不启动：docker compose --profile redis up -d
+    # 可选缓存，启用后另在平台配置 rediss://redis:6379，密码不进入地址。
     profiles: ["redis"]
     image: ${REDIS_IMAGE:-redis:7-alpine}
     container_name: zakura-redis
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
+    environment:
+      ZAKURA_REDIS_PASSWORD: ${ZAKURA_REDIS_PASSWORD:-}
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
-    command: ["redis-server", "--appendonly", "yes"]
+      - tls-redis:/pki/redis:ro
+    tmpfs:
+      - /run/zakura-redis
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        case "$$ZAKURA_REDIS_PASSWORD" in *[!a-zA-Z0-9_-]*) exit 1 ;; esac
+        [ "$${#ZAKURA_REDIS_PASSWORD}" -ge 32 ] || { printf '%s\n' 'Set a random ZAKURA_REDIS_PASSWORD of at least 32 characters' >&2; exit 1; }
+        umask 077
+        printf 'requirepass %s\n' "$$ZAKURA_REDIS_PASSWORD" > /run/zakura-redis/cache.conf
+        unset ZAKURA_REDIS_PASSWORD
+        cp /pki/redis/identity.pem /run/zakura-redis/identity.pem
+        cp /pki/redis/ca.pem /run/zakura-redis/ca.pem
+        chown redis:redis /run/zakura-redis/*
+        exec docker-entrypoint.sh redis-server /run/zakura-redis/cache.conf --appendonly yes \
+          --port 0 --tls-port 6379 --tls-protocols TLSv1.3 --tls-auth-clients no \
+          --tls-cert-file /run/zakura-redis/identity.pem --tls-key-file /run/zakura-redis/identity.pem \
+          --tls-ca-cert-file /run/zakura-redis/ca.pem
     networks:
       - zakura
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$ZAKURA_REDIS_PASSWORD\" redis-cli --tls --cacert /pki/redis/ca.pem --sni redis -h redis ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -204,6 +232,7 @@ volumes:
   tls-node:
   tls-web:
   tls-postgres:
+  tls-redis:
   zakura-data:
   node-bootstrap:
   node-state:

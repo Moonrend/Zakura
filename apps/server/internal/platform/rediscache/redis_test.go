@@ -2,6 +2,11 @@ package rediscache
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/pem"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -9,12 +14,25 @@ import (
 )
 
 func TestCacheRoundtrip(t *testing.T) {
-	mr, err := miniredis.Run()
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	s := httptest.NewTLSServer(nil)
+	cert := s.TLS.Certificates[0]
+	s.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_REDIS_CA_FILE", ca)
+	mr, err := miniredis.RunTLS(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mr.Close()
-	c := Open(context.Background(), "redis://"+mr.Addr())
+	endpoint := "rediss://" + mr.Addr()
+	if Open(t.Context(), endpoint+"?skip_verify=true").Enabled() {
+		t.Fatal("accepted disabled server verification")
+	}
+	c := Open(context.Background(), endpoint)
 	if !c.Enabled() {
 		t.Fatal("expected enabled cache")
 	}
@@ -42,7 +60,24 @@ func TestCacheBadURLDisabled(t *testing.T) {
 	c.Del(ctx, "zakura:x")
 }
 
+func TestCachePlaintextOnlyForLoopbackDevelopment(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mr.Close()
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	if Open(t.Context(), "redis://"+mr.Addr()).Enabled() {
+		t.Fatal("connected to an existing plaintext setting")
+	}
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
+	if !Open(t.Context(), "redis://"+mr.Addr()).Enabled() {
+		t.Fatal("expected loopback development cache")
+	}
+}
+
 func TestCacheUnreachableDisabled(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	mr, err := miniredis.Run()
 	if err != nil {
 		t.Fatal(err)

@@ -2,13 +2,16 @@ package rediscache
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/admin"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/config"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 )
 
@@ -28,12 +31,24 @@ type Cache struct {
 
 func Open(ctx context.Context, rawURL string) *Cache {
 	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
+	if !config.ValidRedisURL(rawURL) {
 		return &Cache{}
 	}
 	opt, err := redis.ParseURL(rawURL)
 	if err != nil {
 		return &Cache{}
+	}
+	if opt.TLSConfig != nil {
+		if path := os.Getenv("ZAKURA_REDIS_CA_FILE"); path != "" {
+			opt.TLSConfig.RootCAs, err = transport.Roots(path)
+			if err != nil {
+				return &Cache{}
+			}
+		}
+		// Keep the Compose password out of URLs and scope it to the private service.
+		if opt.Addr == "redis:6379" && opt.Username == "" && opt.Password == "" {
+			opt.Password = os.Getenv("ZAKURA_REDIS_PASSWORD")
+		}
 	}
 	client := redis.NewClient(opt)
 	if err := client.Ping(ctx).Err(); err != nil {

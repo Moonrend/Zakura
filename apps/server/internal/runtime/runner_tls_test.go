@@ -36,7 +36,7 @@ func newNodePKI(t *testing.T) testNodePKI {
 func newInstallationPKI(t *testing.T, installation string) testNodePKI {
 	t.Helper()
 	p := testNodePKI{dir: t.TempDir()}
-	for _, d := range []string{"issuer", "server", "web", "node", "postgres"} {
+	for _, d := range []string{"issuer", "server", "web", "node", "postgres", "redis"} {
 		if err := os.Mkdir(filepath.Join(p.dir, d), 0700); err != nil {
 			t.Fatal(err)
 		}

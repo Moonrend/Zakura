@@ -64,7 +64,7 @@ func issue(path string, template *x509.Certificate, issuer *tls.Certificate, mod
 func Provision(dir, installation string, renew bool) error {
 	now := time.Now()
 	// Validate the installation binding before rotating any other endpoint.
-	roles := []string{"node", "server", "web", "postgres"}
+	roles := []string{"node", "server", "web", "postgres", "redis"}
 	issuerPath := filepath.Join(dir, "issuer", "authority.pem")
 	if _, err := os.Stat(issuerPath); errors.Is(err, os.ErrNotExist) {
 		for _, role := range roles {
@@ -101,7 +101,7 @@ func Provision(dir, installation string, renew bool) error {
 			if role == "server" {
 				leaf.DNSNames = append(leaf.DNSNames, "host.docker.internal")
 			}
-			if role != "postgres" {
+			if role == "web" || role == "server" {
 				leaf.DNSNames = append(leaf.DNSNames, "localhost")
 				leaf.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
 			}
