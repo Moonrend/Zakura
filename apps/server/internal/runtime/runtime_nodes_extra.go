@@ -321,8 +321,9 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	}
 	pkg["bootstrapUrl"] = base + "/bootstrap.sh" + query
 	pkg["installShUrl"], pkg["installPs1Url"] = shURL, psURL
-	pkg["installCurl"], pkg["installPs1"] = install.ShellCommand(shURL), install.PowerShellCommand(psURL)
-	pkg["script"] = runnerShellInstaller(control, server, kind, "")
+	target := install.Target{Control: control, Server: server, ID: id, Kind: kind}
+	pkg["installCurl"], pkg["installPs1"] = target.ShellCommand(shURL), target.PowerShellCommand(psURL)
+	pkg["script"] = runnerShellInstaller(control, server, id, kind, "")
 	return pkg
 }
 
@@ -428,8 +429,9 @@ func (h *handler) projectRuntimeNode(record runnerRecord) map[string]any {
 	return node
 }
 
-func runnerShellInstaller(control, server, kind, prelude string) string {
+func runnerShellInstaller(control, server, id, kind, prelude string) string {
 	return "#!/bin/sh\nset +x\nset -eu\nexport ZAKURA_AGENT_SERVER=" + shellQuote(server) +
+		"\nZAKURA_INSTALL_NODE=" + shellQuote(id) + "\nZAKURA_INSTALL_CONTROL=" + shellQuote(control) +
 		"\nexport ZAKURA_AGENT_DOWNLOAD_BASE=" + shellQuote(control+"/api/runtime-nodes/agent-binaries") +
 		"\nexport ZAKURA_AGENT_KIND=" + shellQuote(kind) + "\n" + strings.Replace(install.Shell, "# ZAKURA_AGENT_MESH_SETUP", prelude, 1)
 }
@@ -532,7 +534,7 @@ func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = io.WriteString(w, runnerShellInstaller(control, server, kind, tailscalePrelude))
+	_, _ = io.WriteString(w, runnerShellInstaller(control, server, chi.URLParam(r, "id"), kind, tailscalePrelude))
 }
 
 func (h *handler) runtimeInstallPS(w http.ResponseWriter, r *http.Request) {
@@ -541,6 +543,7 @@ func (h *handler) runtimeInstallPS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintf(w, "$InstallNode = '%s'\n$InstallControl = '%s'\n", strings.ReplaceAll(chi.URLParam(r, "id"), "'", "''"), strings.ReplaceAll(control, "'", "''"))
 	fmt.Fprintf(w, "$env:ZAKURA_AGENT_SERVER = '%s'\n$env:ZAKURA_AGENT_DOWNLOAD_BASE = '%s/api/runtime-nodes/agent-binaries'\n$env:ZAKURA_AGENT_KIND = '%s'\n", strings.ReplaceAll(server, "'", "''"), strings.ReplaceAll(control, "'", "''"), kind)
 	_, _ = io.WriteString(w, install.PowerShell)
 }

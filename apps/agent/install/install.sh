@@ -19,13 +19,17 @@ for endpoint in "$SERVER" "$BASE"; do
   case "$endpoint" in *[[:space:]]*) fail '需要 HTTPS 地址' ;; esac
   printf '%s\n' "$endpoint" | LC_ALL=C grep -Eq '^https://(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(:[0-9]+)?(/[a-zA-Z0-9._~%/-]*)?$' || fail '需要 HTTPS 地址'
 done
-case "$TOKEN" in rnr_?*) ;; *) fail '需要节点令牌' ;; esac
+case "$TOKEN" in rnr_?*|ins_?*) ;; *) fail '需要节点令牌' ;; esac
 case "$TOKEN" in *[!a-zA-Z0-9_-]*) fail '无效的节点令牌' ;; esac
 case "$VERSION" in *[!a-zA-Z0-9._+-]*) fail '无效的版本' ;; esac
 case "$KIND" in computer|server) ;; *) fail '无效的节点类型' ;; esac
-if [ -z "$CERT_FILE" ] || [ -z "$KEY_FILE" ]; then
-  fail '客户端证书与私钥必须成对提供'
-fi
+case "$TOKEN" in
+  ins_*)
+    [ -z "$CA_FILE$CERT_FILE$KEY_FILE" ] || fail '检测到手动 TLS 配置，未修改已有身份'
+    case "${ZAKURA_INSTALL_NODE:-}" in ''|*[!a-zA-Z0-9_-]*) fail '缺少有效的目标设备' ;; esac ;;
+  rnr_*)
+    [ -n "$CERT_FILE" ] && [ -n "$KEY_FILE" ] || fail '请从设备页重新获取一次性安装授权' ;;
+esac
 for path in "$CA_FILE" "$CERT_FILE" "$KEY_FILE"; do
   case "$path" in
     '') continue ;;
@@ -55,9 +59,31 @@ if [ "$VERSION" != "latest" ]; then
   url="$url?version=$VERSION"
 fi
 # Public downloads use host trust, never a CA fetched during installation.
-status=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -q -fgsS --proto '=https' --tlsv1.2 \
+status=$(printf 'Authorization: Bearer %s\nX-Zakura-Node: %s\n' "$TOKEN" "${ZAKURA_INSTALL_NODE:-}" | curl -q -fgsS --proto '=https' --tlsv1.2 \
   --noproxy 'localhost,127.0.0.1,::1' --header @- --write-out '%{http_code}' --output "$tmp/zakura-agent" "$url")
 [ "$status" = 200 ] && [ -s "$tmp/zakura-agent" ] || fail '下载代理失败；不允许重定向'
+
+config_dir=/etc/zakura
+if [ "$(id -u)" -ne 0 ]; then config_dir="$HOME/.config/zakura"; fi
+mkdir -p -m 0711 "$config_dir"
+token_file="$config_dir/agent.token"
+device_dir="$config_dir/device"
+case "$TOKEN" in
+  ins_*)
+    [ ! -e "$token_file" ] && [ ! -L "$token_file" ] || fail '已有手动安装，未修改设备身份'
+    if [ "$os" = darwin ] && [ "$(id -u)" -ne 0 ] && [ -e /Library/LaunchDaemons/dev.zakura.agent.plist ]; then fail '已有系统服务，未修改设备身份'; fi
+    if [ "$os" = darwin ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then fail '请以登录用户执行安装命令'; fi
+    mkdir -p -m 0700 "$device_dir"
+    chmod 0700 "$tmp/zakura-agent"
+    printf '%s\n' "$TOKEN" | "$tmp/zakura-agent" -prepare-device "$device_dir" -node-id "$ZAKURA_INSTALL_NODE" -control "$ZAKURA_INSTALL_CONTROL" -server "$SERVER" -kind "$KIND"
+    token_file='' ;;
+  *)
+    [ ! -e "$device_dir" ] && [ ! -L "$device_dir" ] || fail '已有自动安装，未修改设备身份'
+    device_dir=''
+    if [ -e "$token_file" ]; then
+      [ ! -L "$token_file" ] && [ "$(cat "$token_file")" = "$TOKEN" ] || fail '已有其他设备身份'
+    fi ;;
+esac
 
 # ZAKURA_AGENT_MESH_SETUP
 
@@ -83,7 +109,7 @@ elif [ -n "$darwin_user" ]; then
   bin=/usr/local/libexec/zakura/zakura-agent
 fi
 mkdir -p "$(dirname "$bin")"
-staged="$(dirname "$bin")/.zakura-agent.new.$$"
+staged=$(mktemp "$(dirname "$bin")/.zakura-agent.new.XXXXXXXX")
 cp "$tmp/zakura-agent" "$staged"
 chmod 0755 "$staged"
 if [ -n "$darwin_user" ]; then
@@ -96,20 +122,20 @@ if [ -n "$darwin_user" ]; then
 fi
 
 # Only the agent account reads this file. Unit files and launchd plists hold paths.
-config_dir=/etc/zakura
-if [ "$(id -u)" -ne 0 ]; then config_dir="$HOME/.config/zakura"; fi
-mkdir -p -m 0711 "$config_dir"
-token_file="$config_dir/agent.token"
-pending_token=$(mktemp "$config_dir/.agent-token.XXXXXXXX")
-printf '%s' "$TOKEN" > "$pending_token"
+if [ -n "$token_file" ] && [ ! -e "$token_file" ]; then
+  pending_token=$(mktemp "$config_dir/.agent-token.XXXXXXXX")
+  printf '%s' "$TOKEN" > "$pending_token"
+  chmod 0600 "$pending_token"
+  if [ -n "$darwin_user" ]; then chown "$darwin_user" "$pending_token"; fi
+  mv -f "$pending_token" "$token_file"
+  pending_token=''
+fi
 unset TOKEN
-chmod 0600 "$pending_token"
-if [ -n "$darwin_user" ]; then chown "$darwin_user" "$pending_token"; fi
-mv -f "$pending_token" "$token_file"
-pending_token=''
 
 if [ "$os" = "linux" ]; then
   systemd_value() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }
+  target=multi-user.target
+  if [ "$(id -u)" -ne 0 ]; then target=default.target; fi
   unit="[Unit]
 Description=Zakura Agent
 After=network-online.target docker.service
@@ -119,6 +145,7 @@ Wants=network-online.target
 Type=simple
 Environment=\"ZAKURA_AGENT_SERVER=$(systemd_value "$SERVER")\"
 Environment=\"ZAKURA_AGENT_KIND=$KIND\"
+Environment=\"ZAKURA_AGENT_DEVICE_DIR=$(systemd_value "$device_dir")\"
 Environment=\"ZAKURA_AGENT_TOKEN_FILE=$(systemd_value "$token_file")\"
 Environment=\"ZAKURA_AGENT_CA_FILE=$(systemd_value "$CA_FILE")\"
 Environment=\"ZAKURA_AGENT_CERT_FILE=$(systemd_value "$CERT_FILE")\"
@@ -128,7 +155,7 @@ Restart=always
 RestartSec=3
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=$target
 "
   if [ "$(id -u)" -eq 0 ]; then
     printf '%s' "$unit" > /etc/systemd/system/zakura-agent.service
@@ -177,6 +204,7 @@ ${user_block}  <key>ProgramArguments</key>
   <dict>
     <key>ZAKURA_AGENT_SERVER</key><string>$(xml_value "$SERVER")</string>
     <key>ZAKURA_AGENT_KIND</key><string>$KIND</string>
+    <key>ZAKURA_AGENT_DEVICE_DIR</key><string>$(xml_value "$device_dir")</string>
     <key>ZAKURA_AGENT_TOKEN_FILE</key><string>$(xml_value "$token_file")</string>
     <key>ZAKURA_AGENT_CA_FILE</key><string>$(xml_value "$CA_FILE")</string>
     <key>ZAKURA_AGENT_CERT_FILE</key><string>$(xml_value "$CERT_FILE")</string>

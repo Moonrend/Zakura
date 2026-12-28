@@ -118,8 +118,18 @@ function AddDevice({ rows, reload, close }: { rows: RuntimeNode[] | null; reload
   const [created, setCreated] = useState<Awaited<ReturnType<typeof createRuntimeNode>> | null>(null);
   const canSubmit = name.trim() && (tailscale ? mesh?.ready : !mesh?.platformMode);
 
+  const connected = created && rows?.some((row) => row.id === created.node.id && row.status === "online");
+  // The installer may finish while the browser's event stream is offline.
+  useEffect(() => {
+    if (!created || connected) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") reload();
+    }, 5000);
+    const limit = window.setTimeout(() => window.clearInterval(timer), 15 * 60_000);
+    return () => { window.clearInterval(timer); window.clearTimeout(limit); };
+  }, [created, connected, reload]);
+
   if (created) {
-    const connected = rows?.some((row) => row.id === created.node.id && row.status === "online");
     const install = tailscale ? created.installTailscale : created.install;
     return (
       <>

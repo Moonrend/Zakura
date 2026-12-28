@@ -16,9 +16,13 @@ foreach ($endpoint in @($Server, $Base)) {
     throw '需要 HTTPS 地址'
   }
 }
-if ($Token -cnotmatch '\Arnr_[a-zA-Z0-9_-]+\z') { throw '无效的节点令牌' }
+if ($Token -cnotmatch '\A(ins|rnr)_[a-zA-Z0-9_-]+\z') { throw '无效的节点令牌' }
 if ($Kind -notin 'computer','server' -or $Version -notmatch '\A[a-zA-Z0-9._+-]+\z') { throw '无效的节点类型或版本' }
-if (!$env:ZAKURA_AGENT_CERT_FILE -or !$env:ZAKURA_AGENT_KEY_FILE) { throw '客户端证书与私钥必须成对提供' }
+$auto = $Token.StartsWith('ins_')
+if ($auto) {
+  if ($env:ZAKURA_AGENT_CERT_FILE -or $env:ZAKURA_AGENT_KEY_FILE -or $env:ZAKURA_AGENT_CA_FILE) { throw '检测到手动 TLS 配置，未修改已有身份' }
+  if (!$InstallControl -or $InstallNode -notmatch '\A[a-zA-Z0-9_-]+\z') { throw '缺少有效的目标设备' }
+} elseif (!$env:ZAKURA_AGENT_CERT_FILE -or !$env:ZAKURA_AGENT_KEY_FILE) { throw '请从设备页重新获取一次性安装授权' }
 foreach ($path in @($env:ZAKURA_AGENT_CA_FILE, $env:ZAKURA_AGENT_CERT_FILE, $env:ZAKURA_AGENT_KEY_FILE)) {
   if ($path -and ($path -notmatch '^[a-z]:[\\/]' -or $path -match '[\r\n]' -or !(Test-Path -LiteralPath $path -PathType Leaf))) {
     throw 'TLS 文件需要可读的绝对路径'
@@ -55,10 +59,12 @@ Add-Type -AssemblyName System.Net.Http
 $handler = [Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $client = [Net.Http.HttpClient]::new($handler)
-$stage = Join-Path $destDir ([IO.Path]::GetRandomFileName())
+$stage = Join-Path $destDir ([IO.Path]::GetRandomFileName() + '.exe')
+$deviceDir = Join-Path $destDir 'device'
 $svc = 'zakura-agent'
 try {
   $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Token)
+  if ($auto) { $client.DefaultRequestHeaders.Add('X-Zakura-Node', $InstallNode) }
   $response = $client.GetAsync($url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
   if ([int]$response.StatusCode -ne 200) { throw '下载代理失败；不允许重定向' }
   $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
@@ -66,6 +72,14 @@ try {
     $response.Content.CopyToAsync($stream).GetAwaiter().GetResult()
     if ($stream.Length -eq 0) { throw '代理文件为空' }
   } finally { $stream.Dispose() }
+  if ($auto) {
+    if (Test-Path -LiteralPath $tokenFile) { throw '已有手动安装，未修改设备身份' }
+    $entry = [IO.Directory]::CreateDirectory($deviceDir)
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Acl -LiteralPath $deviceDir).GetOwner([Security.Principal.SecurityIdentifier]) -notin $sids) { throw '设备目录不可信' }
+    Set-Acl -LiteralPath $deviceDir -AclObject $acl
+    $Token | & $stage -prepare-device $deviceDir -node-id $InstallNode -control $InstallControl -server $Server -kind $Kind
+    if ($LASTEXITCODE -ne 0) { throw '设备身份初始化失败' }
+  } elseif ((Test-Path -LiteralPath $deviceDir) -or ((Test-Path -LiteralPath $tokenFile) -and [IO.File]::ReadAllText($tokenFile) -cne $Token)) { throw '已有其他设备身份' }
   if ($isAdmin) {
     if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
       Stop-Service -Name $svc -Force
@@ -76,14 +90,17 @@ try {
     Stop-ScheduledTask -TaskName $svc -ErrorAction SilentlyContinue
   }
   Move-Item -LiteralPath $stage -Destination $exe -Force
-  [IO.File]::WriteAllText($stage, $Token, [Text.UTF8Encoding]::new($false))
-  Move-Item -LiteralPath $stage -Destination $tokenFile -Force
+  if (!$auto -and !(Test-Path -LiteralPath $tokenFile)) {
+    [IO.File]::WriteAllText($stage, $Token, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $stage -Destination $tokenFile
+  }
 } finally {
   $client.Dispose()
   Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
 }
 
-$serviceEnv = @("ZAKURA_AGENT_SERVER=$Server", "ZAKURA_AGENT_KIND=$Kind", "ZAKURA_AGENT_TOKEN_FILE=$tokenFile")
+$serviceEnv = @("ZAKURA_AGENT_SERVER=$Server", "ZAKURA_AGENT_KIND=$Kind")
+if ($auto) { $serviceEnv += "ZAKURA_AGENT_DEVICE_DIR=$deviceDir" } else { $serviceEnv += "ZAKURA_AGENT_TOKEN_FILE=$tokenFile" }
 foreach ($name in 'ZAKURA_AGENT_CA_FILE','ZAKURA_AGENT_CERT_FILE','ZAKURA_AGENT_KEY_FILE') {
   $value = [Environment]::GetEnvironmentVariable($name)
   if ($value) { $serviceEnv += "$name=$value" }

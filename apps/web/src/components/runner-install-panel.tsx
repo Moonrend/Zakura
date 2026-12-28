@@ -14,8 +14,8 @@ export function RunnerInstallPanel({ install, compact }: {
   const token = install.installToken;
   const nodeId = install.nodeId;
   // Older packages embed the token in the URL. Never copy those commands.
-  if (!token || !nodeId || !shell || !powershell || shell.includes(token) || powershell.includes(token)) {
-    return <p role="status" className="text-sm text-destructive">无法生成安全安装命令，请检查服务端版本和 HTTPS 配置。</p>;
+  if (!token?.startsWith("ins_") || !nodeId || !shell || !powershell || shell.includes(token) || powershell.includes(token)) {
+    return <p role="status" className="text-sm text-destructive">无法生成安全安装命令，请管理员检查设备签发服务和 HTTPS 地址。</p>;
   }
 
   async function copy(value: string, message: string) {
@@ -30,29 +30,22 @@ export function RunnerInstallPanel({ install, compact }: {
   return (
     <div className={compact ? "space-y-2" : "space-y-3"}>
       <p className="text-sm">{install.needsReinstall ? "复制重装命令" : "复制安装命令"}</p>
-      <details className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-        <summary className="cursor-pointer">安装前请配置节点证书</summary>
-        <p className="mt-2">请将签发标识交给管理员，为这台设备离线签发证书。</p>
-        <Button type="button" variant="outline" className="mt-2"
-          onClick={() => void copy(nodeId, "已复制签发标识，请交给管理员。请勿发送节点令牌。")}>复制签发标识</Button>
-        <p className="mt-2">
-          确认系统信任下载站点后，用绝对路径设置 <code>ZAKURA_AGENT_CERT_FILE</code> 和 <code>ZAKURA_AGENT_KEY_FILE</code>。
-          私有 CA 另设 <code>ZAKURA_AGENT_CA_FILE</code>。请确保服务账户可读取这些文件。
-        </p>
-        {install.enableTailscale && (
-          <p className="mt-2">请预装支持从文件读取认证密钥的 Tailscale 命令行工具。Windows 需手动加入网络。</p>
-        )}
-      </details>
+      <p className="text-sm text-muted-foreground">
+        在目标设备运行命令，看到 <code>Runner token</code> 后再粘贴一次性授权码。授权码自生成起 15 分钟有效，仅限此设备使用。输入时不会显示字符。
+      </p>
+      {install.enableTailscale && (
+        <p className="text-sm text-muted-foreground">组网需预装 Tailscale 命令行工具。Windows 请先加入网络。</p>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" aria-label="复制 Linux / macOS 安装命令"
-          onClick={() => void copy(shell, "已复制，请在目标设备的终端中运行。看到 Runner token 提示后再复制令牌。")}>Linux / macOS</Button>
+          onClick={() => void copy(shell, "已复制，请在目标设备的终端中运行。看到 Runner token 提示后再复制授权码。")}>Linux / macOS</Button>
         <Button type="button" variant="outline" aria-label="复制 Windows 安装命令"
-          onClick={() => void copy(powershell, "已复制，请在目标设备的 PowerShell 中运行。看到 Runner token 提示后再复制令牌。")}>Windows</Button>
+          onClick={() => void copy(powershell, "已复制，请在目标设备的 PowerShell 中运行。看到 Runner token 提示后再复制授权码。")}>Windows</Button>
         <Button type="button" variant="outline"
-          onClick={() => void copy(token, "令牌已复制。请仅粘贴到 Runner token 提示处，用完后清空剪贴板。")}>复制节点令牌</Button>
+          onClick={() => void copy(token, "授权码已复制。请仅粘贴到 Runner token 提示处，用完后清空剪贴板。")}>复制一次性授权码</Button>
       </div>
       <p role="status" className="text-sm text-muted-foreground">
-        {feedback || "先运行安装命令，看到 Runner token 提示后再粘贴令牌。请勿分享令牌。"}
+        {feedback || "请勿分享授权码。安装完成后，设备会自动连接并续期。"}
       </p>
     </div>
   );
