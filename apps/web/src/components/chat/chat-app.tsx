@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
+import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import { ComputerSelector } from "@/components/computer-selector";
 import { ComputerSessionApproval } from "@/components/computer-session-approval";
 import { useRouter } from "next/navigation";
@@ -402,6 +403,7 @@ export function ChatApp() {
     methodId: string;
     methodName: string;
   } | null>(null);
+  const terminalLoginWindow = useTerminalLoginWindow(!!acpAuthTerminal);
   const acpAuthRefreshRef = useRef(0);
   const acpAuthRequest = useRef<AbortController | null>(null);
   const [acpLogin, setAcpLogin] = useState<{
@@ -577,6 +579,7 @@ export function ChatApp() {
     const sid = sessionIdRef.current;
     if (!aid || !sid || (action !== "cancel" && acpAuthPending)) return;
     if (method.type === "terminal") {
+      terminalLoginWindow.prepare();
       setAcpAuthDetail(null);
       setAcpAuthTerminal({ agentId: aid, sessionId: sid, methodId: method.id, methodName: method.name });
       return;
@@ -4469,6 +4472,7 @@ export function ChatApp() {
           {acpAuthTerminal && (
             <WorkspaceTerminalDialog
               open
+              loginWindow={terminalLoginWindow}
               ticketPath={`/api/agents/${encodeURIComponent(acpAuthTerminal.agentId)}/sessions/${encodeURIComponent(acpAuthTerminal.sessionId)}/acp/terminal-ticket`}
               ticketBody={{ methodId: acpAuthTerminal.methodId }}
               request={{ profileName: acpAuthTerminal.methodName }}

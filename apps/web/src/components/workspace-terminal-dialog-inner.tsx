@@ -2,22 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal as WTermTerminal, useTerminal } from "@wterm/react";
-import "@wterm/react/css";
-import { Loader2, Maximize2, RotateCcw, Unplug } from "lucide-react";
+import "@wterm/dom/css";
+import { ExternalLink, Loader2, Maximize2, Minimize2, RotateCcw, Unplug, X } from "lucide-react";
 import { acpAdapterLoginBootScript } from "@zakura/shared";
 import { api } from "@/lib/api";
 import { cancelAcpTerminalTicket } from "@/lib/acp";
 import { ACP_AUTH_REQUEST_TIMEOUT_MS, describeAcpAuthError } from "@/lib/acp-auth-errors";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
+import { createTerminalOutput, terminalHref } from "@/lib/terminal-links";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import type { WorkspaceTerminalDialogProps } from "./workspace-terminal-dialog";
+import styles from "./workspace-terminal.module.css";
 
 type State = "idle" | "connecting" | "connected" | "error" | "closed";
 type Ticket = { url: string; ticket: string };
@@ -30,14 +27,20 @@ export function WorkspaceTerminalDialogInner({
   agentId = "",
   open,
   request,
+  loginWindow,
   ticketPath,
   ticketBody,
   onExit,
   onOpenChange,
 }: WorkspaceTerminalDialogProps) {
   const { ref, write, focus } = useTerminal();
+  const [expanded, setExpanded] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [loginHref, setLoginHref] = useState<string>();
+  const outputRef = useRef<ReturnType<typeof createTerminalOutput> | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const sizeRef = useRef({ cols: 80, rows: 24 });
+  const resizeTimer = useRef<number | undefined>(undefined);
   const generationRef = useRef(0);
   const bootTimerRef = useRef<number | null>(null);
   const onExitRef = useRef(onExit);
@@ -53,14 +56,20 @@ export function WorkspaceTerminalDialogInner({
   }, []);
   const [state, setState] = useState<State>("idle");
   const [detail, setDetail] = useState("等待建立动态会话");
-  // Which boot script applies depends on where the shell lands. A profile id
-  // routes the bridge into that adapter's container (HOME already points at
-  // the credential volume), so the login must NOT re-export a workspace HOME.
-  const bootRef = useRef(request?.profileId ? acpAdapterLoginBootScript(request.profileId) : null);
+  const profileId = request?.profileId;
 
-  useEffect(() => {
-    bootRef.current = request?.profileId ? acpAdapterLoginBootScript(request.profileId) : null;
-  }, [request?.profileId]);
+  function resize(cols: number, rows: number) {
+    sizeRef.current = { cols, rows };
+    // WTerm fits locally every frame. Each remote resize costs a Runner RPC.
+    window.clearTimeout(resizeTimer.current);
+    const socket = socketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    resizeTimer.current = window.setTimeout(() => {
+      if (socketRef.current === socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "resize", cols, rows }));
+      }
+    }, 60);
+  }
 
   const sendInput = useCallback((data: string) => {
     const socket = socketRef.current;
@@ -71,6 +80,9 @@ export function WorkspaceTerminalDialogInner({
 
   const disconnect = useCallback((next: State = "closed") => {
     generationRef.current += 1;
+    window.clearTimeout(resizeTimer.current);
+    outputRef.current?.dispose();
+    setLoginHref(undefined);
     releasePendingTicket();
     if (bootTimerRef.current !== null) window.clearTimeout(bootTimerRef.current);
     bootTimerRef.current = null;
@@ -83,6 +95,10 @@ export function WorkspaceTerminalDialogInner({
 
   const connect = useCallback(async () => {
     disconnect("idle");
+    if (outputRef.current) {
+      outputRef.current.reset();
+      outputRef.current = null;
+    }
     const generation = generationRef.current;
     setState("connecting");
     setDetail("正在向平台申请一次性连接凭据…");
@@ -94,8 +110,8 @@ export function WorkspaceTerminalDialogInner({
       // computer supplies its own ticket endpoint instead.
       const path = ticketPath
         ? ticketPath
-        : request?.profileId
-          ? `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket?adapterId=${encodeURIComponent(request.profileId)}`
+        : profileId
+          ? `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket?adapterId=${encodeURIComponent(profileId)}`
           : `/api/agents/${encodeURIComponent(agentId)}/terminal-ticket`;
       const ticket = await api<Ticket>(path, {
         method: "POST",
@@ -111,6 +127,11 @@ export function WorkspaceTerminalDialogInner({
       pendingTicketRef.current = cancellable;
       const socket = new WebSocket(runtimeSocketUrl(ticket.url));
       socketRef.current = socket;
+      const output = createTerminalOutput(write, loginWindow && (href => {
+        setLoginHref(href);
+        loginWindow.navigate(href);
+      }));
+      outputRef.current = output;
       let reportedExit = false;
       socket.onopen = () => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
@@ -125,17 +146,16 @@ export function WorkspaceTerminalDialogInner({
         try {
           message = JSON.parse(String(event.data));
         } catch {
-          write(String(event.data));
+          output.push(String(event.data));
           return;
         }
         if (message.type === "ready") {
           setState("connected");
-          const boot = ticketMethodId || message.autoBoot === false ? undefined : bootRef.current;
+          const boot = profileId && !ticketMethodId && message.autoBoot !== false ? acpAdapterLoginBootScript(profileId) : null;
           setDetail(boot ? `登录命令：${boot.display}` : message.command || "bash -l");
           socket.send(JSON.stringify({ type: "resize", ...sizeRef.current }));
           focus();
-          // ACP 登录态写入 durable home：先导出与 ACP 运行时一致的 HOME
-          // 再启动官方登录命令，否则登录成功 agent 进程也读不到。
+          // The adapter already has HOME set to its credential volume.
           if (boot) {
             sendInput(`${boot.commandLine}\n`);
             if (boot.initialInput) {
@@ -146,15 +166,16 @@ export function WorkspaceTerminalDialogInner({
             }
           }
         } else if (message.type === "output" && message.data) {
-          write(message.data);
+          output.push(message.data);
         } else if (message.type === "reset") {
           // The server only asks for a reset if its bounded raw PTY backlog
           // rolled over while this browser was disconnected or stalled.
-          write("\x1bc");
+          output.reset();
         } else if (message.type === "error") {
           setState("error");
           setDetail(message.message ? describeAcpAuthError(new Error(message.message)) : "终端连接失败");
         } else if (message.type === "exit" && !reportedExit) {
+          output.flush();
           reportedExit = true;
           const code = typeof message.code === "number" && Number.isInteger(message.code) ? message.code : null;
           setState("closed");
@@ -171,6 +192,7 @@ export function WorkspaceTerminalDialogInner({
       socket.onclose = (event) => {
         if (socketRef.current !== socket) return;
         socketRef.current = null;
+        output.flush();
         releasePendingTicket();
         setState((current) => (current === "error" ? current : "closed"));
         if (event.reason) setDetail(event.reason);
@@ -185,59 +207,109 @@ export function WorkspaceTerminalDialogInner({
       setState("error");
       setDetail(ticketMethodId ? describeAcpAuthError(error) : error instanceof Error ? error.message : String(error));
     }
-  }, [agentId, disconnect, focus, releasePendingTicket, request?.profileId, sendInput, ticketMethodId, ticketPath, write]);
+  }, [agentId, disconnect, focus, loginWindow, profileId, releasePendingTicket, sendInput, ticketMethodId, ticketPath, write]);
 
   useEffect(() => {
-    if (open) void connect();
-    else disconnect("idle");
+    // Wait for the portal and the WASM core before requesting a single-use ticket.
+    if (!open || !ready) return;
+    void connect();
     return () => disconnect("idle");
-  }, [connect, disconnect, open]);
+  }, [connect, disconnect, open, ready]);
 
-  const handleData = useCallback((data: string) => {
-    sendInput(data);
-  }, [sendInput]);
+  useEffect(() => {
+    if (state === "closed" || state === "error") loginWindow?.cancel();
+  }, [state, loginWindow]);
+
+  function handleConnection() {
+    if (state === "connected") return disconnect();
+    loginWindow?.prepare();
+    if (ready) void connect();
+    else setState("idle");
+  }
+
+  function resolveLink(event: { target: EventTarget }) {
+    const link = (event.target as Element).closest<HTMLAnchorElement>("a.term-link");
+    if (link && outputRef.current) {
+      const href = outputRef.current.resolve(link.href);
+      if (href !== link.href) link.href = href;
+    }
+    return link;
+  }
+
+  const connected = state === "connected";
+  const connecting = state === "connecting" || state === "idle";
+  const status = connected ? "已连接" : connecting ? "连接中" : state === "error" ? "连接失败" : "已断开";
+  const toggleLabel = expanded ? "退出全屏" : "全屏";
+  const actionLabel = connected ? "断开" : "重连";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-6xl">
-        <DialogHeader className="flex-row items-center gap-3 border-b px-4 py-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <DialogTitle className="text-sm">平台代理终端{request?.profileName ? ` · ${request.profileName}` : ""}</DialogTitle>
-            <DialogDescription className="truncate text-xs">
-              {state === "connected" ? "已连接" : state === "connecting" ? "连接中" : state === "error" ? "连接失败" : "已断开"} · {detail}
-            </DialogDescription>
-          </div>
-          {state === "connecting" ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : null}
-          <Button type="button" variant="ghost" size="icon-sm" onClick={() => focus()}>
-            <Maximize2 /><span className="sr-only">聚焦终端</span>
+    <Sheet open={open} onOpenChange={(next, details) => {
+      // Full-screen terminal applications need Escape themselves.
+      if (details.reason === "escape-key" && ref.current?.instance?.element.contains(document.activeElement)) {
+        details.cancel();
+        return;
+      }
+      onOpenChange(next);
+    }}>
+      <SheetContent
+        showCloseButton={false}
+        initialFocus={false}
+        className={cn(
+          "dark max-w-full gap-0 overflow-hidden bg-[#121317] p-0 text-zinc-100 outline-none transition-[width,translate,opacity] data-[side=right]:w-full",
+          !expanded && "md:data-[side=right]:w-[clamp(44rem,56vw,64rem)]",
+        )}
+      >
+        <header className="flex shrink-0 items-center gap-1 bg-[#1e2026] px-3 py-2.5 sm:gap-2">
+          <Button type="button" variant="ghost" size="icon" className="hidden md:inline-flex"
+            aria-label={toggleLabel} title={toggleLabel} aria-pressed={expanded}
+            onClick={() => { setExpanded(value => !value); focus(); }}>
+            {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
-          {state === "connected" ? (
-            <Button type="button" variant="ghost" size="sm" onClick={() => disconnect()}>
-              <Unplug />断开
-            </Button>
-          ) : (
-            <Button type="button" variant="ghost" size="sm" onClick={() => void connect()}>
-              <RotateCcw />重连
+          <div className="min-w-0 flex-1">
+            <SheetTitle className="truncate text-sm">平台代理终端{request?.profileName ? ` · ${request.profileName}` : ""}</SheetTitle>
+            <SheetDescription role="status" title={detail} className={cn("mt-0.5 text-xs text-zinc-400", state === "error" ? "max-h-24 overflow-y-auto wrap-anywhere text-red-300" : "truncate")}>
+              {status} · {detail}
+            </SheetDescription>
+          </div>
+          {loginHref && connected && (
+            <a href={loginHref} target="_blank" rel="noopener noreferrer" aria-label="打开登录页" title={new URL(loginHref).hostname}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-blue-300 hover:bg-white/10 focus-visible:ring-2">
+              <ExternalLink className="size-4" /><span className="hidden sm:inline">打开登录页</span>
+            </a>
+          )}
+          {connecting ? <Loader2 className="mx-2 size-4 shrink-0 animate-spin text-zinc-400" /> : (
+            <Button type="button" variant="ghost" size="sm" title={actionLabel} aria-label={actionLabel} onClick={handleConnection}>
+              {connected ? <Unplug /> : <RotateCcw />}<span className="hidden sm:inline">{actionLabel}</span>
             </Button>
           )}
-        </DialogHeader>
-        <div className="min-h-[420px] bg-[#090b0d] p-3 sm:min-h-[620px]">
-          <WTermTerminal
-            ref={ref}
-            wasmUrl="/wterm.wasm"
-            autoResize
-            cursorBlink
-            onData={handleData}
-            onResize={(cols, rows) => {
-              sizeRef.current = { cols, rows };
-              const socket = socketRef.current;
-              if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols, rows }));
-            }}
-            className="h-[min(72vh,680px)] w-full rounded-sm bg-[#090b0d]"
-            aria-label="平台代理实时终端"
-          />
-        </div>
-      </DialogContent>
-    </Dialog>
+          <SheetClose render={<Button type="button" variant="ghost" size="icon" />} aria-label="关闭终端" title="关闭终端"><X /></SheetClose>
+        </header>
+        {(!ready && state === "error") ? null : <WTermTerminal
+          ref={ref}
+          autoResize
+          cursorBlink
+          onReady={(terminal) => {
+            terminal.fit();
+            sizeRef.current = { cols: terminal.cols, rows: terminal.rows };
+            setReady(true);
+          }}
+          onError={() => { setState("error"); setDetail("终端初始化失败，请重试"); }}
+          onData={sendInput}
+          onResize={resize}
+          onPointerOverCapture={resolveLink}
+          onFocusCapture={resolveLink}
+          onContextMenuCapture={resolveLink}
+          onClickCapture={(event) => {
+            const link = resolveLink(event);
+            if (!link) return;
+            // Keep native target/rel and keyboard activation. WTerm otherwise cancels unmodified clicks.
+            event.stopPropagation();
+            if (!terminalHref(link.href) || (event.detail > 0 && window.getSelection()?.isCollapsed === false)) event.preventDefault();
+          }}
+          className={cn(styles.terminal, "min-h-0 w-full min-w-0 flex-1")}
+          aria-label="平台代理实时终端"
+        />}
+      </SheetContent>
+    </Sheet>
   );
 }

@@ -1,0 +1,21 @@
+.terminal:global(.wterm) {
+  --term-bg: #121317;
+  --term-color-0: var(--term-bg);
+  --term-fg: #e4e4e7;
+  --term-line-height: 1.35;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 12px 14px max(12px, var(--vv-safe-bottom));
+  overscroll-behavior: contain;
+}
+
+.terminal :global(.term-link) {
+  color: #93c5fd;
+  cursor: pointer;
+}
+
+.terminal :global(.term-link) > span {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}

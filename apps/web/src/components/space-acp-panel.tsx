@@ -65,6 +65,7 @@ import {
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
 import { expiredLogin, loginFailure, loginNeedsAccountCheck, loginPollDelay } from "@/lib/acp-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
+import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
   acpManualSetupCommand,
@@ -95,6 +96,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const [customId, setCustomId] = useState("");
   const [customDialogOpen, setCustomDialogOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const loginWindow = useTerminalLoginWindow(terminalOpen);
   const [terminalProfile, setTerminalProfile] = useState<string>();
   const [terminalProfileId, setTerminalProfileId] = useState<string>();
   const configRef = useRef<AcpAgentConfig | null>(null);
@@ -249,6 +251,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   }
 
   function openTerminal(profile: AcpPublicProfile) {
+    const setup = acpManualSetupCommand(profile.id);
+    loginWindow.prepare(setup.command[1] === "login" || !!setup.initialInput);
     setTerminalProfile(profile.displayName || profile.id);
     setTerminalProfileId(profile.id);
     setTerminalOpen(true);
@@ -580,7 +584,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           if (!open) setSelectedId(null);
         }}
       >
-        <SheetContent className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-xl">
+        <SheetContent className="flex flex-col gap-0 overflow-y-auto p-0 data-[side=right]:w-full sm:max-w-xl">
           <SheetHeader className="sticky top-0 z-10 shrink-0 border-b border-border/60 bg-popover px-5 py-4 pr-12">
             <div className="flex items-center justify-between gap-2">
               <SheetTitle className="truncate">
@@ -973,6 +977,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       </Dialog>
 
       <WorkspaceTerminalDialog
+        loginWindow={loginWindow}
         ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
         request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
         open={terminalOpen}

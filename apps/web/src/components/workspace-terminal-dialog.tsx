@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import type { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 
 export type WorkspaceTerminalRequest = {
   profileId?: string;
@@ -11,6 +12,7 @@ export type WorkspaceTerminalDialogProps = {
   agentId?: string;
   open: boolean;
   request?: WorkspaceTerminalRequest;
+  loginWindow?: ReturnType<typeof useTerminalLoginWindow>;
   ticketPath?: string;
   ticketBody?: { methodId: string };
   onExit?: (code: number | null) => void;

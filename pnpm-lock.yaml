@@ -75,11 +75,11 @@ importers:
         specifier: ^14.2.0
         version: 14.2.0
       '@wterm/dom':
-        specifier: 0.3.4
-        version: 0.3.4
+        specifier: 0.6.2
+        version: 0.6.2
       '@wterm/react':
-        specifier: 0.3.4
-        version: 0.3.4(@wterm/dom@0.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.6.2
+        version: 0.6.2(@wterm/dom@0.6.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -1547,16 +1547,16 @@ packages:
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
 
-  '@wterm/core@0.3.4':
-    resolution: {integrity: sha512-GZoAxybV6FY+o2L4VcZupipkcNKM4Dv4UGekRvuohDJ9oSAzwGgw4J8UGZlXllDLV0pKg3pmIGoukMat6EQ/pQ==}
+  '@wterm/core@0.6.2':
+    resolution: {integrity: sha512-+HqfHJNTs48nrFx2DSz9SS/tYpH9ck8srMUWRseVYUJxJHtsXZObBaDSQ7/sqeDNA4mxXd7LlHCQdvc7mxG/OA==}
 
-  '@wterm/dom@0.3.4':
-    resolution: {integrity: sha512-4TYaCJpAo9B3CMsCuApS65X7nExbMZ7QjcLbJCI0132hzccQ2EdG8NX2I2AELbGbDIeWNcDYD3ReqVtbEcQwqA==}
+  '@wterm/dom@0.6.2':
+    resolution: {integrity: sha512-GzPWTnhhnSs8ACih3AWpGZCWYTyUj6Uhx2mneMZjlqfvCJHHxPOWduW2eSnLNePkr8zL9L8PrSjKDv/tatl/FQ==}
 
-  '@wterm/react@0.3.4':
-    resolution: {integrity: sha512-/DwzDyvLp2x6wOc5Ng49GRTy46gfhdVfqlYTnZNh4y3DJBb82/f2JKpxKJtQkI3m6HL7VQqwgAnysIX+DavugQ==}
+  '@wterm/react@0.6.2':
+    resolution: {integrity: sha512-F/LGiadekAbsHGA+TpoXPYq/IMX0yki0FoQmzOHgw65k6Pusr+HF5ebvQ399618qlkb0jcMOEMNHKpufvXwHmw==}
     peerDependencies:
-      '@wterm/dom': 0.3.4
+      '@wterm/dom': 0.6.2
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
 
@@ -4103,15 +4103,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@wterm/core@0.3.4': {}
+  '@wterm/core@0.6.2': {}
 
-  '@wterm/dom@0.3.4':
+  '@wterm/dom@0.6.2':
     dependencies:
-      '@wterm/core': 0.3.4
+      '@wterm/core': 0.6.2
 
-  '@wterm/react@0.3.4(@wterm/dom@0.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@wterm/react@0.6.2(@wterm/dom@0.6.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@wterm/dom': 0.3.4
+      '@wterm/dom': 0.6.2
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
