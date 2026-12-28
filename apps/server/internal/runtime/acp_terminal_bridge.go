@@ -13,23 +13,11 @@ func acpLoginLabels(t acpLoginTicket, name string) map[string]string {
 	return map[string]string{"zakura.purpose": "acp-login", "zakura.tenant": t.Tenant, "zakura.space": t.Space, "zakura.computer": t.Computer, "zakura.adapter": t.Profile, "zakura.login": name}
 }
 
-func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, name string) (string, error) {
-	fileEnv, err := h.prepareACPFiles(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "")
+func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, name string, pending *bool) (string, error) {
+	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "", acpManagedFS{login: true, onMutate: func(active bool) { *pending = active }})
 	if err != nil {
 		return "", err
 	}
-	launch := resolveACPLaunch(acpProfileForSetup(target.setup), target.setup)
-	env := map[string]string{}
-	for k, v := range launch.Env {
-		env[k] = v
-	}
-	for k, v := range fileEnv {
-		env[k] = v
-	}
-	// Storage identity wins over user-provided HOME. This is exactly the runtime
-	// profile root, not the old browser-side /workspace/data/acp staging layout.
-	home := "/workspace/.zakura/acp/" + target.ticket.Profile + "/home"
-	env["HOME"], env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"] = home, home+"/.config", home+"/.local/share"
 	if target.exec.workspace != nil {
 		target.streamOwner, err = workspaceStreamOwner(ctx, target.runner)
 		if err != nil {
@@ -49,6 +37,7 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 	// The adapter PID1 waits on its open stdin. Login happens in a distinct exec
 	// TTY; JSON-RPC attach remains non-TTY. No socket, ports, privilege or arbitrary
 	// host path is granted, and no runtime/chat container is reused or removed.
+	*pending = true
 	err = h.createWorkspaceSidecar(pullCtx, target.runner, target.exec, map[string]any{
 		"name": name, "image": target.image, "stdinOpen": true, "restart": "no", "workingDir": "/workspace", "env": env,
 		"labels": acpLoginLabels(target.ticket, name),
@@ -75,9 +64,9 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 	}
 	defer unblock()
 	name := "zakura-acp-login-" + acpLoginDigest([]byte(target.ticket.Nonce))[:24]
-	cleanupKnown := true
+	cleanupKnown, remoteStarted := true, false
 	defer func() {
-		if h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown {
+		if remoteStarted && (h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown) {
 			return
 		}
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -85,11 +74,11 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 		_ = h.releaseACPAuthLock(releaseCtx, target.ticket.Tenant, target.ticket.Space, target.ticket.Profile, target.ticket.Nonce)
 	}()
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	container, err := h.startACPLogin(setupCtx, target, name)
+	container, err := h.startACPLogin(setupCtx, target, name, &remoteStarted)
 	cancel()
 	if err != nil {
 		// A timed-out create or credential write may still complete remotely.
-		cleanupKnown = false
+		cleanupKnown = !remoteStarted
 		message := acpLoginStartMessage(err, "ACP login terminal could not start")
 		raw, _ := json.Marshal(map[string]any{"type": "error", "message": message})
 		_ = bridge.write(0x1, raw)

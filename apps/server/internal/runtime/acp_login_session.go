@@ -304,7 +304,7 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 		// Admission failed before the RPC, or the final local snapshot could
 		// not be persisted after a reply. Neither is an unconfirmed writer.
 		// Never expose a database error or close an unrelated active turn.
-		if errors.Is(err, errACPRuntimeBusy) || errors.Is(err, errACPAuthLockLost) || cause != nil {
+		if errors.Is(err, errACPManagedConflict) || errors.Is(err, errACPHomeRead) || errors.Is(err, errACPRuntimeBusy) || errors.Is(err, errACPAuthLockLost) || cause != nil {
 			return acpLoginFailure(err)
 		}
 		return acpDevicePublic{Status: acpLoginUnknown}

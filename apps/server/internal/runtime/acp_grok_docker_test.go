@@ -82,7 +82,8 @@ data: {"type":"response.completed","response":{"id":"resp1","object":"response",
 	setup := routedSetup("grok")
 	setup.Managed["zakura_api_key"] = key
 	setup.Managed["zakura_base_url"] = strings.Replace(gw.URL, "127.0.0.1", "host.docker.internal", 1) + "/v1"
-	const home = "/workspace/.zakura/acp/grok/home"
+	setup.Managed["home_route"] = "1"
+	home := acpProfileHome("grok", setup)
 	env := resolveACPLaunch(acpProfileForSetup(setup), setup).Env
 	files, fileEnv := acpRuntimeFiles(home, setup, []acpGatewayModel{{ID: model}}, "")
 	for k, v := range fileEnv {
@@ -91,7 +92,16 @@ data: {"type":"response.completed","response":{"id":"resp1","object":"response",
 	for k, v := range acpProfileStorageEnv(setup.ID, home) {
 		env[k] = v
 	}
-	dir := t.TempDir()
+	workspace := t.TempDir()
+	native := filepath.Join(workspace, ".zakura/acp/grok/home/.grok")
+	if err := os.MkdirAll(native, 0700); err != nil {
+		t.Fatal(err)
+	}
+	login := filepath.Join(native, "auth.json")
+	if err := os.WriteFile(login, []byte("fixture-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(workspace, strings.TrimPrefix(home, "/workspace/"))
 	for _, f := range files {
 		rel, ok := strings.CutPrefix(f.Path, home+"/")
 		if !ok || !filepath.IsLocal(rel) {
@@ -105,8 +115,29 @@ data: {"type":"response.completed","response":{"id":"resp1","object":"response",
 			t.Fatal(err)
 		}
 	}
+	// Reconcile the image's real first-run edits against the signed projection.
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(login); err != nil || string(data) != "fixture-only" {
+			t.Error("native login changed")
+		}
+		fixture := newACPHomeFixture()
+		fs := acpHomeTestFS(fixture, "grok")
+		fs.launch, fs.home = true, home
+		if err := fs.reconcile(context.Background(), setup, files); err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(filepath.Join(dir, ".grok/config.toml"))
+		if err != nil {
+			t.Fatal("missing Grok config")
+		}
+		name := strings.TrimPrefix(home, "/workspace") + "/.grok/config.toml"
+		fixture.put(name, string(config))
+		if err := fs.reconcile(context.Background(), setup, files); err != nil || fixture.files[name] != string(config) {
+			t.Error("same route retry after real CLI edit failed", err)
+		}
+	})
 	cid := filepath.Join(t.TempDir(), "container-id") // not mounted into the adapter
-	args := []string{"run", "--pull=never", "--rm", "-i", "--cidfile", cid, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "-v", dir + ":" + home, "-w", "/tmp"}
+	args := []string{"run", "--pull=never", "--rm", "-i", "--cidfile", cid, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "-v", workspace + ":/workspace", "-w", "/tmp"}
 	for k, v := range env {
 		args = append(args, "-e", k+"="+v)
 	}

@@ -71,6 +71,8 @@ func acpAuthNodeOffline(err error) bool {
 // fallback message for anything that is not a known, user-actionable reason.
 func classifyACPAuthError(err error, fallback string) (int, string, string) {
 	switch {
+	case errors.Is(err, errACPManagedConflict), errors.Is(err, errACPHomeRead), errors.Is(err, errACPOAuthEnvConflict), errors.Is(err, errACPPrivateCreateRequired):
+		return http.StatusConflict, "auth_home_conflict", acpLoginStartMessage(err, fallback)
 	case errors.Is(err, errACPAuthBusy):
 		// Keep wrapped detail (e.g. "reconcile profile authentication") so the
 		// client can tell "wait and retry" from "an administrator must reconcile".

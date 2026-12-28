@@ -898,7 +898,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = live.authenticate(ctx, body.MethodID); err != nil {
-		if errors.Is(err, errACPRuntimeBusy) {
+		if errors.Is(err, errACPManagedConflict) || errors.Is(err, errACPHomeRead) || errors.Is(err, errACPRuntimeBusy) {
 			writeACPAuthError(w, err, err.Error())
 			return
 		}

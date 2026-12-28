@@ -56,15 +56,17 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 	rig.h = builtinToolHarness(t, d, "rnr_device-codex", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateCreateV1": true, "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
 		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.mkdir", "host.fs.remove":
 			return rig.fs.run(method, params)
 		case "host.fs.write":
-			if _, credentialWrite := params["base64"]; !credentialWrite {
-				return rig.fs.run(method, params)
+			if _, credentialWrite := params["base64"]; credentialWrite {
+				return nil, fmt.Errorf("unsafe replacing write")
 			}
+			return rig.fs.run(method, params)
+		case "host.fs.privateCreate":
 			rig.writes.Add(1)
-			if params["spaceId"] != space.ID || params["path"] != "/.zakura/acp/codex/home/.codex/auth.json" || params["mode"] != float64(384) || params["atomic"] != true {
+			if params["spaceId"] != space.ID || (params["path"] != "/.zakura/acp/codex/home/.codex/auth.json" && params["path"] != "/.zakura/acp/codex/home_native-1/.codex/auth.json") || params["mode"] != float64(384) || params["atomic"] != true {
 				return nil, fmt.Errorf("unsafe write target")
 			}
 			raw, _ := base64.StdEncoding.DecodeString(params["base64"].(string))
@@ -76,7 +78,13 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 			if rig.failWrite.Load() {
 				return nil, fmt.Errorf("unconfirmed fixture write")
 			}
-			return rig.fs.run(method, params)
+			if _, exists := rig.fs.files[params["path"].(string)]; exists {
+				return map[string]any{"created": false}, nil
+			}
+			if _, err := rig.fs.run("host.fs.write", params); err != nil {
+				return nil, err
+			}
+			return map[string]any{"created": true, "atomic": true, "mode": 0600}, nil
 		default:
 			return nil, fmt.Errorf("unexpected runner method %s", method)
 		}

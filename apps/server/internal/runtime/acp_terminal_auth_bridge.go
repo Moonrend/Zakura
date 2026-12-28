@@ -95,7 +95,11 @@ func acpTerminalAuthEnvironment(attempt *acpTerminalAuthAttempt) map[string]stri
 	for k, v := range attempt.descriptor.Env {
 		env[k] = v
 	}
-	home := "/workspace/.zakura/acp/" + attempt.ticket.Profile + "/home"
+	var setup acpSetup
+	if attempt.target != nil {
+		setup = attempt.target.setup
+	}
+	home := acpProfileHome(attempt.ticket.Profile, setup)
 	// Descriptor overlays may select a login mode, never a different credential
 	// identity. Keep the same storage roots as prepareACPFiles and ACP runtime.
 	for name, value := range acpProfileStorageEnv(attempt.ticket.Profile, home) {
@@ -186,13 +190,12 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 	// ticket release, but before reconnect tries to start a new generation.
 	unlockAuth = func() { unblock(); rt.endOperation() }
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	remoteStarted = true
-	container, err := h.startACPLogin(setupCtx, attempt.target, name)
+	container, err := h.startACPLogin(setupCtx, attempt.target, name, &remoteStarted)
 	cancel()
 	if err != nil {
 		// An empty list after a timed-out create is not proof a late create cannot
 		// arrive. Cleanup is attempted, but its active writer lease stays retained.
-		createKnown = false
+		createKnown = !remoteStarted
 		message := acpLoginStartMessage(err, "ACP authentication terminal could not start")
 		raw, _ := json.Marshal(map[string]any{"type": "error", "message": message})
 		_ = bridge.write(0x1, raw)

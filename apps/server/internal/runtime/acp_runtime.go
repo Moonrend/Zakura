@@ -103,6 +103,7 @@ type acpInbound struct {
 }
 
 type acpLiveRuntime struct {
+	loginHome                string // registry HOME for native login checks, before shell overrides
 	shell                    *acpShell
 	idleTimer                *time.Timer
 	manager                  *acpRuntimeManager
@@ -852,6 +853,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.adapterImage, _ = profile["image"].(string)
 	if routeSetup, ok := profile["setup"].(acpSetup); ok {
 		rt.zakuraRouted = routeSetup.ModelProvider == "zakura"
+		if image != "" && !rt.zakuraRouted && (profileID == "codex" || profileID == "grok") && (routeSetup.SetupMode == "oauth" || routeSetup.SetupMode == "self") {
+			rt.loginHome = acpProfileHome(profileID, routeSetup)
+		}
 	}
 	if actor, exists := httpx.PrincipalFrom(ctx); exists {
 		rt.mcpActor = &actor
@@ -1101,6 +1105,20 @@ func (rt *acpLiveRuntime) beginAuthentication(ctx context.Context, methodID stri
 	if err != nil {
 		rt.endOperation()
 		return nil, err
+	}
+	// Check after sibling shutdown, while this attempt owns the writer lease.
+	if rt.loginHome != "" {
+		fs := acpManagedFS{home: rt.loginHome, profile: rt.profileID, space: rt.spaceID, call: rt.remote.callAny}
+		name := "." + rt.profileID + "/auth.json"
+		_, exists, err := fs.inspect(ctx, rt.loginHome+"/"+name)
+		if err != nil || exists {
+			unblock()
+			rt.endOperation()
+			if err != nil {
+				return nil, err
+			}
+			return nil, fs.conflict(name, "已有登录，请先检查账号或直接开始对话")
+		}
 	}
 	return func() { unblock(); rt.endOperation() }, nil
 }

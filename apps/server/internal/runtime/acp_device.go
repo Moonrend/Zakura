@@ -274,6 +274,16 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 		return empty, err
 	}
 	defer unblock()
+	// Only the workspace root may be initialized before requesting a code.
+	// Recheck the selected directory under the persisting CAS after redemption.
+	if _, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, profile, target.setup, "", acpManagedFS{preflight: true, login: true, device: true}); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if releaseErr := h.releaseACPAuthLock(cleanup, tenant, space, profile, id); releaseErr != nil {
+			return empty, errACPAuthLockLost
+		}
+		return empty, err
+	}
 	// A concurrent current/poll during the user-code request must not abort
 	// this start as an orphan before the HTTP timeout has even elapsed.
 	now = h.store.now()
@@ -467,22 +477,18 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Codex authentication target changed before save")
 		return a.public(), nil
 	}
-	// The existing profile lease and persisting CAS fence cleanup as well as
-	// saving. Remove only fingerprint-matching generated API-key configuration;
-	// never replace an existing unowned OAuth login with this device attempt.
-	if _, err = h.prepareACPFiles(writeCtx, target.runner, target.exec, profile, target.setup, ""); err == nil {
-		err = h.requireWritableACPDeviceAuth(writeCtx, target.runner, target.exec, a)
-	}
+	uncertain, err := h.saveACPDeviceLogin(writeCtx, target, auth)
 	if err != nil {
-		_ = h.acpDeviceUnknown(context.WithoutCancel(ctx), &a)
-		_ = h.acpDeviceCAS(context.WithoutCancel(ctx), &a, map[string]any{"error": "ACP profile HOME authentication/configuration conflict or cleanup could not be confirmed; existing credentials were preserved. Back up and manually move conflicting files aside before signing in again"})
-		return a.public(), nil
-	}
-	// Secure-write preflight happened before entering persisting.
-	var ack map[string]any
-	err = h.executionRemote(target.runner, target.exec).call(writeCtx, "host.fs.write", map[string]any{"spaceId": space, "path": "/.zakura/acp/codex/home/.codex/auth.json", "base64": base64.StdEncoding.EncodeToString(auth), "mode": 384, "atomic": true}, &ack)
-	if err != nil || gwInt(ack["mode"]) != 384 || ack["atomic"] != true {
-		_ = h.acpDeviceUnknown(context.WithoutCancel(ctx), &a)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if uncertain {
+			err = h.acpDeviceUnknown(cleanup, &a)
+		} else {
+			err = h.acpDeviceFinish(cleanup, &a, "failed", acpLoginStartMessage(err, "Unable to prepare Codex login. Check the Runner and retry."))
+		}
+		if err != nil {
+			return acpDevicePublic{}, err
+		}
 		return a.public(), nil
 	}
 	// Invalidate processes that cached credentials before releasing the writer.
@@ -556,7 +562,7 @@ func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
 		return
 	}
 	sanitized := errors.New("Codex device authentication operation failed")
-	if errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || errors.Is(err, errACPRuntimeBusy) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, errACPManagedConflict) || errors.Is(err, errACPHomeRead) || errors.Is(err, errACPPrivateCreateRequired) || errors.Is(err, errACPOAuthEnvConflict) || errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || errors.Is(err, errACPRuntimeBusy) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
 		writeACPAuthError(w, err, sanitized.Error())
 		return
 	}

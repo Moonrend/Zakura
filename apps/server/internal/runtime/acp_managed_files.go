@@ -26,16 +26,20 @@ type acpManagedRecord struct {
 }
 
 type acpManagedFS struct {
-	launch               bool // full process launch, not a login or a receipt-only reconciliation
-	shell                *acpShellEligibility
-	call                 func(context.Context, string, any, any) error
-	space, home, scope   string
-	secret               []byte
-	onMutate             func(bool)
-	capabilitiesVerified bool
-	managedRead          bool
-	shellV1              bool
-	insecureMode         *bool
+	launch                      bool // full process launch, not a login or a receipt-only reconciliation
+	shell                       *acpShellEligibility
+	call                        func(context.Context, string, any, any) error
+	space, home, scope, profile string
+	preflight                   bool // validate without changing the receipt or files
+	login                       bool // a new sign-in must not replace an existing account
+	device                      bool
+	privateCreate               bool
+	secret                      []byte
+	onMutate                    func(bool)
+	capabilitiesVerified        bool
+	managedRead                 bool
+	shellV1                     bool
+	insecureMode                *bool
 }
 
 func (f acpManagedFS) markMutating(active bool) {
@@ -51,6 +55,7 @@ func (f *acpManagedFS) verifyCapabilities(ctx context.Context) error {
 	if err := f.call(ctx, "sys.info", map[string]any{"acpCapabilities": true}, &info); err != nil {
 		return errors.New("cannot verify ACP filesystem safety capabilities")
 	}
+	f.privateCreate = info.Capabilities["privateCreateV1"] == true
 	f.managedRead = info.Capabilities["managedReadV1"] == true
 	f.shellV1 = info.Capabilities["acpShellV1"] == true
 	if info.Capabilities["privateAtomicFS"] != true || info.Capabilities["filesystemNoFollowStat"] != true {
@@ -68,16 +73,19 @@ func (f acpManagedFS) params(target string) map[string]any {
 	return map[string]any{"spaceId": f.space, "path": strings.TrimPrefix(target, "/workspace")}
 }
 
-var errACPManagedConflict = errors.New("ACP profile HOME contains an unmanaged or modified authentication/configuration file; preserve your login and move the conflicting file aside manually before changing authentication mode")
+var errACPManagedConflict = errors.New("ACP HOME conflict. Select an unused login directory in ACP settings and retry.")
 var errACPOAuthEnvConflict = errors.New("ACP native OAuth conflicts with an explicit API-key/provider environment override; remove the override in profile settings")
-
-func acpManagedConflict() error {
-	return errACPManagedConflict
-}
 
 // Only known local conflicts may cross the terminal boundary. Runner errors can
 // include commands or credentials and must retain the generic startup message.
 func acpLoginStartMessage(err error, fallback string) string {
+	var issue *acpHomeIssue
+	if errors.As(err, &issue) {
+		return issue.Error()
+	}
+	if errors.Is(err, errACPPrivateCreateRequired) {
+		return errACPPrivateCreateRequired.Error()
+	}
 	for _, conflict := range []error{errACPManagedConflict, errACPOAuthEnvConflict} {
 		if errors.Is(err, conflict) {
 			return conflict.Error()
@@ -93,6 +101,7 @@ func (f acpManagedFS) inspect(ctx context.Context, target string) (runnerFSEntry
 	if target != path.Clean(target) || !strings.HasPrefix(target, f.home+"/") {
 		return runnerFSEntry{}, false, errors.New("invalid ACP managed file path")
 	}
+	name := strings.TrimPrefix(target, f.home+"/")
 	current := "/workspace"
 	parts := strings.Split(strings.TrimPrefix(target, "/workspace/"), "/")
 	for i, component := range parts {
@@ -100,7 +109,7 @@ func (f acpManagedFS) inspect(ctx context.Context, target string) (runnerFSEntry
 			Entries []runnerFSEntry `json:"entries"`
 		}
 		if err := f.call(ctx, "host.fs.list", f.params(current), &listing); err != nil {
-			return runnerFSEntry{}, false, errors.New("cannot inspect ACP profile HOME")
+			return runnerFSEntry{}, false, f.readFailure(name)
 		}
 		found := false
 		for _, entry := range listing.Entries {
@@ -117,23 +126,26 @@ func (f acpManagedFS) inspect(ctx context.Context, target string) (runnerFSEntry
 		params["noFollow"] = true
 		var entry runnerFSEntry
 		if err := f.call(ctx, "host.fs.stat", params, &entry); err != nil {
-			return runnerFSEntry{}, false, errors.New("cannot inspect ACP profile HOME")
+			return runnerFSEntry{}, false, f.readFailure(name)
 		}
 		if i < len(parts)-1 {
 			if !entry.IsDir || !strings.HasPrefix(entry.Mode, "d") {
-				return runnerFSEntry{}, false, acpManagedConflict()
+				return runnerFSEntry{}, false, f.conflict(name, "路径含链接或非目录组件")
 			}
 		} else {
 			if entry.IsDir || !strings.HasPrefix(entry.Mode, "-") || entry.Size < 0 || entry.Size > acpManagedMax {
-				return runnerFSEntry{}, false, acpManagedConflict()
+				return runnerFSEntry{}, false, f.conflict(name, "文件类型不安全或超出大小限制")
 			}
 			return entry, true, nil
 		}
 	}
-	return runnerFSEntry{}, false, acpManagedConflict()
+	return runnerFSEntry{}, false, f.conflict(name, "文件类型不安全或超出大小限制")
 }
 
 func (f acpManagedFS) read(ctx context.Context, name string) ([]byte, bool, error) {
+	if name != acpManagedManifest && !acpManagedName(name) {
+		return nil, false, errors.New("invalid ACP managed file path")
+	}
 	target := f.home + "/" + name
 	if f.managedRead {
 		var reply struct {
@@ -142,14 +154,17 @@ func (f acpManagedFS) read(ctx context.Context, name string) ([]byte, bool, erro
 			Mode   string `json:"mode"`
 		}
 		if err := f.call(ctx, "host.fs.managedRead", f.params(target), &reply); err != nil || reply.Exists == nil {
-			return nil, false, acpManagedConflict()
+			if err != nil && strings.Contains(err.Error(), "unsafe or modified managed file") {
+				return nil, false, f.conflict(name, "路径不安全、文件过大或读取时已变化")
+			}
+			return nil, false, f.readFailure(name)
 		}
 		if !*reply.Exists {
 			return nil, false, nil
 		}
 		data, err := base64.StdEncoding.DecodeString(reply.Base64)
-		if err != nil || len(data) > acpManagedMax {
-			return nil, false, acpManagedConflict()
+		if err != nil || len(data) > acpManagedMax || !strings.HasPrefix(reply.Mode, "-") {
+			return nil, false, f.readFailure(name)
 		}
 		f.noteMode(reply.Mode)
 		return data, true, nil
@@ -164,11 +179,14 @@ func (f acpManagedFS) read(ctx context.Context, name string) ([]byte, bool, erro
 		Content string `json:"content"`
 	}
 	if err := f.call(ctx, "host.fs.read", params, &result); err != nil {
-		return nil, false, errors.New("cannot read ACP managed configuration")
+		return nil, false, f.readFailure(name)
 	}
 	after, exists, err := f.inspect(ctx, target)
-	if err != nil || !exists || before.Mode != after.Mode || before.Size != after.Size || fmt.Sprint(before.ModTime) != fmt.Sprint(after.ModTime) || int64(len(result.Content)) != after.Size {
-		return nil, false, acpManagedConflict()
+	if err != nil {
+		return nil, false, err
+	}
+	if !exists || before.Mode != after.Mode || before.Size != after.Size || fmt.Sprint(before.ModTime) != fmt.Sprint(after.ModTime) || int64(len(result.Content)) != after.Size {
+		return nil, false, f.conflict(name, "读取期间文件已变化")
 	}
 	f.noteMode(after.Mode)
 	return []byte(result.Content), true, nil
@@ -190,6 +208,7 @@ func (f acpManagedFS) sign(record acpManagedRecord) string {
 }
 
 func (f acpManagedFS) write(ctx context.Context, name string, content []byte) error {
+	f.markMutating(true)
 	params := f.params(f.home + "/" + name)
 	if err := f.call(ctx, "host.fs.mkdir", f.params(path.Dir(f.home+"/"+name)), nil); err != nil {
 		return errors.New("cannot create ACP managed configuration directory")
@@ -202,6 +221,7 @@ func (f acpManagedFS) write(ctx context.Context, name string, content []byte) er
 	if gwInt(ack["mode"]) != 0o600 || ack["atomic"] != true {
 		return errors.New("runtime node did not confirm secure credential write")
 	}
+	f.markMutating(false)
 	return nil
 }
 
@@ -217,9 +237,10 @@ func acpManagedName(name string) bool {
 
 // An intent record precedes writes, allowing a retry after partial RPC failure
 // without mistaking our new file for a user's untracked credential. A launch
-// replaces owned configuration in full, including CLI-generated edits. Never
+// replaces only unchanged owned configuration in full. Never
 // adopt a changed credential or infer ownership from a matching key.
 func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acpRuntimeFile) error {
+	f.profile = setup.ID
 	if !f.capabilitiesVerified {
 		if err := f.verifyCapabilities(ctx); err != nil {
 			return err
@@ -234,7 +255,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	}
 	if exists {
 		if json.Unmarshal(raw, &record) != nil || record.Version != 1 || record.Files == nil || len(record.Files) > 64 || !hmac.Equal([]byte(record.MAC), []byte(f.sign(record))) {
-			return acpManagedConflict()
+			return f.conflict(acpManagedManifest, "清单签名或格式无效")
 		}
 	}
 	desired := map[string][]byte{}
@@ -248,26 +269,19 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	names := map[string]bool{}
 	for name, hashes := range record.Files {
 		if !acpManagedName(name) || len(hashes) == 0 || len(hashes) > 2 {
-			return acpManagedConflict()
+			return f.conflict(acpManagedManifest, "清单包含不安全的文件记录")
 		}
 		names[name] = true
 	}
 	for name := range desired {
 		names[name] = true
 	}
-	// Grok prefers a cached account over XAI_API_KEY. Purge only this exact
-	// file, only on a key launch. Never add the user's token to our receipt:
-	// an interrupted key launch must not delete a subsequent native login.
-	const grokLogin = ".grok/auth.json"
-	keyField := "api_key"
-	if setup.ModelProvider == "zakura" {
-		keyField = "zakura_api_key"
+	native := setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self")
+	if setup.ID == "grok" {
+		names[".grok/auth.json"] = true
+		names[".grok/config.toml"] = true
 	}
-	purgeGrok := f.launch && setup.ID == "grok" && (setup.SetupMode == "api_key" || setup.ModelProvider == "zakura") && strings.TrimSpace(setup.Managed[keyField]) != ""
-	if purgeGrok {
-		names[grokLogin] = true
-	}
-	if setup.SetupMode == "oauth" && setup.ModelProvider != "zakura" {
+	if native {
 		// Unprovenanced legacy artifacts are never deleted or adopted. Inspect
 		// only known generated locations; user OAuth and unrelated files survive.
 		if setup.ID == "codex" {
@@ -285,12 +299,13 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	ordered := make([]string, 0, len(names))
 	for name := range names {
 		if !acpManagedName(name) {
-			return acpManagedConflict()
+			return f.conflict(acpManagedManifest, "清单路径无效")
 		}
 		ordered = append(ordered, name)
 	}
 	sort.Strings(ordered)
 	observed := map[string]string{}
+	relinquished, markerOnly := false, false
 	for _, name := range ordered {
 		data, present, err := f.read(ctx, name)
 		if err != nil {
@@ -301,49 +316,71 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		}
 		digest := acpManagedDigest(data)
 		observed[name] = digest
-		if purgeGrok && name == grokLogin {
-			continue
-		}
-		content, replacing := desired[name]
-		if hashes, managed := record.Files[name]; managed {
-			// The CLIs edit these configs in place (e.g. Grok appends
-			// [marketplace]). Never extend that exception to credential files.
-			mutable := f.launch && replacing && (name == ".grok/config.toml" || name == ".codex/config.toml")
-			if !mutable && !slices.Contains(hashes, digest) {
-				return acpManagedConflict()
+		if setup.ID == "grok" && name == ".grok/auth.json" {
+			// Cached Grok accounts take precedence over keys. Never adopt or purge one.
+			if !native || f.login {
+				return f.conflict(name, "已有 Grok 登录，不能覆盖或与密钥混用")
+			}
+			if _, owned := record.Files[name]; owned {
+				return f.conflict(name, "登录文件归属异常")
 			}
 			continue
 		}
-		if f.launch && setup.ID == "grok" && name == ".grok/config.toml" && replacing && strings.TrimSpace(string(data)) == "[marketplace]\ndefault_skills_installs_purged = true" {
-			// Grok 1.0.24 creates just this marker on a fresh native HOME.
+		content, replacing := desired[name]
+		hashes, managed := record.Files[name]
+		if managed && slices.Contains(hashes, digest) {
 			continue
 		}
-		nativeReset := name == ".codex/config.toml" && strings.TrimSpace(string(content)) == "" && setup.SetupMode != "api_key" && setup.ModelProvider != "zakura"
-		if (replacing && !nativeReset) || !acpUnmanagedOAuthSafe(setup.ID, name, data) {
-			return acpManagedConflict()
+		if f.login && name == ".codex/auth.json" {
+			return f.conflict(name, "已有登录，请先检查账号或直接开始对话")
 		}
-		delete(desired, name) // do not replace user-owned native settings with a blank file
+		// A CLI can turn our empty native config into user settings. Relinquish
+		// only a signed blank projection, never a modified key or provider file.
+		blank := len(hashes) == 1 && hashes[0] == acpManagedDigest([]byte("\n"))
+		if native && (!managed || blank) && (!replacing || strings.TrimSpace(string(content)) == "") && acpUnmanagedOAuthSafe(setup.ID, name, data) {
+			delete(desired, name)
+			delete(record.Files, name)
+			relinquished = managed || relinquished
+			continue
+		}
+		// Grok 1.0.24 appends this marker on first run. Permit an exact,
+		// signed projection plus the marker for the same route only, read-only.
+		if managed && setup.ID == "grok" && name == ".grok/config.toml" && replacing && len(record.Files) == 1 && len(desired) == 1 && len(hashes) == 1 && hashes[0] == acpManagedDigest(content) && string(data) == string(content)+"\n[marketplace]\ndefault_skills_installs_purged = true\n" {
+			// Keep the original receipt and finish checking for a shadowing login.
+			markerOnly = true
+			continue
+		}
+		if managed {
+			return f.conflict(name, "文件已改动，与签名清单不符")
+		}
+		if native {
+			return f.conflict(name, "未托管的文件可能覆盖原生登录或提供方设置")
+		}
+		return f.conflict(name, "文件不在签名清单中，不能覆盖")
 	}
 	// Key an empty shell by what the new process will see. In particular,
 	// first writing a blank Codex config and rewriting it on the next launch
 	// must have the same identity. Keep unowned OAuth/config digests too.
+	if f.preflight || markerOnly {
+		return nil
+	}
 	if f.shell != nil && f.shellV1 && f.managedRead {
 		projected := map[string]string{}
 		for name, digest := range observed {
-			if _, managed := record.Files[name]; !managed && !(purgeGrok && name == grokLogin) {
+			if _, managed := record.Files[name]; !managed {
 				projected[name] = digest
 			}
 		}
 		for name, content := range desired {
 			projected[name] = acpManagedDigest(content)
 		}
-		encoded, _ := json.Marshal(projected)
+		encoded, _ := json.Marshal([]any{f.home, projected})
 		f.shell.files = sha256.Sum256(encoded)
 		f.shell.enabled = true
 	}
 	// A signed final receipt can be reused without rewriting the manifest.
 	// Login checks need no writes; a new process must still get fresh files.
-	unchanged := exists && !insecureMode && len(record.Files) == len(desired)
+	unchanged := exists && !relinquished && !insecureMode && len(record.Files) == len(desired)
 	for name, content := range desired {
 		hashes := record.Files[name]
 		if len(hashes) != 1 || hashes[0] != observed[name] || hashes[0] != acpManagedDigest(content) {
@@ -371,7 +408,6 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	if len(intent.Files) == 0 && !exists {
 		return nil
 	}
-	f.markMutating(true)
 	if !unchanged {
 		if err := f.save(ctx, intent); err != nil {
 			return err
@@ -388,7 +424,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			return err
 		}
 		if (present && acpManagedDigest(data) != observed[name]) || (!present && observed[name] != "") {
-			return acpManagedConflict()
+			return f.conflict(name, "写入前文件已变化")
 		}
 		if content, keep := desired[name]; keep {
 			if err := f.write(ctx, name, content); err != nil {
@@ -396,9 +432,11 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			}
 			final.Files[name] = []string{acpManagedDigest(content)}
 		} else if present {
+			f.markMutating(true)
 			if err := f.call(ctx, "host.fs.remove", f.params(f.home+"/"+name), nil); err != nil {
 				return errors.New("cannot clear previous managed ACP authentication configuration")
 			}
+			f.markMutating(false)
 		}
 	}
 	if !unchanged {
@@ -406,20 +444,13 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			return err
 		}
 	}
-	if purgeGrok && observed[grokLogin] != "" {
-		data, present, err := f.read(ctx, grokLogin)
-		if err != nil || !present || acpManagedDigest(data) != observed[grokLogin] {
-			return acpManagedConflict()
-		}
-		if err := f.call(ctx, "host.fs.remove", f.params(f.home+"/"+grokLogin), nil); err != nil {
-			return errors.New("cannot clear the cached Grok account before API-key launch")
-		}
-	}
-	f.markMutating(false)
 	return nil
 }
 
 func acpUnmanagedOAuthSafe(profile, name string, data []byte) bool {
+	if (profile == "codex" || profile == "grok") && name == "."+profile+"/config.toml" {
+		return acpNativeSettingsSafe(data)
+	}
 	if profile != "codex" {
 		return false
 	}
@@ -431,15 +462,6 @@ func acpUnmanagedOAuthSafe(profile, name string, data []byte) bool {
 		key := strings.TrimSpace(string(auth["OPENAI_API_KEY"]))
 		var tokens map[string]json.RawMessage
 		return (key == "" || key == "null" || key == `""`) && json.Unmarshal(auth["tokens"], &tokens) == nil && len(tokens) > 0
-	}
-	if name == ".codex/config.toml" {
-		text := strings.ToLower(string(data))
-		for _, marker := range []string{"model_provider", "base_url", "api_key", "requires_openai_auth", "experimental_bearer_token"} {
-			if strings.Contains(text, marker) {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }

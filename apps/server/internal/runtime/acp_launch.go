@@ -217,7 +217,11 @@ func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, ex
 
 func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, fs acpManagedFS) (map[string]string, error) {
 	defer acpPhase(ctx, "profile.files")()
-	home := "/workspace/.zakura/acp/" + profileID + "/home"
+	slot := acpHomeSlot(setup)
+	if slot == "" || !acpProfileIDPattern.MatchString(profileID) || (setup.ID != "" && setup.ID != profileID) {
+		return nil, errors.New("invalid ACP profile or login directory")
+	}
+	home := acpProfileHome(profileID, setup)
 	var models []acpGatewayModel
 	if setup.ModelProvider == "zakura" {
 		var defaultModel string
@@ -263,7 +267,11 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		}
 	}
 	remote := h.executionRemote(runner, exec)
-	scope, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, profileID})
+	identity := []string{exec.computer.TenantID, exec.spaceID, profileID}
+	if slot != "home" {
+		identity = append(identity, slot)
+	}
+	scope, _ := json.Marshal(identity)
 	fs.call, fs.space, fs.home = remote.callAny, exec.spaceID, home
 	fs.scope, fs.secret = string(scope), h.deps.Secret
 	// Verify read-only capabilities before any remote write so outdated nodes
@@ -272,16 +280,21 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		return nil, err
 	}
 	fs.capabilitiesVerified = true
+	if fs.device && !fs.privateCreate {
+		return nil, errACPPrivateCreateRequired
+	}
 	// The managed disk must already exist; its pinned mkdir never allocates it.
 	fs.markMutating(true)
 	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": "/"}, nil); err != nil {
 		return nil, errors.New("cannot create ACP workspace root")
 	}
 	fs.markMutating(false)
-	// Callers hold the profile writer lease. Launch projects owned configs in
-	// full; only a Grok key launch may clear its shadowing cached login.
+	// The profile writer lease spans validation, projection and process start.
 	if err := fs.reconcile(ctx, setup, files); err != nil {
 		return nil, err
+	}
+	if fs.preflight {
+		return env, nil
 	}
 	if len(files) == 0 {
 		var result map[string]any

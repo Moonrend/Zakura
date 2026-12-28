@@ -29,9 +29,18 @@ func TestACPLaunchReprojectsGrokWithoutCachedAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	files, _ := acpRuntimeFiles(fs.home, setup, nil, "alias")
+	if err := fs.reconcile(context.Background(), setup, files); !errors.Is(err, errACPManagedConflict) || !strings.Contains(err.Error(), ".grok/auth.json") || fixture.writes+fixture.removes != 0 {
+		t.Fatal("shadowing login did not stop key launch")
+	}
+	setup.Managed["home_route"] = "1"
+	fs.home = acpProfileHome("grok", setup)
+	fs.scope += "/home_route-1"
+	original := config
+	config = strings.TrimPrefix(fs.home, "/workspace") + "/.grok/config.toml"
 	project()
-	if _, ok := fixture.files[login]; ok || fixture.files[root+"/.grok/user.pem"] != "keep" || strings.Contains(fixture.files[root+"/"+acpManagedManifest], "auth.json") {
-		t.Fatal("launch must purge only the shadowing login, without adopting it")
+	if fixture.files[login] != `{"token":"stale-account"}` || fixture.files[original] != marker || fixture.files[root+"/.grok/user.pem"] != "keep" {
+		t.Fatal("original Grok directory changed")
 	}
 	writes := fixture.writes
 	project()
@@ -39,20 +48,21 @@ func TestACPLaunchReprojectsGrokWithoutCachedAccount(t *testing.T) {
 		t.Fatal("a new launch must rewrite even an unchanged managed config, without receipt churn")
 	}
 	fixture.files[config] += "\n" + marker
+	project()
+	project()
+	if fixture.writes != writes+1 {
+		t.Fatal("CLI marker rewritten")
+	}
 	setup.Managed["zakura_base_url"] = "https://new.invalid/v1/"
-	project()
-	if got := fixture.files[config]; strings.Contains(got, "marketplace") || strings.Count(got, "https://new.invalid/v1") != 2 {
-		t.Fatalf("Grok route was not replaced in full: %q", got)
+	files, _ = acpRuntimeFiles(fs.home, setup, nil, "alias")
+	if err := fs.reconcile(context.Background(), setup, files); !errors.Is(err, errACPManagedConflict) || fixture.writes != writes+1 {
+		t.Fatal("modified route must not be overwritten")
 	}
-	setup.ModelProvider, setup.Managed = "native", map[string]string{"api_key": "native"}
-	project()
-	if got, ok := fixture.files[config]; !ok || strings.TrimSpace(got) != "" {
-		t.Fatal("native key did not clear the previous endpoint config")
-	}
-	fixture.put(login, "new-account")
-	setup.SetupMode = "oauth"
-	if err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{{Path: fs.home + "/.grok/config.toml", Content: "\n"}}); err != nil || fixture.files[login] != "new-account" {
-		t.Fatalf("native sign-in was touched: %v", err)
+	setup.ModelProvider, setup.SetupMode = "native", "oauth"
+	fs = acpHomeTestFS(fixture, "grok")
+	fs.launch = true
+	if err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{{Path: fs.home + "/.grok/config.toml", Content: "\n"}}); err != nil || fixture.files[login] != `{"token":"stale-account"}` || fixture.files[original] != marker {
+		t.Fatal("native Grok login lost", err)
 	}
 }
 

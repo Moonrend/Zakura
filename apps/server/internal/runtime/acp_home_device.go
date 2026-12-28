@@ -1,38 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package runtime
 
-import "context"
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"strings"
+)
 
-// Device credentials are not generated API-key files and must never be entered
-// into the cleanup manifest. An existing OAuth credential requires explicit user
-// action rather than being silently replaced by another device authorization,
-// unless it was previously provisioned by Zakura's own device flow on this target.
-func (h *handler) requireEmptyACPDeviceAuth(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profile string) error {
-	return h.requireWritableACPDeviceAuth(ctx, runner, exec, acpDeviceAttempt{ProfileID: profile})
-}
+var errACPPrivateCreateRequired = errors.New("请升级 Runner 后重试，当前节点不支持在保留已有登录的前提下安全创建凭据。")
 
-func (h *handler) requireWritableACPDeviceAuth(ctx context.Context, runner *runnerSession, exec *resolvedExecution, a acpDeviceAttempt) error {
-	fs := acpManagedFS{call: h.executionRemote(runner, exec).callAny, space: exec.spaceID, home: "/workspace/.zakura/acp/" + a.ProfileID + "/home"}
-	_, exists, err := fs.inspect(ctx, fs.home+"/.codex/auth.json")
-	if err != nil || !exists {
-		return err
-	}
-	if a.TenantID == "" || a.SpaceID == "" {
-		return acpManagedConflict()
-	}
-	var prior int64
-	if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND workspace_instance_id=? AND workspace_generation=? AND status='succeeded'", a.TenantID, a.SpaceID, a.ProfileID, a.WorkspaceInstanceID, a.WorkspaceGeneration).Count(&prior).Error; err != nil {
-		return err
-	}
-	if prior == 0 {
-		return acpManagedConflict()
-	}
-	data, present, err := fs.read(ctx, ".codex/auth.json")
+// A successful previous device attempt does not prove ownership of today's
+// login. Even after preflight, only an exclusive create can publish a new one.
+// The returned bool indicates that a remote write might still be outstanding.
+func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget, auth []byte) (bool, error) {
+	pending := false
+	fs := acpManagedFS{login: true, device: true, profile: "codex", onMutate: func(active bool) { pending = active }}
+	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", fs)
 	if err != nil {
-		return err
+		return pending, err
 	}
-	if present && !acpUnmanagedOAuthSafe(a.ProfileID, ".codex/auth.json", data) {
-		return acpManagedConflict()
+	var ack struct {
+		Created *bool `json:"created"`
+		Atomic  bool  `json:"atomic"`
+		Mode    int   `json:"mode"`
 	}
-	return nil
+	err = h.executionRemote(target.runner, target.exec).call(ctx, "host.fs.privateCreate", map[string]any{
+		"spaceId": target.exec.spaceID, "path": strings.TrimPrefix(env["HOME"], "/workspace") + "/.codex/auth.json",
+		"base64": base64.StdEncoding.EncodeToString(auth), "mode": 0600, "atomic": true,
+	}, &ack)
+	if err != nil || ack.Created == nil {
+		return true, errors.New("device login creation unconfirmed")
+	}
+	if !*ack.Created {
+		return false, fs.conflict(".codex/auth.json", "授权期间出现了已有登录，未覆盖")
+	}
+	if !ack.Atomic || ack.Mode != 0600 {
+		return true, errors.New("secure device login creation unconfirmed")
+	}
+	return false, nil
 }

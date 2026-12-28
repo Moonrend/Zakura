@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -51,26 +52,22 @@ func TestACPDeviceDoesNotOverwriteExistingUnownedOAuth(t *testing.T) {
 	root := "/.zakura/acp/codex/home"
 	oauth := `{"auth_mode":"chatgpt","tokens":{"access_token":"existing-user-oauth"}}`
 	rig.fs.put(root+"/.codex/auth.json", oauth)
-	a := rig.start(t)
-	rig.advance(6 * time.Second)
-	a, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "unknown" {
-		t.Fatalf("expected safe conflict: %+v %v", a, err)
+	ctx := context.Background()
+	for range 2 {
+		_, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
+		if !errors.Is(err, errACPManagedConflict) || !strings.Contains(err.Error(), ".codex/auth.json") || strings.Contains(err.Error(), "existing-user-oauth") {
+			t.Fatal("preflight did not safely reject repeat login")
+		}
 	}
-	if rig.writes.Load() != 0 || rig.fs.files[root+"/.codex/auth.json"] != oauth {
-		t.Fatal("existing OAuth replaced")
-	}
-	stored, err := rig.h.acpDeviceLoad(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || stored.Status != "unknown" || !strings.Contains(stored.Error, "conflict") || strings.Contains(stored.Error, "existing-user-oauth") {
-		t.Fatalf("unsafe conflict status: %+v %v", stored.public(), err)
+	if rig.writes.Load() != 0 || rig.exchanges.Load() != 0 || rig.fs.files[root+"/.codex/auth.json"] != oauth {
+		t.Fatal("existing OAuth replaced or new grant redeemed")
 	}
 }
 
-func TestACPDeviceReauthReplacesOwnedOAuthAndSettlesCompletedPendingAttempt(t *testing.T) {
+func TestACPDeviceReauthUsesSeparateHomeAndSettlesCompletedPendingAttempt(t *testing.T) {
 	rig := newDeviceTestRig(t)
 	ctx := context.Background()
 	root := "/.zakura/acp/codex/home"
-
 	// 1. Initial Codex device login succeeds and writes auth.json.
 	first := rig.start(t)
 	cur, err := rig.h.currentACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
@@ -94,6 +91,17 @@ func TestACPDeviceReauthReplacesOwnedOAuthAndSettlesCompletedPendingAttempt(t *t
 	// Simulate codex-acp refreshing tokens in place during normal usage.
 	rig.fs.put(root+"/.codex/auth.json", `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"refreshed-by-codex","refresh_token":"refresh-2"},"last_refresh":"2026-12-18T00:00:00Z"}`)
 
+	refreshed := rig.fs.files[root+"/.codex/auth.json"]
+	if _, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex"); !errors.Is(err, errACPManagedConflict) {
+		t.Fatal("a prior success must not permit overwriting refreshed tokens")
+	}
+	selectHome := func(slot string) {
+		t.Helper()
+		if err := rig.h.saveSpaceACP(ctx, "tenant", rig.space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native", "managed": map[string]string{"home_native": slot}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selectHome("1")
 	// 2. Second Codex device login starts, user authorizes on OpenAI, and navigates directly to Chat
 	// (calling acquireACPTransientAuthLock without waiting for Settings sheet polling).
 	second := rig.start(t)
@@ -110,9 +118,18 @@ func TestACPDeviceReauthReplacesOwnedOAuthAndSettlesCompletedPendingAttempt(t *t
 	}
 	stored, err := rig.h.acpDeviceLoad(ctx, "user", "tenant", rig.space.ID, "codex", second.AttemptID)
 	if err != nil || stored.Status != "succeeded" {
-		t.Fatalf("expected second device attempt to succeed, got %+v %v", stored, err)
+		t.Fatal("isolated sign-in did not settle")
 	}
-	if !strings.Contains(rig.fs.files[root+"/.codex/auth.json"], "access-secret") {
-		t.Fatalf("expected auth.json to be updated by re-auth, got %s", rig.fs.files[root+"/.codex/auth.json"])
+	if !strings.Contains(rig.fs.files[root+"_native-1/.codex/auth.json"], "access-secret") {
+		t.Fatal("new login missing")
+	}
+	selectHome("")
+	target, err := rig.h.codexDeviceTarget(ctx, "tenant", rig.space.ID, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := rig.h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", acpManagedFS{launch: true})
+	if err != nil || env["CODEX_HOME"] != "/workspace"+root+"/.codex" || rig.fs.files[root+"/.codex/auth.json"] != refreshed {
+		t.Fatal("original login no longer selectable", err)
 	}
 }
