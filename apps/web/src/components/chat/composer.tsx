@@ -707,7 +707,7 @@ export function Composer({
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           className={cn(
-            "relative z-10 overflow-hidden rounded-[6px] border bg-card",
+            "relative z-10 overflow-hidden rounded-xl border bg-card",
             "transition-colors duration-200 ease-fluid",
             focused || editing || dragging ? "border-foreground/30" : "border-border",
           )}
