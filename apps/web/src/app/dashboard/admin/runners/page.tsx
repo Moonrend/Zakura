@@ -1,255 +1,109 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { AdminRunnerRow } from "@/lib/admin";
-import { formatAbsolute, formatRelative } from "@/lib/format";
+import { statusLabel } from "@/lib/runners";
 import { usePagedList } from "@/hooks/use-paged-list";
-import { SettingsHeader } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
-import {
-  DataTablePagination,
-  ListToolbar,
-  SortableTableHead,
-  TableEmpty,
-} from "@/components/ui/data-table";
+import { RunnerError, RunnerPage, runnerDialog } from "@/components/runner-page";
+import { Button } from "@/components/ui/button";
+import { DataTablePagination } from "@/components/ui/data-table";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PageLoading } from "@/components/ui/progress-linear";
 import { SearchField } from "@/components/ui/search-field";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
-const COL_COUNT = 6;
-
-const SHARED_OPTIONS = [
-  { value: "all", label: "全部" },
-  { value: "shared", label: "已共享" },
-  { value: "private", label: "未共享" },
-];
-
-const STATUS_OPTIONS = [
-  { value: "all", label: "全部" },
-  { value: "online", label: "在线" },
-  { value: "offline", label: "离线" },
-];
+const filterStyle = "h-9 rounded-[6px] border bg-background px-2 text-sm";
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminRunnersPage() {
   const [shared, setShared] = useState("all");
   const [status, setStatus] = useState("all");
-  const filters = useMemo(() => ({ shared, status }), [shared, status]);
-
+  const [selected, setSelected] = useState<AdminRunnerRow | null>(null);
+  const [busy, setBusy] = useState(false);
   const list = usePagedList<AdminRunnerRow>({
-    path: "/api/admin/runners",
-    defaultSort: "createdAt",
-    filters,
+    path: "/api/admin/runners", defaultSort: "name", defaultOrder: "asc", filters: { shared, status },
   });
 
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  async function toggleShared(runner: AdminRunnerRow, isShared: boolean) {
-    setBusyId(runner.id);
+  async function toggleShared() {
+    if (!selected || busy) return;
+    setBusy(true);
     try {
-      const res = await api<{ runner: { id: string; isShared: boolean } }>(
-        `/api/admin/runners/${runner.id}`,
-        { method: "PATCH", json: { isShared } },
-      );
-      list.patchItem((r) => r.id === runner.id, { isShared: res.runner.isShared });
-      toast.success(isShared ? "已设为共享 Runner" : "已取消共享");
+      await api(`/api/admin/runners/${selected.id}`, { method: "PATCH", json: { isShared: !selected.isShared } });
+      setSelected(null);
+      if (list.items.length === 1 && list.page > 1 && shared !== "all") list.setPage(list.page - 1);
+      else list.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyId(null);
+      setBusy(false);
     }
   }
 
   return (
-    <div className="settings-page">
-      <SettingsHeader
-        title="共享 Runner"
-        description="标记为共享后任意团队可绑定"
-      />
-
-      <ListToolbar>
-        <SearchField
-          value={list.query}
-          onValueChange={list.setQuery}
-          placeholder="搜索名称、团队或创建者…"
-          className="w-full sm:w-72"
-          aria-label="搜索 Runner"
-        />
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span>共享</span>
-          <Select
-            value={shared}
-            items={SHARED_OPTIONS}
-            onValueChange={(value) => {
-              if (value) setShared(value);
-            }}
-          >
-            <SelectTrigger
-              aria-label="筛选共享状态"
-              className="min-w-24 text-xs text-foreground"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SHARED_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span>状态</span>
-          <Select
-            value={status}
-            items={STATUS_OPTIONS}
-            onValueChange={(value) => {
-              if (value) setStatus(value);
-            }}
-          >
-            <SelectTrigger
-              aria-label="筛选在线状态"
-              className="min-w-24 text-xs text-foreground"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </ListToolbar>
-
-      {list.error ? (
-        <p className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
-          {list.error}
-        </p>
-      ) : null}
-
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <SortableTableHead
-              columnKey="name"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              名称
-            </SortableTableHead>
-            <TableHead>所属团队</TableHead>
-            <TableHead>创建者</TableHead>
-            <SortableTableHead
-              columnKey="status"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              状态
-            </SortableTableHead>
-            <SortableTableHead
-              columnKey="lastSeenAt"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              最后在线
-            </SortableTableHead>
-            <TableHead className="w-20">共享</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.loading || !list.items.length ? (
-            <TableEmpty
-              colSpan={COL_COUNT}
-              loading={list.loading}
-              message={
-                list.query
-                  ? `没有匹配「${list.query}」的 Runner`
-                  : "暂无远程 Runner。请先在任一管理员团队下创建 Runner。"
-              }
-            />
-          ) : (
-            list.items.map((r) => (
-              <TableRow key={r.id}>
-                <TableCell>
-                  <div className="font-medium">{r.name}</div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{r.slug}</div>
-                </TableCell>
-                <TableCell className="text-xs">
-                  <Link
-                    href={`/dashboard/admin/tenants/${r.tenantId}`}
-                    className="hover:underline"
-                  >
-                    {r.tenantName ?? r.tenantSlug ?? r.tenantId}
-                  </Link>
-                </TableCell>
-                <TableCell className="text-xs">
-                  {r.createdByUserId ? (
-                    <Link
-                      href={`/dashboard/admin/users/${r.createdByUserId}`}
-                      className="hover:underline"
-                    >
-                      {r.createdByEmail ?? r.createdByUserId}
-                    </Link>
-                  ) : (
-                    "—"
-                  )}
-                  {r.ownerIsPlatformAdmin ? (
-                    <Badge variant="secondary" className="ml-1">
-                      管理员
-                    </Badge>
-                  ) : null}
-                </TableCell>
-                <TableCell>
-                  <Badge variant="outline">{r.status}</Badge>
-                </TableCell>
-                <TableCell
-                  className="text-xs text-muted-foreground"
-                  title={formatAbsolute(r.lastSeenAt)}
-                >
-                  {formatRelative(r.lastSeenAt, "从未")}
-                </TableCell>
-                <TableCell>
-                  <Switch
-                    checked={r.isShared}
-                    disabled={busyId === r.id}
-                    onCheckedChange={(v) => void toggleShared(r, v)}
-                  />
-                </TableCell>
-              </TableRow>
-            ))
-          )}
-        </TableBody>
-      </Table>
-
-      <DataTablePagination
-        page={list.page}
-        pageSize={list.pageSize}
-        total={list.total}
-        loading={list.loading}
-        onPageChange={list.setPage}
-        onPageSizeChange={list.setPageSize}
-      />
-    </div>
+    <RunnerPage title="设备共享">
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchField value={list.query} onValueChange={list.setQuery} placeholder="搜索设备、团队或创建者" className="basis-full sm:flex-1" />
+        <select aria-label="筛选共享状态" className={filterStyle} value={shared} onChange={(event) => setShared(event.target.value)}>
+          <option value="all">全部设备</option>
+          <option value="shared">已共享</option>
+          <option value="private">未共享</option>
+        </select>
+        <select aria-label="筛选在线状态" className={filterStyle} value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="all">全部状态</option>
+          <option value="online">在线</option>
+          <option value="offline">离线</option>
+        </select>
+        <select aria-label="排序方式" className={filterStyle} value={`${list.sortState.sort}-${list.sortState.order}`}
+          onChange={(event) => {
+            const [sort, order] = event.target.value.split("-");
+            list.setSortState({ sort: sort!, order: order === "asc" ? "asc" : "desc" });
+          }}>
+          <option value="name-asc">名称升序</option>
+          <option value="name-desc">名称降序</option>
+          <option value="status-asc">状态升序</option>
+          <option value="status-desc">状态降序</option>
+        </select>
+      </div>
+      {list.loading ? <PageLoading /> : list.error ? <RunnerError error={list.error} retry={list.reload} /> :
+        list.items.length === 0 ? (
+          <p className="text-muted-foreground">{list.query || status !== "all" || shared !== "all" ? "没有匹配的设备" : "暂无设备"}</p>
+        ) : (
+          <ul className="divide-y border-y">
+            {list.items.map((row) => (
+              <li key={row.id} className="flex items-center gap-3 py-4">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-base">{row.name}</p>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+                    <Link href={`/dashboard/admin/tenants/${row.tenantId}`} className="hover:underline">{row.tenantName || "查看团队"}</Link>
+                    {row.createdByUserId && <Link href={`/dashboard/admin/users/${row.createdByUserId}`} className="hover:underline">
+                      {row.createdByEmail || "查看创建者"}
+                    </Link>}
+                  </div>
+                </div>
+                <span className="shrink-0 text-muted-foreground">{statusLabel(row.status)}</span>
+                <Button variant="outline" aria-label={`${row.isShared ? "取消共享" : "共享"}${row.name}`} onClick={() => setSelected(row)}>
+                  {row.isShared ? "取消共享" : "共享"}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      {list.total > list.pageSize && <DataTablePagination className="text-sm [&>div]:flex-wrap" page={list.page} pageSize={list.pageSize}
+        total={list.total} loading={list.loading} onPageChange={list.setPage} onPageSizeChange={list.setPageSize} />}
+      <Dialog open={!!selected} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        <DialogContent className={runnerDialog}>
+          <DialogHeader>
+            <DialogTitle className="pr-8">{selected?.isShared ? "取消共享" : "共享"}「{selected?.name}」？</DialogTitle>
+            <DialogDescription>{selected?.isShared ? "其他团队将无法再绑定这台设备。" : "所有团队都能绑定并使用这台设备。"}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSelected(null)}>取消</Button>
+            <Button disabled={busy} onClick={toggleShared}>{selected?.isShared ? "确认取消共享" : "确认共享"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </RunnerPage>
   );
 }
