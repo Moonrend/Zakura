@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,11 +119,19 @@ exec "$DOCKER" "$@"
 	if err := h.saveSpaceACP(ctx, "tenant", a.SpaceID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(h.runnerHubHTTP))
-	defer srv.Close()
-	cmd := exec.Command(binary, "-server", srv.URL, "-token", "rnr_acp-task", "-data", filepath.Join(dir, "data"))
+	h.deps.DevHTTP = false
+	pki := newNodePKI(t)
+	_, clientPath := pki.client(t, "node", time.Now().Add(time.Hour))
+	srv := testTLSServer(t, http.HandlerFunc(h.runnerHubHTTP), pki.hub)
+	cmd := exec.Command(binary, "-server", srv.URL, "-data", filepath.Join(dir, "data"))
 	logPath := filepath.Join(dir, "calls")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "ZAKURA_DOCKER=" + shim, "DOCKER=" + docker, "LABEL=" + label, "IDS=" + filepath.Join(dir, "ids"), "LOG=" + logPath}
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"),
+		"ZAKURA_AGENT_TOKEN=rnr_acp-task", "ZAKURA_AGENT_CA_FILE=" + pki.trust,
+		"ZAKURA_AGENT_CERT_FILE=" + clientPath, "ZAKURA_AGENT_KEY_FILE=" + clientPath,
+		"ZAKURA_DOCKER=" + shim, "DOCKER=" + docker, "LABEL=" + label,
+		"IDS=" + filepath.Join(dir, "ids"), "LOG=" + logPath,
+	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
