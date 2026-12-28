@@ -5,16 +5,19 @@ import { safeConnectionText } from "@/lib/connection-text";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   Check,
   ChevronDown,
   Plus,
+  Search,
   Settings2,
 } from "lucide-react";
 import type { AcpAgentConfig, AcpPublicProfile } from "@zakura/shared";
@@ -81,6 +84,7 @@ import {
   type SpaceItem,
   type SpaceProviderOptions,
 } from "@/lib/spaces";
+import { spring } from "@/lib/springs";
 import { cn } from "@/lib/utils";
 import { useMeOptional } from "@/components/me-context";
 import { AgentPlatformsPanel } from "@/components/agent-platforms-panel";
@@ -158,6 +162,7 @@ export type PluginsStudioProps = {
   ) => void;
 };
 
+const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 
 function installedMcpHomepage(instance: McpInstanceRecord) {
   const curated = matchCuratedMcp(instance);
@@ -214,6 +219,9 @@ export function PluginsStudio({
   const me = useMeOptional();
   const tenantName = me?.tenant?.name?.trim() || "团队全局";
 
+  const railNavId = useId();
+  const mobileNavId = useId();
+
   const initialFallbackSpace = fixedSpaceId || fallbackSpaceId;
   const lastSpaceIdRef = useRef<string | undefined>(
     initialFallbackSpace ||
@@ -247,6 +255,7 @@ export function PluginsStudio({
   const [allAgents, setAllAgents] = useState<AgentListItem[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
 
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -798,6 +807,7 @@ export function PluginsStudio({
 
   function selectCategory(next: PluginCategory) {
     if (next === category) return;
+    setSearchOpen(false);
     setSearchQuery("");
     setDebouncedSearch("");
     const nextScope = coerceScopeForCategory(
@@ -1373,18 +1383,142 @@ export function PluginsStudio({
     allowedScopes.includes("agent") && visibleAgents.length > 0;
 
   return (
-    <div className="@container min-w-0 space-y-5 [overflow-wrap:anywhere]">
-      <div className="space-y-6">
-        <header className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">插件</h1>
-            <div className="flex min-w-0 max-w-full items-center gap-2">
+    <div className="flex min-w-0 flex-col gap-6 [overflow-wrap:anywhere] lg:flex-row lg:items-start lg:gap-8">
+      <div className="min-w-0 lg:hidden">
+        <LayoutGroup id={mobileNavId}>
+          <div
+            role="tablist"
+            aria-label="插件与扩展分类"
+            className="scrollbar-subtle scrollbar-x-compact -mx-1 flex items-center gap-1 overflow-x-auto px-1 pb-1"
+          >
+            {PLUGIN_CATEGORIES.map((cat) => {
+              const Icon = categoryIcons[cat.id];
+              const active = category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => selectCategory(cat.id)}
+                  className={cn(
+                    "relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium transition-colors",
+                    active
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId="plugins-mobile-cat-pill"
+                      transition={spring.moderate}
+                      className="pointer-events-none absolute inset-0 rounded-xl bg-selected/80 dark:bg-surface-3"
+                    />
+                  ) : null}
+                  <Icon className="relative z-[1] size-3.5 shrink-0" />
+                  <span className="relative z-[1]">{cat.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
+      </div>
+
+      <aside className="hidden w-52 shrink-0 select-none lg:sticky lg:top-4 lg:block">
+        <div className="px-2.5 pb-1.5 text-xs font-medium text-muted-foreground">
+          插件与扩展
+        </div>
+        <LayoutGroup id={railNavId}>
+          <nav aria-label="插件与扩展分类" className="space-y-0.5">
+            {PLUGIN_CATEGORIES.map((cat) => {
+              const Icon = categoryIcons[cat.id];
+              const active = category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => selectCategory(cat.id)}
+                  className={cn(
+                    "relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm transition-colors",
+                    active
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                  )}
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId="plugins-rail-active-pill"
+                      transition={spring.moderate}
+                      className="pointer-events-none absolute inset-0 rounded-xl bg-selected/75 dark:bg-surface-3"
+                    />
+                  ) : null}
+                  <Icon className="relative z-[1] size-4 shrink-0 opacity-85" />
+                  <span className="relative z-[1] truncate">{cat.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </LayoutGroup>
+
+        <div className="mt-6 border-t border-border/60 pt-4">
+          <div className="mb-1.5 flex items-center justify-between px-2.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <span>已安装</span>
+              {!loadingInstalled && allInstalledEntries.length > 0 ? (
+                <span className="tabular-nums text-[11px] opacity-75">
+                  {allInstalledEntries.length}
+                </span>
+              ) : null}
+            </span>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="添加自定义插件"
+              title="添加自定义插件"
+              onClick={() => setCustomAddOpen(true)}
+            >
+              <Plus className="size-3.5 text-muted-foreground" />
+            </Button>
+          </div>
+
+          {loadingInstalled || allInstalledEntries.length === 0 ? (
+            <p className="px-2.5 py-1 text-xs text-muted-foreground/65">
+              {loadingInstalled ? "加载中…" : "尚未安装"}
+            </p>
+          ) : (
+            <div className="scrollbar-subtle max-h-60 space-y-0.5 overflow-y-auto pr-0.5">
+              {allInstalledEntries.map((entry) => {
+                const RailIcon = categoryIcons[entry.category];
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    onClick={entry.onOpen}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
+                  >
+                    <RailIcon className="size-3.5 shrink-0 opacity-75" />
+                    <span className="truncate">{entry.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="@container min-w-0 max-w-4xl flex-1 space-y-7">
+        <header className="space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h1 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xl font-semibold tracking-tight text-foreground">
+                <span>为</span>
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     aria-label={`插件范围：${scopeDisplayName}`}
-                    className="inline-flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex min-w-0 max-w-[calc(100%-1.5em)] items-center gap-1 rounded-xl bg-surface-2/80 px-2 py-0.5 text-blue-600 transition-colors hover:bg-blue-600/10 focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.06] dark:text-blue-400 dark:hover:bg-blue-400/15"
                   >
-                    <span className="max-w-60 truncate">{scopeDisplayName}</span>
+                    <span className="max-w-52 truncate">{scopeDisplayName}</span>
                     <ChevronDown className="size-4 shrink-0 opacity-80" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent
@@ -1487,42 +1621,74 @@ export function PluginsStudio({
                     ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
-              {showInstalledBlock && (
-                <Button size="sm" className="shrink-0 rounded-xl" aria-label="添加自定义插件" onClick={() => setCustomAddOpen(true)}>
-                  <Plus />添加
-                </Button>
-              )}
+
+                <span>
+                  {activeCategoryMeta.actionVerb}
+                  {activeCategoryMeta.actionNoun}
+                </span>
+              </h1>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {scope.kind === "tenant"
+                  ? "全团队共享"
+                  : scope.kind === "space"
+                    ? `所属团队 · ${tenantName}`
+                    : `所属空间 · ${effectiveAgentSpaceName}`}
+              </p>
             </div>
-          </div>
-          <nav aria-label="插件分类" className="flex flex-wrap gap-1 text-sm">
-            {PLUGIN_CATEGORIES.map((cat) => {
-              const Icon = categoryIcons[cat.id];
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  aria-current={category === cat.id ? "page" : undefined}
-                  onClick={() => selectCategory(cat.id)}
-                  className={cn(
-                    "inline-flex min-h-10 items-center gap-1.5 rounded-xl px-2.5 transition-colors duration-150 ease-fluid focus-visible:ring-2 focus-visible:ring-ring active:bg-active motion-reduce:transition-none",
-                    category === cat.id ? "bg-selected font-medium" : "text-muted-foreground hover:bg-hover hover:text-foreground",
-                  )}
-                >
-                  <Icon aria-hidden className="size-4" />
-                  {cat.id === "all" ? "全部" : cat.label}
-                </button>
-              );
-            })}
-          </nav>
-          {showInstalledBlock && (
-            <div className="flex items-center gap-2">
-              <SearchField className="flex-1 [&_input]:rounded-xl" value={searchQuery} onValueChange={setSearchQuery}
-                aria-label="搜索插件" placeholder={`搜索${activeCategoryMeta.label}`} />
-              <Button size="icon-sm" variant="ghost" aria-label="插件源设置" title="插件源设置" onClick={() => setSettingsOpen(true)}>
-                <Settings2 />
+
+            <div className="flex shrink-0 items-center gap-1 pt-0.5">
+              <Button
+                size="icon-sm"
+                variant={searchOpen ? "secondary" : "ghost"}
+                aria-expanded={searchOpen}
+                aria-label="搜索插件"
+                title="搜索插件"
+                onClick={() => setSearchOpen(!searchOpen || Boolean(searchQuery))}
+              >
+                <Search className="size-4" />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="插件源设置"
+                title="插件源设置"
+                onClick={() => setSettingsOpen(true)}
+              >
+                <Settings2 className="size-4" />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="添加自定义插件"
+                title="添加自定义插件"
+                onClick={() => setCustomAddOpen(true)}
+              >
+                <Plus className="size-4" />
               </Button>
             </div>
-          )}
+          </div>
+
+          <AnimatePresence initial={false}>
+            {searchOpen ? (
+              <motion.div
+                key="plugins-search-bar"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18, ease: FLUID_EASE }}
+                className="overflow-hidden pt-0.5"
+              >
+                <SearchField
+                  autoFocus
+                  value={searchQuery}
+                  onValueChange={setSearchQuery}
+                  aria-label="搜索插件"
+                  className="[&_input]:rounded-xl"
+                  placeholder={`搜索${activeCategoryMeta.label}`}
+                />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </header>
 
         {/* ── Dynamic Installed Section (by Scope & Category) ── */}
@@ -1569,7 +1735,19 @@ export function PluginsStudio({
 
         {/* ── Category Views / Marketplace ── */}
         {category === "all" ? (
-          <PluginGroup title="插件市场">
+          <PluginGroup
+            title="插件市场"
+            action={
+              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <button type="button" onClick={() => selectCategory("mcp")} className="hover:text-foreground">
+                  全部 MCP
+                </button>
+                <button type="button" onClick={() => selectCategory("skills")} className="hover:text-foreground">
+                  全部技能
+                </button>
+              </div>
+            }
+          >
             <PluginGrid>
               {unifiedCuratedMcps.map((mcp) => (
                 <MarketplacePluginRow
