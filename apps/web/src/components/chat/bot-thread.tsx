@@ -326,6 +326,32 @@ export function BotThread({
     [value, change],
   );
 
+  const failedMessages = useMemo(() => {
+    const failed = new Set<string>();
+    if (group) return failed;
+    // A retry answers the original message. Older runs may lack an explicit
+    // reply target, and the server uses ev:<id> for legacy messages without IDs.
+    const attempts = new Map<string, string>();
+    const failedRuns = new Set<string>();
+    let lastMessage = "";
+    for (const event of sortedEvents) {
+      const p = event.payload as Record<string, unknown>;
+      const run = event.runId ?? (typeof p.runId === "string" ? p.runId : "");
+      if (event.type === "user_message" && !p.steer) {
+        lastMessage = p.acpTaskId ? "" : String(p.messageId || `ev:${event.id}`);
+        if (lastMessage && run) attempts.set(lastMessage, run);
+      } else if (event.type === "run_start" && run) {
+        const target = typeof p.replyToMessageId === "string" ? p.replyToMessageId : lastMessage;
+        if (target) attempts.set(target, run);
+      } else if (run && (event.type === "run_error" || (event.type === "run_end" && p.status === "failed"))) {
+        failedRuns.add(run);
+      }
+    }
+    for (const [message, run] of attempts) {
+      if (failedRuns.has(run)) failed.add(message);
+    }
+    return failed;
+  }, [sortedEvents, group]);
   const tasks = useMemo(() => acpTasksByMessage(sortedEvents), [sortedEvents]);
   const approvals = useMemo(() => pendingToolApprovals(sortedEvents), [sortedEvents]);
   const messages = useMemo(
@@ -392,6 +418,7 @@ export function BotThread({
             id: event.id,
             runId: event.runId,
             messageId: String(p.messageId ?? event.id),
+            replyFailed: isUserMsg && failedMessages.has(String(p.messageId || `ev:${event.id}`)),
             mine,
             isUserMsg,
             viaDmBridge: p.via === "dm_bridge",
@@ -401,7 +428,7 @@ export function BotThread({
           },
         ];
       }),
-    [sortedEvents, group, viewer],
+    [sortedEvents, group, viewer, failedMessages],
   );
 
   const working = new Set<unknown>();
@@ -1475,6 +1502,9 @@ export function BotThread({
                         file={file}
                       />
                     ))}
+                    {m.replyFailed && (
+                      <p role="status" className="text-xs text-destructive">本次回复失败，请重试。</p>
+                    )}
                     {m.isUserMsg && <AcpTaskRecords bot tasks={tasks.get(m.messageId)} agentId={agentId} />}
                   </div>
                 </div>

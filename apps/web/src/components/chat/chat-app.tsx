@@ -1406,7 +1406,6 @@ export function ChatApp() {
     (ev: CloudAgentEvent) => {
       if (ev.seq <= seqRef.current) return;
       seqRef.current = ev.seq;
-      if (ev.type === "run_error" && botTabRef.current) toast.error("本次回复失败，请检查对话后重试。");
       if (ev.type === "queue.authorization_required") {
         setAcpAuthDetail("排队消息的原授权已无法确认；请移除该消息，再以当前身份重新发送。重连不会自动重发。");
       }

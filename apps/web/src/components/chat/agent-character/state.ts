@@ -1,6 +1,6 @@
 import type { CloudAgentEvent } from "@zakura/shared";
 
-export const labels = { idle: "空闲", thinking: "思考中", discussing: "私下讨论中", searching: "搜索中", writing: "写入中", working: "执行中", receiving: "读取中", sending: "发送中", uploading: "上传中", listening: "等待确认", sad: "运行失败", sleeping: "已断开" };
+export const labels = { idle: "空闲", thinking: "思考中", discussing: "私下讨论中", searching: "搜索中", writing: "写入中", working: "执行中", receiving: "读取中", sending: "发送中", uploading: "上传中", listening: "等待确认", sleeping: "已断开" };
 export type Mood = keyof typeof labels;
 function toolMood(tool: string): Mood {
   const name = tool.toLowerCase().replace(/^re_/, "");
@@ -28,7 +28,7 @@ export function characterMood(events: CloudAgentEvent[], run: string | null): Mo
     if (event.type.endsWith("_resolved")) requests.delete(String(p.requestId));
     if (event.type === "assistant_delta") phase = "writing";
     if (event.type === "reasoning_delta") phase = "thinking";
-    if (event.type === "run_error") phase = "sad";
+    if (event.type === "run_error" || event.type === "run_end") return "idle";
   }
   return requests.size ? "listening" : Array.from(tools.values()).at(-1) ?? phase;
 }
