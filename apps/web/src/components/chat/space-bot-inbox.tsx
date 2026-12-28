@@ -35,6 +35,7 @@ export type SpaceBotActiveMember = {
   id: string;
   name: string;
   mood: Mood;
+  runId?: string;
   avatarUrl?: string;
   avatarColor?: string;
   avatarShape?: string;

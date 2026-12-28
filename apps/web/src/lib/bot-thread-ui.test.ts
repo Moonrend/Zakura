@@ -68,9 +68,31 @@ test("Bot replies stay fully readable across live and historical direct and grou
       }
       assert.match(html, /<strong[^>]*>开头<\/strong> <a href="\/docs"/);
       assert.match(html, /```ts\n  const message = .*\n```\n最后一行/);
-      assert.doesNotMatch(html, /data-bot-collapsible-id|已折叠|点击查看全部|折叠消息|mask-image/);
+      assert.doesNotMatch(html, /data-bot-collapsible-id|已折叠|点击查看全部|折叠消息|mask-image|data-waiting/);
     }
   }
+});
+
+test("a visible reply replaces only its own pending indicator before run end", () => {
+  const base = { sessionId: "direct", runId: "r", createdAt: "2026-12-01T09:00:00Z" };
+  const reply = { ...base, id: "reply", seq: 2, type: "bot_message" as const,
+    payload: { senderAgentId: "bot", toolCallId: "sent", content: "收到", runId: "r" } };
+  const direct = (toolCallId: string) => renderToStaticMarkup(createElement(BotThread, {
+    ...conversation, active: "r", events: [reply, {
+      ...base, id: "call", seq: 1, type: "tool_call_start", payload: { toolCallId, name: "chat_reply" },
+    }],
+  }));
+  assert.doesNotMatch(direct("sent"), /data-waiting/);
+  assert.match(direct("other"), /data-waiting/);
+
+  const group = renderToStaticMarkup(createElement(BotThread, {
+    ...conversation, group: true, events: [{ ...reply, runId: null }],
+    initialActiveMembers: [
+      { id: "bot", name: "小禾", runId: "r", mood: "thinking" },
+      { id: "other", name: "小雨", runId: "r2", mood: "thinking" },
+    ],
+  }));
+  assert.match(group, /data-waiting.*role="status" aria-label="小雨 思考中"/s);
 });
 
 test("Bot reply failure follows the latest attempt on its own message across re-entry", () => {

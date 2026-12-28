@@ -240,6 +240,7 @@ export function BotThread({
               profile?.name ||
               "Bot",
             mood: rawMood,
+            runId: typeof p.runId === "string" ? p.runId : ev.runId ?? undefined,
             avatarColor: memberMeta?.avatarColor ?? profile?.color ?? undefined,
             avatarShape: memberMeta?.avatarShape ?? profile?.shape ?? undefined,
             avatarUrl: memberMeta?.avatarUrl,
@@ -412,7 +413,7 @@ export function BotThread({
               typeof p.avatarShape === "string" ? p.avatarShape : undefined,
             replyTo,
             id: event.id,
-            runId: event.runId,
+            runId: event.runId ?? (typeof p.runId === "string" ? p.runId : null),
             messageId: String(p.messageId ?? event.id),
             replyFailed: isUserMsg && failedMessages.has(String(p.messageId || `ev:${event.id}`)),
             mine,
@@ -427,15 +428,22 @@ export function BotThread({
     [sortedEvents, group, viewer, failedMessages],
   );
 
+  // Retire the typing row when its reply appears, not one event later at
+  // run_end. Keep the actual activity state for the roster and subscription.
+  const waitingBots = useMemo(() => {
+    if (!liveActiveBots.length) return [];
+    const replied = new Set(messages.filter((m) => !m.isUserMsg).map((m) => m.runId));
+    return liveActiveBots.filter((bot) => !bot.runId || !replied.has(bot.runId));
+  }, [liveActiveBots, messages]);
   const working = new Set<unknown>();
-  for (const event of events) {
+  for (const event of sortedEvents) {
     if (!active || event.runId !== active) continue;
     const p = event.payload as Record<string, unknown>;
     if (event.type === "tool_call_start") working.add(p.toolCallId);
-    if (event.type === "tool_call_result") working.delete(p.toolCallId);
+    if (event.type === "tool_call_result" || event.type === "bot_message") working.delete(p.toolCallId);
   }
   const waiting = group
-    ? liveActiveBots.length > 0 || pending
+    ? waitingBots.length > 0 || pending
     : Boolean(active || pending) &&
       (working.size > 0 ||
         !messages.some((m) => !m.mine && active && m.runId === active));
@@ -529,24 +537,24 @@ export function BotThread({
   }, [messages, loadingOlder, hasMore, scrollAndHighlightMessage, requestOlderHistory]);
 
   const mergedGroupThinkingStatus = useMemo(() => {
-    if (!group || liveActiveBots.length === 0) return null;
-    if (liveActiveBots.length === 1) {
-      const only = liveActiveBots[0]!;
+    if (!group || waitingBots.length === 0) return null;
+    if (waitingBots.length === 1) {
+      const only = waitingBots[0]!;
       return {
         names: only.name,
         status: labels[only.mood],
         aria: `${only.name} ${labels[only.mood]}`,
       };
     }
-    const firstMood = liveActiveBots[0]!.mood;
-    const sameMood = liveActiveBots.every((b) => b.mood === firstMood);
+    const firstMood = waitingBots[0]!.mood;
+    const sameMood = waitingBots.every((b) => b.mood === firstMood);
     const displayNames =
-      liveActiveBots.length <= 3
-        ? liveActiveBots.map((b) => b.name).join("、")
-        : `${liveActiveBots
+      waitingBots.length <= 3
+        ? waitingBots.map((b) => b.name).join("、")
+        : `${waitingBots
             .slice(0, 2)
             .map((b) => b.name)
-            .join("、")} 等 ${liveActiveBots.length} 人`;
+            .join("、")} 等 ${waitingBots.length} 人`;
     if (sameMood) {
       return {
         names: displayNames,
@@ -554,7 +562,7 @@ export function BotThread({
         aria: `${displayNames} ${labels[firstMood]}`,
       };
     }
-    const mixed = liveActiveBots
+    const mixed = waitingBots
       .slice(0, 3)
       .map((b) => `${b.name} ${labels[b.mood]}`)
       .join(" · ");
@@ -563,7 +571,7 @@ export function BotThread({
       status: "",
       aria: mixed,
     };
-  }, [group, liveActiveBots]);
+  }, [group, waitingBots]);
 
   const triggerSend = useCallback(() => {
     if (pending || (!value.trim() && !attachments.length)) return;
@@ -576,7 +584,7 @@ export function BotThread({
     sessionKey: string;
     ids: Set<string>;
     last?: string;
-    waitingHeight: number;
+    waiting: boolean;
   } | null>(null);
 
   // Scroll anchoring on prepend vs auto-follow on bottom arrivals / thread switch
@@ -636,7 +644,8 @@ export function BotThread({
     }
   }, [events.length, messages.length, hasMore, loadingOlder, onLoadOlder, requestOlderHistory]);
 
-  // Vivid spring pop-in for newly sent user messages, bot replies, and typing handoff
+  // Only animate user messages and typing indicators. A Bot reply can grow
+  // while entering, so clipping it to an initial height would jump on finish.
   useLayoutEffect(() => {
     const container = content.current;
     if (!container) return;
@@ -646,7 +655,7 @@ export function BotThread({
       sessionKey,
       ids: new Set(messages.map((m) => m.id)),
       last: messages.at(-1)?.id,
-      waitingHeight: indicator?.offsetHeight ?? 0,
+      waiting,
     };
     if (
       !prior ||
@@ -656,10 +665,10 @@ export function BotThread({
       return;
     }
     const anchor = messages.findIndex((m) => m.id === prior.last);
-    const pop = (row: HTMLElement, startHeight: number, mine: boolean) => {
+    const pop = (row: HTMLElement, mine: boolean) => {
       row.animate(
         [
-          { height: `${startHeight}px`, overflow: "clip" },
+          { height: "0px", overflow: "clip" },
           { height: `${row.offsetHeight}px`, overflow: "clip" },
         ],
         { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
@@ -690,7 +699,7 @@ export function BotThread({
             : [
                 {
                   opacity: 0.2,
-                  transform: `translateY(10px) scale(${startHeight ? 0.93 : 0.84})`,
+                  transform: "translateY(10px) scale(0.84)",
                   transformOrigin: origin,
                 },
                 {
@@ -720,25 +729,23 @@ export function BotThread({
         );
       }
     };
-    let handoff = prior.waitingHeight;
     for (const row of container.querySelectorAll<HTMLElement>(
       "[data-message-index]",
     )) {
       const index = Number(row.dataset.messageIndex);
       const message = messages[index];
-      if (!message) continue;
+      if (!message?.isUserMsg) continue;
       if (
         index <= anchor ||
         prior.ids.has(message.id) ||
         (anchor < 0 &&
-          !prior.waitingHeight &&
+          !prior.waiting &&
           message.at.getTime() < mountedAt.current)
       )
         continue;
-      pop(row, message.mine ? 0 : handoff, message.mine);
-      if (!message.mine) handoff = 0;
+      pop(row, message.mine);
     }
-    if (indicator && !prior.waitingHeight) pop(indicator, 0, false);
+    if (indicator && !prior.waiting) pop(indicator, false);
   }, [sessionKey, messages, waiting]);
 
   useLayoutEffect(() => {
@@ -1211,8 +1218,8 @@ export function BotThread({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(e) => {
           const el = e.currentTarget;
-          following.current =
-            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          // Allow for fractional scrollTop, but respect even a small scroll up.
+          following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
           scrollSnapshotRef.current.scrollTop = el.scrollTop;
           scrollSnapshotRef.current.scrollHeight = el.scrollHeight;
           if (el.scrollTop < 120 && hasMore && !loadingOlder) {
@@ -1473,10 +1480,10 @@ export function BotThread({
 
           {waiting && (
             <div data-waiting className="flow-root">
-              {group && liveActiveBots.length > 0 && mergedGroupThinkingStatus ? (
+              {group && waitingBots.length > 0 && mergedGroupThinkingStatus ? (
                 <div className="mt-3 flex items-center gap-2">
                   <div className="flex shrink-0 items-center -space-x-2">
-                    {liveActiveBots.slice(0, 4).map((bot) => (
+                    {waitingBots.slice(0, 4).map((bot) => (
                       <span
                         key={bot.id}
                         title={`${bot.name} ${labels[bot.mood]}`}
