@@ -1,26 +1,30 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { apiBase, isLoopback, stripForwardingHeaders } from "../src/lib/transport.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, "../dist");
 const port = Number(process.env.PORT || 3001);
-const host = process.env.HOSTNAME || "0.0.0.0";
-
-const publicApiBase = (
-  process.env.ZAKURA_PUBLIC_API_URL ||
-  process.env.VITE_API_BASE_URL ||
-  process.env.NEXT_PUBLIC_API_BASE_URL ||
-  ""
-)
-  .trim()
-  .replace(/\/+$/, "");
-
-const proxyApiTarget = publicApiBase
-  ? ""
-  : (process.env.ZAKURA_API_URL || "").trim().replace(/\/+$/, "");
+const certFile = process.env.ZAKURA_WEB_TLS_CERT_FILE;
+const keyFile = process.env.ZAKURA_WEB_TLS_KEY_FILE;
+const devHttp = !certFile && !keyFile && process.env.ZAKURA_DEV_HTTP === "1";
+const host = devHttp ? "127.0.0.1" : process.env.HOSTNAME || "127.0.0.1";
+const publicApiBase = apiBase(
+  process.env.ZAKURA_PUBLIC_API_URL || process.env.VITE_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL,
+  devHttp,
+);
+const proxyApiTarget = publicApiBase ? "" : apiBase(process.env.ZAKURA_API_URL, devHttp);
+if (!devHttp && (!certFile || !keyFile)) {
+  throw new Error("Set ZAKURA_WEB_TLS_CERT_FILE and ZAKURA_WEB_TLS_KEY_FILE, or ZAKURA_DEV_HTTP=1 for loopback development");
+}
+const server = devHttp ? http.createServer() : https.createServer({
+  cert: readFileSync(certFile),
+  key: readFileSync(keyFile),
+  minVersion: "TLSv1.2",
+});
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -40,30 +44,46 @@ const MIME = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
-  ".xml": "application/xml; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
 };
 
-function proxyHttp(req, res) {
-  const target = new URL(req.url || "/", proxyApiTarget);
+// Accept origin-form requests only. Never use a client-supplied authority to
+// resolve the upstream URL, for either HTTP or WebSocket upgrades.
+function requestUrl(req) {
+  const raw = req.url || "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || /[\\#]/.test(raw)) return null;
+  try {
+    if (devHttp && !isLoopback(new URL(`http://${req.headers.host}`).hostname)) return null;
+    return new URL(raw, "https://localhost");
+  } catch {
+    return null;
+  }
+}
+
+function proxyRequest(req, url, onResponse) {
+  const target = new URL(`${proxyApiTarget}${url.pathname}${url.search}`);
   const client = target.protocol === "https:" ? https : http;
-  const upstream = client.request(
-    target,
-    {
-      method: req.method,
-      headers: { ...req.headers, host: target.host },
-    },
-    (upRes) => {
-      res.writeHead(upRes.statusCode || 502, upRes.headers);
-      upRes.pipe(res);
-    },
-  );
-  upstream.on("error", (err) => {
-    if (!res.headersSent) {
-      res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
-    }
-    res.end(JSON.stringify({ error: err.message }));
+  const headers = { ...req.headers, host: target.host };
+  stripForwardingHeaders(headers);
+  // Node's normal trust store (including NODE_EXTRA_CA_CERTS) and hostname checks.
+  return client.request(target, {
+    method: req.method,
+    headers,
+    rejectUnauthorized: true,
+    minVersion: "TLSv1.2",
+  }, onResponse);
+}
+
+function proxyHttp(req, res, url) {
+  const upstream = proxyRequest(req, url, (upRes) => {
+    res.writeHead(upRes.statusCode || 502, upRes.headers);
+    upRes.pipe(res);
   });
+  upstream.on("error", () => {
+    if (res.headersSent) return res.destroy();
+    res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "API connection failed" }));
+  });
+  res.on("close", () => { if (!res.writableEnded) upstream.destroy(); });
   req.pipe(upstream);
 }
 
@@ -83,22 +103,29 @@ function sendFile(res, filePath) {
   createReadStream(filePath).pipe(res);
 }
 
-const server = http.createServer((req, res) => {
-  const parsed = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const reqPath = decodeURIComponent(parsed.pathname);
-
+server.on("request", (req, res) => {
+  const parsed = requestUrl(req);
+  if (!parsed) return res.writeHead(400).end();
+  if (proxyApiTarget && parsed.pathname.startsWith("/api/")) {
+    proxyHttp(req, res, parsed);
+    return;
+  }
+  let reqPath;
+  try {
+    reqPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return res.writeHead(400).end();
+  }
   if (reqPath === "/config.js") {
-    const payload = publicApiBase ? { apiBaseUrl: publicApiBase } : {};
+    const payload = {
+      ...(publicApiBase || proxyApiTarget ? { apiBaseUrl: publicApiBase } : {}),
+      ...(devHttp ? { devHttp: true } : {}),
+    };
     res.writeHead(200, {
       "Content-Type": "application/javascript; charset=utf-8",
       "Cache-Control": "no-store",
     });
     res.end(`window.__ZAKURA_CONFIG__ = ${JSON.stringify(payload)};\n`);
-    return;
-  }
-
-  if (proxyApiTarget && reqPath.startsWith("/api/")) {
-    proxyHttp(req, res);
     return;
   }
 
@@ -130,17 +157,20 @@ const server = http.createServer((req, res) => {
 
 if (proxyApiTarget) {
   server.on("upgrade", (req, socket, head) => {
-    if (!(req.url || "").startsWith("/api/")) {
+    const parsed = requestUrl(req);
+    if (!parsed?.pathname.startsWith("/api/") || req.headers.upgrade?.toLowerCase() !== "websocket") {
       socket.destroy();
       return;
     }
-    const target = new URL(req.url || "/", proxyApiTarget);
-    const client = target.protocol === "https:" ? https : http;
-    const proxyReq = client.request(target, {
-      method: req.method,
-      headers: { ...req.headers, host: target.host },
+    const proxyReq = proxyRequest(req, parsed, (res) => {
+      res.resume();
+      socket.destroy(); // do not follow a redirect or hang when an upgrade is rejected
     });
+    socket.on("error", () => proxyReq.destroy());
+    socket.once("close", () => proxyReq.destroy());
     proxyReq.on("upgrade", (proxyRes, proxySocket, proxyHead) => {
+      proxySocket.on("error", () => socket.destroy());
+      socket.once("close", () => proxySocket.destroy());
       let rawHeaders = `HTTP/1.1 ${proxyRes.statusCode || 101} ${proxyRes.statusMessage || "Switching Protocols"}\r\n`;
       for (let i = 0; i < proxyRes.rawHeaders.length; i += 2) {
         rawHeaders += `${proxyRes.rawHeaders[i]}: ${proxyRes.rawHeaders[i + 1]}\r\n`;
@@ -157,5 +187,5 @@ if (proxyApiTarget) {
 }
 
 server.listen(port, host, () => {
-  console.log(`zakura-web static server listening on http://${host}:${port}`);
+  console.log(`zakura-web static server listening on ${devHttp ? "http" : "https"}://${host}:${server.address().port}`);
 });

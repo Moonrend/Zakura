@@ -3,9 +3,8 @@
 /**
  * 共享 Socket.IO 连接：整页一条，引用计数管理。
  *
- * 传输降级：**不要指定 transports**，用默认的 ["polling", "websocket"] ——
- * 先以 HTTP long-polling 握手（可穿任何反向代理 / CDN / Next rewrites），
- * 再静默探测升级到 WebSocket；探测失败就留在 polling 继续工作。
+ * 使用默认 ["polling", "websocket"]：先以 HTTPS long-polling 握手，
+ * 再探测升级到 WSS；升级失败保留 HTTPS 轮询，不切回明文。
  *
  * 反例（本文件曾经的写法）：transports: ["websocket", "polling"]。
  * engine.io-client 的 transports 是「按序尝试」，而 tryAllTransports 默认为
@@ -16,7 +15,7 @@
  * onopen 时重新求值，因此 token 轮换、首帧尚无 token 的场景都能自愈。
  */
 import { io, type Socket } from "socket.io-client";
-import { getApiBaseUrl } from "@/lib/api";
+import { apiUrl } from "@/lib/api";
 
 /** 最后一个持有者归还后的宽限期：避免路由切换 / StrictMode 双挂载反复重连 */
 const IDLE_GRACE_MS = 5_000;
@@ -71,9 +70,9 @@ export function acquireSocket(): { socket: Socket; release: () => void } {
   }
 
   if (!socket) {
-    const apiBase = getApiBaseUrl();
+    const endpoint = new URL(apiUrl("/api/socket.io"));
     const opts = {
-      path: "/api/socket.io",
+      path: endpoint.pathname,
       // 必须与服务端一致关闭尾斜杠：默认会请求 `/api/socket.io/?EIO=4`，
       // 服务端前缀匹配需要无尾斜杠路径。
       addTrailingSlash: false,
@@ -83,7 +82,8 @@ export function acquireSocket(): { socket: Socket; release: () => void } {
       rememberUpgrade: true,
       withCredentials: false,
     };
-    socket = apiBase ? io(apiBase, opts) : io(opts);
+    // A configured URL prefix belongs in the Engine.IO path, not a Socket.IO namespace.
+    socket = io(endpoint.origin, opts);
   }
 
   refCount += 1;

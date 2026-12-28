@@ -1,6 +1,81 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { api, apiUrl, invalidateApiCache } from "./api.ts";
+import { Manager } from "socket.io-client";
+import { api, apiUrl, getApiBaseUrl, invalidateApiCache } from "./api.ts";
+import { acquireSocket } from "./socket.ts";
+
+test("Socket.IO validates before opening and shares one manager on the trusted origin and path", t => {
+  const g = globalThis as { window?: unknown; document?: unknown };
+  const { window, document } = g;
+  t.after(() => {
+    if (window === undefined) delete g.window; else g.window = window;
+    if (document === undefined) delete g.document; else g.document = document;
+  });
+  const config = { apiBaseUrl: "http://api.example.test" };
+  g.window = Object.assign(new EventTarget(), { location: { href: "https://app.example.test" }, __ZAKURA_CONFIG__: config });
+  g.document = new EventTarget();
+  // Inspect the real client's options without making a network connection.
+  const open = t.mock.method(Manager.prototype, "open", function (this: Manager) { return this; });
+  assert.throws(() => acquireSocket(), /HTTPS/);
+  assert.equal(open.mock.callCount(), 0);
+  config.apiBaseUrl = "https://127.0.0.1:9443/prefix";
+  const a = acquireSocket();
+  const b = acquireSocket();
+  assert.equal(a.socket, b.socket);
+  assert.equal(a.socket.io.uri, "https://127.0.0.1:9443");
+  assert.equal(a.socket.io.opts.path, "/prefix/api/socket.io");
+  assert.equal(a.socket.io.opts.query, undefined);
+  assert.equal(typeof a.socket.auth, "function");
+  t.mock.method(globalThis, "setTimeout", (callback: () => void) => callback());
+  a.release();
+  b.release();
+});
+
+test("API base validates the page and split origin before any authenticated fetch", async (t) => {
+  const g = globalThis as { window?: unknown };
+  const original = g.window;
+  t.after(() => { if (original === undefined) delete g.window; else g.window = original; });
+  const config = { apiBaseUrl: "", devHttp: false };
+  const location = { href: "https://app.example.test/chat" };
+  g.window = { location, __ZAKURA_CONFIG__: config };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  assert.equal(apiUrl("/api/me"), "https://app.example.test/api/me");
+  config.apiBaseUrl = "https://api.example.test:9443/gateway/";
+  assert.equal(apiUrl("/api/socket.io"), "https://api.example.test:9443/gateway/api/socket.io");
+  assert.equal(apiUrl("https://api.example.test:9443/gateway/api/me"), "https://api.example.test:9443/gateway/api/me");
+  for (const target of ["http://api.example.test", "https://other.example.test", "https://user:secret@api.example.test:9443",
+    "//other.example.test", "/\\other.example.test", "ws://api.example.test", "data:text/plain,x", "\t//other.example.test"]) {
+    await assert.rejects(api(`${target}/api/me`, { method: "POST" }), (err: Error) => !err.message.includes("secret"));
+  }
+  for (const value of ["http://localhost:8787", "http://api.example.test", "//api.example.test", "ftp://api.example.test",
+    "https://user:secret@api.example.test", "https://api.example.test?token=secret", "https://api.example.test/#secret"]) {
+    config.apiBaseUrl = value;
+    await assert.rejects(api("/api/me", { method: "POST" }), (err: Error) => !err.message.includes("secret"));
+  }
+  config.apiBaseUrl = "https://api.example.test";
+  location.href = "http://app.example.test";
+  await assert.rejects(api("/api/me", { method: "POST" }), /HTTPS/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("HTTP requires both an explicit dev flag and a loopback page and destination", (t) => {
+  const g = globalThis as { window?: unknown };
+  const original = g.window;
+  t.after(() => { if (original === undefined) delete g.window; else g.window = original; });
+  const location = { href: "http://localhost:3001/" };
+  const config = { apiBaseUrl: "http://127.0.0.1:8787", devHttp: false };
+  g.window = { location, __ZAKURA_CONFIG__: config };
+  assert.throws(() => apiUrl("/api/me"), /HTTPS/);
+  config.devHttp = true;
+  assert.equal(apiUrl("/api/me"), "http://127.0.0.1:8787/api/me");
+  assert.equal(getApiBaseUrl("http://[::1]:3001/", ""), "http://[::1]:3001");
+  for (const host of ["localhost.example.test", "127.0.0.1.example.test", "0.0.0.0", "10.0.0.1", "server"]) {
+    assert.throws(() => getApiBaseUrl(`http://${host}`, ""), /HTTPS/);
+    assert.throws(() => getApiBaseUrl(location.href, `http://${host}`), /HTTPS/);
+  }
+  location.href = "https://localhost:3001";
+  assert.throws(() => apiUrl("/api/me"), /HTTPS/);
+});
 
 function abortableFetch(handler: (signal: AbortSignal | null | undefined, call: number) => Promise<Response>) {
   let calls = 0;
@@ -132,6 +207,7 @@ test("api resolves split-domain runtime apiBaseUrl and sends credentials include
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     seenUrl = String(input);
     seenCredentials = init?.credentials;
+    assert.equal(init?.redirect, "error");
     return Response.json({ ok: true });
   });
 

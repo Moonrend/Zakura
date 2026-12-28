@@ -1,37 +1,46 @@
 "use client";
 
 import { discardLegacyAgentErrors } from "./agent-response";
+import { apiBase, httpEndpoint } from "./transport.mjs";
 
 declare global {
   interface Window {
     __ZAKURA_CONFIG__?: {
       apiBaseUrl?: string;
+      devHttp?: boolean;
     };
   }
 }
 
-function normalizeBaseUrl(raw: string | undefined | null): string {
-  const trimmed = raw?.trim() ?? "";
-  if (!trimmed) return "";
-  return trimmed.replace(/\/+$/, "");
+function configuredApiBase() {
+  const runtime = typeof window !== "undefined" ? window.__ZAKURA_CONFIG__?.apiBaseUrl : undefined;
+  if (runtime !== undefined) return runtime;
+  const env = import.meta.env;
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return env?.VITE_API_BASE_URL || env?.NEXT_PUBLIC_API_BASE_URL ||
+    proc?.env?.VITE_API_BASE_URL || proc?.env?.NEXT_PUBLIC_API_BASE_URL;
 }
 
-export function getApiBaseUrl(): string {
-  if (typeof window !== "undefined" && window.__ZAKURA_CONFIG__?.apiBaseUrl !== undefined) {
-    return normalizeBaseUrl(window.__ZAKURA_CONFIG__.apiBaseUrl);
-  }
-  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
-  const fromMeta = metaEnv?.VITE_API_BASE_URL ?? metaEnv?.NEXT_PUBLIC_API_BASE_URL;
-  if (fromMeta) return normalizeBaseUrl(fromMeta);
-  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
-  const fromProc = proc?.env?.VITE_API_BASE_URL ?? proc?.env?.NEXT_PUBLIC_API_BASE_URL;
-  return normalizeBaseUrl(fromProc);
+/** Validate the page itself even for split-domain deployments. A secure page never downgrades. */
+export function getApiBaseUrl(
+  currentUrl = typeof window !== "undefined" ? window.location?.origin || window.location?.href : undefined,
+  configured = configuredApiBase(),
+): string {
+  const devHttp = import.meta.env?.DEV === true ||
+    (typeof window !== "undefined" && window.__ZAKURA_CONFIG__?.devHttp === true);
+  const page = currentUrl ? httpEndpoint(currentUrl, devHttp) : undefined;
+  return apiBase(configured, page?.protocol === "http:") || page?.origin || "";
 }
 
 export function apiUrl(path: string): string {
-  if (/^https?:\/\//i.test(path)) return path;
   const base = getApiBaseUrl();
-  if (!base) return path;
+  // This helper is also used by callers attaching Authorization themselves.
+  if (path.startsWith("//") || /[\\\x00-\x20\x7f]/.test(path)) throw new Error("无效的 API 地址");
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
+    const target = httpEndpoint(path, base.startsWith("http:"));
+    if (!base || target.origin !== new URL(base).origin) throw new Error("API 地址与配置的来源不符");
+    return target.href;
+  }
   return `${base}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
@@ -129,6 +138,7 @@ async function executeRequest<T>(path: string, init?: ApiInit): Promise<T> {
   const res = await fetch(apiUrl(path), {
     credentials: "include",
     ...fetchInit,
+    redirect: "error", // never replay credentials or a request body at a redirected URL
     headers,
     body,
   });

@@ -87,6 +87,13 @@ function postError(
   extra?: Record<string, string | number | boolean>,
 ): void {
   if (typeof window === "undefined" || !message) return;
+  let endpoint: string;
+  try {
+    endpoint = apiUrl(INGEST);
+  } catch {
+    return; // reporting an invalid endpoint must not trigger another global error
+  }
+  message = message.replace(/([?&](?:token|ticket|access_token)=)[^&#\s]*/gi, "$1[redacted]");
   const key = `${event}:${message}`;
   const now = Date.now();
   if (key === lastSent && now - lastSentAt < 5000) return;
@@ -96,8 +103,9 @@ function postError(
   const headers: Record<string, string> = { "content-type": "application/json" };
   const token = sessionToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  void fetch(apiUrl(INGEST), {
+  void fetch(endpoint, {
     method: "POST",
+    redirect: "error",
     headers,
     body: JSON.stringify(otlpErrorPayload(event, message.slice(0, 240), extra)),
     keepalive: true,
@@ -143,6 +151,7 @@ async function hydrateIdentity(): Promise<void> {
   }
   try {
     const res = await fetch(apiUrl("/api/me"), {
+      redirect: "error",
       headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return;

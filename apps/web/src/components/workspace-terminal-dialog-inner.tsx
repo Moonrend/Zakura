@@ -181,6 +181,7 @@ export function WorkspaceTerminalDialogInner({
       };
     } catch (error) {
       if (generation !== generationRef.current) return;
+      releasePendingTicket();
       setState("error");
       setDetail(ticketMethodId ? describeAcpAuthError(error) : error instanceof Error ? error.message : String(error));
     }
