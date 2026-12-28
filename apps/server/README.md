@@ -28,6 +28,9 @@ it with SQLite defaults (`PUBLIC_BASE_URL=http://localhost:8787`,
 export ZAKURA_SECRET="$(openssl rand -hex 32)"
 export DATABASE_URL='file:./data/zakura.db'
 export DATA_DIR='./data'
+export ZAKURA_DEV_HTTP=1
+export LISTEN_ADDR='127.0.0.1:8787'
+export CORS_ALLOWED_ORIGINS='http://127.0.0.1:3001'
 export PUBLIC_BASE_URL='http://localhost:8787'
 export WEB_PUBLIC_URL='http://localhost:3001'
 go run ./cmd/zakura-server
@@ -78,8 +81,13 @@ flow, race/vet/build, and all native stdio sidecar image builds.
 - Set the canonical HTTPS `PUBLIC_BASE_URL` and `WEB_PUBLIC_URL`
 - Keep migrations enabled for a single release task, or run them once before
   rolling out application replicas
-- Terminate TLS at a trusted proxy, set `TRUSTED_PROXY_CIDRS` to its
-  comma-separated CIDR allowlist, and have it overwrite `X-Real-IP`
+- Supply `ZAKURA_TLS_CERT_FILE` and `ZAKURA_TLS_KEY_FILE` for HTTPS on 8787.
+  Set `ZAKURA_RUNNER_CA_FILE` and `ZAKURA_RUNNER_URL` for the separate mTLS
+  listener on 8788. A reverse proxy must verify the API certificate and pass
+  Runner TLS through at layer 4. Only trust proxy CIDRs that overwrite `X-Real-IP`.
+- Require `sslmode=verify-full` for PostgreSQL over TCP. Follow the
+  [transport and migration guide](../../docs/transport-security.md) for CA
+  distribution, certificate renewal, enrollment, upgrade order and rollback.
 - Use `/api/livez` for liveness and `/api/health` for database readiness
 - Back up the database and any runtime workspace volumes together
 
