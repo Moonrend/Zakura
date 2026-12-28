@@ -164,16 +164,24 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 		}
 	}()
 	rt := attempt.runtime
-	if !rt.authMu.TryLock() {
+	if !rt.beginOperation() {
 		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP authentication is busy"}`))
 		return
 	}
-	unlockAuth = rt.authMu.Unlock
+	unlockAuth = rt.endOperation
 	current, err := h.resolveACPTerminalAuth(ctx, attempt.ticket.Tenant, attempt.ticket.Agent, attempt.ticket.Session, attempt.ticket.Method)
 	if err != nil || current.runtime != rt || current.ticket.ConfigHash != attempt.ticket.ConfigHash {
 		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP authentication changed"}`))
 		return
 	}
+	unblock, err := h.acp.drainProfile(ctx, rt.tenantID, rt.spaceID, rt.profileID, rt)
+	if err != nil {
+		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP credentials are busy or cleanup is unconfirmed"}`))
+		return
+	}
+	// The existing finalizer releases admission after sidecar cleanup and
+	// ticket release, but before reconnect tries to start a new generation.
+	unlockAuth = func() { unblock(); rt.endOperation() }
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	remoteStarted = true
 	container, err := h.startACPLogin(setupCtx, attempt.target, name)

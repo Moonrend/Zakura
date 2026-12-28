@@ -252,36 +252,46 @@ func (p *acpWarmPool) park(ctx context.Context, s *acpShell) bool {
 	return p.put(s)
 }
 
-// A live process may be reaped only when it can resume or has no session
-// yet. The normal close path rechecks durable admission under the lease.
+// Reaping live processes is independent of parking empty Codex containers.
+// One-shot task processes already have a mandatory teardown on task completion.
 func (rt *acpLiveRuntime) touchIdle() {
-	if rt.shell == nil || strings.HasPrefix(rt.sid, acpTaskPrefix) {
+	if rt.retiring.Load() || rt.isClosed() {
+		return
+	}
+	if rt.retired.Load() {
+		go rt.closeRetired()
+		return
+	}
+	m := rt.manager
+	if m == nil || m.warm == nil || m.warm.liveTTL <= 0 || strings.HasPrefix(rt.sid, acpTaskPrefix) {
 		return
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	select {
-	case <-rt.done:
+	if rt.isClosed() {
 		return
-	default:
 	}
 	if rt.idleTimer != nil {
 		rt.idleTimer.Stop()
 	}
 	var timer *time.Timer
-	timer = time.AfterFunc(rt.manager.warm.liveTTL, func() {
+	timer = time.AfterFunc(m.warm.liveTTL, func() {
 		rt.mu.Lock()
 		current := rt.idleTimer == timer
 		rt.mu.Unlock()
 		if !current {
 			return
 		}
-		ctx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), 15*time.Second)
+		// Cleanup with no original MCP caller is limited to this exact runtime;
+		// it cannot grant tools, impersonate an admin or reconcile credentials.
+		actor := httpx.Principal{TenantID: rt.tenantID}
+		if rt.mcpActor != nil {
+			actor = *rt.mcpActor
+		}
+		ctx, cancel := context.WithTimeout(m.h.deps.RunContext(), 15*time.Second)
 		defer cancel()
-		actor := *rt.mcpActor
 		ctx = httpx.WithPrincipal(ctx, actor)
-		_, err := rt.manager.h.closeACPIfIdle(ctx, actor, rt.agentID, rt.sid, rt, timer)
-		if err != nil {
+		if _, err := m.h.closeACPIfIdle(ctx, actor, rt.agentID, rt.sid, rt, timer); err != nil && ctx.Err() != context.Canceled {
 			rt.touchIdle()
 		}
 	})
@@ -291,5 +301,22 @@ func (rt *acpLiveRuntime) touchIdle() {
 func (rt *acpLiveRuntime) canReap(timer *time.Timer) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.idleTimer == timer && (rt.state["state"] == "auth_required" || rt.state["state"] == "idle" && rt.loadSupported) && rt.currentRunID == "" && len(rt.pending) == 0 && len(rt.inbound) == 0 && len(rt.terminals) == 0 && len(rt.callbackSlots) == 0
+	return rt.canReapLocked(timer)
+}
+
+func (rt *acpLiveRuntime) canReapLocked(timer *time.Timer) bool {
+	return rt.idleTimer == timer && !rt.retiring.Load() && rt.quietLocked() &&
+		(rt.state["state"] == "auth_required" || rt.state["state"] == "idle" && rt.loadSupported)
+}
+
+// Called only after the final durable run check, with authMu still held.
+// Close callback admission in the same critical section as the final idle test.
+func (rt *acpLiveRuntime) claimIdleClose(timer *time.Timer) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !rt.canReapLocked(timer) {
+		return false
+	}
+	rt.retiring.Store(true)
+	return true
 }

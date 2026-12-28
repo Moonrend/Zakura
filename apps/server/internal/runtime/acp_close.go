@@ -147,7 +147,7 @@ func (h *handler) closeACPIfIdle(ctx context.Context, p httpx.Principal, agent, 
 	defer lease.release()
 	// Admission on another server must observe the same infrastructure fence.
 	sess, err = h.store.GetSession(ctx, p.TenantID, agent, sid)
-	if err != nil || sess.ActiveRunID != nil || expected != nil && !rt.canReap(timer) {
+	if err != nil || sess.ActiveRunID != nil || expected != nil && !rt.claimIdleClose(timer) {
 		if !quarantined {
 			_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, rt.spaceID, rt.profileID, authToken)
 		}

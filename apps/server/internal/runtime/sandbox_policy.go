@@ -16,6 +16,10 @@ func (h *handler) agentSandboxRequired(ctx context.Context, tenant, agent string
 	if err != nil {
 		return false, err
 	}
+	return sandboxRequiredForAgent(record)
+}
+
+func sandboxRequiredForAgent(record Agent) (bool, error) {
 	var config map[string]json.RawMessage
 	if len(record.Config) > 0 && json.Unmarshal(record.Config, &config) != nil {
 		return false, errors.New("invalid agent execution policy")

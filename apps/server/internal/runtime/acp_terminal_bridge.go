@@ -63,6 +63,17 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 }
 
 func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, target *acpLoginTarget) {
+	ticket := target.ticket
+	unblock, err := h.acp.drainProfile(ctx, ticket.Tenant, ticket.Space, ticket.Profile, nil)
+	if err != nil {
+		// No sidecar was created; release only this consumed ticket.
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = h.releaseACPAuthLock(release, ticket.Tenant, ticket.Space, ticket.Profile, ticket.Nonce)
+		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP credentials are busy or cleanup is unconfirmed"}`))
+		return
+	}
+	defer unblock()
 	name := "zakura-acp-login-" + acpLoginDigest([]byte(target.ticket.Nonce))[:24]
 	cleanupKnown := true
 	defer func() {

@@ -59,17 +59,19 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 	}
 	defer cancel()
+	rt.mu.Lock()
+	sessionID, turnDone := rt.acpSessionID, rt.turnDone
+	rt.mu.Unlock()
 	cancelled := ctx.Done()
 	go func() {
 		select {
 		case <-rt.done:
 			cancel()
+		case <-turnDone:
+			cancel()
 		case <-cancelled:
 		}
 	}()
-	rt.mu.Lock()
-	sessionID := rt.acpSessionID
-	rt.mu.Unlock()
 	if requested, _ := params["sessionId"].(string); requested == "" || (sessionID != "" && requested != sessionID) {
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP sessionId mismatch"})
 		return

@@ -85,6 +85,7 @@ func (rt *acpLiveRuntime) workspaceContext(ctx context.Context) context.Context 
 		target := rt.remote.workspace.Target
 		space.CurrentWorkspaceInstanceID, space.WorkspaceGeneration = &target.InstanceID, target.Generation
 	}
+	ctx = context.WithValue(ctx, acpAuthScopeKey{}, &acpAuthScope{runtime: rt})
 	return context.WithValue(ctx, workspaceRequestTargetKey{}, space)
 }
 

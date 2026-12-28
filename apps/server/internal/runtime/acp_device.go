@@ -248,6 +248,17 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 	if err = h.acquireInteractiveACPAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
 		return empty, err
 	}
+	// Drain before requesting a one-use code, while it is still safe to fail
+	// busy. The durable device claim then fences every new adapter launch
+	// through pending, redemption and the final CAS-protected HOME write.
+	unblock, err := h.acp.drainProfile(ctx, tenant, space, profile, nil)
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = h.releaseACPAuthLock(cleanup, tenant, space, profile, id)
+		return empty, err
+	}
+	defer unblock()
 	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
 	if target.exec.workspace != nil {
 		a.WorkspaceInstanceID, a.WorkspaceGeneration = target.exec.workspace.Target.InstanceID, target.exec.workspace.Target.Generation

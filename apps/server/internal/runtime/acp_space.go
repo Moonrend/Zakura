@@ -71,7 +71,19 @@ func (h *handler) requestACPSpace(r *http.Request) (Space, map[string]any, error
 // every retry. Legacy Agent configuration is adopted only when no section exists.
 func (h *handler) mutateSpaceACP(ctx context.Context, tenant, space string, legacy map[string]any, mutate func(map[string]any) (map[string]any, error)) (map[string]any, error) {
 	var result map[string]any
+	var unblock func()
+	defer func() {
+		if unblock != nil {
+			unblock()
+		}
+	}()
 	_, err := h.store.mutateSpaceConfig(ctx, tenant, space, func(cfg map[string]any) error {
+		// A repeated callback means the previous CAS lost. Recompute the
+		// affected profiles from the new base before attempting another write.
+		if unblock != nil {
+			unblock()
+			unblock = nil
+		}
 		current, exists := cfg["acp"].(map[string]any)
 		if !exists {
 			current = map[string]any{}
@@ -85,9 +97,17 @@ func (h *handler) mutateSpaceACP(ctx context.Context, tenant, space string, lega
 				}
 			}
 		}
+		before := parseACPConfig(current).Agents
 		next, err := mutate(current)
 		if err != nil {
 			return err
+		}
+		changed := changedACPProfiles(tenant, space, before, parseACPConfig(next).Agents)
+		if len(changed) != 0 {
+			unblock, err = h.acp.drainProfiles(ctx, changed, nil)
+			if err != nil {
+				return err
+			}
 		}
 		cfg["acp"] = next
 		result = next

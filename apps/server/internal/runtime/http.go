@@ -43,6 +43,7 @@ type handler struct {
 	loadedToolCache  map[string]cachedLoaded
 	trigramMu        sync.Mutex
 	trigramStates    map[string]string
+	authOwners       sync.Map // acpProfileKey -> *acpAuthHeartbeat, scoped to this server
 	otelLimits       *otelLimiter
 }
 
@@ -233,6 +234,8 @@ func statusErr(w http.ResponseWriter, e error) {
 	switch {
 	case errors.As(e, &admission):
 		httpx.Error(w, http.StatusConflict, admission.Error())
+	case errors.Is(e, errACPCredentialBusy):
+		writeACPAuthError(w, e, "ACP credentials are busy")
 	case errors.Is(e, errSaaSWorkspaceNodeRequired):
 		httpx.Error(w, http.StatusConflict, e.Error())
 	case errors.Is(e, errSaaSLocalAccessForbidden):
