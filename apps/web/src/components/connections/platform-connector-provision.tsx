@@ -7,7 +7,6 @@ import {
   ConnectorOauthForm,
   type ConnectorOauthField,
 } from "@/components/connections/connector-oauth-form";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -167,7 +166,7 @@ export function PlatformConnectorProvisionPanel() {
     <SettingsSection
       id="connector-oauth"
       title="连接器认证档案"
-      description="预配命名认证档案。启用整站档案后，团队侧会自动复用且不能覆盖同名配置。"
+      description="启用后，所有团队都会使用该档案，且不能覆盖同名配置。"
       action={
         <Button size="sm" onClick={() => setCreateOpen(true)}>
           <Plus className="size-3.5" />
@@ -176,7 +175,9 @@ export function PlatformConnectorProvisionPanel() {
       }
     >
       <div className="space-y-4">
-        <SearchField value={q} onValueChange={setQ} placeholder="搜索档案或连接器引用" />
+        {profiles.length > 5 || q ? (
+          <SearchField value={q} onValueChange={setQ} placeholder="搜索档案或连接器" />
+        ) : null}
 
         {loading ? (
           <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
@@ -184,27 +185,21 @@ export function PlatformConnectorProvisionPanel() {
             加载中…
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="divide-y">
             {filtered.map((profile) => (
               <div
                 key={profile.key}
-                className="flex items-center justify-between gap-3 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65"
+                className="flex items-center justify-between gap-3 py-3"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium">{profile.label}</span>
                     <code className="text-xs text-muted-foreground">{profile.key}</code>
-                    <Badge variant={profile.enabled ? "secondary" : "outline"}>
-                      {profile.enabled ? "已启用" : "未启用"}
-                    </Badge>
+                    <span className="text-[13px] text-muted-foreground">{profile.enabled ? "已启用" : "未启用"}</span>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {KIND_LABELS[profile.kind]}
-                    {profile.custom ? " · 手动创建" : ""}
-                    {" · "}
-                    {profile.connectorRefs.length
-                      ? `被 ${profile.connectorRefs.length} 个连接器引用`
-                      : "当前没有目录引用"}
+                    {profile.connectorRefs.length ? ` · ${profile.connectorRefs.length} 个连接器` : null}
                   </p>
                 </div>
                 <Button
@@ -217,7 +212,7 @@ export function PlatformConnectorProvisionPanel() {
               </div>
             ))}
             {!filtered.length ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">没有匹配的认证档案</p>
+              <p className="text-sm text-muted-foreground">{q ? "没有匹配的认证档案" : "暂无认证档案"}</p>
             ) : null}
           </div>
         )}
@@ -231,8 +226,8 @@ export function PlatformConnectorProvisionPanel() {
               创建整站连接器认证档案并设置认证类型
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5">
-            <div className="space-y-1.5">
+          <div className="space-y-4">
+            <div className="space-y-2">
               <Label htmlFor="new-connector-profile-key">档案名称</Label>
               <Input
                 id="new-connector-profile-key"
@@ -242,7 +237,7 @@ export function PlatformConnectorProvisionPanel() {
                 autoComplete="off"
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="new-connector-profile-label">显示名称（可选）</Label>
               <Input
                 id="new-connector-profile-label"
@@ -252,7 +247,7 @@ export function PlatformConnectorProvisionPanel() {
                 autoComplete="off"
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="new-connector-profile-kind">认证方式</Label>
               <Select
                 value={newKind}

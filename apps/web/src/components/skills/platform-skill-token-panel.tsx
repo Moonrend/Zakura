@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Trash2 } from "lucide-react";
 import { SettingsSection } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,6 +18,7 @@ import {
 } from "@/lib/skills";
 
 export function PlatformSkillTokenPanel() {
+  const { confirm } = useConfirmDialog();
   const [token, setToken] = useState<SkillTokenInfo | null>(null);
   const [value, setValue] = useState("");
   const [label, setLabel] = useState("");
@@ -70,6 +71,11 @@ export function PlatformSkillTokenPanel() {
   }
 
   async function remove() {
+    if (!(await confirm({
+      title: "移除整站 GitHub 令牌？",
+      description: "依赖此令牌的技能来源将无法继续使用它。",
+      confirmLabel: "移除",
+    }))) return;
     setRemoving(true);
     try {
       await deleteSkillToken("github", "platform");
@@ -86,7 +92,7 @@ export function PlatformSkillTokenPanel() {
 
   if (loading) {
     return (
-      <SettingsSection title="技能来源令牌">
+      <SettingsSection title="GitHub 技能来源">
         <PageLoading />
       </SettingsSection>
     );
@@ -95,11 +101,10 @@ export function PlatformSkillTokenPanel() {
   const envManaged = token?.label === "GITHUB_TOKEN 环境变量";
 
   return (
-    <SettingsSection title="技能来源令牌">
+    <SettingsSection title="GitHub 技能来源">
       <div className="flex flex-wrap items-center gap-2">
         {token ? (
           <>
-            <Badge variant="default">已配置</Badge>
             <span className="font-mono text-xs text-muted-foreground">••••{token.hint}</span>
             <span className="text-xs text-muted-foreground">
               {token.label ?? "未命名"} ·{" "}
@@ -123,12 +128,10 @@ export function PlatformSkillTokenPanel() {
               </Button>
             )}
           </>
-        ) : (
-          <Badge variant="secondary">未配置</Badge>
-        )}
+        ) : null}
       </div>
 
-      <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
+      <div className="grid gap-2 lg:grid-cols-[1fr_auto_auto]">
         <div className="space-y-1.5">
           <Label htmlFor="platform-gh-pat">GitHub Token</Label>
           <Input
@@ -136,7 +139,7 @@ export function PlatformSkillTokenPanel() {
             type="password"
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder="ghp_… 或 github_pat_…（只读 public_repo 权限即可）"
+            placeholder="ghp_… 或 github_pat_…"
             className="font-mono text-xs"
             autoComplete="off"
           />

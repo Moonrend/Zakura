@@ -9,7 +9,6 @@ import {
   type PlatformHeadscaleConfig,
 } from "@/lib/network";
 import { SettingsRow, SettingsSection } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -99,37 +98,24 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
 
   if (loading) {
     return (
-      <SettingsSection title="平台 Headscale">
+      <SettingsSection title="Headscale">
         <PageLoading />
       </SettingsSection>
     );
   }
 
   return (
-    <SettingsSection title="平台 Headscale">
-      <p className="text-sm text-muted-foreground">SaaS 团队托管组网</p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Badge variant={cfg?.ready ? "default" : "secondary"}>
-          {cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "关闭"}
-        </Badge>
-        {cfg?.hasApiKey ? (
-          <span className="text-xs text-muted-foreground">已配置 API Key</span>
-        ) : (
-          <span className="text-xs text-muted-foreground">尚未配置 API Key</span>
-        )}
-        {cfg?.hasPlatformAuthKey ? (
-          <span className="text-xs text-muted-foreground">已配置平台 PreAuth Key</span>
-        ) : null}
-      </div>
-
+    <SettingsSection title="Headscale" action={
+      <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
+    }>
       <div className="mt-4 space-y-4">
         <SettingsRow label="启用平台托管网络">
-          <Switch
+          <Switch aria-label="启用平台托管网络"
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />
         </SettingsRow>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="hs-url">Headscale URL</Label>
           <Input
             id="hs-url"
@@ -141,7 +127,7 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
             spellCheck={false}
           />
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="hs-api-key">
             API Key
             {cfg?.hasApiKey ? (
@@ -157,7 +143,7 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
             placeholder={cfg?.hasApiKey ? "••••••••" : "headscale apikeys create"}
           />
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="hs-platform-key">
             平台 PreAuth Key（可选）
             {cfg?.hasPlatformAuthKey ? (
@@ -177,7 +163,7 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
         </div>
         <Button type="button" onClick={() => void onSave()} disabled={saving}>
           {saving ? <Loader2 className="animate-spin" /> : null}
-          {saving ? "保存中…" : "保存 Headscale 配置"}
+          {saving ? "保存中…" : "保存网络设置"}
         </Button>
       </div>
     </SettingsSection>

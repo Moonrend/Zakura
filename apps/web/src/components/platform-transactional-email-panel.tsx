@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SettingsRow, SettingsSection } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -123,28 +122,17 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
   }
 
   return (
-    <SettingsSection title="系统发信（Amail）">
-      <p className="mb-4 text-sm text-muted-foreground">
-        用于危机支持等平台通知邮件。仅支持 Amail；Token 加密存库，与租户邮箱连接器互不共用。
-      </p>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Badge variant={cfg?.ready ? "default" : "secondary"}>
-          {cfg?.ready ? "可用" : "未就绪"}
-        </Badge>
-        {cfg?.hasApiToken ? (
-          <span className="text-xs text-muted-foreground">已配置 API Token</span>
-        ) : (
-          <span className="text-xs text-muted-foreground">尚未配置 API Token</span>
-        )}
-      </div>
+    <SettingsSection title="系统发信（Amail）" action={
+      <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
+    }>
       <div className="space-y-3">
         <SettingsRow label="启用系统发信">
-          <Switch
+          <Switch aria-label="启用系统发信"
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />
         </SettingsRow>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="tx-email-from">发件地址</Label>
           <Input
             id="tx-email-from"
@@ -154,7 +142,7 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
             onChange={(e) => setDraft((d) => ({ ...d, fromEmail: e.target.value }))}
           />
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="tx-email-token">API Token</Label>
           <Input
             id="tx-email-token"
@@ -166,16 +154,15 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
           />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="tx-email-base">API Base URL（可选）</Label>
             <Input
               id="tx-email-base"
-              placeholder="默认即可"
               value={draft.baseUrl}
               onChange={(e) => setDraft((d) => ({ ...d, baseUrl: e.target.value }))}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="tx-email-provider">Provider ID（可选）</Label>
             <Input
               id="tx-email-provider"
@@ -188,7 +175,7 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
         <div className="pt-1">
           <Button type="button" onClick={() => void onSave()} disabled={saving}>
             {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-            保存
+            保存发信设置
           </Button>
         </div>
       </div>

@@ -28,9 +28,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { PageLoading, ProgressLinear } from "@/components/ui/progress-linear";
-import { cn } from "@/lib/utils";
 
 type LifecycleView = {
   state: string;
@@ -68,14 +67,6 @@ type ListPayload = {
   canManage: boolean;
 };
 
-const TONE_BADGE: Record<LifecycleView["tone"], string> = {
-  neutral: "",
-  info: "text-muted-foreground",
-  success: "border-success/40 text-success",
-  warn: "border-warning/40 text-warning-foreground",
-  danger: "border-destructive/50 text-destructive",
-};
-
 function progressLog(progress: PlatformServiceProgressSnapshot | undefined): string {
   if (!progress?.events?.length) return "";
   return progress.events.map((e) => e.message).join("\n");
@@ -84,6 +75,8 @@ function progressLog(progress: PlatformServiceProgressSnapshot | undefined): str
 export default function PlatformServicesPage() {
   const me = useMe();
   const router = useRouter();
+  const { confirm } = useConfirmDialog();
+  const [failed, setFailed] = useState(false);
   const [data, setData] = useState<ListPayload | null>(null);
   const [forbidden, setForbidden] = useState(false);
   const [actionKey, setActionKey] = useState<string | null>(null);
@@ -107,6 +100,7 @@ export default function PlatformServicesPage() {
   const load = useCallback(async () => {
     try {
       const res = await api<ListPayload>("/api/platform-services");
+      setFailed(false);
       setData(res);
       setForbidden(false);
       setDrafts((prev) => {
@@ -136,6 +130,7 @@ export default function PlatformServicesPage() {
         setForbidden(true);
         return;
       }
+      setFailed(true);
       toast.error(msg);
     }
   }, []);
@@ -218,6 +213,12 @@ export default function PlatformServicesPage() {
   }, [logKey, activeLogBody]);
 
   async function runAction(key: string, path: string, body?: unknown) {
+    if (!data?.canManage) return;
+    if (path === "disable" || path === "stop") {
+      const action = path === "disable" ? "停用" : "停止";
+      const name = data.services.find((service) => service.key === key)?.name;
+      if (!(await confirm({ title: `${action}${name || "服务"}？`, description: "依赖此服务的请求将中断。", confirmLabel: action }))) return;
+    }
     setActionKey(key);
     try {
       await api(`/api/platform-services/${key}/${path}`, {
@@ -260,6 +261,7 @@ export default function PlatformServicesPage() {
   async function saveConfig(key: string) {
     const d = drafts[key];
     if (!d) return;
+    if (!data?.canManage) return;
     setActionKey(key);
     try {
       const hostPort = d.hostPort.trim() ? Number(d.hostPort) : undefined;
@@ -284,15 +286,11 @@ export default function PlatformServicesPage() {
 
   if (forbidden || (me.multiTenant && !me.isPlatformAdmin)) {
     return (
-      <div className="space-y-2 p-1">
-        <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">自托管服务</h1>
-        <p className="text-sm text-muted-foreground">
-          仅主机管理员可管理 Docker 服务。团队成员请在「网页」中选用已托管的能力。
-        </p>
-      </div>
+      <SettingsHeader title="自托管服务" description="仅主机管理员可管理 Docker 服务。" />
     );
   }
 
+  if (!data && failed) return <Button variant="outline" onClick={() => void load()}>重新加载服务</Button>;
   if (!data) {
     return <PageLoading />;
   }
@@ -311,7 +309,6 @@ export default function PlatformServicesPage() {
     <div className="settings-page">
       <SettingsHeader
         title="自托管服务"
-        description="本机 Docker 部署"
         actions={
           <Button size="sm" variant="outline" onClick={() => void load()}>
             <RefreshCw className="size-3.5" />
@@ -320,9 +317,8 @@ export default function PlatformServicesPage() {
         }
       />
 
-      {!me.multiTenant ? <PlatformTransactionalEmailPanel /> : null}
-
-      <div className="divide-y rounded-2xl bg-card shadow-surface-2">
+      {!data.services.length ? <p className="text-sm text-muted-foreground">暂无自托管服务</p> : null}
+      <div className="divide-y border-t">
         {data.services.map((s) => {
           const lc = s.lifecycle;
           const busy = Boolean(actionKey === s.key || lc.busy || s.progress?.running);
@@ -333,9 +329,9 @@ export default function PlatformServicesPage() {
           const canViewLogs = Boolean(hasContainer || progressText || containerLogs[s.key]);
 
           return (
-            <section key={s.key} className="p-4">
+            <section key={s.key} className="py-5">
               {busy ? (
-                <div className="-mx-4 -mt-4 mb-3">
+                <div className="mb-3">
                   <ProgressLinear
                     flush
                     indeterminate={(s.progress?.percent ?? 0) < 8}
@@ -347,26 +343,19 @@ export default function PlatformServicesPage() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm font-semibold tracking-tight">{s.name}</h2>
-                    <Badge
-                      variant="outline"
-                      className={cn("text-[10px]", TONE_BADGE[lc.tone])}
-                    >
-                      {lc.label}
-                    </Badge>
+                    <h2 className="text-base font-medium">{s.name}</h2>
+                    <span className={lc.tone === "danger" ? "text-sm text-destructive" : "text-[13px] text-muted-foreground"}>{lc.label}</span>
                   </div>
-                  <p className="text-xs text-muted-foreground">{s.description}</p>
-                  {(lc.detail || s.endpointUrl) && (
-                    <p className="font-mono text-[11px] text-muted-foreground">
-                      {lc.detail || s.endpointUrl}
-                    </p>
+                  {s.description && <p className="text-[13px] text-muted-foreground">{s.description}</p>}
+                  {(lc.detail || s.endpointUrl) && (!lc.detail || lc.detail !== s.lastError) && (
+                    <p className="text-[13px] text-muted-foreground">{lc.detail || s.endpointUrl}</p>
                   )}
                   {s.lastError && lc.state === "failed" ? (
                     <p className="text-xs text-destructive">{s.lastError}</p>
                   ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                {data.canManage && <div className="flex flex-wrap items-center gap-2">
                   {(actions.has("deploy") ||
                     actions.has("start") ||
                     actions.has("retry")) && (
@@ -466,12 +455,13 @@ export default function PlatformServicesPage() {
                   >
                     镜像/端口
                   </Button>
-                </div>
+                </div>}
               </div>
             </section>
           );
         })}
       </div>
+      {!me.multiTenant && data.canManage ? <PlatformTransactionalEmailPanel /> : null}
 
       <Dialog
         open={Boolean(configService)}
@@ -482,7 +472,7 @@ export default function PlatformServicesPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              配置镜像与端口 — {configService?.name ?? ""}
+              {configService?.name} 镜像与端口
             </DialogTitle>
             <DialogDescription className="sr-only">
               配置容器镜像与主机端口映射
@@ -532,8 +522,7 @@ export default function PlatformServicesPage() {
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                仅保存配置，不会自动重新部署 · 映射{" "}
-                {configService.mapsTo.kind}/{configService.mapsTo.id}
+                保存后需手动重新部署。
               </p>
             </div>
           ) : null}
@@ -565,7 +554,7 @@ export default function PlatformServicesPage() {
       >
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>运行日志 — {logService?.name ?? ""}</DialogTitle>
+            <DialogTitle>{logService?.name} 运行日志</DialogTitle>
             <DialogDescription className="sr-only">
               查看服务部署与容器运行日志
             </DialogDescription>
@@ -573,7 +562,7 @@ export default function PlatformServicesPage() {
 
           <pre
             ref={logPreRef}
-            className="max-h-[60vh] overflow-auto rounded-xl bg-surface-2 p-3.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
+            className="max-h-[60vh] overflow-auto rounded-[6px] bg-muted p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
           >
             {activeLogBody || "暂无日志输出"}
           </pre>
