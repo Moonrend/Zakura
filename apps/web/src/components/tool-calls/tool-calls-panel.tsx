@@ -1,25 +1,15 @@
 "use client";
 
 import { AgentSelect } from "@/components/agent-select";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  KeyRound,
-  Search,
-  Zap,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
+import { safeConnectionText, safeToolPayload } from "@/lib/connection-text";
 import { api } from "@/lib/api";
 import { fetchAgents } from "@/lib/agents";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -29,7 +19,6 @@ import {
 } from "@/components/ui/select";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { BuiltinToolDetail, toolFields } from "@/components/chat/builtin-tool-detail";
-import { cn } from "@/lib/utils";
 
 export type ToolCallItem = {
   id: string;
@@ -66,8 +55,6 @@ export type ToolCallStats = {
 };
 
 type KeyOption = { id: string; name: string; keyPrefix: string; agentId?: string | null };
-type AgentOption = { id: string; name: string; slug: string };
-
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
@@ -82,14 +69,6 @@ function formatTime(iso: string): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   return d.toLocaleString();
-}
-
-function prettyJson(raw: string): string {
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
 }
 
 /** 展开历史 { isError, text } 包装，并美化内层 JSON */
@@ -118,43 +97,6 @@ function prettyResultJson(raw: string): string {
   }
 }
 
-function StatCard({
-  label,
-  value,
-  hint,
-  icon: Icon,
-  tone = "default",
-}: {
-  label: string;
-  value: string | number;
-  hint?: string;
-  icon: React.ComponentType<{ className?: string }>;
-  tone?: "default" | "danger" | "ok";
-}) {
-  return (
-    <div
-      className={cn(
-        "rounded-lg bg-card shadow-surface-2 p-3",
-        tone === "danger" && "ring-destructive/25",
-        tone === "ok" && "ring-success/25",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground">{label}</span>
-        <Icon
-          className={cn(
-            "h-3.5 w-3.5 text-muted-foreground",
-            tone === "danger" && "text-destructive",
-            tone === "ok" && "text-success",
-          )}
-        />
-      </div>
-      <div className="mt-1 text-xl font-semibold tracking-tight tabular-nums">{value}</div>
-      {hint ? <div className="mt-0.5 text-[11px] text-muted-foreground">{hint}</div> : null}
-    </div>
-  );
-}
-
 function CallRow({
   item,
   showAgent,
@@ -167,89 +109,45 @@ function CallRow({
   const [open, setOpen] = useState(false);
   const label = builtinToolLabel(item.qualifiedName);
 
+  const agent = item.agentName || item.agentSlug || (item.agentId ? "Agent" : "团队");
   return (
-    <div
-      className={cn(
-        "content-auto border-b last:border-b-0",
-        item.isError ? "bg-destructive/5" : "bg-card",
-      )}
-    >
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-start gap-2 px-3 py-2.5 text-left transition-colors hover:bg-muted/50"
-      >
-        <span className="mt-0.5 text-muted-foreground">
-          {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+    <li className="py-3">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-2 text-left text-sm hover:underline">
+        <span className="min-w-0 flex-1 font-medium">{label ?? item.qualifiedName}</span>
+        <span className={item.isError ? "text-destructive" : "text-muted-foreground"}>
+          {item.isError ? "失败" : "成功"}
         </span>
-        <span className="mt-0.5 shrink-0">
-          {item.isError ? (
-            <AlertTriangle className="h-4 w-4 text-destructive" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 text-success" />
-          )}
-        </span>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <code className="truncate text-[12px] font-medium">{label ?? item.qualifiedName}</code>
-            {item.providerId ? (
-              <Badge variant="secondary">{item.providerId}</Badge>
-            ) : null}
-            <Badge variant={item.isError ? "danger" : "success"}>
-              {item.isError ? "失败" : "成功"}
-            </Badge>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1">
-              <Clock className="h-3 w-3" />
-              {formatTime(item.createdAt)}
-            </span>
-            <span>{formatDuration(item.durationMs)}</span>
-            {showAgent ? (
-              item.agentId ? (
-                spaceId ? (
-                  <Link
-                    href={`/dashboard/spaces/${encodeURIComponent(spaceId)}?agent=${encodeURIComponent(item.agentId)}`}
-                    onClick={(e) => e.stopPropagation()}
-                    className="hover:text-foreground hover:underline"
-                  >
-                    {item.agentName || item.agentSlug || "Agent"}
-                  </Link>
-                ) : (
-                  <span>{item.agentName || item.agentSlug || "Agent"}</span>
-                )
-              ) : (
-                <span>团队级</span>
-              )
-            ) : null}
-            <span className="inline-flex items-center gap-1">
-              <KeyRound className="h-3 w-3" />
-              {item.apiKeyName
-                ? `${item.apiKeyName} (${item.apiKeyPrefix}…)`
-                : item.apiKeyPrefix
-                  ? `${item.apiKeyPrefix}…`
-                  : "—"}
-            </span>
-          </div>
-        </div>
+        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
       </button>
-      {open && label ? <div className="border-t p-3"><BuiltinToolDetail name={item.qualifiedName.replace(/^re_/, "")} args={toolFields(item.argsJson)} result={prettyResultJson(item.resultJson)} failed={item.isError}/></div> : open ? (
-        <div className="grid gap-2 border-t bg-muted/30 px-3 py-3 md:grid-cols-2">
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-muted-foreground">参数</div>
-            <pre className="max-h-64 overflow-auto rounded-md bg-background/70 p-2 text-[11px] leading-relaxed">
-              {prettyJson(item.argsJson)}
-            </pre>
-          </div>
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-muted-foreground">结果</div>
-            <pre className="max-h-64 overflow-auto rounded-md bg-background/70 p-2 text-[11px] leading-relaxed">
-              {prettyResultJson(item.resultJson)}
-            </pre>
-          </div>
+      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+        <time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>{formatTime(item.createdAt)}</time>
+        <span>{formatDuration(item.durationMs)}</span>
+        {showAgent && (item.agentId && spaceId ? (
+          <Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}?agent=${encodeURIComponent(item.agentId)}`}
+            className="underline underline-offset-2 hover:text-foreground">{agent}</Link>
+        ) : <span>{agent}</span>)}
+        {item.apiKeyName && <span>{item.apiKeyName}</span>}
+      </div>
+      {open && (
+        <div className="mt-3 min-w-0 text-sm">
+          {label ? (
+            <BuiltinToolDetail name={item.qualifiedName.replace(/^re_/, "")}
+              args={toolFields(safeToolPayload(item.argsJson))}
+              result={safeToolPayload(prettyResultJson(item.resultJson))} failed={item.isError} />
+          ) : (
+            <dl className="grid gap-4 md:grid-cols-2">
+              {[["参数", item.argsJson], ["结果", prettyResultJson(item.resultJson)]].map(([name, value]) => (
+                <div className="min-w-0" key={name}>
+                  <dt className="text-muted-foreground">{name}</dt>
+                  <dd><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-[13px]">{safeToolPayload(value)}</pre></dd>
+                </div>
+              ))}
+            </dl>
+          )}
         </div>
-      ) : null}
-    </div>
+      )}
+    </li>
   );
 }
 
@@ -271,10 +169,10 @@ export function ToolCallsPanel({
   const [filterAgentId, setFilterAgentId] = useState(agentId ?? "all");
   const [status, setStatus] = useState<"all" | "ok" | "error">("all");
   const [keys, setKeys] = useState<KeyOption[]>([]);
-  const [agents, setAgents] = useState<AgentOption[]>([]);
-  const [agentSpaceIds, setAgentSpaceIds] = useState<Map<string, string>>(
-    () => new Map(),
-  );
+  const [agents, setAgents] = useState<Awaited<ReturnType<typeof fetchAgents>>>([]);
+  const agentSpaceIds = useMemo(() => new Map(agents.map(a => [a.id, a.spaceId])), [agents]);
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [offset, setOffset] = useState(0);
   const limit = 40;
@@ -298,175 +196,48 @@ export function ToolCallsPanel({
       ? `/api/tool-calls/stats?agentId=${encodeURIComponent(filterAgentId)}`
       : "/api/tool-calls/stats";
 
-  const loadMeta = useCallback(async () => {
-    const tasks: Promise<unknown>[] = [api<KeyOption[]>("/api/api-keys")];
-    if (showAgentFilter && !agentId) {
-      tasks.push(api<AgentOption[]>("/api/agents"));
-    }
-    const [keyRows, agentRows] = (await Promise.all(tasks)) as [
-      KeyOption[],
-      AgentOption[] | undefined,
-    ];
-    setKeys(keyRows);
-    if (agentRows) setAgents(agentRows);
-  }, [agentId, showAgentFilter]);
+  useEffect(() => {
+    const report = (err: unknown) => toast.error(safeConnectionText(err));
+    void api<KeyOption[]>("/api/api-keys").then(setKeys).catch(report);
+    void fetchAgents().then(setAgents).catch(report);
+  }, [retry]);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let current = true;
     setLoading(true);
-    try {
-      const [listRes, statsRes] = await Promise.all([
-        api<{ items: ToolCallItem[]; total: number }>(listUrl),
-        api<ToolCallStats>(statsUrl),
-      ]);
-      setItems(listRes.items);
-      setTotal(listRes.total);
-      setStats(statsRes);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [listUrl, statsUrl]);
+    setLoadError("");
+    void api<{ items: ToolCallItem[]; total: number }>(listUrl).then((res) => {
+      if (!current) return;
+      setItems(res.items);
+      setTotal(res.total);
+    }).catch((err) => {
+      if (current) setLoadError(safeConnectionText(err));
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [listUrl, retry]);
 
   useEffect(() => {
-    void loadMeta();
-  }, [loadMeta]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchAgents()
-      .then((rows) => {
-        if (cancelled) return;
-        const map = new Map<string, string>();
-        for (const a of rows) {
-          if (a.spaceId) map.set(a.id, a.spaceId);
-        }
-        setAgentSpaceIds(map);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const errorRate =
-    stats && stats.total > 0 ? Math.round((stats.errors / stats.total) * 100) : 0;
+    let current = true;
+    setStats(null);
+    void api<ToolCallStats>(statsUrl).then((res) => {
+      if (current) setStats(res);
+    }).catch((err) => {
+      if (current) toast.error(safeConnectionText(err));
+    });
+    return () => { current = false; };
+  }, [statsUrl, retry]);
 
   const keyOptions = agentId
     ? keys.filter((k) => k.agentId === agentId || !k.agentId)
     : keys;
 
   return (
-    <div className="space-y-5">
-      <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
-
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="总调用"
-          value={stats?.total ?? "—"}
-          hint={stats ? `近 24h ${stats.last24h} 次` : undefined}
-          icon={Activity}
-        />
-        <StatCard
-          label="失败"
-          value={stats?.errors ?? "—"}
-          hint={stats ? `错误率 ${errorRate}%` : undefined}
-          icon={AlertTriangle}
-          tone={stats && stats.errors > 0 ? "danger" : "default"}
-        />
-        <StatCard
-          label="平均耗时"
-          value={stats ? formatDuration(stats.avgDurationMs) : "—"}
-          icon={Zap}
-        />
-        <StatCard
-          label="热门工具"
-          value={stats?.byTool[0]?.qualifiedName?.split("__").pop() ?? "—"}
-          hint={
-            stats?.byTool[0]
-              ? `${stats.byTool[0].count} 次 · 失败 ${stats.byTool[0].errors}`
-              : undefined
-          }
-          icon={Search}
-        />
-      </div>
-
-      {(stats?.byTool.length || stats?.byApiKey.length) ? (
-        <div className="grid gap-2 lg:grid-cols-2">
-          <div className="rounded-lg bg-card shadow-surface-2 p-3">
-            <div className="mb-2 text-[11px] font-medium text-muted-foreground">按工具</div>
-            <div className="space-y-1.5">
-              {(stats?.byTool ?? []).slice(0, 6).map((t) => {
-                const max = stats?.byTool[0]?.count || 1;
-                const pct = Math.max(4, Math.round((t.count / max) * 100));
-                return (
-                  <button
-                    key={t.qualifiedName}
-                    type="button"
-                    className="block w-full text-left"
-                    onClick={() => {
-                      setDraftQ(t.qualifiedName);
-                      setQ(t.qualifiedName);
-                      setOffset(0);
-                    }}
-                  >
-                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px]">
-                      <code className="truncate">{builtinToolLabel(t.qualifiedName) ?? t.qualifiedName}</code>
-                      <span className="shrink-0 text-muted-foreground">
-                        {t.count}
-                        {t.errors ? ` · ${t.errors} 错` : ""}
-                      </span>
-                    </div>
-                    <div className="h-1 overflow-hidden rounded-full bg-muted">
-                      <div className="h-full rounded-full bg-primary/70" style={{ width: `${pct}%` }} />
-                    </div>
-                  </button>
-                );
-              })}
-              {!stats?.byTool.length ? (
-                <div className="text-[11px] text-muted-foreground">暂无数据</div>
-              ) : null}
-            </div>
-          </div>
-          <div className="rounded-lg bg-card shadow-surface-2 p-3">
-            <div className="mb-2 text-[11px] font-medium text-muted-foreground">按 API Key</div>
-            <div className="space-y-1.5">
-              {(stats?.byApiKey ?? []).slice(0, 6).map((k, i) => (
-                <button
-                  key={k.apiKeyId ?? `null-${i}`}
-                  type="button"
-                  className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px] hover:bg-muted"
-                  onClick={() => {
-                    if (k.apiKeyId) {
-                      setApiKeyId(k.apiKeyId);
-                      setOffset(0);
-                    }
-                  }}
-                >
-                  <span className="truncate">
-                    {k.apiKeyName || "未知 Key"}
-                    {k.keyPrefix ? (
-                      <code className="ml-1 text-muted-foreground">{k.keyPrefix}…</code>
-                    ) : null}
-                  </span>
-                  <Badge variant="secondary">{k.count}</Badge>
-                </button>
-              ))}
-              {!stats?.byApiKey.length ? (
-                <div className="text-[11px] text-muted-foreground">暂无数据</div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-end gap-2 rounded-lg bg-card shadow-surface-2 p-2.5">
-        <form
-          className="flex min-w-[200px] flex-1 gap-1.5"
+    <div className="space-y-5 [overflow-wrap:anywhere]">
+      <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">{title}</h1>
+      <div className="grid min-w-0 grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap [&_button]:rounded-[6px]">
+        <form className="col-span-2 flex min-w-0 flex-1 basis-52 gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             setQ(draftQ);
@@ -476,16 +247,21 @@ export function ToolCallsPanel({
           <Input
             value={draftQ}
             onChange={(e) => setDraftQ(e.target.value)}
-            placeholder="搜索工具名…"
-            className="h-8"
+            aria-label="工具名" list="recent-tools" placeholder="搜索工具名"
+            className="h-9 min-w-0 rounded-[6px]"
           />
-          <Button type="submit" size="sm" variant="secondary">
+          <datalist id="recent-tools">
+            {stats?.byTool.map(t => (
+              <option key={t.qualifiedName} value={t.qualifiedName}>{builtinToolLabel(t.qualifiedName)} · {t.count} 次，失败 {t.errors} 次</option>
+            ))}
+          </datalist>
+          <Button type="submit" aria-label="搜索" variant="outline">
             <Search className="h-3.5 w-3.5" />
           </Button>
         </form>
 
         {showAgentFilter && !agentId ? (
-          <AgentSelect label="筛选 Agent" agents={agents} value={filterAgentId} className="w-40"
+          <AgentSelect label="筛选 Agent" agents={agents} value={filterAgentId} className="min-w-0 sm:w-36"
             extraOption={{ value: "all", label: "全部 Agent" }} onChange={id => {
               setFilterAgentId(id);
               setOffset(0);
@@ -500,21 +276,21 @@ export function ToolCallsPanel({
             setOffset(0);
           }}
           items={[
-            { value: "all", label: "全部 Key" },
+            { value: "all", label: "全部密钥" },
             ...keyOptions.map((k) => ({
               value: k.id,
-              label: `${k.name} (${k.keyPrefix}…)`,
+              label: k.name,
             })),
           ]}
         >
-          <SelectTrigger className="h-8 w-[180px]">
+          <SelectTrigger aria-label="筛选密钥" className="w-full min-w-0 sm:w-36">
             <SelectValue placeholder="API Key" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">全部 Key</SelectItem>
+            <SelectItem value="all">全部密钥</SelectItem>
             {keyOptions.map((k) => (
               <SelectItem key={k.id} value={k.id}>
-                {k.name} ({k.keyPrefix}…)
+                {k.name}
               </SelectItem>
             ))}
           </SelectContent>
@@ -533,7 +309,7 @@ export function ToolCallsPanel({
             { value: "error", label: "仅失败" },
           ]}
         >
-          <SelectTrigger className="h-8 w-[120px]">
+          <SelectTrigger aria-label="调用状态" className="w-full min-w-0 sm:w-32">
             <SelectValue placeholder="状态" />
           </SelectTrigger>
           <SelectContent>
@@ -544,48 +320,52 @@ export function ToolCallsPanel({
         </Select>
       </div>
 
-      <div className="overflow-hidden rounded-lg bg-card shadow-surface-2">
-        {loading && !items.length ? (
-          <div className="px-3 py-10 text-center text-xs text-muted-foreground">加载中…</div>
-        ) : items.length === 0 ? (
-          <div className="px-3 py-10 text-center text-xs text-muted-foreground">
-            暂无调用记录。通过 MCP 客户端调用工具后会出现在这里。
-          </div>
-        ) : (
-          items.map((item) => (
+      {stats && stats.total > 0 && !q && apiKeyId === "all" && status === "all" && (
+        <p className="text-sm text-muted-foreground tabular-nums">
+          共 {stats.total} 次，失败 {stats.errors} 次，平均耗时 {formatDuration(stats.avgDurationMs)}
+        </p>
+      )}
+      {loadError ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          {loadError}<Button size="sm" variant="outline" onClick={() => setRetry(v => v + 1)}>重试</Button>
+        </div>
+      ) : loading || !items.length ? (
+        <p role="status" className="text-sm text-muted-foreground">{loading ? "加载中…" : "暂无调用记录"}</p>
+      ) : (
+        <ul className="divide-y border-y">
+          {items.map((item) => (
             <CallRow
               key={item.id}
               item={item}
               showAgent={!agentId}
-              spaceId={item.agentId ? agentSpaceIds.get(item.agentId) : undefined}
+              spaceId={item.agentId ? agentSpaceIds.get(item.agentId) ?? undefined : undefined}
             />
-          ))
-        )}
-      </div>
-
-      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-        <span>
-          共 {total} 条 · 当前 {offset + 1}–{Math.min(offset + limit, total) || 0}
-        </span>
-        <div className="flex gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={offset <= 0 || loading}
-            onClick={() => setOffset((o) => Math.max(0, o - limit))}
-          >
-            上一页
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={offset + limit >= total || loading}
-            onClick={() => setOffset((o) => o + limit)}
-          >
-            下一页
-          </Button>
+          ))}
+        </ul>
+      )}
+      {!loadError && (offset > 0 || total > limit) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span>第 {Math.floor(offset / limit) + 1} 页，共 {total} 条</span>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={offset <= 0 || loading}
+              onClick={() => setOffset((o) => Math.max(0, o - limit))}
+            >
+              上一页
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={offset + limit >= total || loading}
+              onClick={() => setOffset((o) => o + limit)}
+            >
+              下一页
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
