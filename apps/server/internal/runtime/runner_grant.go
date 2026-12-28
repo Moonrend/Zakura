@@ -184,14 +184,14 @@ func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) recoverDeviceCertificate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
-	if h.deps.DeviceIssuer == nil || r.TLS == nil || len(r.TLS.VerifiedChains) != 0 || r.URL.RawQuery != "" || !h.authorizeRunnerNode(r, id) {
+	if h.deps.DeviceIssuer == nil || r.TLS == nil || len(r.TLS.VerifiedChains) != 0 || r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) != 1 {
 		httpx.Error(w, 403, "denied")
 		return
 	}
-	var cert string
-	sum := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-	err := h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT device_certificate FROM runtime_nodes WHERE id=? AND token_hash=? AND `+unmanagedDevice), id, hex.EncodeToString(sum[:])).Scan(&cert)
-	if err != nil || runnerCertificateRevoked(cert) {
+	var cert, hash string
+	err := h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT device_certificate,token_hash FROM runtime_nodes WHERE id=? AND `+unmanagedDevice), id).Scan(&cert, &hash)
+	proof := sha256.Sum256([]byte("runner-recovery-v1/" + id + "/" + hash))
+	if err != nil || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Recovery "+hex.EncodeToString(proof[:]))) || runnerCertificateRevoked(cert) {
 		httpx.Error(w, 403, "denied")
 		return
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -10,8 +11,10 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
+	"github.com/Moonrend/Zakura/apps/agent/internal/device"
 	"github.com/Moonrend/Zakura/apps/agent/internal/dial"
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 	"github.com/Moonrend/Zakura/apps/agent/internal/host"
@@ -27,7 +30,27 @@ func main() {
 	data := flag.String("data", env("ZAKURA_AGENT_DATA_DIR", sys.DefaultDataDir()), "数据目录")
 	bootstrapDir := flag.String("bootstrap", env("ZAKURA_NODE_BOOTSTRAP_DIR", ""), "Compose 安装凭证目录")
 	healthcheck := flag.Bool("healthcheck", false, "检查控制面连接、Docker 与数据卷")
+	check := flag.String("check-device", "", "验证已安装设备的目标与身份")
+	prepare := flag.String("prepare-device", "", "初始化设备身份目录（授权只从标准输入读取）")
+	nodeID := flag.String("node-id", "", "目标设备 ID")
+	control := flag.String("control", "", "公开安装地址")
 	flag.Parse()
+	if *prepare != "" || *check != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		t := device.Target{Control: *control, Server: *server, ID: *nodeID, Kind: *kind}
+		if *check != "" {
+			if device.Check(ctx, *check, t) != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		if err := device.Prepare(ctx, *prepare, t, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	deviceDir := os.Getenv("ZAKURA_AGENT_DEVICE_DIR")
 	state := env("ZAKURA_AGENT_STATE_DIR", *data)
 	volume := env("ZAKURA_WORKSPACE_VOLUME", "")
 	if *healthcheck {
@@ -50,7 +73,10 @@ func main() {
 		}
 		*token = strings.TrimSpace(string(b))
 	}
-	if *server == "" || *token == "" && *bootstrapDir == "" {
+	if deviceDir != "" && (*token != "" || *bootstrapDir != "" || os.Getenv("ZAKURA_AGENT_CERT_FILE") != "" || os.Getenv("ZAKURA_AGENT_KEY_FILE") != "" || os.Getenv("ZAKURA_AGENT_CA_FILE") != "") {
+		log.Fatal("conflicting device identity sources")
+	}
+	if *server == "" || *token == "" && *bootstrapDir == "" && deviceDir == "" {
 		fmt.Fprintf(os.Stderr, "用法: zakura-agent -server URL (-token rnr_... | -bootstrap DIR) [-kind computer|server]\n")
 		os.Exit(2)
 	}
@@ -78,6 +104,12 @@ func main() {
 	// Startup failures must stop the process with a non-zero status so that
 	// supervisors and operators see a crash instead of a clean exit.
 	run := func(ctx context.Context) error {
+		if deviceDir != "" {
+			device.Run(ctx, deviceDir, *server, *kind, func(session context.Context, token string, cfg *tls.Config) {
+				dial.Loop(session, dial.Config{ServerURL: *server, Token: token, DeviceTLS: cfg, Kind: *kind, Handler: h})
+			})
+			return nil
+		}
 		nodeToken := *token
 		var heartbeat func(bool)
 		if *bootstrapDir != "" {

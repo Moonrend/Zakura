@@ -19,6 +19,7 @@ import (
 )
 
 type Config struct {
+	DeviceTLS *tls.Config
 	ServerURL string
 	Token     string
 	Kind      string
@@ -60,9 +61,12 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	hdr.Set("Authorization", "Bearer "+cfg.Token)
 	dialer := *websocket.DefaultDialer
 	dialer.Proxy = sys.LoopbackAwareProxy
-	dialer.TLSClientConfig, err = transport.ClientTLS(true)
-	if err != nil {
-		return err
+	dialer.TLSClientConfig = cfg.DeviceTLS
+	if cfg.DeviceTLS == nil {
+		dialer.TLSClientConfig, err = transport.ClientTLS(true)
+		if err != nil {
+			return err
+		}
 	}
 	c, _, err := dialer.DialContext(ctx, u, hdr)
 	if err != nil {
