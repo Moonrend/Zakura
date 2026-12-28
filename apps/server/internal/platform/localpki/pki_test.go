@@ -46,6 +46,10 @@ func TestComposeRenewalAndBridgePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Some curl versions reject a self-signed leaf with an empty issuer.
+	if cfg.Certificates[0].Leaf.Issuer.String() == "" {
+		t.Fatal("bridge certificate requires a named issuer")
+	}
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	s.TLS = cfg
 	s.StartTLS()

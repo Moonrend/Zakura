@@ -3,6 +3,7 @@ package localpki
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -24,7 +25,12 @@ func Bridge(dir, address string) (*tls.Config, error) {
 	path := filepath.Join(dir, "identity.pem")
 	if err := os.Mkdir(dir, 0700); err == nil {
 		now := time.Now()
-		leaf := &x509.Certificate{NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 0, 90), IPAddresses: []net.IP{ip}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		leaf := &x509.Certificate{
+			Subject:   pkix.Name{CommonName: "Zakura stdio bridge"},
+			NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 0, 90),
+			IPAddresses: []net.IP{ip}, KeyUsage: x509.KeyUsageDigitalSignature,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
 		if err := issue(path, leaf, nil, 0600); err != nil {
 			return nil, err
 		}
