@@ -1,5 +1,9 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Plus, Trash2 } from "lucide-react";
@@ -14,7 +18,6 @@ import {
 import {
   SettingsRow,
   SettingsSaveIndicator,
-  SettingsSection,
 } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import {
@@ -90,7 +93,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   }
 
   function markSaveError(err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = safeConnectionText(err);
     setSaveError(message);
     setSaveStatus("error");
     toast.error(message);
@@ -124,7 +127,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(safeConnectionText(err));
         }
       })
       .finally(() => {
@@ -242,21 +245,11 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
 
   return (
     <>
-      <SettingsSection
-        title="AI Gateway 模型路由"
-        description="客户端未指定模型或请求默认路由时使用，并支持将指定请求模型名转发到目标模型。"
-        action={
-          <SettingsSaveIndicator status={saveStatus} error={saveError} />
-        }
+      <SpaceSettingsSection
+        title="网关模型"
+        action={saveStatus !== "idle" && <SettingsSaveIndicator status={saveStatus} error={saveError} />}
       >
-        <SettingsRow
-          label="默认路由模型"
-          description={
-            defaults.trim()
-              ? "已配置协议默认请求参数"
-              : "可按协议配置默认请求参数"
-          }
-        >
+        <SettingsRow label="默认模型">
           <ModelRouteSelector
             items={modelItems}
             value={
@@ -268,7 +261,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
             }}
             disabled={!chatModels.length || saving}
             placeholder={chatModels.length ? "选择模型" : "暂无模型"}
-            className="h-8 w-56 justify-between rounded-lg border border-input bg-transparent px-2.5 font-normal text-foreground sm:w-64"
+            className="h-9 max-w-full w-56 justify-between rounded-[6px] border border-input bg-transparent px-2.5 font-normal text-foreground sm:w-64"
           />
           <Button
             type="button"
@@ -290,7 +283,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
                 模型名转发
               </div>
               <p className="text-xs text-muted-foreground">
-                将客户端请求的模型名转发到指定模型；未设置时透传客户端请求的模型名。
+                未匹配时使用客户端请求的模型名。
               </p>
             </div>
             <Button
@@ -320,7 +313,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
                 transition={{ duration: 0.2, ease: FLUID_EASE }}
                 className="overflow-hidden"
               >
-                <div className="space-y-2 rounded-xl bg-surface-2/60 p-3 ring-1 ring-border/65">
+                <div className="space-y-2">
                   <AnimatePresence initial={false}>
                     {mapRows.map((row) => (
                       <motion.div
@@ -336,7 +329,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
                             aria-label="客户端模型名"
                             value={row.from}
                             placeholder="客户端模型名"
-                            className="min-w-0 flex-1 bg-background font-mono text-xs"
+                            className="min-w-0 flex-1 bg-background text-sm"
                             onChange={(event) =>
                               updateRow(row.id, { from: event.target.value })
                             }
@@ -352,7 +345,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
                             aria-label="实际模型名"
                             value={row.to}
                             placeholder="实际模型名"
-                            className="min-w-0 flex-1 bg-background font-mono text-xs"
+                            className="min-w-0 flex-1 bg-background text-sm"
                             onChange={(event) =>
                               updateRow(row.id, { to: event.target.value })
                             }
@@ -381,12 +374,10 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
                   </AnimatePresence>
                 </div>
               </motion.div>
-            ) : (
-              <p className="text-xs text-muted-foreground">暂无转发映射。</p>
-            )}
+            ) : null}
           </AnimatePresence>
         </div>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <Dialog
         open={defaultsOpen}
@@ -394,7 +385,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
           if (!savingDefaults) setDefaultsOpen(open);
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>协议请求默认参数</DialogTitle>
             <DialogDescription>

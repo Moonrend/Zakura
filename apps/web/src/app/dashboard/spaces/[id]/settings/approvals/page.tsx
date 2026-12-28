@@ -1,8 +1,9 @@
 "use client";
 
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
 import { Plus, X } from "lucide-react";
 import type {
   SpaceToolApprovalConfig,
@@ -20,10 +21,8 @@ import {
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
 import {
-  SettingsHeader,
   SettingsRow,
   SettingsSaveIndicator,
-  SettingsSection,
 } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Button } from "@/components/ui/button";
@@ -47,8 +46,6 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 
 const POLICIES: Array<{ value: ToolApprovalPolicy; label: string }> = [
   { value: "allow_all", label: "自动允许" },
@@ -151,13 +148,13 @@ export default function SpaceApprovalsPage() {
     (gate?.provider === "llm" || Boolean(gate?.llmModel));
 
   return (
-    <div className="settings-page">
-      <SettingsHeader
-        title="审批"
-        actions={<SettingsSaveIndicator status={status} error={error} />}
-      />
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+      <header className="flex items-center justify-between gap-2">
+        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">审批</h1>
+        {status !== "idle" && <SettingsSaveIndicator status={status} error={error} />}
+      </header>
 
-      <SettingsSection title="审批策略">
+      <SpaceSettingsSection>
         <div>
           <SettingsRow label="执行策略">
             <Select
@@ -173,7 +170,7 @@ export default function SpaceApprovalsPage() {
                 }
               }}
             >
-              <SelectTrigger className="w-44">
+              <SelectTrigger aria-label="执行策略" className="w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -190,7 +187,7 @@ export default function SpaceApprovalsPage() {
             <div className="mt-2.5 divide-y divide-border/60 border-t border-border/60 pt-1">
               <SettingsRow
                 label="审批模型"
-                description="由独立评估模型（如 Jev）实时判定调用风险；低置信度或建议拒绝时转人工确认。"
+                description="模型无法确定或建议拒绝时，转为人工确认。"
               >
                 {evalItems.length > 0 ? (
                   <ModelRouteSelector
@@ -241,7 +238,7 @@ export default function SpaceApprovalsPage() {
                     }
                   }}
                 >
-                  <SelectTrigger className="w-52">
+                  <SelectTrigger aria-label="审查范围" className="w-52">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -256,7 +253,7 @@ export default function SpaceApprovalsPage() {
 
               <SettingsRow
                 label="自动放行已知只读工具"
-                description="包括读取文件、列目录、读取技能、查询会话与网页检索；执行命令与外部工具仍需审查。"
+                description="读取文件、目录、技能、会话和网页可免审。命令和外部工具仍需审查。"
               >
                 <Switch
                   aria-label="自动放行已知只读工具"
@@ -269,12 +266,12 @@ export default function SpaceApprovalsPage() {
             </div>
           </Disclosure>
         </div>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <MatcherEditor
         key={`${spaceId}-dangerous`}
         label="强制审查的工具"
-        description="将默认只读工具或特定命令纳入审查范围，优先于信任放行。"
+        description="优先于信任规则，只读工具也会审查。"
         value={config.dangerousTools ?? []}
         inlinePlaceholder="例如 Bash(git push*) 或 mcp__github__*"
         placeholder={"fs_read\nBash(git push*)\nmcp__github__*"}
@@ -284,7 +281,7 @@ export default function SpaceApprovalsPage() {
       <MatcherEditor
         key={`${spaceId}-safe`}
         label="信任放行的工具"
-        description="添加信任的低风险工具。在“始终人工确认”策略下仍需逐次确认。"
+        description="选择“始终人工确认”时仍需逐次确认。"
         value={config.safeTools ?? []}
         inlinePlaceholder="例如 mcp__docs__search"
         placeholder={"mcp__docs__search\nmcp__docs__get_page"}
@@ -329,13 +326,14 @@ function MatcherEditor({
 
   return (
     <>
-      <SettingsSection
+      <SpaceSettingsSection
         title={label}
         description={description}
         action={
           <Button
             size="sm"
             variant="outline"
+            aria-label={`批量编辑${label}`}
             onClick={() => {
               setDraft(value.join("\n"));
               setEditing(true);
@@ -346,44 +344,17 @@ function MatcherEditor({
         }
       >
         {value.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            <AnimatePresence initial={false}>
-              {value.map((matcher) => (
-                <motion.span
-                  key={matcher}
-                  layout
-                  initial={{ opacity: 0, scale: 0.92 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.92 }}
-                  transition={{
-                    duration: 0.16,
-                    ease: FLUID_EASE,
-                    layout: {
-                      type: "spring",
-                      stiffness: 500,
-                      damping: 38,
-                      mass: 0.7,
-                    },
-                  }}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-surface-2 py-1 pr-1.5 pl-2.5 font-mono text-xs text-foreground ring-1 ring-border/70"
-                >
-                  <span className="truncate">{matcher}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除 ${matcher}`}
-                    title={`移除 ${matcher}`}
-                    onClick={() => removeSingleRule(matcher)}
-                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-hover hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </motion.span>
-              ))}
-            </AnimatePresence>
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">未添加自定义规则</p>
-        )}
+          <ul className="divide-y text-sm">
+            {value.map((matcher) => (
+              <li key={matcher} className="flex items-center justify-between gap-2 py-1">
+                <code className="min-w-0 whitespace-pre-wrap">{matcher}</code>
+                <Button size="icon" variant="ghost" aria-label={`移除 ${matcher}`} onClick={() => removeSingleRule(matcher)}>
+                  <X />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
 
         <form
           onSubmit={addSingleRule}
@@ -394,7 +365,7 @@ function MatcherEditor({
             value={inlineRule}
             onChange={(event) => setInlineRule(event.target.value)}
             placeholder={inlinePlaceholder}
-            className="h-8 max-w-xs flex-1 font-mono text-xs"
+            className="h-9 min-w-0 max-w-md flex-1 font-mono text-sm"
           />
           <Button
             type="submit"
@@ -406,15 +377,14 @@ function MatcherEditor({
             添加
           </Button>
         </form>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <Dialog open={editing} onOpenChange={setEditing}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
             <DialogDescription>
-              每行一条工具名或匹配规则，支持通配符（如 Bash(git
-              push*)、mcp__github__*）。
+              每行一条规则，* 代表任意字符。
             </DialogDescription>
           </DialogHeader>
           <Textarea

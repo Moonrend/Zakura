@@ -1,5 +1,7 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { AgentSelect } from "@/components/agent-select";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -17,7 +19,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -36,10 +37,8 @@ import {
   SheetContent,
   SheetHeader,
   SheetTitle,
-  SheetDescription,
 } from "@/components/ui/sheet";
 import type { ConnectorOauthField } from "@/components/connections/connector-oauth-form";
-import { BrandIcon } from "@/components/brand-icon";
 import { api } from "@/lib/api";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import {
@@ -126,24 +125,6 @@ const platformLabels: Record<string, string> = {
   whatsapp: "WhatsApp",
   twilio: "Twilio",
   messenger: "Messenger",
-};
-
-const platformHomepages: Record<string, string> = {
-  zakurabot: "https://github.com/Moonrend/zakura-bot",
-  slack: "https://slack.com",
-  discord: "https://discord.com",
-  telegram: "https://telegram.org",
-  teams: "https://teams.microsoft.com",
-  gchat: "https://chat.google.com",
-  whatsapp: "https://whatsapp.com",
-  messenger: "https://messenger.com",
-  github: "https://github.com",
-  linear: "https://linear.app",
-  webex: "https://webex.com",
-  mattermost: "https://mattermost.com",
-  twilio: "https://twilio.com",
-  resend: "https://resend.com",
-  weixin: "https://weixin.qq.com",
 };
 
 const generatedSecretLabels: Record<string, string> = {
@@ -284,12 +265,12 @@ export function AgentPlatformsPanel({
         if (!remote.initialized) setRemoteError("远程通路尚未初始化");
       } catch (err) {
         remote = { bindings: [], webhookBaseUrl: "", initialized: false };
-        setRemoteError(err instanceof Error ? err.message : String(err));
+        setRemoteError(safeConnectionText(err));
       }
       setAllBindings(remote.bindings);
       setWebhookBaseUrl(remote.webhookBaseUrl);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeConnectionText(err);
       setLoadError(msg);
       toast.error(msg);
     } finally {
@@ -339,9 +320,9 @@ export function AgentPlatformsPanel({
       ) {
         return;
       }
-      if (ev.level === "error") toast.error(ev.message);
-      else if (ev.level === "warn") toast.warning(ev.message);
-      else toast.message(ev.message);
+      if (ev.level === "error") toast.error(safeConnectionText(ev.message));
+      else if (ev.level === "warn") toast.warning(safeConnectionText(ev.message));
+      else toast.message(safeConnectionText(ev.message));
     });
   }, [agentId, spaceId, agents]);
 
@@ -410,7 +391,7 @@ export function AgentPlatformsPanel({
         setCopiedKey((cur) => (cur === key ? null : cur));
       }, 1800);
     } catch {
-      toast.error("复制失败，请手动选择复制");
+      toast.error("复制失败，请允许访问剪贴板后重试");
     }
   }
 
@@ -472,7 +453,7 @@ export function AgentPlatformsPanel({
       await load();
       onChanged?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err, Object.values(profileDraft)));
     } finally {
       setSaving(false);
     }
@@ -495,7 +476,7 @@ export function AgentPlatformsPanel({
         toast.success("Webhook 状态已更新");
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err, Object.values(profileDraft)));
     } finally {
       setSyncingWebhook(false);
     }
@@ -521,7 +502,7 @@ export function AgentPlatformsPanel({
       await load();
       onChanged?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err, Object.values(profileDraft)));
     } finally {
       setSaving(false);
     }
@@ -538,7 +519,7 @@ export function AgentPlatformsPanel({
       setAllBindings((cur) => [...cur.filter((b) => b.id !== res.binding.id), res.binding]);
       toast.success(`已批准 ${userKey}`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err, Object.values(profileDraft)));
     } finally {
       setSaving(false);
     }
@@ -555,7 +536,7 @@ export function AgentPlatformsPanel({
       setAllBindings((cur) => [...cur.filter((b) => b.id !== res.binding.id), res.binding]);
       toast.success(`已拒绝 ${userKey}`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err, Object.values(profileDraft)));
     } finally {
       setSaving(false);
     }
@@ -611,7 +592,7 @@ export function AgentPlatformsPanel({
 
   if (loadError) {
     return (
-      <div className="rounded-lg border border-dashed py-10 text-center">
+      <div className="py-4">
         <p className="mb-3 text-sm text-muted-foreground">{loadError}</p>
         <Button size="sm" variant="outline" onClick={() => void load()}>
           重试
@@ -623,12 +604,16 @@ export function AgentPlatformsPanel({
   return (
     <>
       {remoteError ? (
-        <div className="mb-4 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">注意</span> {remoteError}
+        <div className="mb-4 text-sm text-destructive">
+          {remoteError}
         </div>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 stagger-children">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {!agentBindings.length && <p className="text-sm text-muted-foreground">尚未接入消息平台</p>}
+        <Button size="sm" className="ml-auto" onClick={openAdd}><Plus />添加平台</Button>
+      </div>
+      <div className="divide-y">
         {agentBindings.map((b) => {
           const pendingCount = b.settings.pendingUsers?.length ?? 0;
           const hasWebhookIssue =
@@ -642,18 +627,8 @@ export function AgentPlatformsPanel({
               key={b.id}
               type="button"
               onClick={() => openBinding(b)}
-              className={cn(
-                "group flex items-center gap-3 rounded-xl bg-card shadow-surface-2 p-4 text-left",
-                "surface-interactive hover:border-foreground/15",
-                "transition-all duration-200 ease-out-soft",
-              )}
+              className="group flex w-full items-center gap-3 py-3 text-left"
             >
-              <BrandIcon
-                brandId={b.platform}
-                name={platformLabels[b.platform] ?? b.platform}
-                homepage={platformHomepages[b.platform]}
-                size="md"
-              />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-sm font-medium group-hover:underline underline-offset-2">
@@ -665,22 +640,10 @@ export function AgentPlatformsPanel({
                     </span>
                   ) : null}
                   {pendingCount > 0 ? (
-                    <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                      待审批 {pendingCount}
-                    </Badge>
+                    <span className="shrink-0 text-sm">待审批 {pendingCount}</span>
                   ) : null}
                 </div>
-                <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span
-                    className={cn(
-                      "inline-block size-1.5 rounded-full shrink-0",
-                      !b.enabled
-                        ? "bg-muted-foreground/40"
-                        : hasWebhookIssue
-                          ? "bg-amber-500"
-                          : "bg-emerald-500",
-                    )}
-                  />
+                <p className="mt-1 flex text-[13px] text-muted-foreground">
                   <span className="truncate">
                     {replyName} ·{" "}
                     {!b.enabled
@@ -698,25 +661,12 @@ export function AgentPlatformsPanel({
           );
         })}
 
-        <button
-          type="button"
-          onClick={openAdd}
-          className={cn(
-            "flex items-center justify-center gap-2 rounded-xl border border-dashed border-border p-4",
-            "text-sm text-muted-foreground",
-            "surface-interactive hover:border-foreground/20 hover:text-foreground",
-            "transition-all duration-200 ease-out-soft min-h-[4.5rem]",
-          )}
-        >
-          <Plus className="size-4" />
-          添加平台
-        </button>
       </div>
 
       {/* ---- Sheet ---- */}
       <Sheet open={sheetOpen} onOpenChange={(o) => !o && closeSheet()}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
-          <SheetHeader className="pb-2">
+        <SheetContent side="right" className="data-[side=right]:w-full overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md shadow-none sm:border-l [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+          <SheetHeader className="flex-row flex-wrap items-center justify-between gap-2 pr-12">
             <SheetTitle>
               {editingBinding
                 ? editingBinding.label || platformLabels[platform] || platform
@@ -724,47 +674,17 @@ export function AgentPlatformsPanel({
                   ? `连接 ${platformLabels[platform] ?? platform}`
                   : "选择消息平台"}
             </SheetTitle>
-            <SheetDescription>
-              {editingId
-                ? isAutoWebhook
-                  ? "Webhook 由系统自动维护；修改凭据或开关时会自动同步。"
-                  : "编辑凭据、回复 Agent 与访问权限。"
-                : platform
-                  ? isAutoWebhook
-                    ? "粘贴令牌并保存，系统将自动验证并注册 Webhook。"
-                    : "填写凭据并保存，即可生成专属 Webhook 地址。"
-                  : "选择要接入这个 Space 的消息平台。"}
-            </SheetDescription>
+            {!editingId && platform && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => setPlatform("")}>
+                更换平台
+              </Button>
+            )}
           </SheetHeader>
 
           <div className="flex flex-col gap-5 px-4 pb-6">
-            {/* Platform picker (compact chip bar once selected, or full grid before selection) */}
-            {!editingId ? (
-              platform ? (
-                <div className="flex items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-3 py-2">
-                  <div className="flex items-center gap-2.5">
-                    <BrandIcon
-                      brandId={platform}
-                      name={platformLabels[platform] ?? platform}
-                      homepage={platformHomepages[platform]}
-                      size="sm"
-                    />
-                    <span className="text-sm font-medium">
-                      {platformLabels[platform] ?? platform}
-                    </span>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs text-muted-foreground"
-                    onClick={() => setPlatform("")}
-                  >
-                    更换平台
-                  </Button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 gap-2">
+            {!editingId && !platform && (
+                <div className="divide-y">
+                  {!remotePlatforms.length && <p className="text-sm text-muted-foreground">暂无可用平台，请检查连接器配置。</p>}
                   {remotePlatforms.map((c) => {
                     const p = platformFromRef(c.ref);
                     return (
@@ -772,28 +692,16 @@ export function AgentPlatformsPanel({
                         key={c.ref}
                         type="button"
                         onClick={() => setPlatform(p)}
-                        className={cn(
-                          "flex flex-col items-center gap-1.5 rounded-lg border border-border p-2.5",
-                          "surface-interactive hover:border-foreground/20",
-                          "transition-all duration-150 ease-out-soft",
-                        )}
+                        className="flex w-full items-center gap-3 py-3 text-left hover:bg-muted"
                       >
-                        <BrandIcon
-                          brandId={p}
-                          name={c.name}
-                          accent={c.package?.accent}
-                          homepage={platformHomepages[p] ?? c.package?.homepage}
-                          size="sm"
-                        />
-                        <span className="text-[11px] font-medium leading-tight text-center">
+                        <span className="text-sm font-medium">
                           {platformLabels[p] ?? c.name}
                         </span>
                       </button>
                     );
                   })}
                 </div>
-              )
-            ) : null}
+            )}
 
             {/* Pending user approvals — surfaced right at the top when present */}
             {platform &&
@@ -823,13 +731,13 @@ export function AgentPlatformsPanel({
                         onChange={(v) => setProfileDraft((d) => ({ ...d, [field.key]: v }))}
                       />
                     ))}
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <div className="flex items-center justify-between gap-2 text-[13px] text-muted-foreground">
                       <span>
                         {platform === "telegram"
-                          ? "从 @BotFather 获取 Token，仅支持安全的 Webhook 推送模式"
+                          ? "从 @BotFather 获取 Token，仅支持 Webhook 推送。"
                           : isAutoWebhook
                             ? "保存后自动向平台注册 Webhook"
-                            : "凭据加密存储于当前 Space"}
+                            : ""}
                       </span>
                       {catalogConnector.auth.docsUrl ? (
                         <a
@@ -849,7 +757,7 @@ export function AgentPlatformsPanel({
                 {/* 2. Reply Agent & Enable Toggle */}
                 <div className="space-y-2.5">
                   {!(agentId && agents.length === 1) ? (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="channel-reply-agent">回复 Agent</Label>
                       <AgentSelect
                         id="channel-reply-agent"
@@ -867,7 +775,7 @@ export function AgentPlatformsPanel({
                       />
                       {agents.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
-                          当前 Space 还没有 Agent，可先保存凭据，创建 Agent 后再启用。
+                          请先创建 Agent 再启用渠道。凭据可先保存。
                         </p>
                       ) : null}
                     </div>
@@ -890,16 +798,16 @@ export function AgentPlatformsPanel({
 
                 {/* 3. Access Policy */}
                 {platform !== "zakurabot" ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <Label htmlFor="channel-allow-all" className="cursor-pointer">
                           开放访问
                         </Label>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {allowAll
                             ? "允许所有能向该机器人发消息的用户触发回复"
-                            : "仅白名单用户可对话；新用户发消息后可在此一键批准"}
+                            : "仅白名单用户可对话。新用户发消息后可在此批准。"}
                         </p>
                       </div>
                       <Switch
@@ -914,22 +822,13 @@ export function AgentPlatformsPanel({
                 {/* 4. Webhook Status (Auto-Webhook vs Copyable Webhook) */}
                 {editingId && platform !== "zakurabot" ? (
                   isAutoWebhook ? (
-                    <div
-                      className={cn(
-                        "rounded-lg border px-3 py-2.5 text-xs space-y-1.5",
-                        editingBinding?.webhookStatus === "active"
-                          ? "border-emerald-500/30 bg-emerald-500/5"
-                          : editingBinding?.webhookError
-                            ? "border-amber-500/40 bg-amber-500/5"
-                            : "border-border bg-muted/30",
-                      )}
-                    >
+                    <div className="space-y-2 border-t pt-3 text-sm">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 font-medium text-foreground">
                           {editingBinding?.webhookStatus === "active" ? (
-                            <CheckCircle2 className="size-3.5 text-emerald-500 shrink-0" />
+                            <CheckCircle2 className="size-3.5 text-foreground shrink-0" />
                           ) : editingBinding?.webhookError ? (
-                            <AlertCircle className="size-3.5 text-amber-500 shrink-0" />
+                            <AlertCircle className="size-3.5 text-destructive shrink-0" />
                           ) : null}
                           <span>
                             {editingBinding?.webhookStatus === "active"
@@ -943,7 +842,7 @@ export function AgentPlatformsPanel({
                           type="button"
                           size="sm"
                           variant="ghost"
-                          className="h-6 px-2 text-[11px]"
+                          className="h-6 px-2 text-xs"
                           disabled={syncingWebhook || saving || !editingBinding?.enabled}
                           onClick={() => void syncWebhook()}
                         >
@@ -954,13 +853,13 @@ export function AgentPlatformsPanel({
                         </Button>
                       </div>
                       {editingBinding?.webhookError ? (
-                        <p className="text-[11px] leading-relaxed text-muted-foreground">
-                          {editingBinding.webhookError}
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {safeConnectionText(editingBinding.webhookError)}
                         </p>
                       ) : null}
                     </div>
                   ) : webhookUrl ? (
-                    <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3">
+                    <div className="space-y-3 border-t pt-3">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-medium text-foreground">
@@ -970,7 +869,7 @@ export function AgentPlatformsPanel({
                             type="button"
                             size="sm"
                             variant="ghost"
-                            className="h-6 px-2 text-[11px]"
+                            className="h-6 px-2 text-xs"
                             onClick={() => void copyText("webhookUrl", webhookUrl, "Webhook 地址")}
                           >
                             {copiedKey === "webhookUrl" ? (
@@ -981,8 +880,8 @@ export function AgentPlatformsPanel({
                             {copiedKey === "webhookUrl" ? "已复制" : "复制"}
                           </Button>
                         </div>
-                        <code className="block break-all rounded bg-background/80 px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
-                          {webhookUrl}
+                        <code className="block break-all rounded bg-background/80 px-2 py-1.5 font-mono text-xs text-muted-foreground">
+                          {safeConnectionText(webhookUrl)}
                         </code>
                       </div>
 
@@ -990,13 +889,13 @@ export function AgentPlatformsPanel({
                         <div key={k} className="space-y-1 border-t border-border/60 pt-2">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-medium text-foreground">
-                              自动生成的 {generatedSecretLabels[k] ?? k}（仅本次显示）
+                              {generatedSecretLabels[k] ?? k}（仅本次可复制）
                             </span>
                             <Button
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className="h-6 px-2 text-[11px]"
+                              className="h-6 px-2 text-xs"
                               onClick={() =>
                                 void copyText(k, secretVal, generatedSecretLabels[k] ?? k)
                               }
@@ -1009,9 +908,6 @@ export function AgentPlatformsPanel({
                               {copiedKey === k ? "已复制" : "复制"}
                             </Button>
                           </div>
-                          <code className="block break-all rounded bg-background/80 px-2 py-1.5 font-mono text-[11px] text-foreground">
-                            {secretVal}
-                          </code>
                         </div>
                       ))}
                     </div>
@@ -1022,6 +918,7 @@ export function AgentPlatformsPanel({
                 <div>
                   <button
                     type="button"
+                    aria-expanded={showMoreOptions}
                     onClick={() => setShowMoreOptions((v) => !v)}
                     className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                   >
@@ -1031,7 +928,7 @@ export function AgentPlatformsPanel({
                         showMoreOptions && "rotate-180",
                       )}
                     />
-                    更多选项（显示名称、指定模型{!allowAll ? "、预设白名单" : ""}）
+                    显示名称和模型{!allowAll ? "、白名单" : ""}
                   </button>
 
                   {showMoreOptions ? (
@@ -1136,7 +1033,7 @@ function CredentialField({
     return (
       <div className="flex items-center justify-between gap-3">
         <Label>{field.label}</Label>
-        <Switch checked={value === "true"} onCheckedChange={(c) => onChange(String(c))} />
+        <Switch aria-label={field.label} checked={value === "true"} onCheckedChange={(c) => onChange(String(c))} />
       </div>
     );
   }
@@ -1163,7 +1060,7 @@ function CredentialField({
             ))}
           </SelectContent>
         </Select>
-        {field.help ? <p className="text-[11px] text-muted-foreground">{field.help}</p> : null}
+        {field.help ? <p className="text-xs text-muted-foreground">{field.help}</p> : null}
       </div>
     );
   }
@@ -1176,12 +1073,14 @@ function CredentialField({
           {field.required && !configured ? " *" : ""}
         </Label>
         <Textarea
+          aria-label={field.label}
+          className={/key|secret|password|token/i.test(field.key) ? "[-webkit-text-security:disc]" : undefined}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           rows={3}
         />
-        {field.help ? <p className="text-[11px] text-muted-foreground">{field.help}</p> : null}
+        {field.help ? <p className="text-xs text-muted-foreground">{field.help}</p> : null}
       </div>
     );
   }
@@ -1193,13 +1092,14 @@ function CredentialField({
         {field.required && !configured ? " *" : ""}
       </Label>
       <Input
-        type={field.type === "secret" ? "password" : "text"}
+        aria-label={field.label}
+        type={field.type === "secret" || /privatekey|apikey|secret|password|token/i.test(field.key) ? "password" : "text"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         autoComplete="off"
       />
-      {field.help ? <p className="text-[11px] text-muted-foreground">{field.help}</p> : null}
+      {field.help ? <p className="text-xs text-muted-foreground">{field.help}</p> : null}
     </div>
   );
 }
@@ -1216,7 +1116,7 @@ function PendingUsers({
   onDeny: (k: string) => void;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       <div className="text-xs font-medium text-foreground">待审批访问申请（{users.length}）</div>
       <ul className="divide-y divide-border rounded-md border border-border">
         {users.map((u) => (

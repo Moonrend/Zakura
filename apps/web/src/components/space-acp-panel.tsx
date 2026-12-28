@@ -1,5 +1,9 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChevronRight, Download, Loader2, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
@@ -7,7 +11,6 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   SettingsRow,
   SettingsSaveIndicator,
-  SettingsSection,
 } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Button } from "@/components/ui/button";
@@ -149,7 +152,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setLoadError(message);
-      toast.error(message);
+      toast.error(safeConnectionText(message));
     }
   }, [id]);
 
@@ -206,7 +209,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         toast.success("适配器镜像已就绪");
         setInstallOutput(job.output ?? "镜像拉取及安装完成");
       } else {
-        toast.error(job.error ?? job.message ?? "适配器安装失败");
+        toast.error(safeConnectionText(job.error ?? job.message ?? "适配器安装失败"));
         setInstallOutput(job.error ?? job.message);
       }
       void fetchAcpAdapterStatus({ spaceId: id }).then(setAdapterStatuses).catch(() => undefined);
@@ -261,7 +264,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         toast.info(`${profileId} 未安装`);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     }
   }
 
@@ -303,7 +306,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       });
       const msg = err instanceof Error ? err.message : String(err);
       setInstallOutput(msg);
-      toast.error(msg);
+      toast.error(safeConnectionText(msg));
     }
   }
 
@@ -321,7 +324,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       if (count > 0) toast.success(`发现 ${count} 个适配器有更新`);
       else toast.info("所有适配器均为最新版本");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setCheckingUpdates(false);
     }
@@ -344,8 +347,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     if (loadError) {
       return (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-4 rounded-lg border bg-card p-4">
-            <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{loadError}</p>
+          <div className="flex items-center justify-between gap-4 rounded-[6px] border bg-card p-4">
+            <p className="min-w-0 flex-1 break-words text-sm text-muted-foreground">{safeConnectionText(loadError)}</p>
             <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
               重试
             </Button>
@@ -378,18 +381,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          配置在工作区内运行的第三方编码 Agent（如 Claude Code、Codex）。
-        </p>
-        <SettingsSaveIndicator status={status} error={error} />
-      </div>
+      {status !== "idle" && <SettingsSaveIndicator status={status} error={error && safeConnectionText(error)} />}
       <ConfigErrorBanner error={configError} />
 
-      <SettingsSection title="对话">
+      <SpaceSettingsSection>
         <SettingsRow
-          label="默认执行方"
-          description="新对话默认使用"
+          label="新对话默认执行方"
         >
           <Select
             value={config.defaultRuntime || ZAKURA_RUNTIME_ID}
@@ -399,7 +396,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             }}
             items={[{ value: ZAKURA_RUNTIME_ID, label: "Zakura" }, ...enabledOptions]}
           >
-            <SelectTrigger className="w-48">
+            <SelectTrigger aria-label="新对话默认执行方" className="w-48">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -412,11 +409,10 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             </SelectContent>
           </Select>
         </SettingsRow>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
-      <SettingsSection
+      <SpaceSettingsSection
         title="ACP 代理"
-        description="更新检查每 6 小时自动刷新，点击卡片可配置模型来源与登录凭据。"
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -439,7 +435,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           </div>
         }
       >
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="divide-y">
           {catalog.map((profile) => {
             const setup = config.agents[profile.id] ?? defaultSetupForProfile(profile);
             const row = rowState(profile, setup);
@@ -454,62 +450,27 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             const needsPrepare = imageMissing && !isInstalling;
             const canRebuild = isContainer && !imageMissing && !isInstalling;
 
-            const statusParts: string[] = [];
-            if (isInstalling) {
-              statusParts.push(installJob.state === "queued" ? "排队中" : "拉取中");
-            } else if (isContainer) {
-              statusParts.push(
-                imageMissing
-                  ? "镜像待拉取"
-                  : `容器${adapterStatus?.latest ? ` v${adapterStatus.latest}` : ""}`,
-              );
-            } else if (isInstalled) {
-              statusParts.push(
-                `已安装${adapterStatus?.installed?.[0] ? ` v${adapterStatus.installed[0]}` : ""}`,
-              );
-            }
-            if (hasUpdate && !isContainer && adapterStatus?.latest) {
-              statusParts.push(`可更新至 ${adapterStatus.latest}`);
-            }
-            if (row === "on_needs_config") {
-              statusParts.push("待配置");
-            } else if (row === "off_configured") {
-              statusParts.push("已关闭");
-            }
+            const detail = isInstalling ? null
+              : row === "on_needs_config" ? "待配置"
+              : hasUpdate && !isContainer && adapterStatus?.latest ? `可更新至 ${adapterStatus.latest}`
+              : null;
 
             return (
               <div
                 key={profile.id}
-                className="relative flex flex-wrap items-center gap-3 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65 transition-colors hover:bg-surface-2"
+                className="relative flex flex-wrap items-center gap-3 py-3 hover:bg-muted"
               >
                 <button
                   type="button"
-                  className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="absolute inset-0 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={profile.displayName}
                   onClick={() => setSelectedId(profile.id)}
                 />
-                <span className="pointer-events-none flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-medium text-foreground">
-                  {(profile.displayName || profile.id).slice(0, 1).toUpperCase()}
-                </span>
-                <span className="pointer-events-none min-w-0 flex-1">
+                <span className="pointer-events-none min-w-0 flex-1 basis-40">
                   <span className="block truncate text-sm font-medium">
                     {profile.displayName || profile.id}
                   </span>
-                  {profile.description ? (
-                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                      {profile.description}
-                    </span>
-                  ) : null}
-                  {statusParts.length > 0 ? (
-                    <span
-                      className={cn(
-                        "mt-0.5 block truncate text-[11px] text-muted-foreground",
-                        row === "on_needs_config" && "text-warning",
-                      )}
-                    >
-                      {statusParts.join(" · ")}
-                    </span>
-                  ) : null}
+                  {detail && <span className="mt-1 block text-sm text-muted-foreground">{detail}</span>}
                 </span>
                 <div className="relative z-10 flex shrink-0 items-center gap-2">
                   {setup.enabled && !isContainer && (hasUpdate || !isInstalled) && !isInstalling ? (
@@ -580,7 +541,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 (installJob.state === "queued" ||
                   installJob.state === "pulling" ||
                   installJob.state === "failed") ? (
-                  <div className="relative z-10 w-full pl-12">
+                  <div className="relative z-10 w-full">
                     <ProgressLinear
                       value={installJob.percent ?? undefined}
                       indeterminate={
@@ -590,14 +551,14 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     />
                     <p
                       className={cn(
-                        "mt-1 truncate text-[11px] text-muted-foreground",
+                        "mt-1 break-words text-sm text-muted-foreground",
                         installJob.state === "failed" && "text-destructive",
                       )}
-                      title={installJob.error || installJob.message}
+
                     >
                       {installJob.state === "failed"
-                        ? installJob.error || installJob.message
-                        : `${installJob.message}${
+                        ? safeConnectionText(installJob.error || installJob.message)
+                        : `${safeConnectionText(installJob.message)}${
                             installJob.totalBytes > 0
                               ? ` · ${formatBytes(installJob.downloadedBytes)} / ${formatBytes(
                                   installJob.totalBytes,
@@ -611,7 +572,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             );
           })}
         </div>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <Sheet
         open={Boolean(selectedProfile)}
@@ -625,7 +586,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
               <SheetTitle className="truncate">
                 {selectedProfile?.displayName || selectedProfile?.id || "ACP 代理"}
               </SheetTitle>
-              <SettingsSaveIndicator status={status} error={error} />
+              {status !== "idle" && <SettingsSaveIndicator status={status} error={error && safeConnectionText(error)} />}
             </div>
             <SheetDescription className={selectedProfile?.description ? "text-xs" : "sr-only"}>
               {selectedProfile?.description || "配置 ACP Agent 的模型路由、登录凭据与启动参数"}
@@ -635,14 +596,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           {selectedProfile ? (
             <>
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  适配器镜像按需拉取（首次启动自动安装），可在卡片上执行安装或更新。
-                </p>
-
                 <div className="divide-y divide-border/60">
                   <SettingsRow
                     label="启用代理"
-                    description="在新建对话的执行方列表中展示"
                   >
                     <Switch
                       checked={selectedSetup.enabled}
@@ -673,7 +629,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         ...(supportsZakura ? [{ value: "zakura", label: "Zakura 路由" }] : []),
                       ]}
                     >
-                      <SelectTrigger className="w-44">
+                      <SelectTrigger aria-label="模型来源" className="w-44">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -686,11 +642,10 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                   {modelProvider === "zakura" ? (
                     <SettingsRow
                       label="模型"
-                      description="留空使用默认路由"
                     >
                       <Input
                         className="max-w-72 font-mono"
-                        placeholder="留空使用默认路由"
+                        aria-label="模型" placeholder="留空使用默认路由"
                         value={selectedSetup.managed.model ?? ""}
                         onChange={(e) =>
                           upsert({
@@ -714,7 +669,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         }}
                         items={setupModeItems(selectedProfile.setupModes)}
                       >
-                        <SelectTrigger className="w-44">
+                        <SelectTrigger aria-label="登录方式" className="w-44">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -761,6 +716,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                       <SettingsRow label="命令">
                         <Input
                           className="max-w-72 font-mono"
+                          aria-label="命令"
                           value={selectedSetup.command ?? ""}
                           onChange={(e) => upsert({ ...selectedSetup, command: e.target.value })}
                         />
@@ -768,6 +724,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                       <SettingsRow label="参数" description="空格分隔；含空格的参数用引号包裹">
                         <Input
                           className="max-w-72 font-mono"
+                          aria-label="参数"
+                          type={safeConnectionText((selectedSetup.args ?? []).join(" ")) === (selectedSetup.args ?? []).join(" ") ? "text" : "password"}
                           value={(selectedSetup.args ?? [])
                             .map((a) => (/\s/.test(a) ? `"${a}"` : a))
                             .join(" ")}
@@ -828,7 +786,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     {selectedProfile.id !== "claude-code" &&
                     selectedProfile.id !== "codex" &&
                     manualCommand ? (
-                      <div className="flex items-center justify-between gap-4 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
                         <p className="min-w-0 text-xs text-muted-foreground">
                           在容器内运行{" "}
                           <span className="font-mono text-foreground">{manualCommand.display}</span>{" "}
@@ -861,7 +819,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 {modelProvider !== "zakura" &&
                 selectedSetup.setupMode === "self" &&
                 manualCommand ? (
-                  <div className="flex items-center justify-between gap-4 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
                     <p className="text-xs text-muted-foreground">
                       登录凭据保存在工作区卷中。终端会自动运行{" "}
                       <span className="font-mono text-foreground">{manualCommand.display}</span>，登录一次即可。
@@ -930,15 +888,15 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           if (!open) setInstallOutput(null);
         }}
       >
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>安装日志</DialogTitle>
             <DialogDescription className="sr-only">
               ACP 适配器镜像拉取与安装输出
             </DialogDescription>
           </DialogHeader>
-          <pre className="max-h-[60vh] overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
-            {installOutput}
+          <pre className="max-h-[60vh] overflow-auto rounded-[6px] bg-surface-2 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+            {safeConnectionText(installOutput)}
           </pre>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setInstallOutput(null)}>
@@ -949,7 +907,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       </Dialog>
 
       <Dialog open={customDialogOpen} onOpenChange={setCustomDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>添加自定义 ACP 命令</DialogTitle>
             <DialogDescription>
@@ -986,7 +944,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
               setSelectedId(nextId);
             }}
           >
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="acp-custom-id">命令标识</Label>
               <Input
                 id="acp-custom-id"
@@ -1055,7 +1013,7 @@ function ConfigErrorBanner({ error }: { error: string | null }) {
   return (
     <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
       <p className="min-w-0 text-xs text-muted-foreground">
-        Agent 配置文件解析失败（{error}），下方显示的是空配置。原数据可能仍在；
+        Agent 配置文件解析失败（{safeConnectionText(error)}），下方显示的是空配置。原数据可能仍在；
         修改任意设置并保存即可重写为合法配置；如需找回原内容请联系管理员检查数据库。
       </p>
     </div>
@@ -1099,7 +1057,8 @@ function ManagedFieldRow({
       description={field.help}
     >
       <Input
-        type={field.type === "password" ? "password" : "text"}
+        aria-label={field.label}
+        type={sensitive ? "password" : "text"}
         inputMode={field.type === "url" ? "url" : undefined}
         className="max-w-72"
         placeholder={field.placeholder}

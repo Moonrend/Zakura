@@ -1,8 +1,11 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useCallback, useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { Check, ChevronRight, Copy, Loader2, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronRight, Copy, Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import {
@@ -16,14 +19,12 @@ import {
   CONNECT_KEY_ACCESS,
   connectKeyAccessLabel,
   connectKeyScopes,
-  keySupportsProtocol,
   type ConnectKeyAccess,
 } from "@/lib/space-connect";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import {
   SettingsRow,
   SettingsSaveIndicator,
-  SettingsSection,
 } from "@/components/settings-shell";
 import { SpaceGatewaySettings } from "@/components/space-gateway-settings";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 
 type AccessKey = Omit<SpaceKey, "rawKey">;
 type ConnectMeta = {
@@ -103,7 +103,7 @@ function CopyButton({
           await navigator.clipboard.writeText(value);
           setCopied(true);
         } catch {
-          toast.error("复制失败，请手动选择内容");
+          toast.error("复制失败，请允许访问剪贴板后重试");
         }
       }}
     >
@@ -149,7 +149,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(safeConnectionText(err));
         }
       })
       .finally(() => {
@@ -184,24 +184,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
   const publicBaseUrl = meta?.publicBaseUrl.replace(/\/+$/, "") ?? "";
   const gatewayBaseUrl = publicBaseUrl ? `${publicBaseUrl}/v1` : "";
 
-  const mcpSnippets = buildConnectSnippets({
-    mcpUrl,
-    gatewayBaseUrl,
-    spaceSlug: space.slug,
-    key:
-      created && keySupportsProtocol(created.scopes, "mcp")
-        ? created.rawKey
-        : undefined,
-  });
-  const gatewaySnippets = buildConnectSnippets({
-    mcpUrl,
-    gatewayBaseUrl,
-    spaceSlug: space.slug,
-    key:
-      created && keySupportsProtocol(created.scopes, "gateway")
-        ? created.rawKey
-        : undefined,
-  });
+  const snippets = buildConnectSnippets({ mcpUrl, gatewayBaseUrl, spaceSlug: space.slug });
 
   function openCreate() {
     setCreated(null);
@@ -231,9 +214,9 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
       const { rawKey: _rawKey, ...key } = result;
       setKeys((current) => [key, ...current]);
       setCreated(result);
-      toast.success("Key 已创建");
+      toast.success("密钥已创建");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setBusy(false);
     }
@@ -255,9 +238,9 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
       await api(`/api/api-keys/${key.id}`, { method: "DELETE" });
       setKeys((current) => current.filter((item) => item.id !== key.id));
       if (created?.id === key.id) setCreated(null);
-      toast.success("Key 已撤销");
+      toast.success("密钥已撤销");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setRevoking(null);
     }
@@ -282,18 +265,43 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
   }
 
   return (
-    <div className="space-y-4">
-      <SettingsSection
+    <div className="space-y-6">
+      <SpaceSettingsSection title="访问密钥" action={
+        <Button size="sm" onClick={openCreate}><Plus />创建密钥</Button>
+      }>
+        {keys.length === 0 ? (
+          <p className="text-sm text-muted-foreground">暂无密钥</p>
+        ) : (
+          <ul className="divide-y">
+            {keys.map((key) => (
+              <li key={key.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                <div className="min-w-0">
+                  <p className="font-medium">{key.name}</p>
+                  <p className="mt-1 text-[13px] text-muted-foreground">
+                    {connectKeyAccessLabel(key.scopes)} · {key.expiresAt ? `${new Date(key.expiresAt).toLocaleDateString()} 到期` : "永不过期"}
+                    {key.lastUsedAt && ` · 最近使用 ${new Date(key.lastUsedAt).toLocaleString()}`}
+                  </p>
+                </div>
+                <Button variant="ghost" size="sm" aria-label={`撤销 ${key.name}`} disabled={revoking !== null} onClick={() => void revokeKey(key)}>
+                  {revoking === key.id ? "撤销中…" : "撤销"}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SpaceSettingsSection>
+
+      <SpaceSettingsSection
         title="MCP 接入"
-        description="在远程 MCP 客户端中填写此地址（Streamable HTTP），使用下方访问密钥作为 Bearer Token。"
-        action={
+        description="选择 Streamable HTTP，使用访问密钥作为 Bearer Token。"
+        action={exposeSaveStatus !== "idle" && (
           <SettingsSaveIndicator
             status={exposeSaveStatus}
             error={exposeSaveError}
           />
-        }
+        )}
       >
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label
             htmlFor="connect-mcp-url"
             className="text-xs text-muted-foreground"
@@ -313,9 +321,8 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
 
         <div className="border-t border-border/60 pt-2.5">
           <SettingsRow
-            label="暴露工作区文件"
+            label="允许外部客户端访问工作区文件"
             htmlFor="mcp-expose-fs"
-            description="允许外部客户端通过 MCP Resources 访问本空间工作区文件。"
           >
             <Switch
               id="mcp-expose-fs"
@@ -334,9 +341,9 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
             type="button"
             aria-expanded={mcpDetailsOpen}
             onClick={() => setMcpDetailsOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="flex w-full items-center justify-between gap-2 rounded-[6px] py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
-            <span>客户端配置示例与 OAuth 端点</span>
+            <span>客户端配置与 OAuth</span>
             <ChevronRight
               className={cn(
                 "size-3.5 shrink-0 transition-transform duration-200 ease-fluid",
@@ -347,7 +354,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
 
           <Disclosure open={mcpDetailsOpen}>
             <div className="space-y-3 pt-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Select
                   value={format}
                   onValueChange={(value) =>
@@ -366,11 +373,11 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
                     ))}
                   </SelectContent>
                 </Select>
-                <CopyButton value={mcpSnippets[format]} label="复制配置" />
+                <CopyButton value={snippets[format]} label="复制配置" />
               </div>
 
-              <pre className="max-h-64 overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-xs leading-relaxed">
-                <code>{mcpSnippets[format]}</code>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-[6px] bg-muted p-3 font-mono text-xs leading-relaxed">
+                <code>{snippets[format]}</code>
               </pre>
 
               {meta?.authorizationServer ? (
@@ -378,16 +385,16 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
                   <p className="text-xs font-medium text-foreground">
                     OAuth 端点
                   </p>
-                  <dl className="grid gap-2 break-all rounded-xl bg-surface-2 p-3 text-xs">
+                  <dl className="grid gap-2 break-all rounded-[6px] bg-surface-2 p-3 text-xs">
                     <div>
                       <dt className="text-muted-foreground">Authorization</dt>
-                      <dd className="mt-0.5 font-mono text-[11px]">
+                      <dd className="mt-0.5 font-mono text-xs">
                         {meta.authorizationServer.authorization_endpoint}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-muted-foreground">Token</dt>
-                      <dd className="mt-0.5 font-mono text-[11px]">
+                      <dd className="mt-0.5 font-mono text-xs">
                         {meta.authorizationServer.token_endpoint}
                       </dd>
                     </div>
@@ -395,7 +402,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
                       <dt className="text-muted-foreground">
                         Protected Resource
                       </dt>
-                      <dd className="mt-0.5 font-mono text-[11px]">
+                      <dd className="mt-0.5 font-mono text-xs">
                         {publicBaseUrl}/.well-known/oauth-protected-resource/mcp
                       </dd>
                     </div>
@@ -405,13 +412,13 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
             </div>
           </Disclosure>
         </div>
-      </SettingsSection>
+      </SpaceSettingsSection>
 
-      <SettingsSection
+      <SpaceSettingsSection
         title="AI Gateway 接入"
-        description="兼容 OpenAI（Chat Completions / Responses）与 Anthropic Messages 接口，使用下方访问密钥认证。"
+        description="支持 OpenAI Chat Completions、Responses 和 Anthropic Messages。"
       >
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label
             htmlFor="connect-gateway-url"
             className="text-xs text-muted-foreground"
@@ -434,9 +441,9 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
             type="button"
             aria-expanded={gatewayEnvOpen}
             onClick={() => setGatewayEnvOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="flex w-full items-center justify-between gap-2 rounded-[6px] py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
-            <span>环境变量配置示例</span>
+            <span>环境变量</span>
             <ChevronRight
               className={cn(
                 "size-3.5 shrink-0 transition-transform duration-200 ease-fluid",
@@ -447,130 +454,44 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
 
           <Disclosure open={gatewayEnvOpen}>
             <div className="space-y-2.5 pt-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">
                   OpenAI / 兼容 SDK 环境变量
                 </span>
-                <CopyButton value={gatewaySnippets.gateway} label="复制配置" />
+                <CopyButton value={snippets.gateway} label="复制配置" />
               </div>
-              <pre className="overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-xs leading-relaxed">
-                <code>{gatewaySnippets.gateway}</code>
+              <pre className="overflow-auto whitespace-pre-wrap rounded-[6px] bg-muted p-3 font-mono text-xs leading-relaxed">
+                <code>{snippets.gateway}</code>
               </pre>
             </div>
           </Disclosure>
         </div>
-      </SettingsSection>
-
-      <SettingsSection
-        title="访问密钥"
-        description="MCP 和 AI Gateway 可共用同一密钥，权限仅限于当前空间。"
-        action={
-          <Button size="sm" onClick={openCreate}>
-            <Plus className="size-3.5" />
-            创建 Key
-          </Button>
-        }
-      >
-        {keys.length > 0 ? (
-          <div className="overflow-hidden rounded-xl bg-surface-2/60 ring-1 ring-border/65">
-            <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_2.25rem] items-center gap-3 border-b border-border/60 px-3.5 py-2 text-xs font-medium text-muted-foreground sm:grid">
-              <span>名称</span>
-              <span>权限</span>
-              <span>最近使用</span>
-              <span>有效期</span>
-              <span className="sr-only">操作</span>
-            </div>
-            <div className="divide-y divide-border/60">
-              <AnimatePresence initial={false}>
-                {keys.map((key) => (
-                  <motion.div
-                    key={key.id}
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.18, ease: FLUID_EASE }}
-                    className="overflow-hidden"
-                  >
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs sm:grid sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_2.25rem]"
-                      title={`创建于 ${new Date(key.createdAt).toLocaleString()}`}
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-foreground">
-                          {key.name}
-                        </p>
-                        <code className="text-[11px] text-muted-foreground">
-                          {key.keyPrefix}…
-                        </code>
-                      </div>
-                      <span className="text-muted-foreground">
-                        {connectKeyAccessLabel(key.scopes)}
-                      </span>
-                      <span className="hidden text-muted-foreground sm:inline">
-                        {key.lastUsedAt
-                          ? new Date(key.lastUsedAt).toLocaleString()
-                          : "从未"}
-                      </span>
-                      <span className="hidden text-muted-foreground sm:inline">
-                        {key.expiresAt
-                          ? new Date(key.expiresAt).toLocaleString()
-                          : "永不过期"}
-                      </span>
-                      <div className="flex justify-end">
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={`撤销 ${key.name}`}
-                          title="撤销 Key"
-                          disabled={revoking !== null}
-                          className="text-muted-foreground hover:text-destructive"
-                          onClick={() => void revokeKey(key)}
-                        >
-                          {revoking === key.id ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="size-3.5" />
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
-          </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            暂无密钥，创建后即可在客户端使用。
-          </p>
-        )}
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <SpaceGatewaySettings spaceId={space.id} />
 
       <Dialog
         open={open}
         onOpenChange={(value) => {
-          if (!busy) setOpen(value);
+          if (busy) return;
+          if (!value) setCreated(null);
+          setOpen(value);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{created ? "Key 已创建" : "创建 Key"}</DialogTitle>
+            <DialogTitle>{created ? "密钥已创建" : "创建密钥"}</DialogTitle>
             <DialogDescription>
               {created
-                ? "仅显示一次，请立即复制保存。"
+                ? "请立即复制密钥，关闭后无法再次获取。"
                 : "仅访问当前空间，可选择接入权限。"}
             </DialogDescription>
           </DialogHeader>
           {created ? (
-            <div className="space-y-4">
-              <code className="block select-all break-all rounded-xl bg-surface-2 p-3 font-mono text-xs leading-5">
-                {created.rawKey}
-              </code>
+            <div>
               <DialogFooter>
-                <CopyButton value={created.rawKey} label="复制 Key" />
-                <Button onClick={() => setOpen(false)}>完成</Button>
+                <CopyButton value={created.rawKey} label="复制密钥" />
+                <Button onClick={() => { setOpen(false); setCreated(null); }}>完成</Button>
               </DialogFooter>
             </div>
           ) : (
@@ -578,7 +499,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
               className="space-y-4"
               onSubmit={(event) => void createKey(event)}
             >
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="connect-key-name">名称</Label>
                 <Input
                   id="connect-key-name"
@@ -589,7 +510,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
                   required
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="connect-key-access">权限</Label>
                 <Select
                   value={access}
@@ -610,7 +531,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="connect-key-expiry">有效期</Label>
                 <Select
                   value={expiry}

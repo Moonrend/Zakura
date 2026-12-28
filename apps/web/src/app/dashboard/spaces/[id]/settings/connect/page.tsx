@@ -3,7 +3,6 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AgentPlatformsPanel } from "@/components/agent-platforms-panel";
-import { SettingsHeader } from "@/components/settings-shell";
 import { SpaceAccessPanel } from "@/components/space-access-panel";
 import { useSpaceSettings } from "@/components/space-settings-layout";
 import { PageLoading } from "@/components/ui/progress-linear";
@@ -89,14 +88,14 @@ function SpaceConnectPageContent() {
 
   if (spaceError) {
     return (
-      <p className="text-sm text-muted-foreground">空间不存在或无权访问。</p>
+      <p role="alert" className="text-sm text-destructive">{spaceError}</p>
     );
   }
   if (!space) return <PageLoading />;
 
   return (
-    <div className="settings-page">
-      <SettingsHeader title="接入" />
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+      <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">接入</h1>
 
       <Tabs
         value={activeTab}
@@ -106,7 +105,7 @@ function SpaceConnectPageContent() {
           }
         }}
       >
-        <TabsList variant="line" className="w-full justify-start overflow-x-auto">
+        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start">
           <TabsTrigger value="platforms">消息平台</TabsTrigger>
           <TabsTrigger value="access">客户端与网关</TabsTrigger>
         </TabsList>
