@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
 import {
   Check,
@@ -221,6 +221,7 @@ export function PluginsStudio({
 
   const railNavId = useId();
   const mobileNavId = useId();
+  const reduceMotion = useReducedMotion();
 
   const initialFallbackSpace = fixedSpaceId || fallbackSpaceId;
   const lastSpaceIdRef = useRef<string | undefined>(
@@ -1410,7 +1411,7 @@ export function PluginsStudio({
                 >
                   {active ? (
                     <motion.span
-                      layoutId="plugins-mobile-cat-pill"
+                      layoutId={reduceMotion ? undefined : "plugins-mobile-cat-pill"}
                       transition={spring.moderate}
                       className="pointer-events-none absolute inset-0 rounded-xl bg-selected/80 dark:bg-surface-3"
                     />
@@ -1448,7 +1449,7 @@ export function PluginsStudio({
                 >
                   {active ? (
                     <motion.span
-                      layoutId="plugins-rail-active-pill"
+                      layoutId={reduceMotion ? undefined : "plugins-rail-active-pill"}
                       transition={spring.moderate}
                       className="pointer-events-none absolute inset-0 rounded-xl bg-selected/75 dark:bg-surface-3"
                     />
@@ -1672,9 +1673,9 @@ export function PluginsStudio({
             {searchOpen ? (
               <motion.div
                 key="plugins-search-bar"
-                initial={{ opacity: 0, height: 0 }}
+                initial={reduceMotion ? false : { opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
+                exit={reduceMotion ? undefined : { opacity: 0, height: 0 }}
                 transition={{ duration: 0.18, ease: FLUID_EASE }}
                 className="overflow-hidden pt-0.5"
               >
