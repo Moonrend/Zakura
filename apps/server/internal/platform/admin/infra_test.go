@@ -171,7 +171,12 @@ func TestRedisInfraRoutes(t *testing.T) {
 
 func infraTestRoutes(t *testing.T) *routes {
 	t.Helper()
-	c, err := platformdb.Open(context.Background(), "file:"+filepath.Join(t.TempDir(), "zakura.db"))
+	return infraTestRoutesWithDB(t, "file:"+filepath.Join(t.TempDir(), "zakura.db"))
+}
+
+func infraTestRoutesWithDB(t *testing.T, url string) *routes {
+	t.Helper()
+	c, err := platformdb.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}

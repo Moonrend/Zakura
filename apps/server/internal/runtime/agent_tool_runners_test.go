@@ -8,14 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
-	"github.com/go-chi/chi/v5"
 )
 
 func builtinToolHarness(t *testing.T, d *appdeps.Dependencies, runnerToken string, handle func(string, map[string]any) (any, error)) *handler {
@@ -28,21 +24,7 @@ func builtinToolHarness(t *testing.T, d *appdeps.Dependencies, runnerToken strin
 	h := &handler{deps: d, store: NewStore(d), mcpSessions: map[string]spaceMCPSession{}}
 	h.hub = newRunnerHub(d)
 	h.service = NewService(h.store)
-	router := chi.NewRouter()
-	router.Handle("/api/runtime-nodes/hub", http.HandlerFunc(h.runnerHubHTTP))
-	server := httptest.NewServer(router)
-	t.Cleanup(server.Close)
-	startMigrationRunner(t, server.URL, runnerToken, handle)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := h.hub.get("node"); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := h.hub.get("node"); err != nil {
-		t.Fatalf("runner did not come online: %v", err)
-	}
+	connectTestRunner(t, h, runnerToken, handle)
 	return h
 }
 

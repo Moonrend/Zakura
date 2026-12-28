@@ -95,8 +95,8 @@ func runDisabledToolScenario(t *testing.T, disabled []string, optionsSet bool, m
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	store := NewStore(d)
-	nodeID := "node1"
-	insertRuntimeNode(t, d, nodeID, "tenant", "online")
+	nodeID := "node"
+	h := builtinToolHarness(t, d, "rnr_catalog", func(string, map[string]any) (any, error) { return codemodeInfo(), nil })
 	space, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", WorkspaceKind: "local", EnableComputer: true, RuntimeNodeID: &nodeID})
 	agent, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
 	fake := newFakeMCP()
@@ -120,7 +120,6 @@ func runDisabledToolScenario(t *testing.T, disabled []string, optionsSet bool, m
 	_, _ = store.CreateRoute(context.Background(), "tenant", ModelRoute{Name: "default", Capability: "chat", UpstreamID: up.ID, Model: "m", Priority: 100, Weight: 100, IsDefault: true})
 	insertAgentMCPInstance(t, d, "mcp1", "echo", "Echo", fake.server.URL, agent.ID, nil)
 
-	h := &handler{deps: d, store: store}
 	h.service = NewService(store)
 	h.service.catalogProvider = func(ctx context.Context, tenant, agent string) (agentCatalog, error) {
 		return h.cachedAgentToolCatalog(ctx, tenant, agent)

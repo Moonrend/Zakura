@@ -44,11 +44,11 @@ func TestAgentToolCatalogSessionsAutomationDelegate(t *testing.T) {
 		t.Fatal("apply_patch present without workspace")
 	}
 
-	insertRuntimeNode(t, d, "node", "tenant", "online")
+	connected := builtinToolHarness(t, d, "rnr_catalog", func(string, map[string]any) (any, error) { return codemodeInfo(), nil })
 	node := "node"
 	space2, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "WS", RuntimeNodeID: &node, WorkspaceKind: "container", EnableComputer: true})
 	agent2, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "B", SpaceID: space2.ID})
-	catalog2, err := h.agentToolCatalog(context.Background(), "tenant", agent2.ID)
+	catalog2, err := connected.agentToolCatalog(context.Background(), "tenant", agent2.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

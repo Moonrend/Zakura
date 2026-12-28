@@ -432,7 +432,7 @@ func TestAgentToolCatalogMCPDeferred(t *testing.T) {
 func TestAgentToolCatalogMemoryWorkspaceAndDirect(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
-	insertRuntimeNode(t, d, "node", "tenant", "online")
+	h := builtinToolHarness(t, d, "rnr_catalog", func(string, map[string]any) (any, error) { return codemodeInfo(), nil })
 	node := "node"
 	store := NewStore(d)
 	space, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", RuntimeNodeID: &node, WorkspaceKind: "container", EnableComputer: true})
@@ -442,7 +442,6 @@ func TestAgentToolCatalogMemoryWorkspaceAndDirect(t *testing.T) {
 	insertMCPInstance(t, d, "mcp-direct", "tenant", nil, "gh", "GitHub", map[string]any{"url": server.URL, "exposure": "direct", "description": "GitHub tools"})
 	insertMCPBinding(t, d, "bind-1", "tenant", space.ID, "mcp-direct")
 	insertMCPInstance(t, d, "mcp-agent", "tenant", &agent.ID, "local", "Local", map[string]any{"url": server.URL})
-	h := &handler{deps: d, store: store}
 	h.service = NewService(store)
 	catalog, err := h.agentToolCatalog(context.Background(), "tenant", agent.ID)
 	if err != nil {

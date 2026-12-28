@@ -189,18 +189,16 @@ func normalizeOutputSchema(schema map[string]any) map[string]any {
 
 func (h *handler) workspaceAvailable(ctx context.Context, tenant, agentID string) bool {
 	var rec struct {
-		EnableComputer bool `gorm:"column:enable_computer"`
+		NodeID     string `gorm:"column:node_id"`
+		Generation int64  `gorm:"column:connection_generation"`
 	}
 	err := h.deps.Gorm.WithContext(ctx).Table("agents AS a").
-		Select("s.enable_computer AS enable_computer").
-		Joins("JOIN spaces s ON s.id=a.space_id").
-		Joins("JOIN runtime_nodes n ON n.id=s.runtime_node_id").
-		Where("a.tenant_id=? AND a.id=? AND n.status IN ('online','draining')", tenant, agentID).
+		Select("n.id AS node_id, n.connection_generation").
+		Joins("JOIN spaces s ON s.id=a.space_id AND s.tenant_id=a.tenant_id").
+		Joins("JOIN runtime_nodes n ON n.id=s.runtime_node_id AND (n.tenant_id=s.tenant_id OR n.is_shared=TRUE)").
+		Where("a.tenant_id=? AND a.id=? AND s.enable_computer=TRUE AND n.kind<>'local'", tenant, agentID).
 		Take(&rec).Error
-	if err != nil {
-		return false
-	}
-	return rec.EnableComputer
+	return err == nil && h.hub.current(rec.NodeID, rec.Generation) != nil
 }
 
 func (h *handler) agentMCPInstances(ctx context.Context, tenant, agentID, spaceID string) []mcpInstance {

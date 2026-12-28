@@ -857,13 +857,20 @@ func (h *handler) imageUpdateCheckAll(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, result)
 }
 func (h *handler) globalImageUpdates(ctx context.Context, tenant string, pull bool) map[string]any {
-	ids := []string{}
-	if err := h.deps.Gorm.WithContext(ctx).Model(&models.RuntimeNode{}).Where("(tenant_id=? OR is_shared=TRUE) AND status IN ('online','draining')", tenant).Order("name").Pluck("id", &ids).Error; err != nil {
+	var ids []struct {
+		ID         string `gorm:"column:id"`
+		Generation int64  `gorm:"column:connection_generation"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("id,connection_generation").Where("(tenant_id=? OR is_shared=TRUE) AND kind<>'local'", tenant).Order("name").Find(&ids).Error; err != nil {
 		return map[string]any{"hasUpdates": false, "hasRunningStale": false, "hasErrors": true, "nodes": []any{}}
 	}
 	nodes := []map[string]any{}
 	hasUpdates, hasStale, hasErrors := false, false, false
-	for _, id := range ids {
+	for _, candidate := range ids {
+		id := candidate.ID
+		if h.hub.current(id, candidate.Generation) == nil {
+			continue
+		}
 		node, e := h.checkNodeImages(ctx, tenant, id, pull)
 		if e != nil {
 			hasErrors = true
@@ -884,12 +891,13 @@ func (h *handler) globalImageUpdates(ctx context.Context, tenant string, pull bo
 }
 func (h *handler) checkNodeImages(ctx context.Context, tenant, nodeID string, pull bool) (map[string]any, error) {
 	var node struct {
-		Name     string `gorm:"column:name"`
-		Status   string `gorm:"column:status"`
-		Kind     string `gorm:"column:kind"`
-		IsShared bool   `gorm:"column:is_shared"`
+		Name       string `gorm:"column:name"`
+		Status     string `gorm:"column:status"`
+		Kind       string `gorm:"column:kind"`
+		Generation int64  `gorm:"column:connection_generation"`
+		IsShared   bool   `gorm:"column:is_shared"`
 	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("name,status,kind,is_shared").Where("(tenant_id=? OR is_shared=TRUE) AND id=?", tenant, nodeID).Take(&node).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("name,status,kind,is_shared,connection_generation").Where("(tenant_id=? OR is_shared=TRUE) AND id=?", tenant, nodeID).Take(&node).Error; err != nil {
 		return nil, err
 	}
 	name, status, kind, shared := node.Name, node.Status, node.Kind, node.IsShared
@@ -897,17 +905,18 @@ func (h *handler) checkNodeImages(ctx context.Context, tenant, nodeID string, pu
 	if err := h.deps.Gorm.WithContext(ctx).Model(&models.Space{}).Where("tenant_id=? AND runtime_node_id=? AND workspace_image IS NOT NULL", tenant, nodeID).Distinct().Pluck("workspace_image", &images).Error; err != nil {
 		return nil, err
 	}
-	session, err := h.hub.get(nodeID)
-	if err != nil {
-		return nil, err
+	session := h.hub.current(nodeID, node.Generation)
+	if session == nil {
+		return nil, fmt.Errorf("runtime node agent is offline")
 	}
+	status = runnerStatus(status, session)
 	if pull {
 		for _, image := range images {
 			_ = session.call(ctx, "docker.pull", map[string]any{"image": image}, nil)
 		}
 	}
 	var entries []map[string]any
-	if err = session.call(ctx, "docker.images", map[string]any{"images": images}, &entries); err != nil {
+	if err := session.call(ctx, "docker.images", map[string]any{"images": images}, &entries); err != nil {
 		return nil, err
 	}
 	updates, stale, errs := false, false, false

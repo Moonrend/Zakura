@@ -121,7 +121,7 @@ func (a *routes) stats(w http.ResponseWriter, r *http.Request) {
 	_ = a.d.Gorm.WithContext(ctx).Model(&models.Tenant{}).Count(&tenantTotal)
 	_ = a.d.Gorm.WithContext(ctx).Model(&models.Tenant{}).Where("suspended_at IS NOT NULL").Count(&tenantSuspended)
 	_ = a.d.Gorm.WithContext(ctx).Model(&models.Tenant{}).Where("created_at>=?", since).Count(&tenantNew)
-	_ = a.d.Gorm.WithContext(ctx).Raw(`SELECT COUNT(*),COALESCE(SUM(CASE WHEN is_shared THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN status IN ('online','ready') THEN 1 ELSE 0 END),0) FROM runtime_nodes WHERE kind<>'local'`).Row().Scan(&runnerTotal, &runnerShared, &runnerOnline)
+	_ = a.d.RunnerRows(ctx).Select(`COUNT(*),COALESCE(SUM(CASE WHEN is_shared THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN status='online' THEN 1 ELSE 0 END),0)`).Row().Scan(&runnerTotal, &runnerShared, &runnerOnline)
 	httpx.JSON(w, 200, map[string]any{
 		"users":   map[string]int{"total": int(userTotal), "suspended": int(userSuspended), "admins": int(userAdmins), "newLast7d": int(userNew)},
 		"tenants": map[string]int{"total": int(tenantTotal), "suspended": int(tenantSuspended), "newLast7d": int(tenantNew)},
@@ -265,7 +265,7 @@ func (a *routes) user(w http.ResponseWriter, r *http.Request) {
 	}
 	runners := []map[string]any{}
 	var runnerRows []models.RuntimeNode
-	_ = a.d.Gorm.WithContext(ctx).Where("created_by_user_id=?", id).Order("created_at").Find(&runnerRows)
+	_ = a.d.RunnerRows(ctx).Where("created_by_user_id=?", id).Order("created_at").Find(&runnerRows)
 	for _, row := range runnerRows {
 		runners = append(runners, map[string]any{"id": deref(row.ID), "name": row.Name, "status": row.Status, "isShared": row.IsShared})
 	}
@@ -706,7 +706,7 @@ func (a *routes) tenant(w http.ResponseWriter, r *http.Request) {
 	}
 	runners := []map[string]any{}
 	var runnerRows []models.RuntimeNode
-	_ = a.d.Gorm.WithContext(ctx).Where("tenant_id=?", id).Order("created_at").Find(&runnerRows)
+	_ = a.d.RunnerRows(ctx).Where("tenant_id=?", id).Order("created_at").Find(&runnerRows)
 	for _, row := range runnerRows {
 		runners = append(runners, map[string]any{"id": deref(row.ID), "name": row.Name, "status": row.Status, "isShared": row.IsShared})
 	}
@@ -1118,7 +1118,7 @@ func (a *routes) runners(w http.ResponseWriter, r *http.Request) {
 		clauses = append(clauses, `rn.is_shared=FALSE`)
 	}
 	where := strings.Join(clauses, " AND ")
-	query := a.d.Gorm.WithContext(ctx).Table("runtime_nodes rn").Joins("LEFT JOIN tenants t ON t.id=rn.tenant_id").Joins("LEFT JOIN users u ON u.id=rn.created_by_user_id").Where(where, args...)
+	query := a.d.RunnerRows(ctx).Joins("LEFT JOIN tenants t ON t.id=rn.tenant_id").Joins("LEFT JOIN users u ON u.id=rn.created_by_user_id").Where(where, args...)
 	var total int64
 	_ = query.Count(&total)
 	order := listOrder(r, map[string]string{"name": "rn.name", "status": "rn.status", "createdAt": "rn.created_at", "lastSeenAt": "rn.last_seen_at"}, "createdAt")

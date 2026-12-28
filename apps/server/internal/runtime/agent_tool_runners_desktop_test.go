@@ -130,11 +130,10 @@ func TestAgentToolCatalogDesktopGroup(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	store := NewStore(d)
-	insertRuntimeNode(t, d, "node", "tenant", "online")
+	h := builtinToolHarness(t, d, "rnr_catalog", func(string, map[string]any) (any, error) { return codemodeInfo(), nil })
 	node := "node"
 	space, _ := store.CreateSpace(context.Background(), "tenant", Space{Name: "WS", RuntimeNodeID: &node, WorkspaceKind: "container", EnableComputer: true})
 	agent, _ := store.CreateAgent(context.Background(), "tenant", Agent{Name: "A", SpaceID: space.ID})
-	h := &handler{deps: d, store: store}
 	catalog, err := h.agentToolCatalog(context.Background(), "tenant", agent.ID)
 	if err != nil {
 		t.Fatal(err)

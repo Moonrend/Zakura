@@ -745,7 +745,7 @@ func (h *handler) networkOverview(w http.ResponseWriter, r *http.Request) {
 		Total  int64 `gorm:"column:total"`
 		Online int64 `gorm:"column:online"`
 	}
-	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("tenant_id = ? AND kind<>'local'", p.TenantID).Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END),0) AS online").Scan(&nodeAgg).Error
+	_ = h.deps.RunnerRows(r.Context()).Where("tenant_id = ?", p.TenantID).Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END),0) AS online").Scan(&nodeAgg).Error
 	total, online = int(nodeAgg.Total), int(nodeAgg.Online)
 	var activeCount int64
 	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.PortExposure{}).Where("tenant_id = ? AND status = 'active'", p.TenantID).Count(&activeCount).Error
@@ -967,26 +967,31 @@ func (h *handler) saveManualAuthKey(ctx context.Context, tenantID, key string) e
 
 func (h *handler) meshDevices(ctx context.Context, tenantID string) []map[string]any {
 	var rows []struct {
-		ID           string  `gorm:"column:id"`
-		Name         string  `gorm:"column:name"`
-		Slug         string  `gorm:"column:slug"`
-		Kind         string  `gorm:"column:kind"`
-		Status       string  `gorm:"column:status"`
-		Endpoint     *string `gorm:"column:endpoint"`
-		HostInfoJSON string  `gorm:"column:host_info_json"`
+		ID         string  `gorm:"column:id"`
+		Name       string  `gorm:"column:name"`
+		Slug       string  `gorm:"column:slug"`
+		Kind       string  `gorm:"column:kind"`
+		Status     string  `gorm:"column:status"`
+		Endpoint   *string `gorm:"column:endpoint"`
+		Generation int64   `gorm:"column:connection_generation"`
 	}
-	if e := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("id,name,slug,kind,status,endpoint,host_info_json").Where("tenant_id = ?", tenantID).Order("created_at").Find(&rows).Error; e != nil {
+	if e := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("id,name,slug,kind,status,endpoint,connection_generation").Where("tenant_id = ? AND kind<>'local'", tenantID).Order("created_at").Find(&rows).Error; e != nil {
 		return []map[string]any{}
 	}
 	out := []map[string]any{}
 	for _, n := range rows {
 		var host map[string]any
-		_ = json.Unmarshal([]byte(n.HostInfoJSON), &host)
+		session := h.hub.current(n.ID, n.Generation)
+		if session != nil {
+			if info := session.info.Load(); info != nil {
+				_ = json.Unmarshal(info.HostInfo, &host)
+			}
+		}
 		var tailscale any
 		if ts, ok := host["tailscale"].(map[string]any); ok {
 			tailscale = map[string]any{"connected": mapBoolValue(ts["connected"]), "ip": nullString(mapStringValue(ts["ip"])), "magicDnsName": nullString(mapStringValue(ts["magicDnsName"])), "hostname": nullString(mapStringValue(ts["hostname"])), "tags": stringSlice(ts["tags"])}
 		}
-		out = append(out, map[string]any{"id": n.ID, "name": n.Name, "slug": n.Slug, "kind": n.Kind, "status": n.Status, "endpoint": n.Endpoint, "tailscale": tailscale})
+		out = append(out, map[string]any{"id": n.ID, "name": n.Name, "slug": n.Slug, "kind": n.Kind, "status": runnerStatus(n.Status, session), "endpoint": n.Endpoint, "tailscale": tailscale})
 	}
 	return out
 }
