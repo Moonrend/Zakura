@@ -85,6 +85,12 @@ flow, race/vet/build, and all native stdio sidecar image builds.
   Set `ZAKURA_RUNNER_CA_FILE` and `ZAKURA_RUNNER_URL` for the separate mTLS
   listener on 8788. A reverse proxy must verify the API certificate and pass
   Runner TLS through at layer 4. Only trust proxy CIDRs that overwrite `X-Real-IP`.
+- For automatic device installation, expose a system-trusted HTTPS API for
+  downloads and CSR exchange. Set `ZAKURA_RUNNER_ISSUER_FILE` to a dedicated
+  clientAuth-only CA with its key. Set `ZAKURA_RUNNER_SERVER_CA_FILE` to the
+  public CA bundle for the advertised Runner host if it uses private PKI.
+  Compose provisions both files. Keep the Compose root key offline. See the
+  [external installation checklist](../../docs/transport-security.md#自托管和-hk1-部署).
 - Require `sslmode=verify-full` for PostgreSQL over TCP. Follow the
   [transport and migration guide](../../docs/transport-security.md) for CA
   distribution, certificate renewal, enrollment, upgrade order and rollback.

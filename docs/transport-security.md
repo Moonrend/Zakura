@@ -1,6 +1,6 @@
 # 传输安全、部署与升级
 
-新安装先看[本机 Compose](#本机-compose)。已有部署先做[备份和版本切换](#备份和版本切换)，尤其要保留原来的 `ZAKURA_SECRET`、安装材料、节点状态和工作区卷。远程 Runner 需要独立的 mTLS 入口、客户端证书和有效的节点授权。
+新安装先看[本机 Compose](#本机-compose)。已有部署先做[备份和版本切换](#备份和版本切换)，尤其要保留原来的 `ZAKURA_SECRET`、安装材料、节点状态和工作区卷。远程 Runner 的部署者先配置[公开 HTTPS 和专用 mTLS 入口](#自托管和-hk1-部署)。用户只需复制设备页命令，在终端按提示粘贴一次性授权，证书由 Agent 自动申请。
 
 ## 连接在哪里解密
 
@@ -77,12 +77,67 @@ docker compose exec -T postgres psql -X -U zakura -d zakura -c \
 * `PUBLIC_BASE_URL` 是浏览器、安装器和需要回调的适配器能访问的 HTTPS API 基址，`WEB_PUBLIC_URL` 是实际页面来源。同源 Web 通过 `ZAKURA_API_URL=https://server:8787` 回源。分域时另设 `ZAKURA_PUBLIC_API_URL` 指向公开 API。`CORS_ALLOWED_ORIGINS` 仅添加确需使用的完整来源，含协议和非默认端口。
 * Go 服务的 `LISTEN_ADDR` 默认为 `:8787`，`ZAKURA_TLS_CERT_FILE` 和 `ZAKURA_TLS_KEY_FILE` 指向证书链和私钥。设置 `ZAKURA_RUNNER_CA_FILE` 和 `ZAKURA_RUNNER_URL` 启用第二个监听器，`ZAKURA_RUNNER_LISTEN_ADDR` 默认为 `:8788`。两个入口使用同一服务端证书，Runner 入口另校验客户端证书。仅启用普通 HTTPS 时不能接入 Runner。
 * 对外 Runner 地址例如 `https://runner.example.org:8788`。以直连或四层 TCP 透传送到 8788。普通 HTTPS 入口不承接登记、注册、心跳和 Hub，Runner 入口也不提供普通 API。`TRUSTED_PROXY_CIDRS` 仅用于从已知代理获取客户端 IP，代理要覆盖 `X-Real-IP`。不使用 `Host`、`X-Forwarded-Proto` 或转发的客户端证书头认定节点身份。
-* 默认 Compose 证书覆盖本机和对应服务名，server 另含 `host.docker.internal`。修改 URL 不会增加 SAN。远程部署须给服务端配置同时覆盖外部 Runner 域名、内部 `server` 和健康检查地址的证书，或相应调整内部 DNS、检查目标和信任库。通过单独的只读挂载和 Compose override 指定外部证书，避免初始化任务覆盖。内部 Web、受管节点和健康检查也必须信任新证书。只开放必要端口，公网不要直接暴露数据库。
+* `tls-init` 从 `ZAKURA_RUNNER_URL` 读取外部主机名，在原服务端证书缺少该 SAN 时换发，保留本机、`server` 和 `host.docker.internal`。修改域名后要重新执行初始化并重启 API。自备证书也要覆盖外部 Runner 域名、内部 `server` 和健康检查地址，或相应调整内部 DNS、检查目标和信任库。通过单独的只读挂载和 Compose override 指定外部证书，避免初始化任务覆盖。内部 Web、受管节点和健康检查也必须信任新证书。只开放必要端口，公网不要直接暴露数据库。
 * [Nginx 同源模板](../docker/nginx/preview.conf)和[分域模板](../docker/nginx/split-domains.conf)使用 `/etc/nginx/certs/ca.pem` 校验回源。[Caddy 示例](../docker/caddy/Caddyfile)使用 `/etc/caddy/ca.pem`。外层可为兼容客户端提供 TLS 1.2 和 1.3，内部自有入口最低 TLS 1.3。核对 SNI、上游 SAN、Upgrade、长读超时和流式响应，禁止缓存带授权的响应。
 
 浏览器 WebSocket 在消费票据前检查 `Origin`。同源 polling GET 可以没有 `Origin`。终端和桌面只用指定路径上的一次性 `token`，通常有效 45 秒，ACP 登录票据最长约一分钟，原会话或授权失效会提前限制使用。票据不能指定其他连接主机。代理访问日志只记脱敏路径、方法、状态和耗时。外层 CDN、错误日志和跟踪系统也要排除查询串、请求头、会话、邀请及共享链接中的秘密，排障时不要复制完整请求。
 
-## 手工 Runner 登记与更新
+## 设备页自动安装
+
+在目标设备打开可信设备页，创建或选择自己的设备。复制 Linux/macOS 的 Bash 命令或 Windows 的 PowerShell 命令，执行后在隐藏输入提示里单独粘贴授权码。不要把授权码拼进命令、URL、日志或工单。无需自备证书、CA、私钥或环境变量。macOS 使用登录用户的 LaunchAgent，Linux 使用系统或用户 systemd，Windows 管理员使用系统服务，普通用户使用登录计划任务。用户级服务依赖对应的登录环境。
+
+* 安装授权有效 15 分钟，绑定租户、设备、类型、共享状态和当前授权版本。有效期内可以重试下载，第一次成功签发就原子消费授权。持码者可以抢先登记，须在可信终端使用。
+* Agent 在设备上生成独立 P-256 密钥和随机运行令牌。公开 HTTPS 入口接收签名 CSR、设备类型和令牌摘要。服务端校验授权与归属，指定唯一的 `spiffe://zakura/node/<节点ID>` 身份并返回客户端证书和公开信任材料。注册、心跳、WSS Hub 和续签均经专用 mTLS 入口，校验证书、当前绑定和运行令牌。Compose 仍使用独立的安装身份和登记流程。
+* Unix 身份保存在 `/etc/zakura/device` 或 `~/.config/zakura/device`，目录 `0700`、`identity.json` 为 `0600`。Windows 在 `ProgramData` 或 `LocalAppData` 下的 `zakura\bin\device` 使用受限 ACL。不要复制身份文件到工作区。安装协议不上传私钥，操作系统管理员和以服务账户运行的代码仍可能读取它。
+* 断网时服务自动重试。签发成功但响应丢失时，设备凭本地运行凭据派生的证明取回已绑定的公开证书。重复执行原命令时，先验证同一目标和现有身份。遇到其他设备、手动配置或无法识别的服务时先核对安装范围，禁止删除身份文件强行覆盖。
+* 设备证书有效 30 天，剩余 10 天内通过原 mTLS 身份和同一密钥续签，已连接的 Agent 也会定时重连。授权过期或长期离线导致证书失效时，由有权限的用户在原离线设备上核对并确认重新生成安装授权，再执行新命令。确认后旧运行凭据失效。已撤销的身份应隔离处理。
+
+## 自托管和 hk1 部署
+
+以下是部署要求和示例地址，hk1 的实际域名、负载均衡、端口和卷名由运维核对。示例采用同源 Web 和 API，专用 Runner 域名单独解析到可透传 TCP 的地址。
+
+```dotenv
+PUBLIC_BASE_URL=https://app.example.org
+WEB_PUBLIC_URL=https://app.example.org
+ZAKURA_RUNNER_URL=https://runner.example.org:8788
+ZAKURA_BIND_HOST=127.0.0.1
+ZAKURA_RUNNER_BIND_HOST=127.0.0.1
+```
+
+1. 让公网 443 使用新设备系统已信任的证书和完整链，回源时校验内部 HTTPS。将 `/api/` 转给 API，保留请求体、`Authorization` 和 `X-Zakura-Node`。脚本、二进制、`/api/runtime-nodes/{id}/certificate` 的 POST 和恢复 GET 均不能重定向、缓存或记录凭据。分域时将 `PUBLIC_BASE_URL` 和 `ZAKURA_PUBLIC_API_URL` 改为真正的外部 API 地址并核对跨域来源。保留 `ZAKURA_NODE_UPDATE_URL=https://server:8787` 供 Compose 受管节点使用。
+2. 上例要求同机四层代理将公网 TCP 8788 透传到 `127.0.0.1:8788`。直连或异机负载均衡时，将 `ZAKURA_RUNNER_BIND_HOST` 单独改为目标网卡地址，按需开放安全组和主机防火墙。核对 A/AAAA 记录、NAT、长连接超时和 TLS 1.3。勿在 CDN 或 HTTPS 代理终止这段 TLS。不要给外网设备下发 `localhost`、`server` 或 Docker 内部地址。仅启动默认回环 Compose 无法满足外网安装要求。
+3. 保留原项目名、`ZAKURA_SECRET`、数据库、工作区、`node-bootstrap` 和节点状态，先做一致备份。`tls-issuer` 保存离线根和 `device-issuer.crt` 公开指纹依据，`tls-server` 保存独立的 `device-issuer.pem` 签发密钥。两卷须一起加密备份。固定记录与密钥不符或密钥缺失时从匹配备份恢复。API 只读挂载 `tls-server`，禁止把 `tls-issuer` 挂给 API。
+4. 选同一发行版的 `tls-init`、server 和 web。构建 server 镜像时打包本版 Agent 的 Linux、macOS、Windows × amd64、arm64 六个产物，设置可追溯的 `ZAKURA_AGENT_VERSION`。执行 `docker compose config -q` 和 `docker compose run --rm --no-deps tls-init`，沿用已有数据库和 profile。单副本按默认启动迁移，多副本先由单个发布任务执行迁移 46 `runner_device_identity`。依次重建 server、web，检查就绪后再按需升级受管节点。每个 API 副本必须使用相同签发材料和撤销表。
+5. 从外网验证公开 HTTPS 的 `/api/livez` 和脚本域名信任链。在公开入口尝试注册和 Hub 应被拒绝，直连 8788 缺客户端证书应在 TLS 层失败。再用空白设备从页面安装，观察在线、心跳、断线重连和一次版本更新。确认原手动设备和受管节点仍在线后才扩大范围。失败时先暂停发布，按[回滚](#回滚)处理，保留 mTLS 校验。
+
+### 非 Compose 服务端
+
+| 服务端设置 | 内容及用途 |
+| --- | --- |
+| `ZAKURA_RUNNER_CA_FILE` | 原有手动和 Compose 客户端公开信任根，继续保留。服务端另将专用设备签发证书加入客户端信任库 |
+| `ZAKURA_RUNNER_ISSUER_FILE` | 单个独立自签 CA 证书及对应私钥的 PEM 文件，仅服务账户可读。Compose 默认 `/pki/server/device-issuer.pem`。未配置时不能自动签发 |
+| `ZAKURA_RUNNER_SERVER_CA_FILE` | 用于验证 Runner 服务端的公开 CA 包，PEM 最多 16 KiB。Compose 默认 `/pki/server/ca.pem`。服务端证书由系统可信根签发时可省略。启用自动安装时服务端在启动时校验地址、SAN 和链，Agent 只对专用入口使用这份信任 |
+
+自建签发文件时，以下命令只在首次部署时在受保护的空目录执行。将生成文件交给 API 服务账户，只读挂载并做好加密备份。监控到期时间，签发 CA 剩余不足 30 天时拒绝加载或签发。不要用通用根代替它。
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir device-pki
+  cd device-pki
+  openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -nodes -days 1825 -subj '/CN=Zakura device issuer' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign' -addext 'extendedKeyUsage=clientAuth' \
+    -keyout device-issuer.pem -out issuer.crt
+  cat issuer.crt >> device-issuer.pem
+)
+```
+
+## 既有手工 Runner 登记与更新
+
+本节只供维护既有手动信任链和节点令牌的管理员使用。设备页的新安装走上面的自动流程。
 
 1. 管理员在可信 Web 页面创建节点，核对租户、节点 ID 和目标设备。目标设备本地生成私钥并提交 CSR。通过已认证渠道审批 CSR，签发端根据审批记录填入唯一 URI SAN `spiffe://zakura/node/<节点ID>`、`clientAuth` 扩展用途和独立序列号。不要直接照抄请求中的身份。受管 Compose 使用 `spiffe://zakura/installation/<安装ID>`，两类证书不能互换。
 2. 用专用客户端签发 CA。将其公开根加入服务端 `ZAKURA_RUNNER_CA_FILE`，同一监听器服务 Compose 时保留原受管根。通过受保护的独立路径交付服务器信任根和签发后的客户端证书。私钥留在设备，限制为服务账户可读，Unix 上通常为 `0600`，Windows 使用受限 ACL。
@@ -96,14 +151,14 @@ openssl verify -purpose sslclient -CAfile /etc/zakura/client-issuer.crt "$ZAKURA
 openssl x509 -in "$ZAKURA_AGENT_CERT_FILE" -noout -serial -dates -ext subjectAltName
 ```
 
-4. 从面板复制目标平台命令，运行后在隐藏输入提示中单独粘贴节点令牌。不要将令牌放入 URL、命令参数或历史记录。服务用 `ZAKURA_AGENT_TOKEN_FILE` 读取受限文件，`ZAKURA_AGENT_SERVER` 指向 8788 对应的 HTTPS 基址。令牌只在 Hub 的 `Authorization` 头发送一次，`hello` 不含令牌。旧安装链接需重新生成。需要组网时先安装支持从文件读取认证密钥的 Tailscale CLI，Windows 手工组网。
+4. 保留原安装的节点令牌、客户端证书、私钥和可信根。不要将令牌放入 URL、命令参数或历史记录。服务用 `ZAKURA_AGENT_TOKEN_FILE` 读取受限文件，`ZAKURA_AGENT_SERVER` 指向 8788 对应的 HTTPS 基址。Hub 握手在 `Authorization` 头中携带令牌，`hello` 不含令牌。需要组网时先安装支持从文件读取认证密钥的 Tailscale CLI，Windows 手工组网。
 5. 复核设备接入、一次只读 RPC 以及断线重连。有效证书仍需匹配数据库令牌、当前安装、存储身份、撤销状态和连接代次。安装缓存失效后，已有凭据不会自动恢复到 UI。
 
 内置更新从公共 API 或 `ZAKURA_NODE_UPDATE_URL`（Compose 受管节点默认为 `https://server:8787`）下载，不向更新站点发送客户端证书。签名下载票据在有效期内可复用，不能当成单次终端票据。更新器拒绝重定向、验证 SHA-256，可通过 `ZAKURA_UPDATE_PUBLIC_KEY` 要求 Ed25519 发布签名。启用前确保发布流程能提供对应签名，否则更新会失败。容器优先切换固定版本的镜像，保留状态卷。
 
 ## 换证、撤销与设备更换
 
-* 内置 CA 有效五年，叶证书 90 天。定期安排 `docker compose run --rm --no-deps tls-init`，仅在任务运行时才检查剩余有效期，不足 30 天续签。没有常驻续签进程。预留维护窗口并监控每个入口的到期时间。CA 剩余不足 90 天会停止签发。签发卷丢失时从可信备份恢复，禁止静默重建信任。
+* Compose 离线 CA 有效五年，服务和受管节点的叶证书有效 90 天。外部设备的自动续签周期见[设备页自动安装](#设备页自动安装)。定期安排 `docker compose run --rm --no-deps tls-init`，仅在任务运行时才检查剩余有效期，不足 30 天续签。没有常驻续签进程。预留维护窗口并监控每个入口的到期时间。CA 剩余不足 90 天会停止签发。签发卷丢失时从可信备份恢复，禁止静默重建信任。
 * 下列示例强制换发叶证书和私钥并重新加载。PostgreSQL 行仅用于已启用的内置数据库，后续命令也应沿用原 profile 和原 Compose 文件。重建会中断连接，应先排空工作负载。
 
 ```sh
@@ -116,13 +171,13 @@ docker compose up -d --no-deps --force-recreate web node
 
 * API 和 Nginx 在启动时读证书，PostgreSQL 启动时重新复制 tmpfs 文件。仅换卷内文件不能证明切换完成。Agent 下次拨号重读证书和 CA。已建立的 Hub 连接在验证的对端证书链最早到期时关闭。换发后核对网络握手的序列号、可信根、原节点身份和实际 RPC。
 * 更换 CA 时先将新旧公开根同时放入所有验证端独立管理的信任包，重载并验证，再切换服务证书、客户端证书和所有副本，最后移除旧根并断开旧连接。内置初始化器管理单一 CA，需要用成套新 PKI 卷和独立信任挂载分阶段切换，不要直接替换原 `authority.pem`。如旧根已泄露，隔离受影响入口并立即撤销信任，不保留交叠窗口。
-* 紧急撤销先停用对应节点授权、隔离设备，并把客户端证书十六进制序列号加入 `ZAKURA_RUNNER_REVOKED_SERIALS`，多个值用逗号分隔。更新每个 API 副本并重启使列表生效和旧连接断开，检查旧证书重新接入失败。仅换叶证书不会撤销未过期的旧证书。
+* 紧急撤销先停用对应节点授权、隔离设备，并把客户端证书十六进制序列号加入 `ZAKURA_RUNNER_REVOKED_SERIALS`，多个值用逗号分隔。更新每个 API 副本并重启使列表生效和旧连接断开，检查旧证书重新接入失败。自动设备续签后应用只接受当前绑定的证书。手工证书换发后仍须显式撤销未过期的旧证书。
 * 更换设备用新的密钥和经审批的新节点身份，按工作区迁移流程转移数据。受管安装及存储身份变化时须重新审批和登记。不要复制旧令牌、伪造存储 incarnation、清空撤销标记或删除历史数据库记录来绕过校验。
 
 ## 备份和版本切换
 
 1. 记录镜像摘要、地址、代理和防火墙配置、数据库版本、卷映射、安装 ID 和证书序列号。排空写入，取得数据库与工作区的一致备份，同时保护原密钥、签发卷、引导和状态卷。先在隔离副本演练恢复。此传输变更不要求清表或重建历史节点。
-2. 准备可验证的 HTTPS 站点、专用 8788 路由、证书和信任包。预置受信的安装包和目标设备证书，检查适配器到 API 的 DNS 和 CA。旧版仅支持 HTTP 或缺少客户端证书时，安排维护窗口并预置新客户端，不依赖旧明文通道分发密钥或指望切换后再在线自更新。
+2. 准备可验证的 HTTPS 站点、专用 8788 路由、证书和信任包。预置受信的安装包和设备签发材料，检查适配器到 API 的 DNS 和 CA。已有手动节点仍需保留有效证书。旧版仅支持 HTTP 或缺少客户端证书时，安排维护窗口并预置新客户端，不依赖旧明文通道分发密钥或指望切换后再在线自更新。
 3. 先运行新镜像的 `tls-init`，沿用原 `node-bootstrap`。按需切换数据库 TLS，启动新 API 并确认 8787 和 8788 各自的认证边界，再切代理和 Web。多副本沿用原有单次数据库迁移策略，所有副本使用一致的节点信任、安装材料和撤销规则。禁止把严格和旧式入口混在可随机回退的同一上游池。
 4. 先切一台 Runner 做登记和 RPC 验证，再分批升级其余设备。旧受管节点记录的地址若**恰好**是 `http://server:8787`，可在首次启动新节点时执行以下命令。其他地址使用实际保存的旧值，勿携带凭据。新目标固定为 HTTPS，客户端不会访问旧地址。
 
