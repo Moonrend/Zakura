@@ -10,7 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
 type Entry struct {
@@ -234,6 +237,49 @@ func (pinned PinnedFS) WritePrivateFile(rel string, data []byte) (string, error)
 	} else if !os.IsNotExist(e) {
 		return "", e
 	}
+	return publishPrivateFile(dir, name, data, false)
+}
+
+// CreatePrivateFile needs an existing parent. Walk it without following links
+// and publish the complete private file only if the destination is still absent.
+func CreatePrivateFile(root, rel string, data []byte) (map[string]any, error) {
+	r, _, err := rootedPath(root, rel, false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return (PinnedFS{Root: r, HostPath: root}).CreatePrivateFile(rel, data)
+}
+
+func (pinned PinnedFS) CreatePrivateFile(rel string, data []byte) (map[string]any, error) {
+	p, err := pinned.resolve(rel)
+	if err != nil || p == "." {
+		return nil, fmt.Errorf("invalid private file path")
+	}
+	dir := pinned.Root
+	parts := strings.Split(p, string(filepath.Separator))
+	for _, part := range parts[:len(parts)-1] {
+		child, err := statefs.Child(dir, part)
+		if err != nil {
+			return nil, err
+		}
+		defer child.Close()
+		dir = child
+	}
+	_, err = publishPrivateFile(dir, filepath.Base(p), data, true)
+	if err == errPrivateExists {
+		return map[string]any{"created": false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"created": true, "atomic": true, "mode": 0600}, nil
+}
+
+var errPrivateExists = fmt.Errorf("private destination already exists")
+
+func publishPrivateFile(dir *os.Root, name string, data []byte, exclusive bool) (string, error) {
+	var err error
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -257,7 +303,15 @@ func (pinned PinnedFS) WritePrivateFile(rel string, data []byte) (string, error)
 	if err = f.Close(); err != nil {
 		return "", err
 	}
-	if err = dir.Rename(temporary, name); err != nil {
+	if exclusive {
+		// Link cannot replace an existing name, even if it appeared during the write.
+		if err = dir.Link(temporary, name); os.IsExist(err) {
+			return "", errPrivateExists
+		}
+	} else {
+		err = dir.Rename(temporary, name)
+	}
+	if err != nil {
 		return "", err
 	}
 	return fileRevision(data), nil

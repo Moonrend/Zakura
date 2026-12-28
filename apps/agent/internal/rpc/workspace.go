@@ -198,14 +198,14 @@ func (h *Handler) workspaceFS(ctx context.Context, binding protocol.Binding, met
 			return nil, err
 		}
 		return map[string]any{"path": canonical, "content": string(data), "base64": base64.StdEncoding.EncodeToString(data), "size": len(data)}, nil
-	case "host.fs.write":
+	case "host.fs.write", "host.fs.privateCreate":
 		var options map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &options); err != nil {
 			return nil, err
 		}
 		_, modeSet := options["mode"]
 		_, atomicSet := options["atomic"]
-		secure := modeSet || atomicSet
+		secure := method == "host.fs.privateCreate" || modeSet || atomicSet
 		if secure && (p.Mode == nil || *p.Mode != 0600 || p.Atomic == nil || !*p.Atomic) {
 			return nil, fmt.Errorf("secure writes require mode 0600 and atomic true")
 		}
@@ -215,6 +215,9 @@ func (h *Handler) workspaceFS(ctx context.Context, binding protocol.Binding, met
 			if err != nil {
 				return nil, err
 			}
+		}
+		if method == "host.fs.privateCreate" {
+			return fs.CreatePrivateFile(p.Path, data)
 		}
 		write := fs.WriteFile
 		if secure {

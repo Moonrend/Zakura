@@ -125,7 +125,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		if p.ACPCapabilities {
-			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
+			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
 		} else if p.Light {
 			result = sys.VersionInfo()
 		} else {
@@ -173,8 +173,8 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 	case "host.fs.read":
 		result, err = h.fsRead(msg.Params)
-	case "host.fs.write":
-		result, err = h.fsWrite(msg.Params)
+	case "host.fs.write", "host.fs.privateCreate":
+		result, err = h.fsWrite(msg.Params, msg.Method == "host.fs.privateCreate")
 	case "host.fs.mkdir":
 		result, err = h.fsMkdir(msg.Params)
 	case "host.fs.remove":
@@ -509,7 +509,7 @@ func (h *Handler) fsRead(raw json.RawMessage) (any, error) {
 	}, nil
 }
 
-func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
+func (h *Handler) fsWrite(raw json.RawMessage, exclusive bool) (any, error) {
 	var p struct {
 		spacePath
 		Content string  `json:"content"`
@@ -530,7 +530,7 @@ func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
 	}
 	_, modeSet := options["mode"]
 	_, atomicSet := options["atomic"]
-	secure := modeSet || atomicSet
+	secure := exclusive || modeSet || atomicSet
 	if secure && (p.Mode == nil || *p.Mode != 0o600 || p.Atomic == nil || !*p.Atomic) {
 		return nil, fmt.Errorf("secure writes require mode 0600 and atomic true")
 	}
@@ -541,6 +541,9 @@ func (h *Handler) fsWrite(raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if exclusive {
+		return host.CreatePrivateFile(root, p.Path, data)
 	}
 	write := host.WriteFile
 	if secure {
