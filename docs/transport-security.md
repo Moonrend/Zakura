@@ -107,7 +107,10 @@ ZAKURA_RUNNER_BIND_HOST=127.0.0.1
 1. 让公网 443 使用新设备系统已信任的证书和完整链，回源时校验内部 HTTPS。将 `/api/` 转给 API，保留请求体、`Authorization` 和 `X-Zakura-Node`。脚本、二进制、`/api/runtime-nodes/{id}/certificate` 的 POST 和恢复 GET 均不能重定向、缓存或记录凭据。分域时将 `PUBLIC_BASE_URL` 和 `ZAKURA_PUBLIC_API_URL` 改为真正的外部 API 地址并核对跨域来源。保留 `ZAKURA_NODE_UPDATE_URL=https://server:8787` 供 Compose 受管节点使用。
 2. 上例要求同机四层代理将公网 TCP 8788 透传到 `127.0.0.1:8788`。直连或异机负载均衡时，将 `ZAKURA_RUNNER_BIND_HOST` 单独改为目标网卡地址，按需开放安全组和主机防火墙。核对 A/AAAA 记录、NAT、长连接超时和 TLS 1.3。勿在 CDN 或 HTTPS 代理终止这段 TLS。不要给外网设备下发 `localhost`、`server` 或 Docker 内部地址。仅启动默认回环 Compose 无法满足外网安装要求。
 3. 保留原项目名、`ZAKURA_SECRET`、数据库、工作区、`node-bootstrap` 和节点状态，先做一致备份。`tls-issuer` 保存离线根和 `device-issuer.crt` 公开指纹依据，`tls-server` 保存独立的 `device-issuer.pem` 签发密钥。两卷须一起加密备份。固定记录与密钥不符或密钥缺失时从匹配备份恢复。API 只读挂载 `tls-server`，禁止把 `tls-issuer` 挂给 API。
-4. 选同一发行版的 `tls-init`、server 和 web。构建 server 镜像时打包本版 Agent 的 Linux、macOS、Windows × amd64、arm64 六个产物，设置可追溯的 `ZAKURA_AGENT_VERSION`。执行 `docker compose config -q` 和 `docker compose run --rm --no-deps tls-init`，沿用已有数据库和 profile。单副本按默认启动迁移，多副本先由单个发布任务执行迁移 46 `runner_device_identity`。依次重建 server、web，检查就绪后再按需升级受管节点。每个 API 副本必须使用相同签发材料和撤销表。
+4. 固定同一发行版的 `tls-init`、server、web 和 node 镜像摘要。发布 `latest` 不会同步现场 Compose、证书或数据库配置；切换前排除 Watchtower 等自动更新，核对运行容器和持久配置，并按[备份和版本切换](#备份和版本切换)验证当前 TLS 环境的恢复点。不能用切换 TLS 之前的备份代替。
+   * 构建 server 镜像时打包本版 Agent 的 Linux、macOS、Windows × amd64、arm64 六个产物，设置可追溯的 `ZAKURA_AGENT_VERSION`。执行 `docker compose config -q` 和 `docker compose run --rm --no-deps tls-init`，沿用已有数据库和 profile。确认 PostgreSQL TCP 使用 `verify-full`，健康检查使用 HTTPS。每个 API 副本必须使用相同签发材料和撤销表。
+   * 使用受管 ACP 的旧 Runner 要先升级。确认节点同时报告 `privateHomeV1` 和 `privateCreateV1`，再恢复受管登录和启动。仅节点在线不够；缺少任一能力时，新 server 会拒绝操作，不会降级写入旧目录。
+   * 单副本按默认启动迁移，多副本先由单个发布任务按序执行迁移 46 `runner_device_identity`、47 `acp_active_homes`。重建 server 并确认就绪，再更新 Web。迁移 47 新建登录目录绑定表，并为 `acp_device_auth_attempts` 增加 `isolated_save`，不搬动或认领旧凭据。首次使用受管账号登录需重新授权；恢复时必须成套保留数据库、原 `ZAKURA_SECRET` 和对应工作区。
 5. 从外网验证公开 HTTPS 的 `/api/livez` 和脚本域名信任链。在公开入口尝试注册和 Hub 应被拒绝，直连 8788 缺客户端证书应在 TLS 层失败。再用空白设备从页面安装，观察在线、心跳、断线重连和一次版本更新。确认原手动设备和受管节点仍在线后才扩大范围。失败时先暂停发布，按[回滚](#回滚)处理，保留 mTLS 校验。
 
 ### 非 Compose 服务端
