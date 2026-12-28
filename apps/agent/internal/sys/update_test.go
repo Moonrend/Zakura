@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -97,6 +98,7 @@ func TestEqualFoldHex(t *testing.T) {
 }
 
 func TestApplyAlreadyCurrentSkipsDownload(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	u, bin, old := testUpdater(t)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
@@ -113,6 +115,7 @@ func TestApplyAlreadyCurrentSkipsDownload(t *testing.T) {
 }
 
 func TestApplyFailuresKeepOriginalAndCleanDownload(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	for _, tc := range []struct {
 		name, sum, payload string
 		status             int
@@ -145,6 +148,7 @@ func TestApplyFailuresKeepOriginalAndCleanDownload(t *testing.T) {
 }
 
 func TestDownloadProgressHashAndStallCancellation(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	data := bytes.Repeat([]byte("download"), 8192)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
@@ -180,6 +184,7 @@ func TestDownloadProgressHashAndStallCancellation(t *testing.T) {
 }
 
 func TestApplyCancelsOnDisconnectAndReleasesLock(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	u, bin, old := testUpdater(t)
 	started := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +216,7 @@ func TestApplyCancelsOnDisconnectAndReleasesLock(t *testing.T) {
 }
 
 func TestApplyAtomicReplacementAndRestartRollback(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix replacement; Windows helper tested separately")
 	}
@@ -300,6 +306,35 @@ func TestWindowsUpdateUsesEncodedPathsAndWaitsBeforeReplace(t *testing.T) {
 	}
 }
 
+func TestDownloadRejectsDowngradeAndUntrustedTLS(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	t.Setenv("ZAKURA_AGENT_CA_FILE", "")
+	var hits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+	}))
+	defer plain.Close()
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	fetch := func() error {
+		_, err := downloadFile(context.Background(), s.URL+"?ticket=not-for-logs", io.Discard, 3*time.Second, nil)
+		return err
+	}
+	if err := fetch(); err == nil || strings.Contains(err.Error(), "not-for-logs") {
+		t.Fatal("untrusted server accepted or download ticket logged")
+	}
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_AGENT_CA_FILE", ca)
+	if err := fetch(); err == nil || !strings.Contains(err.Error(), "307") || hits.Load() != 0 {
+		t.Fatal("did not stop at HTTPS redirect", err)
+	}
+}
+
 func TestUpdateURLSchemeDisableFlagAndEd25519Signature(t *testing.T) {
 	if err := validateUpdateURL("http://example.com/zakura-agent"); err == nil {
 		t.Fatal("non-loopback HTTP update URL was accepted")
@@ -307,6 +342,14 @@ func TestUpdateURLSchemeDisableFlagAndEd25519Signature(t *testing.T) {
 	if err := validateUpdateURL("https://example.com/zakura-agent"); err != nil {
 		t.Fatalf("HTTPS update URL rejected: %v", err)
 	}
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	t.Setenv("ZAKURA_ALLOW_INSECURE_UPDATE_URL", "1")
+	for _, raw := range []string{"http://example.com/bin", "http://127.0.0.1/bin", "https://user@host/bin", "https://host/bin?Token=x", "https://host/bin?access_token=x", "https://host/bin?token=%zz"} {
+		if validateUpdateURL(raw) == nil {
+			t.Fatal("insecure update URL")
+		}
+	}
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	if err := validateUpdateURL("http://127.0.0.1:8787/zakura-agent"); err != nil {
 		t.Fatalf("loopback HTTP update URL rejected: %v", err)
 	}

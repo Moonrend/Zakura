@@ -10,9 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
 
 const (
@@ -121,33 +121,11 @@ func envTruthy(key string) bool {
 	return v != "" && !strings.EqualFold(v, "false") && v != "0"
 }
 
-func isLoopbackHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
 func validateUpdateURL(raw string) error {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Host == "" {
-		return fmt.Errorf("url 必须是 HTTPS 二进制下载地址")
+	if !transport.ValidDownload(raw) {
+		return fmt.Errorf("更新地址必须使用 HTTPS")
 	}
-	switch parsed.Scheme {
-	case "https":
-		return nil
-	case "http":
-		if isLoopbackHost(parsed.Hostname()) || envTruthy("ZAKURA_ALLOW_INSECURE_UPDATE_URL") {
-			return nil
-		}
-		return fmt.Errorf("非本机自更新下载地址必须使用 HTTPS")
-	default:
-		return fmt.Errorf("url 必须是 HTTPS 二进制下载地址")
-	}
+	return nil
 }
 
 func configuredReleasePublicKey() (ed25519.PublicKey, bool, error) {
@@ -386,27 +364,27 @@ func downloadFile(ctx context.Context, url string, dest io.Writer, idleTimeout t
 	// Bound stalled headers and stalled bodies, while allowing a slow but active download.
 	idle := time.AfterFunc(idleTimeout, func() { cancel(fmt.Errorf("下载停滞超过 %s，请检查网络后重试", idleTimeout)) })
 	defer idle.Stop()
+	if err := validateUpdateURL(url); err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = LoopbackAwareProxy
-	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("下载重定向次数过多")
-			}
-			return validateUpdateURL(req.URL.String())
-		},
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = LoopbackAwareProxy
+	tr.TLSClientConfig, err = transport.ClientTLS(false)
+	if err != nil {
+		return "", err
 	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", context.Cause(ctx)
 		}
-		return "", err
+		return "", fmt.Errorf("更新下载连接失败 (%T)", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

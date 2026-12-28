@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
 func TestInstallationConcurrentInitialization(t *testing.T) {
@@ -49,6 +51,7 @@ func TestInstallationConcurrentInitialization(t *testing.T) {
 }
 
 func TestEnrollmentPersistsWithoutContactingServerAgain(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	bootstrapDirectory, state := t.TempDir(), t.TempDir()
 	i, err := Initialize(context.Background(), bootstrapDirectory)
 	if err != nil {
@@ -122,6 +125,7 @@ func TestEnrollmentResponseHandling(t *testing.T) {
 }
 
 func TestEnrollmentWaitCancelsBeforeSetup(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	directory := t.TempDir()
 	if _, err := Initialize(context.Background(), directory); err != nil {
 		t.Fatal(err)
@@ -132,5 +136,54 @@ func TestEnrollmentWaitCancelsBeforeSetup(t *testing.T) {
 	defer cancel()
 	if _, err := Wait(ctx, server.URL, directory, t.TempDir(), "incarnation"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestMigrationMustReconfirmCurrentCredential(t *testing.T) {
+	ctx := context.Background()
+	state := t.TempDir()
+	i, err := Initialize(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previous = "http://server:8787"
+	old := Credential{InstallationID: i.ID, NodeID: "fixture", NodeIncarnation: "first", Token: "rnr_" + strings.Repeat("a", 43)}
+	root, err := statefs.OpenRoot(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err = statefs.Write(root, "node-credential.json", savedCredential{previous, old}, false); err != nil {
+		t.Fatal(err)
+	}
+	var changed atomic.Bool
+	changed.Store(true)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+i.Secret {
+			t.Error("invalid enrollment authorization")
+		}
+		next := old
+		if changed.Load() {
+			next.Token = "rnr_" + strings.Repeat("b", 43)
+		}
+		_ = json.NewEncoder(w).Encode(next)
+	}))
+	defer srv.Close()
+	run := func() error { _, _, err := enroll(ctx, srv.Client(), srv.URL, state, "first", i); return err }
+	t.Setenv("ZAKURA_AGENT_MIGRATE_FROM", "")
+	if run() == nil {
+		t.Fatal("silent migration")
+	}
+	t.Setenv("ZAKURA_AGENT_MIGRATE_FROM", previous)
+	if run() == nil {
+		t.Fatal("accepted rotated token")
+	}
+	changed.Store(false)
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	var saved savedCredential
+	if statefs.Read(root, "node-credential.json", &saved) != nil || saved.Credential != old || saved.ServerURL != srv.URL {
+		t.Fatal("unexpected migration result")
 	}
 }

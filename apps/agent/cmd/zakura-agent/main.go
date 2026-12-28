@@ -22,7 +22,7 @@ import (
 
 func main() {
 	server := flag.String("server", env("ZAKURA_AGENT_SERVER", ""), "控制面 URL，如 https://zakura.example")
-	token := flag.String("token", env("ZAKURA_AGENT_TOKEN", ""), "rnr_ 节点令牌")
+	token := flag.String("token", "", "rnr_ 节点令牌")
 	kind := flag.String("kind", env("ZAKURA_AGENT_KIND", "computer"), "computer 或 server")
 	data := flag.String("data", env("ZAKURA_AGENT_DATA_DIR", sys.DefaultDataDir()), "数据目录")
 	bootstrapDir := flag.String("bootstrap", env("ZAKURA_NODE_BOOTSTRAP_DIR", ""), "Compose 安装凭证目录")
@@ -37,12 +37,28 @@ func main() {
 		return
 	}
 
+	if *token == "" {
+		*token = env("ZAKURA_AGENT_TOKEN", "")
+	}
+	if path := os.Getenv("ZAKURA_AGENT_TOKEN_FILE"); path != "" {
+		if *token != "" {
+			log.Fatal("specify only one node credential source")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) > 4096 {
+			log.Fatal("invalid node credential file")
+		}
+		*token = strings.TrimSpace(string(b))
+	}
 	if *server == "" || *token == "" && *bootstrapDir == "" {
 		fmt.Fprintf(os.Stderr, "用法: zakura-agent -server URL (-token rnr_... | -bootstrap DIR) [-kind computer|server]\n")
 		os.Exit(2)
 	}
 	if *kind != "computer" && *kind != "server" {
 		*kind = "computer"
+	}
+	if err := dial.Validate(*server); err != nil {
+		log.Fatal(err)
 	}
 	sys.SetServerURL(*server)
 	if err := host.EnsureDir(*data); err != nil {

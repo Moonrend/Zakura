@@ -3,18 +3,20 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/agent/workspace"
 )
 
@@ -27,13 +29,21 @@ type savedCredential struct {
 // pre-setup responses are retried without logging credentials or response bodies.
 func Wait(ctx context.Context, server, bootstrapDirectory, stateDirectory, incarnation string) (Credential, error) {
 	server = strings.TrimRight(server, "/")
-	u, err := url.Parse(server)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "http" && u.Scheme != "https" || !workspace.ValidIdentity(incarnation) {
+	u, err := transport.BaseURL(server)
+	if err != nil || !workspace.ValidIdentity(incarnation) {
 		return Credential{}, errors.New("invalid bootstrap server or node identity")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = sys.LoopbackAwareProxy
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = sys.LoopbackAwareProxy
+	tr.TLSClientConfig, err = transport.ClientTLS(true)
+	if err != nil {
+		return Credential{}, err
+	}
+	if u.Scheme == "https" && len(tr.TLSClientConfig.Certificates) == 0 {
+		return Credential{}, errors.New("managed enrollment requires a client certificate")
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for {
 		if err := ctx.Err(); err != nil {
 			return Credential{}, err
@@ -66,12 +76,18 @@ func enroll(ctx context.Context, client *http.Client, server, stateDirectory, in
 	var saved savedCredential
 	err = statefs.Read(root, "node-credential.json", &saved)
 	if err == nil {
-		if saved.ServerURL != server || !validCredential(saved.Credential, installation.ID, incarnation) {
+		if !validCredential(saved.Credential, installation.ID, incarnation) {
 			return Credential{}, false, errors.New("stored node enrollment identity changed")
 		}
-		return saved.Credential, false, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+		if saved.ServerURL == server {
+			return saved.Credential, false, nil
+		}
+		// Explicit move only: re-enroll on the trusted mTLS listener and require
+		// exactly the current installation, incarnation, node and token below.
+		if saved.ServerURL == "" || saved.ServerURL != os.Getenv("ZAKURA_AGENT_MIGRATE_FROM") || !strings.HasPrefix(server, "https://") {
+			return Credential{}, false, errors.New("stored node enrollment identity changed")
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Credential{}, false, err
 	}
 	body, _ := json.Marshal(Request{InstallationID: installation.ID, NodeIncarnation: incarnation})
@@ -83,6 +99,10 @@ func enroll(ctx context.Context, client *http.Client, server, stateDirectory, in
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
+		var invalid *tls.CertificateVerificationError
+		if errors.As(err, &invalid) {
+			return Credential{}, false, errors.New("node enrollment certificate verification failed")
+		}
 		return Credential{}, true, nil
 	}
 	defer response.Body.Close()
@@ -103,11 +123,17 @@ func enroll(ctx context.Context, client *http.Client, server, stateDirectory, in
 		return Credential{}, false, err
 	}
 	defer unlock()
+	prior := saved
 	if err := statefs.Read(root, "node-credential.json", &saved); err == nil {
-		if saved.ServerURL != server || saved.Credential != credential {
+		if saved.Credential != credential || saved.ServerURL != server && saved != prior {
 			return Credential{}, false, errors.New("concurrent node enrollment changed identity")
 		}
-	} else if errors.Is(err, fs.ErrNotExist) {
+		if saved.ServerURL != server {
+			if err := statefs.Write(root, "node-credential.json", savedCredential{server, credential}, true); err != nil {
+				return Credential{}, false, err
+			}
+		}
+	} else if errors.Is(err, fs.ErrNotExist) && prior.ServerURL == "" {
 		if err := statefs.Write(root, "node-credential.json", savedCredential{server, credential}, false); err != nil {
 			return Credential{}, false, err
 		}

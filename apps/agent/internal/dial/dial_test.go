@@ -1,6 +1,7 @@
 package dial
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -20,6 +21,18 @@ func TestHubURL(t *testing.T) {
 	if got != "wss://zakura.example/app/api/runtime-nodes/hub" {
 		t.Fatalf("got %s", got)
 	}
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	for _, raw := range []string{"http://127.0.0.1", "ws://localhost", "ftp://server", "https://u:p@example", "wss://example/?token=x", "https://foo/#x"} {
+		if _, err := hubURL(raw); err == nil {
+			t.Fatal("accepted unsafe hub URL")
+		}
+	}
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
+	for _, raw := range []string{"ws://runner", "http://10.0.0.1", "http://localhost.evil"} {
+		if _, err := hubURL(raw); err == nil {
+			t.Fatal("non-local dev exception")
+		}
+	}
 	got, err = hubURL("http://127.0.0.1:8787")
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +43,7 @@ func TestHubURL(t *testing.T) {
 }
 
 func TestConcurrentRPCAndHeartbeatWritesAndCancellation(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	verified := make(chan error, 1)
@@ -44,6 +58,10 @@ func TestConcurrentRPCAndHeartbeatWritesAndCancellation(t *testing.T) {
 		var hello rpc.Msg
 		if err := ws.ReadJSON(&hello); err != nil {
 			verified <- err
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer test" || r.URL.RawQuery != "" || hello.Type != "hello" || bytes.Contains(hello.Params, []byte("token")) {
+			verified <- fmt.Errorf("invalid handshake or repeated credential")
 			return
 		}
 		const count = 200

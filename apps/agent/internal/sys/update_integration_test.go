@@ -2,7 +2,9 @@ package sys
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 // Exercise a real foreground agent, download, RPC response, exec and new WSS
 // session. No installed service or Docker daemon is needed.
 func TestForegroundAgentSelfUpdateReconnects(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "")
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix exec integration")
 	}
@@ -42,8 +45,12 @@ func TestForegroundAgentSelfUpdateReconnects(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	var baseURL string
 	ready := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-ready
+		if r.TLS == nil || r.TLS.Version != tls.VersionTLS13 {
+			t.Error("missing TLS 1.3")
+			return
+		}
 		if r.URL.Path == "/binary" {
 			w.Header().Set("Content-Length", fmt.Sprint(len(updated)))
 			_, _ = w.Write(updated)
@@ -88,6 +95,11 @@ func TestForegroundAgentSelfUpdateReconnects(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	trust := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(trust, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_AGENT_CA_FILE", trust)
 	baseURL = server.URL
 	close(ready)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

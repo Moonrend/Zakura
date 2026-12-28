@@ -35,6 +35,7 @@ func TestDialFixtureProcess(t *testing.T) {
 }
 
 func TestRemoteInteractiveAndRequestCancellation(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	t.Setenv("ZAKURA_SANDBOX_ENABLED", "0")
 	verified := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

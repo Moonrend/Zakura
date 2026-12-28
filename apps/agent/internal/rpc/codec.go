@@ -29,9 +29,8 @@ func Err(id, message string) Msg {
 	return Msg{Type: "res", ID: id, OK: &f, Error: message}
 }
 
-func Hello(token, version, kind string) Msg {
+func Hello(version, kind string) Msg {
 	p, _ := json.Marshal(map[string]string{
-		"token":   token,
 		"version": version,
 		"kind":    kind,
 	})

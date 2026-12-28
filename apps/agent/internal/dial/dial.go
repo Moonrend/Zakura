@@ -2,11 +2,11 @@ package dial
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/rpc"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
 
 type Config struct {
@@ -37,7 +38,7 @@ func Loop(ctx context.Context, cfg Config) {
 			backoff = time.Second
 		}
 		if err != nil {
-			log.Printf("zakura-agent: 连接断开: %v，%s 后重试", err, backoff)
+			log.Printf("zakura-agent: 连接断开 (%T)，%s 后重试", err, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -59,6 +60,10 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	hdr.Set("Authorization", "Bearer "+cfg.Token)
 	dialer := *websocket.DefaultDialer
 	dialer.Proxy = sys.LoopbackAwareProxy
+	dialer.TLSClientConfig, err = transport.ClientTLS(true)
+	if err != nil {
+		return err
+	}
 	c, _, err := dialer.DialContext(ctx, u, hdr)
 	if err != nil {
 		return err
@@ -66,6 +71,18 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	defer c.Close()
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if tc, ok := c.UnderlyingConn().(*tls.Conn); ok {
+		// A continuously busy socket must not outlive its verified peer chain.
+		chain := tc.ConnectionState().VerifiedChains[0]
+		end := chain[0].NotAfter
+		for _, cert := range chain {
+			if cert.NotAfter.Before(end) {
+				end = cert.NotAfter
+			}
+		}
+		expiry := time.AfterFunc(time.Until(end), cancel)
+		defer expiry.Stop()
+	}
 	stopClose := context.AfterFunc(connCtx, func() { _ = c.Close() })
 	defer stopClose()
 
@@ -77,7 +94,7 @@ func connectOnce(ctx context.Context, cfg Config) error {
 		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return c.WriteJSON(m)
 	}
-	if err := write(rpc.Hello(cfg.Token, sys.Version, cfg.Kind)); err != nil {
+	if err := write(rpc.Hello(sys.Version, cfg.Kind)); err != nil {
 		return err
 	}
 
@@ -165,24 +182,33 @@ func connectOnce(ctx context.Context, cfg Config) error {
 }
 
 func hubURL(server string) (string, error) {
-	s := strings.TrimRight(strings.TrimSpace(server), "/")
-	if s == "" {
-		return "", os.ErrInvalid
+	base := strings.TrimSpace(server)
+	if strings.HasPrefix(base, "wss://") {
+		base = "https://" + strings.TrimPrefix(base, "wss://")
 	}
-	u, err := url.Parse(s)
+	if strings.HasPrefix(base, "ws://") {
+		base = "http://" + strings.TrimPrefix(base, "ws://")
+	}
+	u, err := transport.BaseURL(base)
 	if err != nil {
 		return "", err
 	}
-	switch u.Scheme {
-	case "http":
+	if u.Scheme == "http" {
 		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	case "ws", "wss":
-	default:
+	} else {
 		u.Scheme = "wss"
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/runtime-nodes/hub"
-	u.RawQuery = ""
 	return u.String(), nil
+}
+
+// Reject invalid startup settings rather than retrying a downgrade indefinitely.
+func Validate(server string) error {
+	if _, err := hubURL(server); err != nil {
+		return err
+	}
+	if _, err := transport.ClientTLS(true); err != nil {
+		return errors.New("invalid agent TLS credentials or trust bundle")
+	}
+	return nil
 }
