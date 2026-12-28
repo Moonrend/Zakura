@@ -46,7 +46,7 @@ func (h *handler) authorizeRunnerNode(r *http.Request, nodeID string) bool {
 		return false
 	}
 	for key := range query {
-		if strings.EqualFold(key, "token") {
+		if strings.EqualFold(key, "token") || strings.EqualFold(key, "access_token") {
 			return false
 		}
 	}
@@ -322,7 +322,8 @@ func validRunnerInstallURL(raw string) bool {
 
 func (h *handler) runnerInstallURLs() (control, server string, ok bool) {
 	control = strings.TrimRight(h.deps.PublicURL, "/")
-	server = strings.TrimRight(h.runnerServerURL(), "/")
+	// The public API cannot establish a node identity when mTLS is disabled.
+	server = strings.TrimRight(h.deps.RunnerURL, "/")
 	return control, server, validRunnerInstallURL(control) && validRunnerInstallURL(server)
 }
 

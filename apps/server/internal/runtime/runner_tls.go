@@ -2,16 +2,8 @@ package runtime
 
 import (
 	"net/http"
-	"strings"
 	"time"
 )
-
-func (h *handler) runnerServerURL() string {
-	if h.deps.RunnerURL != "" {
-		return h.deps.RunnerURL
-	}
-	return strings.TrimRight(h.deps.PublicURL, "/")
-}
 
 // Only the dedicated listener verifies node certificates against the operator's
 // CA. No CN, request Host, forwarded certificate, or agent-supplied ID is trusted.

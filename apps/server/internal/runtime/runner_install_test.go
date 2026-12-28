@@ -101,9 +101,12 @@ func TestRunnerInstallerCommands(t *testing.T) {
 			t.Fatal("generated an insecure installation package")
 		}
 	}
-	d.PublicURL, d.RunnerURL = "https://control.test", "http://localhost"
-	if pkg := h.runnerInstallPackage(node, token, ""); pkg["installToken"] != nil {
-		t.Fatal("generated an installation credential for an HTTP runner endpoint")
+	d.PublicURL = "https://control.test"
+	for _, endpoint := range []string{"", "http://localhost"} {
+		d.RunnerURL = endpoint
+		if pkg := h.runnerInstallPackage(node, token, ""); pkg["installToken"] != nil || pkg["installCurl"] != nil || pkg["installPs1"] != nil {
+			t.Fatal("generated an installation credential without a secure Runner listener")
+		}
 	}
 }
 
@@ -129,6 +132,7 @@ func TestRunnerInstallerDownloads(t *testing.T) {
 			{"https://control.test/node/", "?kind=server", "Bearer " + token, 200},
 			{"https://control.test/node/", "?token=" + token, "", 401},
 			{"https://control.test/node/", "?kind=server&token=x", "Bearer " + token, 401},
+			{"https://control.test/node/", "?ACCESS_TOKEN=x", "Bearer " + token, 401},
 			{"https://control.test/node/", "", token, 401},
 			{"https://control.test/other/", "", "Bearer " + token, 401},
 			{"http://control.test/node/", "", "Bearer " + token, 401},
