@@ -1,11 +1,12 @@
 "use client";
 
+import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ChevronRight, Loader2, Plus } from "lucide-react";
-import { SettingsHeader } from "@/components/settings-shell";
+import { SettingsSection, SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -96,30 +97,32 @@ export default function SpacesListPage() {
       ) : list.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">还没有空间</p>
       ) : (
-        <ul className="divide-y">
-          {list.map((space) => (
-            <li key={space.id}>
-              <Link
-                href={`/dashboard/spaces/${encodeURIComponent(space.id)}`}
-                className="flex min-h-14 items-center gap-3 rounded-lg px-1 hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring sm:gap-6 sm:px-3"
-              >
-                <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                  <span className="truncate font-medium sm:text-[15px]" title={space.name}>
-                    {space.name}
+        <SettingsSection>
+          <FluidList role="list" gapClick={false} className="-mx-2 -my-2 space-y-1">
+            {list.map((space) => (
+              <FluidItem role="listitem" key={space.id}>
+                <Link
+                  href={`/dashboard/spaces/${encodeURIComponent(space.id)}`}
+                  className="flex min-h-14 items-center gap-3 rounded-lg px-2 active:bg-selected focus-visible:ring-2 focus-visible:ring-ring sm:gap-6"
+                >
+                  <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                    <span className="truncate font-medium sm:text-[15px]" title={space.name}>
+                      {space.name}
+                    </span>
+                    {space.isDefault && <span className="shrink-0 text-xs text-muted-foreground">默认</span>}
                   </span>
-                  {space.isDefault && <span className="shrink-0 text-xs text-muted-foreground">默认</span>}
-                </span>
-                <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
-                  {space.agentCount} 个 Bot
-                </span>
-                <span className="flex w-12 shrink-0">
-                  <WorkspaceStatus status={space.workspaceStatus} />
-                </span>
-                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              </Link>
-            </li>
-          ))}
-        </ul>
+                  <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+                    {space.agentCount} 个 Bot
+                  </span>
+                  <span className="flex w-12 shrink-0">
+                    <WorkspaceStatus status={space.workspaceStatus} />
+                  </span>
+                  <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              </FluidItem>
+            ))}
+          </FluidList>
+        </SettingsSection>
       )}
 
       <Dialog

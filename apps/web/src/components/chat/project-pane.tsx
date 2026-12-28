@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { FolderKanban, FolderOpen, Loader2, Plus, Settings2 } from "lucide-react";
@@ -166,7 +167,7 @@ export function ProjectSettingsPane({
 
   return (
     <div className={cn("mx-auto flex w-full max-w-2xl flex-col gap-5 px-4 py-6", className)}>
-      <div className="space-y-3">
+      <SettingsSection>
         <div className="space-y-1.5">
           <Label htmlFor="proj-name">名称</Label>
           <Input id="proj-name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -199,10 +200,9 @@ export function ProjectSettingsPane({
             保存
           </Button>
         </div>
-      </div>
+      </SettingsSection>
 
-      <div className="space-y-2 border-t border-border/40 pt-4">
-        <div className="text-sm font-medium">工作区目录</div>
+      <SettingsSection title="工作区目录">
         {project.hasWorkspace ? (
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="truncate text-muted-foreground">{project.path}</span>
@@ -235,20 +235,19 @@ export function ProjectSettingsPane({
             </Button>
           </div>
         )}
-      </div>
+      </SettingsSection>
 
       {project.hasWorkspace ? (
-        <div className="space-y-2 border-t border-border/40 pt-4">
-          <div className="text-sm font-medium">目录内配置</div>
+        <SettingsSection title="目录内配置">
           <p className="text-xs text-muted-foreground">
             AGENTS.md、技能和 hooks 仍写在工作区里，与上面的对话指令相互独立。
           </p>
           <ProjectConfigPanel agentId={agentId} slug={project.slug} />
-        </div>
+        </SettingsSection>
       ) : null}
 
       {onDelete ? (
-        <div className="border-t border-border/40 pt-4">
+        <div className="flex justify-end">
           <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(project.slug)}>
             删除项目
           </Button>

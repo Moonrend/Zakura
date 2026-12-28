@@ -162,7 +162,7 @@ export function RunLogDrawer({
         <SheetHeader>
           <SheetTitle>运行日志</SheetTitle>
         </SheetHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4">
+        <div className="mx-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-2 p-3">
           <div className="text-xs text-muted-foreground">{rows.length} 条事件</div>
           <div className="flex items-center gap-2">
             <Label htmlFor="log-verbose" className="text-xs text-muted-foreground">
@@ -171,8 +171,8 @@ export function RunLogDrawer({
             <Switch id="log-verbose" checked={verbose} onCheckedChange={setVerbose} />
           </div>
         </div>
-        <ScrollArea className="mt-2 min-h-0 flex-1 border-t">
-          <div className="flex flex-col divide-y text-sm">
+        <ScrollArea className="mt-2 min-h-0 flex-1">
+          <div className="flex flex-col gap-1 text-sm">
             {rows.map((ev) => (
               <div key={ev.id} className="space-y-1 px-4 py-3 wrap-anywhere">
                 <div className="flex flex-wrap items-baseline gap-x-2">

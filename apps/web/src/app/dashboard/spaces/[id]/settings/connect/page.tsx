@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AgentPlatformsPanel } from "@/components/agent-platforms-panel";
@@ -94,7 +95,7 @@ function SpaceConnectPageContent() {
   if (!space) return <PageLoading />;
 
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
       <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">接入</h1>
 
       <Tabs
@@ -116,10 +117,12 @@ function SpaceConnectPageContent() {
               {membersError.message}
             </p>
           ) : null}
-          <AgentPlatformsPanel
-            spaceId={spaceId}
-            memberAgents={members.spaceId === spaceId ? members.agents : []}
-          />
+          <SettingsSection aria-label="消息平台">
+            <AgentPlatformsPanel
+              spaceId={spaceId}
+              memberAgents={members.spaceId === spaceId ? members.agents : []}
+            />
+          </SettingsSection>
         </TabsContent>
 
         <TabsContent value="access" className="mt-4">

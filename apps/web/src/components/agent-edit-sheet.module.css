@@ -1,11 +1,4 @@
 .editor {
-  --background: #fafafa;
-  --popover: #fff;
-  --foreground: #171717;
-  --muted: #f2f2f2;
-  --muted-foreground: #666;
-  --border: #e4e4e4;
-  --input: #dadada;
   --sans: Geist, "Geist Sans", Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   color: var(--foreground);
   font-family: var(--sans);
@@ -13,17 +6,6 @@
     "calt" 0,
     "rlig",
     "ss11";
-  box-shadow: none;
-}
-
-:global(.dark) .editor {
-  --background: #111;
-  --popover: #191919;
-  --foreground: #ededed;
-  --muted: #242424;
-  --muted-foreground: #a8a8a8;
-  --border: #303030;
-  --input: #393939;
 }
 
 .editor :is(button, a, summary) {
@@ -52,7 +34,7 @@
   width: 100%;
   min-width: 0;
   border: 1px solid var(--input);
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
   background: var(--popover);
   padding: 8px 12px;
   line-height: 24px;
@@ -92,7 +74,7 @@
   min-height: 36px;
   min-width: 36px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
 }
 .action:hover:not(:disabled) {
   background: var(--muted);
@@ -115,7 +97,7 @@
 }
 .choice {
   min-height: 44px;
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
 }
 .choice:has(:checked):not(:has(.dot)) {
   border-color: var(--foreground);

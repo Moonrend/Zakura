@@ -184,7 +184,7 @@ function SpaceDetailPageContent() {
       <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @2xl:flex">
         <div className="flex min-w-0 flex-1 flex-col items-start @2xl:flex-row @2xl:items-center @2xl:gap-3">
           <h1
-            className="max-w-full truncate font-heading text-xl font-semibold tracking-tight @2xl:text-2xl"
+            className="max-w-full truncate font-heading text-[28px] font-normal tracking-tight @2xl:text-[34px]"
             title={space.name}
           >
             {space.name}

@@ -148,7 +148,7 @@ export default function SpaceApprovalsPage() {
     (gate?.provider === "llm" || Boolean(gate?.llmModel));
 
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
       <header className="flex items-center justify-between gap-2">
         <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">审批</h1>
         {status !== "idle" && <SettingsSaveIndicator status={status} error={error} />}
@@ -184,7 +184,7 @@ export default function SpaceApprovalsPage() {
           </SettingsRow>
 
           <Disclosure open={config.policy === "ai"}>
-            <div className="mt-2.5 divide-y divide-border/60 border-t border-border/60 pt-1">
+            <div className="mt-3 rounded-xl bg-surface-2 p-3 sm:p-4">
               <SettingsRow
                 label="审批模型"
                 description="模型无法确定或建议拒绝时，转为人工确认。"
@@ -252,11 +252,12 @@ export default function SpaceApprovalsPage() {
               </SettingsRow>
 
               <SettingsRow
+                htmlFor="approval-read-only"
                 label="自动放行已知只读工具"
                 description="读取文件、目录、技能、会话和网页可免审。命令和外部工具仍需审查。"
               >
                 <Switch
-                  aria-label="自动放行已知只读工具"
+                  id="approval-read-only"
                   checked={config.autoAllowReadOnly !== false}
                   onCheckedChange={(value) =>
                     update({ autoAllowReadOnly: Boolean(value) })
@@ -344,7 +345,7 @@ function MatcherEditor({
         }
       >
         {value.length > 0 ? (
-          <ul className="divide-y text-sm">
+          <ul className="space-y-1 text-sm">
             {value.map((matcher) => (
               <li key={matcher} className="flex items-center justify-between gap-2 py-1">
                 <code className="min-w-0 whitespace-pre-wrap">{matcher}</code>
@@ -380,7 +381,7 @@ function MatcherEditor({
       </SpaceSettingsSection>
 
       <Dialog open={editing} onOpenChange={setEditing}>
-        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
+        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
             <DialogDescription>

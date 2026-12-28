@@ -613,7 +613,7 @@ export function AgentPlatformsPanel({
         {!agentBindings.length && <p className="text-sm text-muted-foreground">尚未接入消息平台</p>}
         <Button size="sm" className="ml-auto" onClick={openAdd}><Plus />添加平台</Button>
       </div>
-      <div className="divide-y">
+      <div className="space-y-1">
         {agentBindings.map((b) => {
           const pendingCount = b.settings.pendingUsers?.length ?? 0;
           const hasWebhookIssue =
@@ -627,7 +627,7 @@ export function AgentPlatformsPanel({
               key={b.id}
               type="button"
               onClick={() => openBinding(b)}
-              className="group flex w-full items-center gap-3 py-3 text-left"
+              className="group flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring active:bg-selected"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
@@ -656,7 +656,7 @@ export function AgentPlatformsPanel({
                   </span>
                 </p>
               </div>
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             </button>
           );
         })}
@@ -665,7 +665,7 @@ export function AgentPlatformsPanel({
 
       {/* ---- Sheet ---- */}
       <Sheet open={sheetOpen} onOpenChange={(o) => !o && closeSheet()}>
-        <SheetContent side="right" className="data-[side=right]:w-full overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md shadow-none sm:border-l [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+        <SheetContent side="right" className="data-[side=right]:w-full overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md sm:border-l">
           <SheetHeader className="flex-row flex-wrap items-center justify-between gap-2 pr-12">
             <SheetTitle>
               {editingBinding
@@ -683,7 +683,7 @@ export function AgentPlatformsPanel({
 
           <div className="flex flex-col gap-5 px-4 pb-6">
             {!editingId && !platform && (
-                <div className="divide-y">
+                <div className="space-y-1">
                   {!remotePlatforms.length && <p className="text-sm text-muted-foreground">暂无可用平台，请检查连接器配置。</p>}
                   {remotePlatforms.map((c) => {
                     const p = platformFromRef(c.ref);
@@ -692,7 +692,7 @@ export function AgentPlatformsPanel({
                         key={c.ref}
                         type="button"
                         onClick={() => setPlatform(p)}
-                        className="flex w-full items-center gap-3 py-3 text-left hover:bg-muted"
+                        className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring active:bg-selected"
                       >
                         <span className="text-sm font-medium">
                           {platformLabels[p] ?? c.name}
@@ -822,7 +822,7 @@ export function AgentPlatformsPanel({
                 {/* 4. Webhook Status (Auto-Webhook vs Copyable Webhook) */}
                 {editingId && platform !== "zakurabot" ? (
                   isAutoWebhook ? (
-                    <div className="space-y-2 border-t pt-3 text-sm">
+                    <div className="space-y-2 rounded-xl bg-surface-2 p-3 text-sm">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 font-medium text-foreground">
                           {editingBinding?.webhookStatus === "active" ? (
@@ -859,7 +859,7 @@ export function AgentPlatformsPanel({
                       ) : null}
                     </div>
                   ) : webhookUrl ? (
-                    <div className="space-y-3 border-t pt-3">
+                    <div className="space-y-3 rounded-xl bg-surface-2 p-3">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-medium text-foreground">
@@ -886,7 +886,7 @@ export function AgentPlatformsPanel({
                       </div>
 
                       {Object.entries(generatedSecrets).map(([k, secretVal]) => (
-                        <div key={k} className="space-y-1 border-t border-border/60 pt-2">
+                        <div key={k} className="space-y-1 pt-2">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-medium text-foreground">
                               {generatedSecretLabels[k] ?? k}（仅本次可复制）
@@ -932,7 +932,7 @@ export function AgentPlatformsPanel({
                   </button>
 
                   {showMoreOptions ? (
-                    <div className="mt-3 space-y-4 border-l-2 border-border/60 pl-3">
+                    <div className="mt-3 space-y-4 rounded-xl bg-surface-2 p-3">
                       <div className="space-y-1">
                         <Label htmlFor="binding-label">显示名称</Label>
                         <Input
@@ -1118,7 +1118,7 @@ function PendingUsers({
   return (
     <div className="space-y-2">
       <div className="text-xs font-medium text-foreground">待审批访问申请（{users.length}）</div>
-      <ul className="divide-y divide-border rounded-md border border-border">
+      <ul className="space-y-1 rounded-xl bg-surface-2 py-1">
         {users.map((u) => (
           <li key={u.userKey} className="flex items-center justify-between gap-2 px-3 py-2">
             <div className="min-w-0 text-xs">

@@ -46,7 +46,7 @@ function SpaceComputerPageContent() {
   }
 
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
       <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">工作区</h1>
 
       <Tabs value={tab} onValueChange={handleTabChange}>

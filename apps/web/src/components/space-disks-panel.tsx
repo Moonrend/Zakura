@@ -199,7 +199,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
             暂无数据盘
           </p>
         ) : (
-          <ul className="divide-y border-y">
+          <ul className="space-y-2">
             {data.disks.map((disk) => {
               const node = nodes.find((item) => item.id === disk.nodeId);
               const online = node?.status === "online";
@@ -338,7 +338,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
           if (!busy) setCreating(open);
         }}
       >
-        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
+        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>新建数据盘</DialogTitle>
             <DialogDescription>
@@ -435,7 +435,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
           if (!open && !busy) setEditing(null);
         }}
       >
-        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
+        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>重命名数据盘</DialogTitle>
             <DialogDescription className="sr-only">

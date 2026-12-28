@@ -133,12 +133,12 @@ export function BotMainControls({
             <p className="text-muted-foreground">这个会话还没有后台任务。</p>
           )}
           {tasks && tasks.length > 0 && (
-            <div className="bot-work-list max-h-44 shrink-0 overflow-y-auto overscroll-contain" aria-label="任务列表">
+            <div className="bot-work-list max-h-44 shrink-0 space-y-1 overflow-y-auto overscroll-contain rounded-xl bg-surface-2 p-1" aria-label="任务列表">
               {tasks.map((task) => (
                 <button
                   key={task.id} data-status={task.status} type="button" disabled={busy} aria-pressed={task.id === target}
                   onClick={() => { setTarget(task.id); setSubmitError(""); }}
-                  className={cn("flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted", task.id === target && "bg-muted")}
+                  className={cn("flex w-full items-center gap-2 min-h-10 rounded-lg px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-selected", task.id === target && "bg-selected")}
                 >
                   <span className="min-w-0 flex-1 line-clamp-2 text-pretty" title={task.title || task.id}>{task.title || task.id}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">
@@ -148,7 +148,7 @@ export function BotMainControls({
               ))}
             </div>
           )}
-          <div className="flex items-start justify-between gap-2 border-t pt-3">
+          <div className="flex items-start justify-between gap-2 pt-1">
             <h3 className="min-w-0 text-base font-semibold text-pretty">{target ? selected?.title || "任务详情" : "新建任务"}</h3>
             {target && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setTarget(""); setSubmitError(""); }}><Plus />新建任务</Button>}
           </div>

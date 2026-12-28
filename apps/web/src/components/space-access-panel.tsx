@@ -272,7 +272,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
         {keys.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂无密钥</p>
         ) : (
-          <ul className="divide-y">
+          <ul className="space-y-2">
             {keys.map((key) => (
               <li key={key.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                 <div className="min-w-0">
@@ -319,7 +319,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
           </div>
         </div>
 
-        <div className="border-t border-border/60 pt-2.5">
+        <div className="py-1">
           <SettingsRow
             label="允许外部客户端访问工作区文件"
             htmlFor="mcp-expose-fs"
@@ -336,12 +336,12 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
           </SettingsRow>
         </div>
 
-        <div className="border-t border-border/60 pt-2">
+        <div className="rounded-xl bg-surface-2 px-3 py-1">
           <button
             type="button"
             aria-expanded={mcpDetailsOpen}
             onClick={() => setMcpDetailsOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 rounded-[6px] py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="flex w-full items-center justify-between gap-2 min-h-10 rounded-lg text-left text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
             <span>客户端配置与 OAuth</span>
             <ChevronRight
@@ -436,12 +436,12 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
           </div>
         </div>
 
-        <div className="border-t border-border/60 pt-2">
+        <div className="rounded-xl bg-surface-2 px-3 py-1">
           <button
             type="button"
             aria-expanded={gatewayEnvOpen}
             onClick={() => setGatewayEnvOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 rounded-[6px] py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="flex w-full items-center justify-between gap-2 min-h-10 rounded-lg text-left text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
             <span>环境变量</span>
             <ChevronRight
@@ -478,7 +478,7 @@ export function SpaceAccessPanel({ space }: { space: SpaceItem }) {
           setOpen(value);
         }}
       >
-        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
+        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{created ? "密钥已创建" : "创建密钥"}</DialogTitle>
             <DialogDescription>

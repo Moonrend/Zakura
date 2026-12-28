@@ -1,5 +1,6 @@
 "use client";
 
+import { Card } from "@/components/ui/card";
 import { useId } from "react";
 import Link from "next/link";
 import { MessageSquare, Pencil } from "lucide-react";
@@ -45,13 +46,13 @@ export function AgentCard({
       : null);
 
   return (
-    <div className="flex items-center rounded-xl border bg-card pr-1">
+    <Card className="flex-row items-center gap-0 overflow-visible py-0 pr-1 hover:shadow-surface-3">
       <Link
         href={chatAgentHref(agent.id)}
         aria-label={`与 ${agent.name} 对话`}
         aria-describedby={description ? descriptionId : undefined}
         title={`与 ${agent.name} 对话`}
-        className="group flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
+        className="group flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-2xl px-3 py-2 transition-colors hover:bg-hover active:bg-selected focus-visible:outline-2 focus-visible:outline-ring"
       >
         <BotAvatar
           name={agent.name}
@@ -83,6 +84,6 @@ export function AgentCard({
       >
         <Pencil aria-hidden="true" className="size-4" />
       </button>
-    </div>
+    </Card>
   );
 }

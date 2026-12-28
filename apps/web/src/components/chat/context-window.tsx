@@ -105,7 +105,7 @@ export function ContextWindowButton({
       </Tooltip>
 
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent className="sm:max-w-md">
+        <SheetContent className="overflow-y-auto sm:max-w-md">
           <SheetHeader>
             <SheetTitle>内容窗口</SheetTitle>
             <SheetDescription>
@@ -159,7 +159,7 @@ export function ContextWindowButton({
               </div>
             </div>
 
-            <div className="divide-y divide-border/50">
+            <div className="space-y-1 rounded-xl bg-surface-2 p-2">
               <div className="flex items-center justify-between px-3 py-2">
                 <span className="text-muted-foreground">消息</span>
                 <span className="font-medium tabular-nums">

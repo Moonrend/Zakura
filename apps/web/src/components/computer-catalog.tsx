@@ -123,7 +123,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
         ) : attached.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂无其他电脑</p>
         ) : (
-          <div className="divide-y border-y">
+          <div className="space-y-2">
             {attached.map((c) => (
               <ComputerCard key={c.id} computer={c} spaceId={spaceId} base={base} onChanged={load} />
             ))}
@@ -354,7 +354,7 @@ function AddComputerDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="rounded-[6px] shadow-none [overflow-wrap:anywhere] max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="[overflow-wrap:anywhere] max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{computer ? `编辑 ${computer.name}` : "添加电脑"}</DialogTitle>
           <DialogDescription>

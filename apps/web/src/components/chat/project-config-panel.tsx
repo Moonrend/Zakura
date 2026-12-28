@@ -252,7 +252,7 @@ export function ProjectConfigPanel({
           {config.skills.length === 0 ? (
             <p className="text-sm text-muted-foreground">这个项目还没有技能</p>
           ) : (
-            <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border/75 bg-card">
+            <ul className="space-y-1 rounded-xl bg-surface-2 p-2">
               {config.skills.map((s) => (
                 <li key={s.path} className="flex items-start gap-2 px-3.5 py-2.5 transition-colors hover:bg-hover">
                   <button

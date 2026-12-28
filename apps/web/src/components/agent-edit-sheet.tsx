@@ -271,7 +271,7 @@ function AgentEditor({
         showCloseButton={false}
         className={cn(
           styles.editor,
-          "gap-0 border-l bg-background p-0 shadow-none data-[side=right]:w-full sm:max-w-[460px]",
+          "gap-0 bg-background p-0 data-[side=right]:w-full sm:max-w-[460px]",
         )}
       >
         <SheetTitle className="sr-only">编辑 Bot</SheetTitle>
@@ -353,7 +353,7 @@ function AgentEditor({
                     onChange={(e) => update({ description: e.target.value })}
                     className={cn(styles.field, "mt-2 min-h-11 resize-y")}
                   />
-                  <fieldset className="mt-5 flex min-w-0 items-center gap-4 border-y py-2">
+                  <fieldset className="mt-5 flex min-w-0 items-center gap-4 rounded-xl bg-card px-3 py-1 shadow-surface-2">
                     <legend className="sr-only">默认模型</legend>
                     <span aria-hidden className={cn(styles.caption, "shrink-0")}>
                       模型
@@ -406,10 +406,10 @@ function AgentEditor({
                         ],
                   )}
                 />
-                <details className="group mt-4 border-t" hidden={expanded}>
-                  <summary className="flex min-h-12 list-none items-center justify-between text-sm [&::-webkit-details-marker]:hidden">
+                <details className="group mt-4 rounded-xl bg-card px-3 shadow-surface-2 open:pb-3" hidden={expanded}>
+                  <summary className="flex min-h-12 list-none items-center justify-between text-sm transition-colors hover:text-muted-foreground active:text-foreground [&::-webkit-details-marker]:hidden">
                     更多设置
-                    <ChevronDown className="mr-2 size-4 group-open:rotate-180" />
+                    <ChevronDown className="mr-2 size-4 transition-transform duration-150 ease-fluid group-open:rotate-180 motion-reduce:transition-none" />
                   </summary>
                   {extraSection?.(state.followUpMode, (followUpMode) =>
                     update({ followUpMode }, true),
@@ -438,7 +438,7 @@ function AgentEditor({
                 </details>
               </div>
               {!hideChatButton && !expanded && (
-                <div className="flex shrink-0 justify-end border-t px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] sm:px-6">
+                <div className="flex shrink-0 justify-end bg-popover px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] sm:px-6">
                   <Link href={chatAgentHref(agentId)} className={styles.primary} onClick={flush}>
                     <MessageSquare className="size-4" />
                     开始对话

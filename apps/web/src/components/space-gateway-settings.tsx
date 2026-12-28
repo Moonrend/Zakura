@@ -276,7 +276,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
           </Button>
         </SettingsRow>
 
-        <div className="space-y-3 border-t border-border/60 pt-3.5">
+        <div className="space-y-3 rounded-xl bg-surface-2 p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
               <div className="text-sm font-medium text-foreground">
@@ -385,7 +385,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
           if (!savingDefaults) setDefaultsOpen(open);
         }}
       >
-        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
+        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>协议请求默认参数</DialogTitle>
             <DialogDescription>
