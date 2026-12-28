@@ -410,7 +410,7 @@ func (h *handler) listMemoryProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	agents := []map[string]any{}
 	var ams []models.Agent
-	if e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ?", p.TenantID).Order("name").Find(&ams).Error; e == nil {
+	if e := h.deps.Gorm.WithContext(r.Context()).Select("id,name,slug,enable_memory,space_id,memory_provider_id").Where("tenant_id = ?", p.TenantID).Order("name").Find(&ams).Error; e == nil {
 		for _, a := range ams {
 			id := ""
 			if a.ID != nil {

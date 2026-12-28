@@ -1339,12 +1339,12 @@ func (h *handler) agentProgress(w http.ResponseWriter, r *http.Request) {
 		Image    *string `gorm:"column:image"`
 		Status   *string `gorm:"column:status"`
 	}
-	err = h.deps.Gorm.WithContext(r.Context()).Table("managed_containers").Select("docker_id,image,status").Where("tenant_id = ? AND space_id = ?", p.TenantID, space.ID).Order("created_at DESC").Limit(1).Take(&containerRow).Error
+	err = workspaceContainerRows(h.deps.Gorm.WithContext(r.Context()), space).Select("docker_id,image,status").Order("created_at DESC").Take(&containerRow).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		statusErr(w, err)
 		return
 	}
-	if containerRow.Status != nil {
+	if containerRow.Status != nil && workspaceStatus != "error" {
 		workspaceStatus = *containerRow.Status
 	}
 	workspaceImage := any(nil)
@@ -1354,6 +1354,7 @@ func (h *handler) agentProgress(w http.ResponseWriter, r *http.Request) {
 		workspaceImage = *space.WorkspaceImage
 	}
 	phase := "idle"
+	var progressError any
 	running := workspaceStatus == "starting"
 	done := workspaceStatus == "running"
 	if running {
@@ -1362,20 +1363,22 @@ func (h *handler) agentProgress(w http.ResponseWriter, r *http.Request) {
 		phase = "ready"
 	} else if workspaceStatus == "error" {
 		phase = "error"
+		// An Agent-scoped client need not have access to Space diagnostics.
+		progressError = "Workspace unavailable"
 	}
 	percent := 0
 	if done {
 		percent = 100
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"agent": map[string]any{"id": agent.ID, "lastError": agent.LastError},
+		"agent": map[string]any{"id": agent.ID, "lastError": nil},
 		"workspace": map[string]any{
 			"status": workspaceStatus, "dockerId": containerRow.DockerID, "image": workspaceImage,
 			"running": workspaceStatus == "running",
 		},
 		"progress": map[string]any{
 			"agentId": agent.ID, "phase": phase, "percent": percent, "running": running,
-			"done": done, "error": agent.LastError, "events": []any{}, "updatedAt": h.store.now().UnixMilli(),
+			"done": done, "error": progressError, "events": []any{}, "updatedAt": h.store.now().UnixMilli(),
 		},
 	})
 }

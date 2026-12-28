@@ -31,7 +31,7 @@ type workspaceFS struct{ root string }
 
 func (h *handler) workspaceFor(ctx context.Context, tenant, agent string) (workspaceFS, error) {
 	var m models.Agent
-	e := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, agent).Take(&m).Error
+	e := h.deps.Gorm.WithContext(ctx).Select("space_id").Where("tenant_id = ? AND id = ?", tenant, agent).Take(&m).Error
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		return workspaceFS{}, ErrNotFound
 	}
@@ -696,7 +696,7 @@ func (h *handler) fsExtract(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) spaceForAgent(ctx context.Context, tenant, agent string) (string, error) {
 	var m models.Agent
-	e := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, agent).Take(&m).Error
+	e := h.deps.Gorm.WithContext(ctx).Select("space_id").Where("tenant_id = ? AND id = ?", tenant, agent).Take(&m).Error
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		e = ErrNotFound
 	}

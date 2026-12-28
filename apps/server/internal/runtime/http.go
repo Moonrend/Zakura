@@ -282,6 +282,7 @@ func (h *handler) spaceDTO(ctx context.Context, tenant string, x Space) map[stri
 }
 func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[string]any {
 	out := object(a)
+	out["lastError"] = nil // Nullable for older clients. Run failures belong to their messages.
 	space, e := h.store.GetSpace(ctx, tenant, a.SpaceID)
 	if e == nil {
 		needs := space.EnableComputer && space.WorkspaceKind == "container"
@@ -297,7 +298,7 @@ func (h *handler) agentDTO(ctx context.Context, tenant string, a Agent) map[stri
 			Image    sql.NullString `gorm:"column:image"`
 			Status   sql.NullString `gorm:"column:status"`
 		}
-		if err := h.deps.Gorm.WithContext(ctx).Table("managed_containers").Select("docker_id,image,status").Where("tenant_id=? AND space_id=? AND purpose='workspace'", tenant, space.ID).Order("created_at DESC").Take(&container).Error; err == nil {
+		if err := workspaceContainerRows(h.deps.Gorm.WithContext(ctx), space).Select("docker_id,image,status").Order("created_at DESC").Take(&container).Error; err == nil && status != "error" {
 			status = container.Status.String
 		}
 		out["spaceName"] = space.Name
@@ -518,6 +519,7 @@ func (h *handler) createAgent(w http.ResponseWriter, r *http.Request) {
 		EnableMemory     *bool           `json:"enableMemory"`
 		MemoryProviderID *string         `json:"memoryProviderId"`
 		CreateAPIKey     *bool           `json:"createApiKey"`
+		LegacyLastError  *string         `json:"lastError"` // Accept and ignore older clients' echoed field.
 		EnableComputer   *bool           `json:"enableComputer"`
 		WorkspaceImage   *string         `json:"workspaceImage"`
 		AvatarColor      *string         `json:"avatarColor"`
@@ -612,12 +614,13 @@ func (h *handler) getAgent(w http.ResponseWriter, r *http.Request) {
 		CreatedAt string `gorm:"column:created_at"`
 		UpdatedAt string `gorm:"column:updated_at"`
 	}
-	if h.deps.Gorm.WithContext(r.Context()).Table("managed_containers").Select("id,COALESCE(docker_id,'') AS docker_id,name,image,status,created_at,updated_at").Where("tenant_id=? AND space_id=? AND purpose='workspace'", p.TenantID, x.SpaceID).Order("created_at DESC").Take(&container).Error == nil {
+	space, spaceErr := h.store.GetSpace(r.Context(), p.TenantID, x.SpaceID)
+	if spaceErr == nil && workspaceContainerRows(h.deps.Gorm.WithContext(r.Context()), space).Select("id,COALESCE(docker_id,'') AS docker_id,name,image,status,created_at,updated_at").Order("created_at DESC").Take(&container).Error == nil {
 		out["workspaceContainer"] = map[string]any{"id": container.ID, "dockerId": container.DockerID, "name": container.Name, "image": container.Image, "status": container.Status, "createdAt": container.CreatedAt, "updatedAt": container.UpdatedAt}
 	} else {
 		out["workspaceContainer"] = nil
 	}
-	if space, err := h.store.GetSpace(r.Context(), p.TenantID, x.SpaceID); err == nil {
+	if spaceErr == nil {
 		supported := space.EnableComputer && space.WorkspaceKind != "host"
 		out["desktop"] = map[string]any{"enabled": supported, "supported": supported, "computer": supported, "browser": supported, "display": func() any {
 			if supported {

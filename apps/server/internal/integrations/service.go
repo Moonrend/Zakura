@@ -33,7 +33,7 @@ func merge(dst map[string]any, src map[string]any) {
 }
 func (h *handler) installationConfig(ctx context.Context, tenant, agent, ref string) (map[string]any, error) {
 	var owner models.Agent
-	if e := h.deps.Gorm.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, agent).First(&owner).Error; e != nil {
+	if e := h.deps.Gorm.WithContext(ctx).Select("space_id").Where("tenant_id = ? AND id = ?", tenant, agent).First(&owner).Error; e != nil {
 		return nil, e
 	}
 	if e := h.migrateSpaceConnectors(ctx, tenant, owner.SpaceID); e != nil {

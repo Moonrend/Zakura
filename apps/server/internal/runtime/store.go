@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/agentconfig"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
@@ -322,7 +323,6 @@ type agentColumns struct {
 	EnableMemory     bool    `gorm:"column:enable_memory"`
 	MemoryProviderID *string `gorm:"column:memory_provider_id"`
 	Config           string  `gorm:"column:config_json"`
-	LastError        *string `gorm:"column:last_error"`
 	AvatarColor      *string `gorm:"column:avatar_color"`
 	AvatarShape      *string `gorm:"column:avatar_shape"`
 	AvatarURL        *string `gorm:"column:avatar_url"`
@@ -331,10 +331,10 @@ type agentColumns struct {
 }
 
 func (c agentColumns) agent() Agent {
-	return Agent{ID: c.ID, TenantID: c.TenantID, SpaceID: c.SpaceID, Name: c.Name, Slug: c.Slug, Description: c.Description, EnableMemory: c.EnableMemory, MemoryProviderID: c.MemoryProviderID, Config: json.RawMessage(c.Config), LastError: c.LastError, AvatarColor: c.AvatarColor, AvatarShape: c.AvatarShape, AvatarURL: c.AvatarURL, CreatedAt: parseTime(c.CreatedAt), UpdatedAt: parseTime(c.UpdatedAt)}
+	return Agent{ID: c.ID, TenantID: c.TenantID, SpaceID: c.SpaceID, Name: c.Name, Slug: c.Slug, Description: c.Description, EnableMemory: c.EnableMemory, MemoryProviderID: c.MemoryProviderID, Config: agentconfig.Read(c.Config), AvatarColor: c.AvatarColor, AvatarShape: c.AvatarShape, AvatarURL: c.AvatarURL, CreatedAt: parseTime(c.CreatedAt), UpdatedAt: parseTime(c.UpdatedAt)}
 }
 
-const agentColumnsList = "id,tenant_id,space_id,name,slug,description,enable_memory,memory_provider_id,config_json,last_error,avatar_color,avatar_shape,avatar_url,created_at,updated_at"
+const agentColumnsList = "id,tenant_id,space_id,name,slug,description,enable_memory,memory_provider_id,config_json,avatar_color,avatar_shape,avatar_url,created_at,updated_at"
 
 func isLegacyBotGroupAgent(a Agent) bool {
 	if strings.TrimSpace(a.Description) == "Bot group" {
@@ -398,14 +398,14 @@ func (s *Store) CreateAgent(ctx context.Context, tenant string, in Agent) (Agent
 	if len(in.Config) == 0 {
 		in.Config = json.RawMessage(`{}`)
 	}
-	var config map[string]any
-	if json.Unmarshal(in.Config, &config) != nil || config == nil {
-		return Agent{}, errors.New("invalid agent configuration")
+	config, err := agentconfig.Normalize(string(in.Config))
+	if err != nil {
+		return Agent{}, err
 	}
-	in.Config, _ = json.Marshal(config)
+	in.Config = config
 	in.CreatedAt = now
 	in.UpdatedAt = now
-	err := s.deps.Gorm.WithContext(ctx).Table("agents").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "space_id": in.SpaceID, "name": in.Name, "slug": in.Slug, "description": in.Description, "enable_memory": in.EnableMemory, "memory_provider_id": in.MemoryProviderID, "config_json": validJSON(in.Config, "{}"), "last_error": in.LastError, "avatar_color": in.AvatarColor, "avatar_shape": in.AvatarShape, "avatar_url": in.AvatarURL, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error
+	err = s.deps.Gorm.WithContext(ctx).Table("agents").Create(map[string]any{"id": in.ID, "tenant_id": tenant, "space_id": in.SpaceID, "name": in.Name, "slug": in.Slug, "description": in.Description, "enable_memory": in.EnableMemory, "memory_provider_id": in.MemoryProviderID, "config_json": validJSON(in.Config, "{}"), "avatar_color": in.AvatarColor, "avatar_shape": in.AvatarShape, "avatar_url": in.AvatarURL, "created_at": runtimeTimeString(now), "updated_at": runtimeTimeString(now)}).Error
 	if err != nil {
 		return Agent{}, err
 	}

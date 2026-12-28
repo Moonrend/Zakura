@@ -1716,7 +1716,7 @@ func (h *handler) migrateLegacyScopedPlugins(ctx context.Context) {
 				continue
 			}
 			var ag models.Agent
-			if h.deps.Gorm.WithContext(ctx).Where("id = ?", agentID).Take(&ag).Error != nil {
+			if h.deps.Gorm.WithContext(ctx).Select("tenant_id").Where("id = ?", agentID).Take(&ag).Error != nil {
 				continue
 			}
 			var cfg struct {

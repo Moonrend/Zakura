@@ -86,7 +86,7 @@ func (h *handler) resourceSpace(r *http.Request, space, agent string) (string, e
 	p := principal(r)
 	if agent != "" {
 		var row models.Agent
-		if e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND id = ?", p.TenantID, agent).First(&row).Error; e != nil {
+		if e := h.deps.Gorm.WithContext(r.Context()).Select("space_id").Where("tenant_id = ? AND id = ?", p.TenantID, agent).First(&row).Error; e != nil {
 			return "", e
 		}
 		if space != "" && space != row.SpaceID {

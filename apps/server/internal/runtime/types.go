@@ -37,7 +37,6 @@ type Agent struct {
 	EnableMemory     bool            `json:"enableMemory"`
 	MemoryProviderID *string         `json:"memoryProviderId"`
 	Config           json.RawMessage `json:"config"`
-	LastError        *string         `json:"lastError"`
 	AvatarColor      *string         `json:"avatarColor"`
 	AvatarShape      *string         `json:"avatarShape"`
 	AvatarURL        *string         `json:"avatarUrl"`
