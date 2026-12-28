@@ -28,7 +28,7 @@ function matchesPrefix(pathname: string, prefix: string): boolean {
 
 export function resolveDashboardHub(
   pathname: string,
-  opts: { multiTenant: boolean; isPlatformAdmin: boolean },
+  opts: { multiTenant: boolean; isPlatformAdmin: boolean; role?: string },
 ): DashboardHub | null {
   if (
     pathname.startsWith("/dashboard/spaces") ||
@@ -122,6 +122,7 @@ export function resolveDashboardHub(
     matchesPrefix(pathname, "/dashboard/keys") ||
     matchesPrefix(pathname, "/dashboard/tool-calls")
   ) {
+    const managesTeam = opts.role === "owner" || opts.role === "admin";
     const tabs: HubTab[] = [
       {
         id: "team",
@@ -173,18 +174,20 @@ export function resolveDashboardHub(
             {
               id: "usage",
               href: "/dashboard/settings/usage",
-              label: "成员用量",
+              label: managesTeam || opts.isPlatformAdmin ? "成员用量" : "我的用量",
               matches: (p: string) =>
                 matchesPrefix(p, "/dashboard/settings/usage"),
             },
           ]
         : []),
     ];
-    const activeIndex = Math.max(
-      0,
-      tabs.findIndex((t) => t.matches(pathname)),
-    );
-    return { id: "settings", label: "系统设置导航", tabs, activeIndex };
+    const visible = tabs.filter((tab) => {
+      if (tab.id === "identity") return managesTeam;
+      if (tab.id === "audit") return managesTeam || opts.isPlatformAdmin;
+      return true;
+    });
+    const activeIndex = visible.findIndex((tab) => tab.matches(pathname));
+    return { id: "settings", label: "系统设置导航", tabs: visible, activeIndex };
   }
 
   return null;

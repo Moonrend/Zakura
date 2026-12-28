@@ -54,9 +54,9 @@ export function ConfirmDialogProvider({ children }: { children: React.ReactNode 
       <Dialog open={Boolean(request)} onOpenChange={(open) => !open && finish(false)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{request?.title}</DialogTitle>
+            <DialogTitle className="pr-7 leading-6 wrap-anywhere">{request?.title}</DialogTitle>
             {request?.description ? (
-              <DialogDescription>{request.description}</DialogDescription>
+              <DialogDescription className="wrap-anywhere">{request.description}</DialogDescription>
             ) : null}
           </DialogHeader>
           <DialogFooter>

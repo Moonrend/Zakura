@@ -15,6 +15,7 @@ import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { ImageUpdateProvider } from "@/components/image-update-status";
@@ -23,6 +24,12 @@ type MeResponse = MeInfo & {
   user?: { id: string; name?: string | null; email?: string; avatarRev?: number };
   tenant: MeInfo["tenant"] & { id?: string; onboardingCompleted?: boolean };
 };
+
+function DashboardContextLabel({ label }: { label: string }) {
+  const { isMobile, open } = useSidebar();
+  if (open && !isMobile) return null;
+  return <span className="ml-auto min-w-0 truncate text-sm text-muted-foreground">{label}</span>;
+}
 
 function shouldForceOnboarding(pathname: string) {
   return (
@@ -99,6 +106,7 @@ export default function DashboardLayout({
   const hub = me
     ? resolveDashboardHub(pathname, {
         multiTenant: !!me.multiTenant,
+        role: me.role,
         isPlatformAdmin: !!me.isPlatformAdmin,
       })
     : null;
@@ -128,9 +136,7 @@ export default function DashboardLayout({
               <div className="mx-auto flex min-h-12 max-w-[var(--content-max)] items-center gap-3 px-4 md:gap-5 md:px-6">
                 <SidebarTrigger aria-label="切换侧栏" className="-ml-2 size-9 rounded-[6px]" />
                 {hub ? <DashboardHubSubnav hub={hub} /> : null}
-                <span className="ml-auto min-w-0 truncate text-sm text-muted-foreground md:group-has-[[data-state=expanded]]/sidebar-wrapper:hidden">
-                  {pathname.startsWith("/dashboard/admin") ? "平台后台" : me.tenant.name}
-                </span>
+                <DashboardContextLabel label={pathname.startsWith("/dashboard/admin") ? "平台后台" : me.tenant.name} />
               </div>
             </header>
             <div key={pathname} className="scrollbar-subtle min-h-0 flex-1 overflow-auto">

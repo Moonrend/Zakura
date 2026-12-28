@@ -18,21 +18,23 @@ export default function TenantUserUsagePage() {
   const router = useRouter();
   const saas = me.edition === "saas" || me.multiTenant === true;
 
+  const admin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
   useEffect(() => {
     if (!saas) router.replace("/dashboard/settings/team");
-  }, [saas, router]);
+    else if (!admin) router.replace("/dashboard/settings/usage");
+  }, [saas, admin, router]);
 
   const [member, setMember] = useState("");
   useEffect(() => {
-    if (!saas || !userId) return;
+    if (!saas || !admin || !userId) return;
     let active = true;
     void api<{ person: Person }>(`/api/tenant/people/${encodeURIComponent(userId)}`)
       .then(({ person }) => { if (active) setMember(personName(person)); })
       .catch(() => { if (active) setMember(""); });
     return () => { active = false; };
-  }, [saas, userId]);
+  }, [saas, admin, userId]);
 
-  if (!saas) return null;
+  if (!saas || !admin) return null;
 
   return (
     <div className="settings-page">

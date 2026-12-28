@@ -3,7 +3,7 @@
   container: settings / inline-size;
 }
 
-.page :is([data-slot="button"], [data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
+.page :is(input[type="text"], [data-slot="button"], [data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
   border-radius: 6px;
   min-height: 36px;
   max-width: 100%;

@@ -5,6 +5,20 @@ import { Check, Loader2, AlertCircle, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SaveStatus } from "@/hooks/use-auto-save";
 
+export function SettingsLoadError({ label, error, onRetry }: {
+  label: string;
+  error: string;
+  onRetry: () => void;
+}) {
+  return (
+    <SettingsSection title={label} action={
+      <button className="min-h-9 text-sm underline underline-offset-4" onClick={onRetry} type="button" aria-label={`重新加载${label}`}>重试</button>
+    }>
+      <p role="alert" className="text-sm text-destructive">{error}</p>
+    </SettingsSection>
+  );
+}
+
 export function SettingsLinks({ title, base, items }: {
   title: string;
   base: string;
