@@ -1,16 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
+  ChevronUp,
   Loader2,
   MessageSquare,
+  Pencil,
   Pipette,
+  Play,
   Puzzle,
   RotateCcw,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, invalidateApiCache } from "@/lib/api";
@@ -46,6 +50,7 @@ import { Label } from "@/components/ui/label";
 import { ProgressLinear } from "@/components/ui/progress-linear";
 import {
   Sheet,
+  SheetClose,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -100,6 +105,217 @@ function mergeSaveStatus(primary: SaveStatus, secondary?: SaveStatus): SaveStatu
   return "idle";
 }
 
+function BotIdentity({
+  state,
+  onName,
+  onColor,
+  onShape,
+  onReset,
+}: {
+  state: AgentFormState;
+  onName: (name: string) => void;
+  onColor: (color: string | null, immediate?: boolean) => void;
+  onShape: (shape: string) => void;
+  onReset: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const name = state.name || "Agent";
+  const shape = normalizeBotShape(state.avatarShape);
+  const color = resolveBotColor(name, state.avatarColor);
+  const preset = state.avatarColor
+    ? BOT_COLOR_PRESETS.find((item) => item.value.toLowerCase() === color.toLowerCase())
+    : null;
+  const custom = Boolean(state.avatarColor && !preset);
+  const colorLabel = state.avatarColor ? preset?.label ?? color : "跟随名称自动配色";
+  const shapeLabel = BOT_SHAPE_PRESETS.find((option) => option.id === shape)?.label;
+  const colors = [
+    { id: "auto", label: "跟随名称自动配色", value: resolveBotColor(name, null) },
+    ...BOT_COLOR_PRESETS,
+  ];
+  const mood = expanded ? PREVIEW_MOODS[previewIndex] : "idle";
+
+  function toggleAppearance() {
+    setExpanded(!expanded);
+    setPreviewIndex(0);
+  }
+
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleAppearance();
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <div className="flex items-center gap-4">
+        <button
+          ref={trigger}
+          type="button"
+          aria-label="编辑头像"
+          aria-description={`${shapeLabel}，${colorLabel}`}
+          title={expanded ? "收起头像设置" : "编辑头像"}
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={toggleAppearance}
+          className="group relative flex size-16 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          <AgentCharacter
+            ariaHidden
+            mood={mood}
+            name={name}
+            color={state.avatarColor}
+            shape={shape}
+            className="size-14"
+            svgClassName="size-14"
+          />
+          <span className="absolute right-0 bottom-0 grid size-6 place-items-center rounded-full border bg-popover group-hover:bg-muted">
+            {expanded ? <ChevronUp className="size-4" /> : <Pencil className="size-3.5" />}
+          </span>
+        </button>
+        <div className="min-w-0 flex-1 space-y-2">
+          <Label htmlFor="agent-sheet-name">名称</Label>
+          <Input
+            id="agent-sheet-name"
+            value={state.name}
+            onChange={(event) => onName(event.target.value)}
+            placeholder="Bot 名称"
+            autoComplete="off"
+            className="h-10 font-medium md:text-base"
+          />
+        </div>
+      </div>
+
+      <div id={id} hidden={!expanded}>
+        {expanded && (
+          <div className="mt-3 space-y-3 border-b pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              <button
+                type="button"
+                className="flex min-h-10 cursor-pointer items-center gap-2 rounded text-sm hover:underline focus-visible:outline-2"
+                onClick={() => setPreviewIndex((index) => (index + 1) % PREVIEW_MOODS.length)}
+              >
+                <Play className="size-3.5" />
+                预览动作
+                <span aria-live="polite" className="text-muted-foreground">{moodLabels[mood]}</span>
+              </button>
+              {(state.avatarColor || shape !== "blob") && (
+                <button
+                  type="button"
+                  className="flex min-h-10 cursor-pointer items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2"
+                  onClick={() => {
+                    onReset();
+                    trigger.current?.focus();
+                  }}
+                >
+                  <RotateCcw className="size-3.5" />恢复默认
+                </button>
+              )}
+            </div>
+            <fieldset className="min-w-0">
+              <legend className="mb-1 text-sm font-medium">
+                颜色
+                <span className="ml-2 font-normal text-muted-foreground">
+                  {colorLabel}
+                </span>
+              </legend>
+              <div className="grid grid-cols-7 gap-y-1">
+                {colors.map((option) => {
+                  const auto = option.id === "auto";
+                  const selected = auto ? !state.avatarColor : preset?.id === option.id;
+                  return (
+                    <label
+                      key={option.id}
+                      title={option.label}
+                      className="relative grid h-11 place-items-center rounded-md hover:bg-muted has-focus-visible:outline-2"
+                    >
+                      <input
+                        type="radio"
+                        name={`${id}-color`}
+                        aria-label={option.label}
+                        checked={selected}
+                        onChange={() => onColor(auto ? null : option.value)}
+                        className="absolute inset-0 size-full cursor-pointer opacity-0"
+                      />
+                      <span
+                        style={{ backgroundColor: option.value, color: resolveBotEyeColor(option.value) }}
+                        className={cn(
+                          "pointer-events-none grid size-7 place-items-center rounded-full border border-foreground/15",
+                          selected && "outline-2 outline-offset-2 outline-foreground",
+                        )}
+                      >
+                        {auto ? <Sparkles className="size-4" /> : selected && <Check className="size-4" />}
+                      </span>
+                    </label>
+                  );
+                })}
+                <label title="自定义颜色" className="relative grid h-11 place-items-center rounded-md hover:bg-muted has-focus-visible:outline-2">
+                  <input
+                    type="color"
+                    aria-label="选择自定义头像颜色"
+                    value={/^#[0-9a-f]{6}$/i.test(color) ? color : "#228aff"}
+                    onChange={(event) => onColor(event.target.value, false)}
+                    className="absolute inset-0 size-full cursor-pointer opacity-0"
+                  />
+                  <span
+                    style={custom ? { backgroundColor: color, color: resolveBotEyeColor(color) } : undefined}
+                    className={cn(
+                      "pointer-events-none grid size-7 place-items-center rounded-full border border-dashed border-muted-foreground",
+                      custom && "border-solid outline-2 outline-offset-2 outline-foreground",
+                    )}
+                  >
+                    <Pipette className="size-4" />
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+            <fieldset className="min-w-0">
+              <legend className="mb-2 text-sm font-medium">样式</legend>
+              <div className="grid grid-cols-4 gap-1">
+                {BOT_SHAPE_PRESETS.map((option) => (
+                  <label
+                    key={option.id}
+                    className={cn(
+                      "relative flex flex-col items-center gap-1 rounded-lg py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground",
+                      "has-focus-visible:outline-2 has-focus-visible:outline-offset-1",
+                      shape === option.id && "bg-muted font-medium text-foreground ring-1 ring-foreground/60 ring-inset",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name={`${id}-shape`}
+                      aria-label={option.label}
+                      checked={shape === option.id}
+                      onChange={() => onShape(option.id)}
+                      className="absolute inset-0 size-full cursor-pointer opacity-0"
+                    />
+                    <AgentCharacter
+                      mood="idle"
+                      staticFrame
+                      ariaHidden
+                      name={name}
+                      color={state.avatarColor}
+                      shape={option.id}
+                      className="pointer-events-none size-8"
+                      svgClassName="size-8"
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AgentEditSheet({
   agentId,
   spaceId,
@@ -119,14 +335,12 @@ export function AgentEditSheet({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [deleting, setDeleting] = useState(false);
-  const [previewMoodIdx, setPreviewMoodIdx] = useState(0);
 
   const validAgentId = agentId && !gatewaySpaceId(agentId) ? agentId : null;
 
   useEffect(() => {
     if (!open || !validAgentId) return;
     let alive = true;
-    setPreviewMoodIdx(0);
     setLoading(true);
     setLoadError(null);
     invalidateApiCache(`/api/agents/${validAgentId}`);
@@ -315,10 +529,10 @@ export function AgentEditSheet({
 
   async function handleDelete() {
     if (!validAgentId || deleting) return;
-    const label = state?.name?.trim() || "该 Agent";
+    const label = state?.name?.trim() || "此 Bot";
     const confirmed = await confirm({
-      title: `删除 Agent「${label}」？`,
-      description: "将永久删除该 Agent 及其对话记录，此操作不可撤销。",
+      title: `删除 Bot「${label}」？`,
+      description: "将永久删除此 Bot 及其对话记录，此操作不可撤销。",
       confirmLabel: "删除",
       destructive: true,
     });
@@ -329,7 +543,7 @@ export function AgentEditSheet({
       await api(`/api/agents/${encodeURIComponent(validAgentId)}`, {
         method: "DELETE",
       });
-      toast.success("已删除 Agent");
+      toast.success("已删除 Bot");
       onOpenChange(false);
       onDeleted?.(validAgentId);
     } catch (err) {
@@ -345,31 +559,28 @@ export function AgentEditSheet({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent className="flex w-full flex-col gap-0 border-l border-border/70 bg-popover p-0 shadow-surface-6 sm:max-w-md">
-        <SheetHeader className="sticky top-0 z-10 border-b border-border/60 bg-popover px-5 py-3.5 pr-12">
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-foreground/90 dark:bg-muted/70">
-                <AgentCharacter
-                  mood="idle"
-                  name={state?.name ?? "Agent"}
-                  color={state?.avatarColor}
-                  shape={state?.avatarShape}
-                />
-              </span>
-              <SheetTitle className="truncate">
-                {ready && state?.name.trim() ? state.name.trim() : "Agent 设置"}
-              </SheetTitle>
-            </div>
-            <SettingsSaveIndicator status={combinedStatus} error={combinedError} />
+      <SheetContent
+        showCloseButton={false}
+        className={cn(
+          "gap-0 border-l border-border/70 bg-popover p-0 shadow-surface-6 data-[side=right]:w-full sm:max-w-md",
+          "[&_label:has(:focus-visible)]:outline-foreground [&_button:focus-visible]:outline-foreground",
+        )}
+      >
+        <SheetHeader className="shrink-0 flex-row items-center gap-3 border-b border-border/60 py-2 pr-2 pl-4 sm:pl-5">
+          <SheetTitle className="shrink-0">编辑 Bot</SheetTitle>
+          <SheetDescription className="sr-only">修改名称、头像、简介、系统提示词和默认模型。</SheetDescription>
+          <div role="status" className="ml-auto min-w-0">
+            <SettingsSaveIndicator status={combinedStatus} error={combinedError} className="max-w-full" />
           </div>
-          <SheetDescription className="sr-only">Agent 设置</SheetDescription>
+          <SheetClose render={<Button variant="ghost" size="icon" className="size-10" />} aria-label="关闭">
+            <X className="size-4" />
+          </SheetClose>
         </SheetHeader>
 
         {loading && !ready ? (
           <div className="space-y-4 px-5 py-6">
             <ProgressLinear indeterminate />
-            <p className="text-xs text-muted-foreground">正在加载 Agent 配置…</p>
+            <p role="status" className="text-sm text-muted-foreground">正在加载设置…</p>
           </div>
         ) : loadError ? (
           <div className="space-y-3 px-5 py-6">
@@ -386,234 +597,15 @@ export function AgentEditSheet({
           </div>
         ) : state && validAgentId ? (
           <>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              {(() => {
-                const activeShape = normalizeBotShape(state.avatarShape);
-                const resolvedColor = resolveBotColor(
-                  state.name || "Agent",
-                  state.avatarColor,
-                );
-                const autoColor = resolveBotColor(state.name || "Agent", null);
-                const activeColorNorm = state.avatarColor
-                  ? resolveBotColor(state.name || "Agent", state.avatarColor).toLowerCase()
-                  : null;
-                const matchedPreset = activeColorNorm
-                  ? BOT_COLOR_PRESETS.find(
-                      (p) => p.value.toLowerCase() === activeColorNorm,
-                    )
-                  : null;
-                const isCustomColor = Boolean(activeColorNorm && !matchedPreset);
-                const hasCustomAppearance =
-                  Boolean(state.avatarColor) || activeShape !== "blob";
-                const previewMood =
-                  PREVIEW_MOODS[previewMoodIdx % PREVIEW_MOODS.length] ?? "idle";
-                const activeShapeLabel =
-                  BOT_SHAPE_PRESETS.find((s) => s.id === activeShape)?.label ??
-                  "水滴";
-                const activeColorLabel = !state.avatarColor
-                  ? "跟随名称自动配色"
-                  : (matchedPreset?.label ?? state.avatarColor);
-
-                return (
-                  <div className="space-y-3 border-b border-border/60 pb-4">
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPreviewMoodIdx(
-                            (idx) => (idx + 1) % PREVIEW_MOODS.length,
-                          )
-                        }
-                        title="点击切换表情预览"
-                        aria-label="点击切换 Bot 表情预览"
-                        className="press group relative flex size-14 shrink-0 items-center justify-center rounded-xl bg-background shadow-surface-2 ring-1 ring-border/60 transition-shadow hover:shadow-surface-3"
-                      >
-                        <AgentCharacter
-                          mood={previewMood}
-                          name={state.name || "Agent"}
-                          color={state.avatarColor}
-                          shape={activeShape}
-                          className="size-12"
-                          svgClassName="size-11"
-                        />
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-foreground">
-                            Bot 头像样式与颜色
-                          </span>
-                          {hasCustomAppearance ? (
-                            <button
-                              type="button"
-                              onClick={resetAppearance}
-                              className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
-                            >
-                              <RotateCcw className="size-3" />
-                              默认
-                            </button>
-                          ) : null}
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {activeShapeLabel} · {activeColorLabel} ·{" "}
-                          {moodLabels[previewMood]}（点击头像预览动作）
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-muted-foreground">
-                        颜色
-                      </span>
-                      <div
-                        role="radiogroup"
-                        aria-label="Bot 头像颜色"
-                        className="flex flex-wrap items-center gap-2"
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={!state.avatarColor}
-                          aria-label="自动配色（跟随名称）"
-                          title="自动配色（跟随名称）"
-                          onClick={() => updateAvatarColor(null)}
-                          style={{ backgroundColor: autoColor }}
-                          className={cn(
-                            "press relative inline-flex size-7 items-center justify-center rounded-full ring-1 ring-black/10 transition-transform dark:ring-white/15",
-                            !state.avatarColor &&
-                              "ring-2 ring-foreground ring-offset-2 ring-offset-popover",
-                          )}
-                        >
-                          <Sparkles
-                            className="size-3.5"
-                            style={{ color: resolveBotEyeColor(autoColor) }}
-                          />
-                        </button>
-
-                        {BOT_COLOR_PRESETS.map((preset) => {
-                          const selected =
-                            activeColorNorm === preset.value.toLowerCase();
-                          const checkColor = resolveBotEyeColor(preset.value);
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              aria-label={preset.label}
-                              title={preset.label}
-                              onClick={() => updateAvatarColor(preset.value)}
-                              style={{ backgroundColor: preset.value }}
-                              className={cn(
-                                "press relative inline-flex size-7 items-center justify-center rounded-full ring-1 ring-black/10 transition-transform dark:ring-white/15",
-                                selected &&
-                                  "ring-2 ring-foreground ring-offset-2 ring-offset-popover",
-                              )}
-                            >
-                              {selected ? (
-                                <Check
-                                  className="size-3.5 stroke-[2.6]"
-                                  style={{ color: checkColor }}
-                                />
-                              ) : null}
-                            </button>
-                          );
-                        })}
-
-                        <label
-                          title="自定义颜色"
-                          aria-label="自定义颜色"
-                          style={
-                            isCustomColor
-                              ? { backgroundColor: resolvedColor }
-                              : undefined
-                          }
-                          className={cn(
-                            "press relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-dashed border-border bg-background text-muted-foreground transition-colors hover:text-foreground",
-                            isCustomColor &&
-                              "border-solid ring-2 ring-foreground ring-offset-2 ring-offset-popover",
-                          )}
-                        >
-                          <input
-                            type="color"
-                            aria-label="选择自定义头像颜色"
-                            value={
-                              /^#[0-9a-fA-F]{6}$/.test(resolvedColor)
-                                ? resolvedColor
-                                : "#228aff"
-                            }
-                            onChange={(e) =>
-                              updateAvatarColor(e.target.value, false)
-                            }
-                            className="sr-only"
-                          />
-                          <Pipette
-                            className="size-3.5"
-                            style={
-                              isCustomColor
-                                ? { color: resolveBotEyeColor(resolvedColor) }
-                                : undefined
-                            }
-                          />
-                        </label>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-muted-foreground">
-                        样式
-                      </span>
-                      <div
-                        role="radiogroup"
-                        aria-label="Bot 头像样式"
-                        className="grid grid-cols-4 gap-1.5"
-                      >
-                        {BOT_SHAPE_PRESETS.map((preset) => {
-                          const selected = activeShape === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => updateAvatarShape(preset.id)}
-                              className={cn(
-                                "press flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition-colors",
-                                selected
-                                  ? "border-foreground/55 bg-background font-medium text-foreground shadow-surface-1"
-                                  : "border-transparent bg-background/55 text-muted-foreground hover:bg-background hover:text-foreground",
-                              )}
-                            >
-                              <AgentCharacter
-                                mood="idle"
-                                staticFrame
-                                ariaHidden
-                                name={state.name || "Agent"}
-                                color={state.avatarColor}
-                                shape={preset.id}
-                                className="size-7"
-                                svgClassName="size-7"
-                              />
-                              <span className="truncate leading-tight">
-                                {preset.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="agent-sheet-name">名称</Label>
-                <Input
-                  id="agent-sheet-name"
-                  value={state.name}
-                  onChange={(e) => updateText("name", e.target.value)}
-                  placeholder="Agent 名称"
-                />
-              </div>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
+              <BotIdentity
+                key={validAgentId}
+                state={state}
+                onName={(name) => updateText("name", name)}
+                onColor={updateAvatarColor}
+                onShape={updateAvatarShape}
+                onReset={resetAppearance}
+              />
 
               <div className="space-y-1.5">
                 <Label htmlFor="agent-sheet-description">简介</Label>
@@ -622,7 +614,8 @@ export function AgentEditSheet({
                   rows={2}
                   value={state.description}
                   onChange={(e) => updateText("description", e.target.value)}
-                  placeholder="简述该 Agent 的职责与定位"
+                  placeholder="这个 Bot 能帮你做什么？"
+                  className="h-20 resize-y field-sizing-fixed"
                 />
               </div>
 
@@ -633,12 +626,13 @@ export function AgentEditSheet({
                   rows={9}
                   value={state.systemPrompt}
                   onChange={(e) => updateText("systemPrompt", e.target.value)}
-                  placeholder="定义 Agent 的角色、语气与行为边界…"
+                  placeholder="描述角色、语气和行为边界…"
+                  className="h-[clamp(7rem,calc(100dvh-31rem),20rem)] resize-y field-sizing-fixed leading-relaxed"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label>默认模型</Label>
+              <fieldset className="min-w-0">
+                <legend className="mb-1.5 text-sm font-medium">默认模型</legend>
                 <ModelRouteSelector
                   items={modelItems}
                   value={state.model || DEFAULT_MODEL_VALUE}
@@ -662,14 +656,17 @@ export function AgentEditSheet({
                   }}
                   disabled={!models.length && !state.model}
                   placeholder={!models.length ? "暂无可用模型" : "选择模型"}
-                  className="h-9 w-full max-w-none justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground"
+                  className="h-11 w-full max-w-none justify-between rounded-lg border border-input bg-transparent px-3 text-sm font-normal text-foreground"
                 />
-              </div>
+              </fieldset>
 
               {extraSection}
             </div>
 
-            <SheetFooter className="mt-auto flex-row items-center justify-between gap-2 border-t border-border/60 px-5 py-3.5">
+            <SheetFooter className={cn(
+              "shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-3 sm:px-5",
+              "pb-[max(0.75rem,env(safe-area-inset-bottom))] [&_[data-slot=button]]:min-h-10",
+            )}>
               <Button
                 type="button"
                 variant="ghost"
@@ -704,6 +701,7 @@ export function AgentEditSheet({
                   <Button
                     size="sm"
                     nativeButton={false}
+                    onClick={flush}
                     render={<Link href={chatAgentHref(validAgentId)} />}
                   >
                     <MessageSquare className="size-3.5" />
