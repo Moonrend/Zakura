@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/Moonrend/Zakura/apps/agent/internal/rpc"
+	"github.com/gorilla/websocket"
 )
 
 func TestHubURL(t *testing.T) {
@@ -81,8 +81,15 @@ func TestConcurrentRPCAndHeartbeatWritesAndCancellation(t *testing.T) {
 	}))
 	defer server.Close()
 	done := make(chan error, 1)
+	var beats int
+	var connected bool
 	go func() {
-		done <- connectOnce(ctx, Config{ServerURL: server.URL, Token: "test", Kind: "server", Handler: rpc.New("server", t.TempDir())})
+		done <- connectOnce(ctx, Config{ServerURL: server.URL, Token: "test", Kind: "server", Handler: rpc.New("server", t.TempDir()), Heartbeat: func(live bool) {
+			connected = live
+			if live {
+				beats++
+			}
+		}})
 	}()
 	select {
 	case err := <-verified:
@@ -95,6 +102,9 @@ func TestConcurrentRPCAndHeartbeatWritesAndCancellation(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
+		if connected || beats != 200 {
+			t.Fatalf("connected=%v beats=%d after cancellation", connected, beats)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancellation did not close the idle connection")
 	}

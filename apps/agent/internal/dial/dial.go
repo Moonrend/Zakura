@@ -22,7 +22,7 @@ type Config struct {
 	Token     string
 	Kind      string
 	Handler   *rpc.Handler
-	Heartbeat func()
+	Heartbeat func(connected bool)
 }
 
 func Loop(ctx context.Context, cfg Config) {
@@ -94,6 +94,9 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	requests := map[string]context.CancelFunc{}
 	var workers sync.WaitGroup
 	defer func() {
+		if cfg.Heartbeat != nil {
+			cfg.Heartbeat(false)
+		}
 		cancel()
 		// Release blocked writes before waiting. Sweep again for late registrations.
 		cfg.Handler.CloseStreams()
@@ -113,7 +116,7 @@ func connectOnce(ctx context.Context, cfg Config) error {
 		}
 		if msg.Type == "welcome" || msg.Type == "ping" {
 			if cfg.Heartbeat != nil {
-				cfg.Heartbeat()
+				cfg.Heartbeat(true)
 			}
 			if msg.Type == "ping" {
 				send(rpc.Msg{Type: "pong", ID: msg.ID})

@@ -63,7 +63,7 @@ func main() {
 	// supervisors and operators see a crash instead of a clean exit.
 	run := func(ctx context.Context) error {
 		nodeToken := *token
-		var heartbeat func()
+		var heartbeat func(bool)
 		if *bootstrapDir != "" {
 			if volume != "" {
 				if err := docker.VerifyWorkspaceVolume(ctx, volume, *data); err != nil {
