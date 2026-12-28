@@ -77,32 +77,34 @@ export function SessionContextBar({
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-      <DropdownMenu key={flashRuntime ? `runtime-${flashRuntime}` : "runtime"}>
-        <DropdownMenuTrigger
-          disabled={runtimeDisabled || runtimes.length < 2}
-          render={
-            <ContextTrigger
-              aria-label="选择执行 Agent"
-              title={runtimeLoading ? "Agent 加载中…" : runtimeDisabled ? runtimeDisabledHint : "选择执行 Agent"}
-              icon={<RuntimeIcon id={current?.id ?? runtimeId} />}
-              label={current?.label ?? runtimeId}
-              className={flashRuntime ? "animate-remote-nudge" : undefined}
-            />
-          }
-        />
-        <DropdownMenuContent align="start" side="top" sideOffset={6} className="min-w-48">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>执行 Agent</DropdownMenuLabel>
-            {runtimes.map((r) => (
-              <DropdownMenuItem key={r.id} onClick={() => onRuntimeChange(r.id)}>
-                <RuntimeIcon id={r.id} />
-                <span className="min-w-0 flex-1 truncate">{r.label}</span>
-                {r.id === runtimeId ? <Check className="size-3.5" /> : null}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {current && (
+        <DropdownMenu key={flashRuntime ? `runtime-${flashRuntime}` : "runtime"}>
+          <DropdownMenuTrigger
+            disabled={runtimeDisabled || runtimes.length < 2}
+            render={
+              <ContextTrigger
+                aria-label="选择执行 Agent"
+                title={runtimeLoading ? "Agent 加载中…" : runtimeDisabled ? runtimeDisabledHint : "选择执行 Agent"}
+                icon={<RuntimeIcon id={current.id} />}
+                label={current.label}
+                className={flashRuntime ? "animate-remote-nudge" : undefined}
+              />
+            }
+          />
+          <DropdownMenuContent align="start" side="top" sideOffset={6} className="min-w-48">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>执行 Agent</DropdownMenuLabel>
+              {runtimes.map((r) => (
+                <DropdownMenuItem key={r.id} onClick={() => onRuntimeChange(r.id)}>
+                  <RuntimeIcon id={r.id} />
+                  <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                  {r.id === runtimeId ? <Check className="size-3.5" /> : null}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
       {projectNames.length > 0 ? (
         <DropdownMenu key={flashProject ? `project-${flashProject}` : "project"}>

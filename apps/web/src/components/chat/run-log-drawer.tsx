@@ -5,13 +5,11 @@ import type { CloudAgentEvent } from "@zakura/shared";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { isSilentAgentTool } from "@zakura/shared";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
@@ -163,42 +161,27 @@ export function RunLogDrawer({
       <SheetContent className="flex w-full flex-col sm:max-w-xl">
         <SheetHeader>
           <SheetTitle>运行日志</SheetTitle>
-          <SheetDescription>本会话的完整事件记录，多设备实时同步。</SheetDescription>
         </SheetHeader>
-        <div className="flex items-center justify-between px-1 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4">
           <div className="text-xs text-muted-foreground">{rows.length} 条事件</div>
           <div className="flex items-center gap-2">
             <Label htmlFor="log-verbose" className="text-xs text-muted-foreground">
-              包含增量/状态事件
+              显示增量和状态
             </Label>
             <Switch id="log-verbose" checked={verbose} onCheckedChange={setVerbose} />
           </div>
         </div>
-        <ScrollArea className="mt-2 min-h-0 flex-1 rounded-md border border-border/60">
-          <div className="flex flex-col divide-y divide-border/40 font-mono text-xs">
+        <ScrollArea className="mt-2 min-h-0 flex-1 border-t">
+          <div className="flex flex-col divide-y text-sm">
             {rows.map((ev) => (
-              <div key={ev.id} className="flex items-start gap-2 px-2 py-1.5">
-                <span className="shrink-0 tabular-nums text-muted-foreground/60">
-                  #{ev.seq}
-                </span>
-                <span className="shrink-0 tabular-nums text-muted-foreground/60">
-                  {new Date(ev.createdAt).toLocaleTimeString()}
-                </span>
-                <Badge
-                  variant={
-                    ev.type === "run_error"
-                      ? "destructive"
-                      : ev.type === "run_log"
-                        ? "secondary"
-                        : "outline"
-                  }
-                  className="shrink-0 px-1 py-0 text-[10px] font-normal"
-                >
-                  {TYPE_LABEL[ev.type] ?? ev.type}
-                </Badge>
-                <span className={cn("min-w-0 break-all", levelClass(ev))}>
-                  {summarize(ev)}
-                </span>
+              <div key={ev.id} className="space-y-1 px-4 py-3 wrap-anywhere">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span>{TYPE_LABEL[ev.type] ?? ev.type}</span>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {new Date(ev.createdAt).toLocaleTimeString()}
+                  </span>
+                </div>
+                <p className={cn("whitespace-pre-wrap", levelClass(ev))}>{summarize(ev)}</p>
               </div>
             ))}
             {rows.length === 0 && (

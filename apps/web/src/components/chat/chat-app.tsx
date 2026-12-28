@@ -3634,17 +3634,21 @@ export function ChatApp() {
 
   if (!authed) {
     if (!bootError) return <PageLoading />;
-    return <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-      无法加载对话：{bootError}
-      <Button size="sm" variant="outline" onClick={() => setBootAttempt(n => n + 1)}>重试加载</Button>
-    </div>;
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col items-start justify-center gap-4 px-4">
+        <h1 className="text-[28px] font-normal sm:text-[34px]">无法加载对话</h1>
+        <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">{bootError}</p>
+        <Button className="h-10 rounded-[6px]" onClick={() => setBootAttempt(n => n + 1)}>重试</Button>
+      </main>
+    );
   }
 
+  const sessionTitle = !botTab && !switchingSession ? activeSession?.title?.trim() : null;
   const connectionStatus = historyError || syncNotice || configError || (switchingSession && botSessionId) ? (
-    <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+    <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-4 py-1 wrap-anywhere text-sm text-muted-foreground">
       {historyError ? <>
         会话加载失败：{historyError.message}
-        <Button size="sm" variant="ghost" onClick={() => void loadSession(historyError.aid, historyError.sid)}>重试加载</Button>
+        <Button size="sm" variant="ghost" onClick={() => void loadSession(historyError.aid, historyError.sid)}>重试</Button>
       </> : switchingSession ? "正在切换对话…" : syncNotice ? <>
         {syncNotice}
         <Button size="sm" variant="ghost" onClick={() => {
@@ -4078,6 +4082,7 @@ export function ChatApp() {
             size="icon-sm"
             variant="ghost"
             aria-label="侧边栏"
+            aria-expanded={sidebarOpen}
             onClick={() => setSidebarOpen((v) => !v)}
           >
             <PanelLeft className="h-4 w-4" />
@@ -4092,24 +4097,32 @@ export function ChatApp() {
                 transition={{ duration: 0.15, ease: [0.32, 0.72, 0, 1] }}
                 className="flex min-w-0 items-center"
               >
-                <SpaceAgentSwitcher
-                  variant="header"
-                  headerLabel={
-                    botTab
-                      ? undefined
-                      : activeProjectRow
-                        ? `${agent?.name ?? ""} · ${activeProjectRow.name}`
-                        : agent?.name
-                  }
-                  spaces={switcherSpaces}
-                  agents={agents}
-                  currentSpaceId={currentSpaceId}
-                  currentAgentId={agentId}
-                  isBotTab={botTab}
-                  onEnsureSpaceAgents={ensureSpaceAgents}
-                  onSelectTarget={handleSelectSwitcherTarget}
-                  onSelectBot={handleSelectSwitcherBot}
-                />
+                {!sidebarOpen && (
+                  <SpaceAgentSwitcher
+                    variant="header"
+                    className={sessionTitle ? "max-w-[40%] shrink-0" : undefined}
+                    headerLabel={
+                      botTab
+                        ? undefined
+                        : activeProjectRow
+                          ? `${agent?.name ?? ""} · ${activeProjectRow.name}`
+                          : agent?.name
+                    }
+                    spaces={switcherSpaces}
+                    agents={agents}
+                    currentSpaceId={currentSpaceId}
+                    currentAgentId={agentId}
+                    isBotTab={botTab}
+                    onEnsureSpaceAgents={ensureSpaceAgents}
+                    onSelectTarget={handleSelectSwitcherTarget}
+                    onSelectBot={handleSelectSwitcherBot}
+                  />
+                )}
+                {sessionTitle ? (
+                  <h1 className="min-w-0 truncate px-2 text-sm font-normal" title={sessionTitle}>{sessionTitle}</h1>
+                ) : sidebarOpen && !botTab && activeProjectRow ? (
+                  <span className="truncate px-2 text-sm">{activeProjectRow.name}</span>
+                ) : null}
               </motion.div>
             ) : (
               <motion.span
@@ -4138,10 +4151,10 @@ export function ChatApp() {
           )}
           <div className="flex-1" />
           {!botTab && <DropdownMenu>
-            <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="size-11 rounded-full data-popup-open:bg-muted md:size-9" aria-label="更多操作" title="更多操作" />}>
+            <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="size-11 rounded-[6px] data-popup-open:bg-muted md:size-9" aria-label="更多操作" title="更多操作" />}>
               <Ellipsis className="size-5" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" sideOffset={6} aria-label="会话操作" className="w-48 rounded-xl p-1.5 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
+            <DropdownMenuContent align="end" sideOffset={6} aria-label="会话操作" className="w-48 rounded-[6px] p-1 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
               {([
                 ["projects", "项目", FolderKanban],
                 ["files", "文件", FolderOpen],
@@ -4187,8 +4200,11 @@ export function ChatApp() {
         {connectionStatus}
         {botTab ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
-            <Bot className="size-7 text-muted-foreground/60" />
-            <p>{pendingSessionId ? "正在载入 Bot 对话…" : "从左侧选择一个 Bot 开始对话"}</p>
+            {pendingSessionId ? <p role="status">正在加载对话…</p> : (
+              <Button variant="outline" className="h-10 rounded-[6px]" onClick={() => setSidebarOpen(true)}>
+                选择 Bot
+              </Button>
+            )}
           </div>
         ) : <>
         <div
@@ -4221,7 +4237,6 @@ export function ChatApp() {
               turns={turns}
               runActive={runActive}
               activeRunId={activeRunId}
-              agentName={agent?.name}
               agentId={agentId}
               sessionId={sessionId}
               isBotGroup={isCurrentBotGroup}
@@ -4234,7 +4249,6 @@ export function ChatApp() {
               canAct={!isGatewaySession && (hasChatRoute || draftRuntimeId !== ZAKURA_RUNTIME_ID) && !runActive && !sending}
               editingMessageId={editingTarget?.messageId ?? null}
               readOnly={isGatewaySession}
-              keyboardOpen={keyboardOpen}
               onUIContinue={(message, state, source) => {
                 const targetAgent = agentId;
                 const targetSession = sessionId;
@@ -4412,11 +4426,9 @@ export function ChatApp() {
             />
           )}
           {isGatewaySession ? (
-            <div className="mx-auto max-w-3xl py-3 text-sm text-muted-foreground" role="status">
-              AI Gateway {runActive ? "正在同步" : ""}
-              {activeSession?.origin?.clientSessionKey && <div className="mt-1 break-all font-mono text-xs">{activeSession.origin.clientSessionKey}</div>}
-              <div className="mt-1 text-xs">此对话来自您的客户端 {activeSession?.origin?.harness || "外部客户端"} 的调用</div>
-            </div>
+            <p className="mx-auto max-w-3xl wrap-anywhere py-3 text-sm text-muted-foreground" role="status">
+              {activeSession?.origin?.harness || "外部客户端"} · {runActive ? "正在同步" : "只读"}
+            </p>
           ) : <Composer
             value={openingKey ? openingDrafts[openingKey] ?? "" : input}
             onValueChange={openingKey ? value => setOpeningDrafts(prev => ({ ...prev, [openingKey]: value })) : bindValueChange}
@@ -4622,7 +4634,7 @@ export function ChatApp() {
             }}
             sending={sending}
             runActive={runActive}
-            runSendHint={followUpMode === "steer" ? "注入当前回合" : "加入队列"}
+            runSendHint={followUpMode === "steer" ? "本轮补充" : "加入队列"}
             computerSlot={
               agentId && sessionId && !isNewSession ? (
                 <ComputerSelector

@@ -630,6 +630,8 @@ export function Composer({
     if (files.length > 0) onAttachFiles(files);
   }
 
+  const showRuntime = isAcpRuntime || runtimeLoading || (runtimes?.length ?? 0) > 1;
+  const showContext = Boolean(runtimes?.length && onRuntimeChange && (showRuntime || project || projects?.length));
   const showAttachmentRow = attachments.length > 0 || uploading || selectedSkills.length > 0;
 
   return (
@@ -655,7 +657,7 @@ export function Composer({
                 size="sm"
                 disabled={switching || !routeReady}
                 onClick={() => onContinue?.()}
-                className="h-7 gap-1 rounded-md border-0 bg-background px-2.5 text-xs font-normal text-foreground/80 shadow-surface-2 hover:text-foreground"
+                className="h-7 gap-1 rounded-[6px] border bg-background px-3 text-sm font-normal text-foreground hover:text-foreground"
               >
                 <Play className="size-3 fill-current" />
                 继续
@@ -664,7 +666,7 @@ export function Composer({
           ) : null}
         </AnimatePresence>
 
-        <div className="rounded-xl bg-muted/60">
+        <div className="rounded-[6px]">
         <div className="relative">
         <AnimatePresence>
           {slashOpen ? (
@@ -705,7 +707,7 @@ export function Composer({
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           className={cn(
-            "relative z-10 overflow-hidden rounded-xl border bg-card",
+            "relative z-10 overflow-hidden rounded-[6px] border bg-card",
             "transition-colors duration-200 ease-fluid",
             focused || editing || dragging ? "border-foreground/30" : "border-border",
           )}
@@ -746,7 +748,7 @@ export function Composer({
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.985 }}
               transition={{ duration: 0.15, ease: [0.32, 0.72, 0, 1] }}
-              className="absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-xl border border-dashed border-foreground/30 bg-background/95 text-sm text-foreground"
+              className="absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-[6px] border border-dashed border-foreground/30 bg-background/95 text-sm text-foreground"
             >
               <Upload className="size-4" />
               {canAttach ? "松开即可上传到工作区" : "该 Agent 未开启电脑环境"}
@@ -793,7 +795,7 @@ export function Composer({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
                 <span className="text-xs text-muted-foreground">
-                  尚未配置对话模型
+                  尚未连接模型
                 </span>
                 <Button
                   size="sm"
@@ -802,7 +804,7 @@ export function Composer({
                   render={<Link href="/dashboard/models/upstreams" />}
                   className="h-7 gap-1 px-2 text-xs text-foreground"
                 >
-                  去连接模型
+                  连接模型
                   <ArrowRight className="size-3" />
                 </Button>
               </div>
@@ -843,21 +845,22 @@ export function Composer({
         <div className="relative">
         <textarea
           ref={textareaRef}
+          aria-label={editing ? "编辑消息" : "消息"}
           value={value}
           rows={1}
           /* 发送中不禁用输入框：禁用会抢走焦点，且用户常要接着敲下一句 */
           disabled={!switching && !routeReady}
           placeholder={
             switching ? "可先编辑，加载完成后发送…"
-              : preparing ? "正在准备 Agent，可先编辑…"
+              : preparing ? "正在准备，可先编辑…"
               : !routeReady
-              ? "请先配置 chat 模型路由"
+              ? undefined
               : editing
                 ? "编辑消息…"
                 : runActive
-                  ? "发送后续…"
+                  ? "补充消息…"
                   : isNewSession
-                    ? "描述你的任务"
+                    ? "输入消息"
                     : "发送消息…"
           }
           onChange={(e) => onValueChange(e.target.value)}
@@ -1012,52 +1015,54 @@ export function Composer({
             </>
           ) : (
             <>
-          <RemoteNudge token={remoteFlash?.model} className="min-w-0 rounded-md">
-          <ModelRouteSelector
-            items={models}
-            value={model}
-            routeId={modelRouteId}
-            onSelectionChange={onModelSelection}
-            disabled={models.length === 0}
-            side="top"
-            className={cn("max-w-[min(13rem,45vw)] rounded-md px-2 text-xs", remoteFlash?.model && "animate-remote-nudge")}
-          />
-          </RemoteNudge>
-
-          <RemoteNudge token={remoteFlash?.reasoning} className="min-w-0 rounded-md">
-          <Select
-            value={reasoning}
-            onValueChange={(v) => {
-              if (v) onReasoningChange(v as ComposerReasoningValue);
-            }}
-            items={reasoningItems}
-          >
-            <SelectTrigger
-              aria-label="思考强度"
-              className={cn(
-                "h-8 max-w-28 min-w-0 rounded-md border-0 px-2 text-xs text-muted-foreground shadow-none dark:bg-transparent dark:hover:bg-muted",
-                "transition-[background-color,color] duration-200 ease-fluid hover:bg-muted hover:text-foreground",
-                "focus-visible:ring-2 focus-visible:ring-ring/50",
-                remoteFlash?.reasoning && "animate-remote-nudge",
+              {models.length > 0 && (
+                <RemoteNudge token={remoteFlash?.model} className="min-w-0 rounded-md">
+                  <ModelRouteSelector
+                    items={models}
+                    value={model}
+                    routeId={modelRouteId}
+                    onSelectionChange={onModelSelection}
+                    side="top"
+                    className={cn("max-w-[min(13rem,45vw)] rounded-md px-2 text-xs", remoteFlash?.model && "animate-remote-nudge")}
+                  />
+                </RemoteNudge>
               )}
-            >
-              <SelectValue className="block truncate" />
-            </SelectTrigger>
-            <SelectContent side="top" align="start" sideOffset={8}>
-                  {reasoningItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          </RemoteNudge>
+              {routeReady && reasoningItems.length > 1 && (
+                <RemoteNudge token={remoteFlash?.reasoning} className="min-w-0 rounded-md">
+                  <Select
+                    value={reasoning}
+                    onValueChange={(v) => {
+                      if (v) onReasoningChange(v as ComposerReasoningValue);
+                    }}
+                    items={reasoningItems}
+                  >
+                    <SelectTrigger
+                      aria-label="思考强度"
+                      className={cn(
+                        "h-8 max-w-28 min-w-0 rounded-md border-0 px-2 text-xs text-muted-foreground shadow-none dark:bg-transparent dark:hover:bg-muted",
+                        "transition-[background-color,color] duration-200 ease-fluid hover:bg-muted hover:text-foreground",
+                        "focus-visible:ring-2 focus-visible:ring-ring/50",
+                        remoteFlash?.reasoning && "animate-remote-nudge",
+                      )}
+                    >
+                      <SelectValue className="block truncate" />
+                    </SelectTrigger>
+                    <SelectContent side="top" align="start" sideOffset={8}>
+                      {reasoningItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </RemoteNudge>
+              )}
             </>
           )}
 
           </div>
 
-          {!hideZakuraModel ? (
+          {!hideZakuraModel && routeReady ? (
             <ContextWindowButton
               info={contextWindow}
               open={contextWindowOpen}
@@ -1131,15 +1136,15 @@ export function Composer({
         </div>
         </div>
 
-        {computerSlot || (runtimes && runtimes.length > 0 && onRuntimeChange) ? (
+        {computerSlot || showContext ? (
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1">
             {computerSlot}
-            {runtimes && runtimes.length > 0 && onRuntimeChange ? (
+            {showContext && runtimes && onRuntimeChange ? (
               <SessionContextBar
                 project={project ?? null}
                 projects={projects ?? []}
                 onProjectChange={(next) => onProjectChange?.(next)}
-                runtimes={runtimes}
+                runtimes={showRuntime ? runtimes : []}
                 runtimeId={runtimeId ?? "zakura"}
                 runtimeDisabled={runtimeDisabled}
                 runtimeLoading={runtimeLoading}

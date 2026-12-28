@@ -45,9 +45,9 @@ export function ChatSettingsSheet({
       onDeleted={onAgentDeleted}
       extraSection={(followUpMode, saveMode) => (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <Label htmlFor="chat-follow-up-mode" className="text-sm font-normal">
-              执行中发消息
+              运行时发送消息
             </Label>
             <Select
               value={followUpMode}
@@ -58,16 +58,16 @@ export function ChatSettingsSheet({
                 }
               }}
               items={[
-                { value: "steer", label: "注入" },
-                { value: "queue", label: "排队" },
+                { value: "steer", label: "本轮补充" },
+                { value: "queue", label: "下轮排队" },
               ]}
             >
               <SelectTrigger id="chat-follow-up-mode" className="w-24 rounded-[6px] shadow-none">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="steer">注入</SelectItem>
-                <SelectItem value="queue">排队</SelectItem>
+                <SelectItem value="steer">本轮补充</SelectItem>
+                <SelectItem value="queue">下轮排队</SelectItem>
               </SelectContent>
             </Select>
           </div>
