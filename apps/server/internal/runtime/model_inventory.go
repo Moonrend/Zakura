@@ -49,20 +49,64 @@ type LogicalModel struct {
 }
 
 type remoteModel struct {
-	ID         string `json:"id"`
-	Name       string `json:"name,omitempty"`
-	OwnedBy    string `json:"ownedBy,omitempty"`
-	Capability string `json:"capability,omitempty"`
+	Meta       map[string]any `json:"meta,omitempty"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name,omitempty"`
+	OwnedBy    string         `json:"ownedBy,omitempty"`
+	Capability string         `json:"capability,omitempty"`
 }
 
 type modelItem struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Model        string `json:"model"`
-	ModelID      string `json:"modelId"`
-	DisplayName  string `json:"display_name"`
-	OwnedBySnake string `json:"owned_by"`
-	OwnedByCamel string `json:"ownedBy"`
+	Meta         map[string]any `json:"-"`
+	Capability   string         `json:"capability"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Model        string         `json:"model"`
+	ModelID      string         `json:"modelId"`
+	DisplayName  string         `json:"display_name"`
+	OwnedBySnake string         `json:"owned_by"`
+	OwnedByCamel string         `json:"ownedBy"`
+}
+
+func (m *modelItem) UnmarshalJSON(data []byte) error {
+	type item modelItem
+	if err := json.Unmarshal(data, (*item)(m)); err != nil {
+		return err
+	}
+	fields := catalogMetaJSON(string(data))
+	m.Meta = gatewayModelMetadata(ModelRoute{}, string(raw(fields["metadata"])), string(data))
+	delete(m.Meta, "name")
+	delete(m.Meta, "context_length")
+	delete(m.Meta, "max_output_tokens")
+	if len(m.Meta) == 0 {
+		m.Meta = nil
+	}
+	if !validModelCapability(m.Capability) || m.Capability == "evaluation" {
+		m.Capability = "chat"
+		outputs := gwMap(fields["modalities"])["output"]
+		if outputs == nil {
+			outputs = gwMap(fields["architecture"])["output_modalities"]
+		}
+		if outputs == nil {
+			outputs = fields["output_modalities"]
+		}
+		if outputs == nil {
+			name := strings.ToLower(catalogBaseID(firstNonEmpty(m.ID, m.Name, m.Model, m.ModelID)))
+			switch {
+			case strings.HasPrefix(name, "grok-imagine-video"), strings.HasPrefix(name, "sora-"), strings.HasPrefix(name, "veo-"):
+				m.Capability = "video"
+			case strings.HasPrefix(name, "gpt-image-"), strings.HasPrefix(name, "grok-imagine-image"), strings.HasPrefix(name, "dall-e-"), strings.HasPrefix(name, "imagen-"), strings.HasPrefix(name, "gemini-") && strings.Contains(name, "-image"):
+				m.Capability = "image"
+			}
+		}
+		for _, kind := range []string{"video", "image", "embedding"} {
+			if containsCatalogString(outputs, kind) {
+				m.Capability = kind
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u Upstream) ([]remoteModel, error) {
@@ -140,7 +184,7 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 		if id == "" {
 			continue
 		}
-		rm := remoteModel{ID: id, Capability: "chat"}
+		rm := remoteModel{ID: id, Capability: m.Capability, Meta: m.Meta}
 		if m.Name != "" && m.Name != id {
 			rm.Name = m.Name
 		} else if m.DisplayName != "" && m.DisplayName != id {
@@ -224,7 +268,7 @@ func (h *handler) listUpstreamModels(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("grouped") == "1" {
 		models = groupUpstreamModels(x)
 	}
-	httpx.JSON(w, 200, map[string]any{"models": models, "capabilities": []map[string]any{{"id": "chat", "name": "Chat"}, {"id": "embedding", "name": "Embedding"}, {"id": "rerank", "name": "Rerank"}, {"id": "image", "name": "Image"}, {"id": "evaluation", "name": "Evaluation"}}})
+	httpx.JSON(w, 200, map[string]any{"models": models, "capabilities": []map[string]any{{"id": "chat", "name": "Chat"}, {"id": "embedding", "name": "Embedding"}, {"id": "rerank", "name": "Rerank"}, {"id": "image", "name": "Image"}, {"id": "video", "name": "Video"}, {"id": "evaluation", "name": "Evaluation"}}})
 }
 func (h *handler) modelsForUpstream(w http.ResponseWriter, r *http.Request) {
 	u, e := h.store.GetUpstream(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
@@ -274,7 +318,20 @@ func (h *handler) createUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	}
 	now := runtimeTimeString(h.store.now())
 	x.ID = h.store.id()
-	e = h.deps.Gorm.WithContext(r.Context()).Table("upstream_models").Create(map[string]any{"id": x.ID, "tenant_id": principal(r).TenantID, "upstream_id": x.UpstreamID, "native_model": x.NativeModel, "canonical_model": x.CanonicalModel, "display_name": x.DisplayName, "capability": x.Capability, "weight": strconv.FormatFloat(x.Weight, 'f', -1, 64), "is_default": x.IsDefault, "options_json": validJSON(x.Options, "{}"), "meta_json": validJSON(x.Meta, "{}"), "status": x.Status, "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now}).Error
+	x.IsDefault = false
+	e = h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("upstream_models").Create(map[string]any{"id": x.ID, "tenant_id": principal(r).TenantID, "upstream_id": x.UpstreamID, "native_model": x.NativeModel, "canonical_model": x.CanonicalModel, "display_name": x.DisplayName, "capability": x.Capability, "weight": strconv.FormatFloat(x.Weight, 'f', -1, 64), "is_default": x.IsDefault, "options_json": validJSON(x.Options, "{}"), "meta_json": validJSON(x.Meta, "{}"), "status": x.Status, "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		if x.Status != "ready" || x.Capability == "evaluation" {
+			return nil
+		}
+		name := x.NativeModel
+		if x.DisplayName != nil {
+			name = *x.DisplayName
+		}
+		return h.ensureAutoRoute(tx, principal(r).TenantID, x.UpstreamID, x.NativeModel, name, x.Capability)
+	})
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -293,11 +350,14 @@ func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	var current struct {
 		UpstreamID string `gorm:"column:upstream_id"`
 		Capability string `gorm:"column:capability"`
+		Native     string `gorm:"column:native_model"`
+		Status     string `gorm:"column:status"`
 	}
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("upstream_models").Select("upstream_id,capability").Where("tenant_id=? AND id=?", principal(r).TenantID, chi.URLParam(r, "id")).Take(&current).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("upstream_models").Select("upstream_id,capability,native_model,status").Where("tenant_id=? AND id=?", principal(r).TenantID, chi.URLParam(r, "id")).Take(&current).Error; err != nil {
 		statusErr(w, err)
 		return
 	}
+	previousCapability := current.Capability
 	if value, exists := m["capability"]; exists {
 		current.Capability, _ = value.(string)
 	}
@@ -312,7 +372,7 @@ func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	}
 	sets := []string{}
 	args := []any{}
-	for k, col := range map[string]string{"nativeModel": "native_model", "canonicalModel": "canonical_model", "displayName": "display_name", "capability": "capability", "weight": "weight", "isDefault": "is_default", "status": "status"} {
+	for k, col := range map[string]string{"nativeModel": "native_model", "canonicalModel": "canonical_model", "displayName": "display_name", "capability": "capability", "weight": "weight", "status": "status"} {
 		if v, ok := m[k]; ok {
 			sets = append(sets, col+"=?")
 			args = append(args, v)
@@ -331,13 +391,36 @@ func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	}
 	sets = append(sets, "updated_at=?")
 	args = append(args, runtimeTimeString(h.store.now()), principal(r).TenantID, chi.URLParam(r, "id"))
-	res := h.deps.Gorm.WithContext(r.Context()).Exec(`UPDATE upstream_models SET `+strings.Join(sets, ",")+` WHERE tenant_id=? AND id=?`, args...)
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		statusErr(w, ErrNotFound)
+	tenant := principal(r).TenantID
+	err = h.deps.Gorm.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`UPDATE upstream_models SET `+strings.Join(sets, ",")+` WHERE tenant_id=? AND id=?`, args...)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		if current.Capability == "evaluation" {
+			return nil
+		}
+		native := firstNonEmpty(gwStr(m["nativeModel"]), current.Native)
+		status := firstNonEmpty(gwStr(m["status"]), current.Status)
+		name := firstNonEmpty(gwStr(m["displayName"]), native)
+		if previousCapability != current.Capability || native != current.Native || status != current.Status {
+			// Only follow edits for routes created by discovery or migration.
+			oldSlug := slugify(current.Native + "-" + previousCapability)
+			slugs := []string{oldSlug, slugify(oldSlug + "-" + current.UpstreamID), "legacy-" + chi.URLParam(r, "id")}
+			if err := tx.Table("model_routes").Where("tenant_id=? AND upstream_id=? AND capability=? AND model=? AND alias=? AND slug IN ?", tenant, current.UpstreamID, previousCapability, current.Native, current.Native, slugs).Updates(map[string]any{"model": native, "alias": native, "name": name, "capability": current.Capability, "status": status, "slug": slugify(native + "-" + current.Capability + "-" + current.UpstreamID), "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
+				return err
+			}
+		}
+		if status != "ready" {
+			return nil
+		}
+		return h.ensureAutoRoute(tx, tenant, current.UpstreamID, native, name, current.Capability)
+	})
+	if err != nil {
+		statusErr(w, err)
 		return
 	}
 	models, e := h.queryUpstreamModels(r, "")
@@ -535,25 +618,9 @@ func (h *handler) syncUpstreamModels(w http.ResponseWriter, r *http.Request) {
 	now := runtimeTimeString(h.store.now())
 	created, updated := 0, 0
 	for _, m := range targets {
-		res := h.deps.Gorm.WithContext(r.Context()).
-			Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "tenant_id"}, {Name: "upstream_id"}, {Name: "native_model"}, {Name: "capability"}},
-				DoUpdates: clause.Assignments(map[string]any{
-					"display_name": nullString(m.Name), "synced_at": now, "updated_at": now,
-					"status": "ready", "last_error": nil,
-				}),
-			}).
-			Table("upstream_models").
-			Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "upstream_id": id, "native_model": m.ID, "canonical_model": m.ID, "display_name": nullString(m.Name), "capability": firstNonEmpty(m.Capability, "chat"), "weight": "100", "is_default": false, "options_json": "{}", "meta_json": "{}", "status": "ready", "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now})
-		if res.Error != nil {
-			statusErr(w, res.Error)
+		if e := h.syncRemoteModel(r.Context(), tenant, id, now, m); e != nil {
+			statusErr(w, e)
 			return
-		}
-		if u.Protocol != "typesafe" {
-			if e := h.ensureAutoRoute(r.Context(), tenant, id, m.ID, m.Name); e != nil {
-				statusErr(w, e)
-				return
-			}
 		}
 		if known[m.ID] {
 			updated++
@@ -616,20 +683,7 @@ func (h *handler) discoverUpstreamModels(ctx context.Context, tenant, id string)
 	now := runtimeTimeString(h.store.now())
 	count := 0
 	for _, m := range list {
-		res := h.deps.Gorm.WithContext(ctx).
-			Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "tenant_id"}, {Name: "upstream_id"}, {Name: "native_model"}, {Name: "capability"}},
-				DoUpdates: clause.Assignments(map[string]any{
-					"display_name": nullString(m.Name), "synced_at": now, "updated_at": now,
-					"status": "ready", "last_error": nil,
-				}),
-			}).
-			Table("upstream_models").
-			Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "upstream_id": id, "native_model": m.ID, "canonical_model": m.ID, "display_name": nullString(m.Name), "capability": firstNonEmpty(m.Capability, "chat"), "weight": "100", "is_default": false, "options_json": "{}", "meta_json": "{}", "status": "ready", "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now})
-		if res.Error != nil {
-			return count, res.Error
-		}
-		if e := h.ensureAutoRoute(ctx, tenant, id, m.ID, m.Name); e != nil {
+		if e := h.syncRemoteModel(ctx, tenant, id, now, m); e != nil {
 			return count, e
 		}
 		count++
@@ -707,6 +761,7 @@ func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
 		if m.Weight == 0 {
 			m.Weight = 100
 		}
+		m.IsDefault = false
 		now := runtimeTimeString(h.store.now())
 		res := h.deps.Gorm.WithContext(r.Context()).
 			Clauses(clause.OnConflict{
@@ -718,6 +773,12 @@ func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
 			}).
 			Table("upstream_models").
 			Create(map[string]any{"id": h.store.id(), "tenant_id": principal(r).TenantID, "upstream_id": m.UpstreamID, "native_model": m.NativeModel, "canonical_model": m.CanonicalModel, "display_name": m.DisplayName, "capability": m.Capability, "weight": strconv.FormatFloat(m.Weight, 'f', -1, 64), "is_default": m.IsDefault, "options_json": validJSON(m.Options, "{}"), "meta_json": validJSON(m.Meta, "{}"), "status": "ready", "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now})
+		if res.Error == nil && m.Capability != "evaluation" {
+			if err := h.ensureAutoRoute(h.deps.Gorm.WithContext(r.Context()), principal(r).TenantID, m.UpstreamID, m.NativeModel, m.CanonicalModel, m.Capability); err != nil {
+				statusErr(w, err)
+				return
+			}
+		}
 		if res.Error == nil {
 			count++
 		}
@@ -725,9 +786,44 @@ func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 201, map[string]any{"imported": count})
 }
 
-func (h *handler) ensureAutoRoute(ctx context.Context, tenant, upstreamID, modelID, displayName string) error {
+func (h *handler) syncRemoteModel(ctx context.Context, tenant, id, now string, m remoteModel) error {
+	db := h.deps.Gorm.WithContext(ctx)
+	meta := map[string]any{}
+	if len(m.Meta) > 0 {
+		meta = mergeCatalogMeta(meta, nil, m.Meta, false)
+		meta["discovered"] = m.Meta
+	}
+	res := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "upstream_id"}, {Name: "native_model"}, {Name: "capability"}},
+		DoUpdates: clause.Assignments(map[string]any{"display_name": nullString(m.Name), "synced_at": now, "updated_at": now, "status": "ready", "last_error": nil}),
+	}).Table("upstream_models").Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "upstream_id": id, "native_model": m.ID, "canonical_model": m.ID, "display_name": nullString(m.Name), "capability": m.Capability, "weight": "100", "is_default": false, "options_json": "{}", "meta_json": string(raw(meta)), "status": "ready", "last_error": nil, "synced_at": now, "created_at": now, "updated_at": now})
+	if res.Error != nil {
+		return res.Error
+	}
+	if len(m.Meta) > 0 {
+		var previous string
+		q := db.Table("upstream_models").Where("tenant_id=? AND upstream_id=? AND native_model=? AND capability=?", tenant, id, m.ID, m.Capability)
+		if err := q.Session(&gorm.Session{}).Select("meta_json").Row().Scan(&previous); err != nil {
+			return err
+		}
+		current := catalogMetaJSON(previous)
+		next := mergeCatalogMeta(current, gwMap(current["discovered"]), m.Meta, false)
+		next["discovered"] = m.Meta
+		if encoded := string(raw(next)); encoded != previous {
+			if err := q.Where("meta_json=?", previous).Update("meta_json", encoded).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if m.Capability == "evaluation" {
+		return nil
+	}
+	return h.ensureAutoRoute(db, tenant, id, m.ID, m.Name, m.Capability)
+}
+
+func (h *handler) ensureAutoRoute(db *gorm.DB, tenant, upstreamID, modelID, displayName, capability string) error {
 	var existing int64
-	if e := h.deps.Gorm.WithContext(ctx).Table("model_routes").Where("tenant_id=? AND capability='chat' AND (alias=? OR model=?)", tenant, modelID, modelID).Count(&existing).Error; e != nil {
+	if e := db.Table("model_routes").Where("tenant_id=? AND upstream_id=? AND capability=? AND model=?", tenant, upstreamID, capability, modelID).Count(&existing).Error; e != nil {
 		return e
 	}
 	if existing > 0 {
@@ -737,12 +833,12 @@ func (h *handler) ensureAutoRoute(ctx context.Context, tenant, upstreamID, model
 	if name == "" {
 		name = modelID
 	}
-	slug := slugify(modelID + "-chat")
+	slug := slugify(modelID + "-" + capability + "-" + upstreamID)
 	if slug == "" {
 		slug = "model"
 	}
 	now := runtimeTimeString(h.store.now())
-	return h.deps.Gorm.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "slug"}}, DoNothing: true}).Table("model_routes").Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "name": name, "slug": slug, "capability": "chat", "alias": modelID, "upstream_id": upstreamID, "model": modelID, "options_json": "{}", "priority": "100", "weight": "100", "is_default": false, "status": "ready", "last_error": nil, "created_at": now, "updated_at": now}).Error
+	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "slug"}}, DoNothing: true}).Table("model_routes").Create(map[string]any{"id": h.store.id(), "tenant_id": tenant, "name": name, "slug": slug, "capability": capability, "alias": modelID, "upstream_id": upstreamID, "model": modelID, "options_json": "{}", "priority": "100", "weight": "100", "is_default": false, "status": "ready", "last_error": nil, "created_at": now, "updated_at": now}).Error
 }
 
 func lookupUpstreamModelTx(tx *gorm.DB, tenant, id string) (string, string, string, error) {

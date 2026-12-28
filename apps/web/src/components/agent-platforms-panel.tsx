@@ -253,7 +253,7 @@ export function AgentPlatformsPanel({
         agentId ? getCloudConfig(agentId).catch(() => null) : Promise.resolve(null),
       ]);
       setChatModels(models);
-      setAgentDefaultModel(cloud?.cloud.model?.trim() || null);
+      setAgentDefaultModel(cloud?.cloud.model?.trim() || cloud?.spaceDefaults?.model || null);
       setConnectors(connResult.connectors.filter(isChatSdkConnector));
 
       let remote: { bindings: Binding[]; webhookBaseUrl: string; initialized: boolean };
@@ -408,8 +408,8 @@ export function AgentPlatformsPanel({
     }
     setSaving(true);
     try {
-      if (!model && !agentDefaultModel && !chatModels.some((m) => m.isDefault)) {
-        toast.warning("未设置模型，且 Agent / 团队也无默认模型");
+      if (!model && !agentDefaultModel && !chatModels.length) {
+        toast.warning("当前 Space 暂无可用的对话模型");
       }
       const payload = {
         ...(spaceId ? { spaceId } : {}),
@@ -553,7 +553,7 @@ export function AgentPlatformsPanel({
     agentDefaultModel ||
     chatModels.find((m) => m.isDefault)?.name ||
     chatModels.find((m) => m.isDefault)?.alias ||
-    "团队默认";
+    "Space 自动路由";
 
   const credentialFields = useMemo(
     () => (catalogConnector?.auth.fields ?? []) as ConnectorOauthField[],

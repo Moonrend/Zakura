@@ -12,6 +12,42 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// Keep chat's original key so older clients and gateway mappings continue to
+// work. Each pair is an alias and an optional fixed route in this tenant.
+var spaceModelFields = map[string]string{
+	"model": "chat", "compactModel": "chat", "toolModel": "chat", "titleModel": "chat", "memoryModel": "chat", "visionModel": "chat",
+	"embeddingModel": "embedding", "rerankModel": "rerank", "imageModel": "image", "videoModel": "video", "evaluationModel": "evaluation",
+}
+
+func spaceModelSelector(cloud map[string]any, capability string) string {
+	key := capability + "Model"
+	if capability == "chat" {
+		key = "model"
+	}
+	if _, ok := spaceModelFields[key]; !ok {
+		return ""
+	}
+	return firstNonEmpty(gwStr(cloud[key+"RouteId"]), gwStr(cloud[key]))
+}
+
+func gatewayHasImage(input any) bool {
+	switch x := input.(type) {
+	case []any:
+		for _, item := range x {
+			if gatewayHasImage(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		switch x["type"] {
+		case "image", "image_url", "input_image":
+			return true
+		}
+		return gatewayHasImage(x["content"])
+	}
+	return false
+}
+
 func (h *handler) spaceGatewayConfig(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	id := chi.URLParam(r, "id")
@@ -37,18 +73,26 @@ func (h *handler) spaceGatewayConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for key, value := range patch {
+			if strings.TrimSuffix(key, "RouteId") == "evaluationModel" && !spaceAdminAllowed(p) {
+				httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
+				return
+			}
+			if _, ok := spaceModelFields[strings.TrimSuffix(key, "RouteId")]; ok {
+				if value != nil {
+					text, valid := value.(string)
+					if !valid {
+						httpx.Error(w, 400, "model selection must be a string")
+						return
+					}
+					patch[key] = strings.TrimSpace(text)
+				}
+				continue
+			}
 			switch key {
 			case "gatewayRequestDefaults":
 				if err := validateGatewayDefaults(value); err != nil {
 					httpx.Error(w, 400, err.Error())
 					return
-				}
-			case "model", "modelRouteId":
-				if value != nil {
-					if _, ok := value.(string); !ok {
-						httpx.Error(w, http.StatusBadRequest, "model selection must be a string")
-						return
-					}
 				}
 			case "gatewayModelMap":
 				if value != nil {
@@ -67,6 +111,29 @@ func (h *handler) spaceGatewayConfig(w http.ResponseWriter, r *http.Request) {
 			default:
 				httpx.Error(w, http.StatusBadRequest, "unsupported gateway setting")
 				return
+			}
+		}
+		for field, capability := range spaceModelFields {
+			alias, changed := patch[field]
+			fixed, pinned := patch[field+"RouteId"]
+			if changed && !pinned {
+				patch[field+"RouteId"] = nil
+			}
+			if gwStr(fixed) == "" {
+				continue
+			}
+			route, e := h.loadModelRouteForTenant(r.Context(), p.TenantID, gwStr(fixed))
+			if e != nil || route.Status != "ready" || route.Capability != capability || (gwStr(alias) != "" && route.Model != alias && (route.Alias == nil || *route.Alias != alias)) {
+				httpx.Error(w, 400, "model route is unavailable for this purpose")
+				return
+			}
+			if upstream, err := h.store.GetUpstream(r.Context(), p.TenantID, route.UpstreamID); err != nil || upstream.Status != "ready" {
+				httpx.Error(w, 400, "model upstream is unavailable")
+				return
+			}
+			patch[field] = route.Model
+			if route.Alias != nil && *route.Alias != "" {
+				patch[field] = *route.Alias
 			}
 		}
 		config, err = h.store.mutateSpaceConfig(r.Context(), p.TenantID, id, func(current map[string]any) error {
@@ -91,7 +158,12 @@ func (h *handler) spaceGatewayConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cloud := gwMap(config["cloud"])
 	gateway := map[string]any{}
-	for _, key := range []string{"model", "modelRouteId", "gatewayModelMap", "gatewayRequestDefaults"} {
+	for key, value := range cloud {
+		if _, ok := spaceModelFields[strings.TrimSuffix(key, "RouteId")]; ok {
+			gateway[key] = value
+		}
+	}
+	for _, key := range []string{"gatewayModelMap", "gatewayRequestDefaults"} {
 		if value, ok := cloud[key]; ok {
 			gateway[key] = value
 		}

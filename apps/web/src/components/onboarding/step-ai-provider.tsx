@@ -71,6 +71,7 @@ export type OnboardingUpstream = {
 };
 
 type Props = {
+  spaceId?: string;
   protocols: ProviderProtocolOption[];
   upstreams: OnboardingUpstream[];
   alreadyConfigured: boolean;
@@ -158,6 +159,7 @@ export function StepAiProvider({
   alreadyConfigured,
   initialUpstream,
   initialModelLabel,
+  spaceId,
   isSaaS = false,
   busy,
   onUpstreamChange,
@@ -464,7 +466,12 @@ export function StepAiProvider({
     }
   }, [onUpstreamChange, subUpstream]);
 
-  function handleModelReady(model: UpstreamModelItem, activeUp: OnboardingUpstream) {
+  async function handleModelReady(model: UpstreamModelItem, activeUp: OnboardingUpstream) {
+    if (!spaceId) throw new Error("当前 Space 不可用");
+    const { routes } = await api<{ routes: Array<{ id: string; model: string; upstreamId: string; status: string }> }>("/api/model-routes?capability=chat", { cacheTtlMs: false });
+    const route = routes.find((r) => r.upstreamId === activeUp.id && r.model === model.nativeModel && r.status === "ready");
+    if (!route) throw new Error("找不到所选模型的可用路由");
+    await api(`/api/spaces/${encodeURIComponent(spaceId)}/gateway/config`, { method: "PUT", json: { modelRouteId: route.id } });
     const label = model.displayName || model.nativeModel;
     setConfigured(true);
     setModelLabel(label);

@@ -214,6 +214,7 @@ ALTER TABLE runtime_nodes ADD COLUMN device_certificate TEXT NOT NULL DEFAULT ''
 -- statement-breakpoint
 ALTER TABLE acp_device_auth_attempts ADD COLUMN isolated_save INTEGER NOT NULL DEFAULT 0;`, ""},
 	{48, "acp_account_labels", `ALTER TABLE acp_active_homes ADD COLUMN account_label TEXT NOT NULL DEFAULT '';`, ""},
+	{49, "space_model_defaults", `CREATE INDEX IF NOT EXISTS model_catalog_by_model ON model_catalog_entries(tenant_id, model_id)`, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
@@ -273,6 +274,11 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 				}
 				if _, err := tx.ExecContext(ctx, statement); err != nil {
 					return fmt.Errorf("migration %04d %s: %w", m.version, m.name, err)
+				}
+			}
+			if m.name == "space_model_defaults" {
+				if err := migrateSpaceModels(ctx, tx, rebind); err != nil {
+					return err
 				}
 			}
 			_, err := tx.ExecContext(ctx, rebind(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`), m.version, m.name, time.Now().UTC().Format(time.RFC3339Nano))

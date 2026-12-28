@@ -358,6 +358,8 @@ export function ChatApp() {
   /** 运行中再发：steer=下一工具后注入（默认）；queue=整轮结束后再发 */
   const [followUpMode, setFollowUpMode] = useState<CloudAgentFollowUpMode>("steer");
   const [models, setModels] = useState<ChatModelOption[]>([]);
+  const [spaceModel, setSpaceModel] = useState("");
+  const [spaceRouteId, setSpaceRouteId] = useState<string | null>(null);
   const [hasChatRoute, setHasChatRoute] = useState(true);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -840,11 +842,17 @@ export function ChatApp() {
   );
   const acpTasks = useMemo(() => acpTasksByMessage(visibleEvents), [visibleEvents]);
   const pendingApprovals = useMemo(() => pendingToolApprovals(visibleEvents), [visibleEvents]);
+  const displayRouteId = modelRouteId || (!model ? spaceRouteId : null);
   const currentModelItem = useMemo(() => {
     if (!models.length) return undefined;
-    if (!model) return models.find((m) => m.isDefault) ?? models[0];
-    return models.find((m) => m.alias === model) ?? models.find((m) => m.isDefault) ?? models[0];
-  }, [model, models]);
+    if (displayRouteId) {
+      const item = models.find((m) => m.providers.some((p) => p.id === displayRouteId));
+      if (!item) return undefined;
+      return { ...item, contextLimit: item.providers.find((p) => p.id === displayRouteId)?.contextLimit };
+    }
+    if (model || spaceModel) return models.find((m) => m.alias === (model || spaceModel));
+    return models.length === 1 ? models[0] : undefined;
+  }, [model, models, spaceModel, displayRouteId]);
   const contextWindow = useMemo(() => {
     if (isGatewaySession) return buildContextWindowInfo(visibleEvents, currentModelItem);
     const runs = new Set(turns.map((turn) => turn.activeRunId).filter(Boolean));
@@ -1409,6 +1417,8 @@ export function ChatApp() {
       if (acpAuthAgentRef.current !== agentId || botTabRef.current) return;
       setConfigError(false);
       setHasChatRoute(cfg.hasChatRoute);
+      setSpaceModel(cfg.spaceDefaults?.model ?? "");
+      setSpaceRouteId(cfg.spaceDefaults?.modelRouteId || null);
       const defaults = { model: cfg.cloud.model ?? "", modelRouteId: cfg.cloud.modelRouteId ?? null };
       agentDefaultsRef.current = defaults;
       const live = liveRef.current;
@@ -2044,6 +2054,8 @@ export function ChatApp() {
     setHasChatRoute(true);
     setModels([]);
     agentDefaultsRef.current = { model: "", modelRouteId: null };
+    setSpaceModel("");
+    setSpaceRouteId(null);
     setModel("");
     setModelRouteId(null);
     if (!sessionIdRef.current) setDraftRuntimeId(ZAKURA_RUNTIME_ID);
@@ -3642,11 +3654,11 @@ export function ChatApp() {
     return items;
   }, [models, model]);
 
-  /** 空 model 时展示团队默认（或列表首项），不引入「默认模型」哨兵项 */
+  /** 只展示继承的模型，不把 Space 默认值写成会话覆盖。 */
   const displayModel = useMemo(() => {
-    if (model) return model;
+    if (model || spaceModel) return model || spaceModel;
     return models.find((m) => m.isDefault)?.alias ?? models[0]?.alias ?? "";
-  }, [model, models]);
+  }, [model, models, spaceModel]);
 
   const selectedModelItem = useMemo(
     () => modelItems.find((item) => item.value === displayModel) ?? null,
@@ -4756,7 +4768,7 @@ export function ChatApp() {
             }}
             models={modelItems}
             model={displayModel}
-            modelRouteId={modelRouteId}
+            modelRouteId={displayRouteId}
             onModelSelection={(v, routeId) => void handleModelSelection(v, routeId)}
             reasoning={reasoning}
             reasoningItems={reasoningItems}

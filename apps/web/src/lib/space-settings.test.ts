@@ -41,14 +41,14 @@ import {
   setSpaceSkillEnabled,
 } from "./skills.ts";
 
-test("SPACE_SUBNAV exposes the 4 consolidated Space settings sections with unified plugins", () => {
+test("SPACE_SUBNAV includes Space model settings", () => {
   assert.deepEqual(
     SPACE_SUBNAV.map((item) => item.href),
-    ["plugins", "computer", "approvals", "connect"],
+    ["plugins", "models", "computer", "approvals", "connect"],
   );
   assert.deepEqual(
     SPACE_SUBNAV.map((item) => item.label),
-    ["插件", "工作区", "审批", "接入"],
+    ["插件", "模型", "工作区", "审批", "接入"],
   );
 });
 

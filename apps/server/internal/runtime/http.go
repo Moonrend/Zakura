@@ -134,6 +134,10 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 		g.Post("/v1/responses", h.gateway("chat", "responses"))
 		g.Post("/v1/chat/completions", h.gateway("chat", "chat"))
 		g.Post("/v1/messages", h.gateway("chat", "messages"))
+		g.Post("/v1/images/generations", h.gateway("image", "images"))
+		g.Post("/v1/videos", h.gateway("video", "videos"))
+		g.Post("/v1/embeddings", h.gateway("embedding", "embeddings"))
+		g.Post("/v1/rerank", h.gateway("rerank", "rerank"))
 	})
 	return h.MCPInstanceLifecycle()
 }
@@ -220,6 +224,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Post("/model-router/embed", h.gateway("embedding", "embeddings"))
 	r.Post("/model-router/rerank", h.gateway("rerank", "rerank"))
 	r.Post("/model-router/image", h.gateway("image", "images"))
+	r.Post("/model-router/video", h.gateway("video", "videos"))
 	r.Get("/tool-calls", h.listToolCalls)
 	r.Get("/tool-calls/stats", h.toolCallStats)
 	r.Get("/tool-calls/{id}", h.getToolCall)
@@ -1021,7 +1026,11 @@ func (h *handler) cloudConfig(w http.ResponseWriter, r *http.Request) {
 	delete(cloud, "approvals")
 	var routes int64
 	_ = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelRoute{}).Where("tenant_id=? AND capability='chat' AND status='ready'", principal(r).TenantID).Count(&routes).Error
-	httpx.JSON(w, 200, map[string]any{"cloud": cloud, "hasChatRoute": routes > 0})
+	var defaults cloudConfig
+	if space, err := h.store.GetSpace(r.Context(), principal(r).TenantID, a.SpaceID); err == nil {
+		defaults = parseCloudConfig(space.Config)
+	}
+	httpx.JSON(w, 200, map[string]any{"cloud": cloud, "hasChatRoute": routes > 0, "spaceDefaults": map[string]string{"model": defaults.Model, "modelRouteId": defaults.ModelRouteID, "compactModel": defaults.CompactModel, "compactModelRouteId": defaults.CompactModelRouteID}})
 }
 func (h *handler) updateCloudConfig(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]any
@@ -1292,7 +1301,7 @@ func (h *handler) clearMemory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) modelMeta(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, 200, map[string]any{"protocols": []string{"openai", "anthropic", "openai-compatible", "typesafe"}, "capabilities": []string{"chat", "embedding", "rerank", "image", "evaluation"}})
+	httpx.JSON(w, 200, map[string]any{"protocols": []string{"openai", "anthropic", "openai-compatible", "typesafe"}, "capabilities": []string{"chat", "embedding", "rerank", "image", "video", "evaluation"}})
 }
 func (h *handler) listUpstreams(w http.ResponseWriter, r *http.Request) {
 	x, e := h.store.ListUpstreams(r.Context(), principal(r).TenantID)
@@ -1368,7 +1377,7 @@ func (h *handler) listModelRoutes(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"routes": routes, "capabilities": []string{"chat", "embedding", "rerank", "image", "evaluation"}})
+	httpx.JSON(w, 200, map[string]any{"routes": routes, "capabilities": []string{"chat", "embedding", "rerank", "image", "video", "evaluation"}})
 }
 func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
 	if !requireProviderAdmin(w, r) {
@@ -1379,6 +1388,7 @@ func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
+	in.IsDefault = false // Older clients include a tenant-wide preference in route payloads.
 	x, e := h.store.CreateRoute(r.Context(), principal(r).TenantID, in)
 	if e != nil {
 		statusErr(w, e)
@@ -1400,7 +1410,7 @@ func (h *handler) deleteModelRoute(w http.ResponseWriter, r *http.Request) {
 func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := principal(r)
-		if !gatewayPrincipalAllowed(p) || !apiKeyScopeAllows(p, "gateway", "gateway:chat") {
+		if !gatewayPrincipalAllowed(p) || !apiKeyScopeAllows(p, "gateway", "gateway:"+capability) {
 			writeGatewayError(w, operation, http.StatusForbidden, "API key is not bound to a Space or lacks Gateway permission", "insufficient_scope")
 			return
 		}
@@ -1425,7 +1435,10 @@ func (h *handler) gateway(capability, operation string) http.HandlerFunc {
 			model = mapped
 		}
 		if model == "" {
-			model = gwOr(gwStr(cloud["modelRouteId"]), gwStr(cloud["model"]))
+			model = spaceModelSelector(cloud, capability)
+			if capability == "chat" && (gatewayHasImage(v["messages"]) || gatewayHasImage(v["input"])) {
+				model = firstNonEmpty(spaceModelSelector(cloud, "vision"), model)
+			}
 		}
 		v["model"] = model
 		allowed, err := restrictGatewayTools(operation, v)

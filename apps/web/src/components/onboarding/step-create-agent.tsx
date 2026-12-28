@@ -122,7 +122,7 @@ export function StepCreateAgent({
 
   const modelItems = useMemo<ModelRouteSelectorItem[]>(() => {
     const resolvedDefaultName =
-      defaultModel?.name ?? defaultModelLabel ?? undefined;
+      defaultModelLabel ?? defaultModel?.name ?? undefined;
     const list: ModelRouteSelectorItem[] = [
       {
         value: DEFAULT_MODEL_VALUE,

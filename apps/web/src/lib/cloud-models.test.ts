@@ -9,6 +9,28 @@ function mockRoutes(t: test.TestContext, routes: unknown[]) {
   t.mock.method(globalThis, "fetch", async () => Response.json({ routes }));
 }
 
+test("model picker honors input limits and excludes offline deployments", async (t) => {
+  mockRoutes(t, [
+    { alias: "codex/gpt-6-luna", id: "a", meta: { contextLimit: 1050000, inputLimit: 922000 } },
+    { alias: "codex/gpt-6-luna", id: "b", status: "disabled", meta: { contextLimit: 32000 } },
+    { alias: "other", upstream: { status: "disabled" } },
+  ]);
+  const models = await listModelsByCapability();
+  assert.equal(models.length, 1);
+  assert.equal(models[0]?.contextLimit, 922000);
+  assert.deepEqual(models[0]?.providers.map((provider) => provider.id), ["a"]);
+});
+
+test("a pinned provider keeps its capacity alongside the shared alias budget", async (t) => {
+  mockRoutes(t, [
+    { alias: "same", id: "large", meta: { contextLimit: 1050000, inputLimit: 922000 } },
+    { alias: "same", id: "small", meta: { contextLimit: 64000 } },
+  ]);
+  const [model] = await listModelsByCapability();
+  assert.equal(model?.contextLimit, 64000);
+  assert.equal(model?.providers[0]?.contextLimit, 922000);
+});
+
 test("optional malformed metadata does not erase available models", async (t) => {
   mockRoutes(t, [
     { alias: "healthy", id: "route-a", meta: { contextLimit: 200000 } },

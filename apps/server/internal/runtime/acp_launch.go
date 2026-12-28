@@ -181,17 +181,37 @@ func (h *handler) probeSpaceACPCommand(ctx context.Context, tenant, space, comma
 	return result, nil
 }
 
-func (h *handler) acpGatewayModels(ctx context.Context, tenant string) ([]acpGatewayModel, string, error) {
+func (h *handler) acpGatewayModels(ctx context.Context, tenant string, defaults ...cloudConfig) ([]acpGatewayModel, string, error) {
 	inventory, err := h.gatewayModels(ctx, tenant)
 	if err != nil {
 		return nil, "", err
 	}
 	models := make([]acpGatewayModel, 0, len(inventory))
 	preferred := ""
+	if len(defaults) > 0 {
+		preferred = defaults[0].Model
+		// The public gateway listing deduplicates aliases. Add the pinned
+		// deployment separately so adapters send its ID and see its limits.
+		if id := defaults[0].ModelRouteID; id != "" {
+			route, err := h.loadModelRouteForTenant(ctx, tenant, id)
+			if err != nil || route.Capability != "chat" || route.Status != "ready" {
+				return nil, "", errors.New("selected Space model route is unavailable")
+			}
+			rows, err := h.store.routesWithMetadata(ctx, tenant, []ModelRoute{route})
+			if err != nil {
+				return nil, "", err
+			}
+			if rows[0].Upstream["status"] != "ready" {
+				return nil, "", errors.New("selected Space model upstream is unavailable")
+			}
+			inventory = append(inventory, gatewayModel{ID: id, Route: route, Metadata: rows[0].limits})
+			preferred = id
+		}
+	}
 	for _, item := range inventory {
 		metadata := item.Metadata
 		model := acpGatewayModel{ID: item.ID, Name: item.Route.Name}
-		model.ContextLimit = gwInt(metadata["contextLimit"])
+		model.ContextLimit = inputWindow(metadata)
 		model.OutputLimit = gwInt(metadata["outputLimit"])
 		if value, ok := metadata["reasoning"].(bool); ok {
 			model.Reasoning = &value
@@ -203,9 +223,6 @@ func (h *handler) acpGatewayModels(ctx context.Context, tenant string) ([]acpGat
 			model.Attachment = &value
 		}
 		models = append(models, model)
-		if item.Route.IsDefault && preferred == "" {
-			preferred = item.ID
-		}
 	}
 	return models, preferred, nil
 }
@@ -244,15 +261,20 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	home := binding.fs.home
 	var models []acpGatewayModel
 	if setup.ModelProvider == "zakura" {
-		var defaultModel string
-		var err error
-		models, defaultModel, err = h.acpGatewayModels(ctx, exec.computer.TenantID)
+		var defaults cloudConfig
+		if preferredModel == "" && exec.spaceID != "" && strings.TrimSpace(setup.Managed["model"]) == "" {
+			space, err := h.store.GetSpace(ctx, exec.computer.TenantID, exec.spaceID)
+			if err != nil {
+				return nil, err
+			}
+			defaults = parseCloudConfig(space.Config)
+		}
+		inventory, defaultModel, err := h.acpGatewayModels(ctx, exec.computer.TenantID, defaults)
 		if err != nil {
 			return nil, fmt.Errorf("cannot load gateway model inventory: %w", err)
 		}
-		if preferredModel == "" {
-			preferredModel = defaultModel
-		}
+		models = inventory
+		preferredModel = firstNonEmpty(preferredModel, defaultModel)
 	}
 	files, fileEnv := acpRuntimeFiles(home, setup, models, preferredModel)
 	env := resolveACPLaunch(acpProfileForSetup(setup), setup).Env

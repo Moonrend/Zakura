@@ -19,6 +19,7 @@ import (
 // TurnRequest describes a new message or a new variant of an existing message.
 // HasParent distinguishes an omitted parent (append) from an explicit nil (root).
 type TurnRequest struct {
+	contextLimit           int
 	acpDispatch            *acpTask
 	acpWake                string
 	internalBot            bool // server-owned peer or worker admission only
@@ -512,10 +513,23 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	if err != nil {
 		return err
 	}
+	defaults := parseCloudConfig(space.Config)
+	if defaults.VisionModel != "" && cloud.Model == "" && cloud.ModelRouteID == "" && (sess.Model == nil || *sess.Model == "") && (sess.ModelRouteID == nil || *sess.ModelRouteID == "") {
+		for _, message := range messages {
+			if message.UserMessageID == target && len(message.Images) > 0 {
+				model = defaults.VisionModel
+				break
+			}
+		}
+	}
 	policy, err := s.contextPolicy(ctx, req.Tenant, model)
 	if err != nil {
 		return err
 	}
+	req.contextLimit = policy.Window
+	policy.SummaryModel = firstNonEmpty(cloud.CompactModelRouteID, cloud.CompactModel, defaults.CompactModelRouteID, defaults.CompactModel)
+	cloud.TitleModel, cloud.MemoryModel = defaults.TitleModel, defaults.MemoryModel
+	defer policy.discardSummary()
 	maxRounds := cloud.MaxToolRounds
 	if maxRounds <= 0 {
 		maxRounds = 64
@@ -551,8 +565,11 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 	roundMaxTokens := policy.initialOutputTokens(reasoningRequested)
 	stepDownReasoning := false
 	pendingReasoningRollback := ""
-	compactAt := policy.Trigger
-	lastEstimate, lastActual := 0, 0
+	sample := previousSample(events, messages, model, policy.Window)
+	compactAt := max(policy.Trigger, sample.RetryAt)
+	cycleStart := -1
+	suspended := sample.RetryAt > 0
+	lastEstimate, lastActual := sample.Estimate, sample.Actual
 	templateRecorded := false
 	seenCalls := map[string]bool{}
 	explicitDelivery := false
@@ -596,10 +613,11 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		estimate := estimatePayloadTokens(payload)
 		used := estimate
 		if lastActual > 0 {
-			used = max(estimate, lastActual+estimate-lastEstimate)
+			used = max(1, lastActual+estimate-lastEstimate)
 		}
-		if used >= compactAt {
+		if cloud.AutoCompact && compactAt > 0 && used >= compactAt {
 			compacted, report, compactErr := s.compactWorkingContext(ctx, req, live.id, live.id, messages, payload, policy, "auto", true, 0)
+			policy.discardSummary()
 			if compactErr == nil && report.Compacted {
 				messages = compacted
 				images = s.contextImages(ctx, req.Tenant, req.Agent, messages)
@@ -607,13 +625,24 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 				estimate = estimatePayloadTokens(payload)
 				lastActual, lastEstimate = 0, 0
 				compactAt = policy.Trigger
+				used, cycleStart, suspended = estimate, -1, false
 			} else {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				// Do not spend another summary request on the same unchanged context.
-				compactAt = used + max(1024, policy.Trigger/10)
+				compactAt = max(policy.Trigger, nextCompactAt(policy.Window, used))
+				suspended = true
 			}
+		} else if cloud.AutoCompact && cloud.BackgroundCompact && !suspended {
+			if cycleStart < 0 {
+				cycleStart = used
+			} else {
+				s.prepareSummary(ctx, req.Tenant, &policy, messages, payload, used, cycleStart)
+			}
+		}
+		if policy.Window > used {
+			payload["max_tokens"] = min(roundMaxTokens, policy.Window-used)
 		}
 		result, err := s.modelRound(ctx, req, live.id, model, payload)
 		if !policy.OutputKnown && outputTokensTooLarge(err) && roundMaxTokens > 4096 {
@@ -630,19 +659,25 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 				result, err = s.modelRound(ctx, req, live.id, model, payload)
 			}
 		}
-		if contextOverflow(err) {
+		if cloud.AutoCompact && contextOverflow(err) {
+			policy.discardSummary()
 			emergency := policy
-			emergency.Target = max(1024, policy.Target/2)
+			emergency.Target = max(1024, estimate/2)
+			emergency.Keep = min(policy.Keep, emergency.Target/2)
 			compacted, report, compactErr := s.compactWorkingContext(ctx, req, live.id, live.id, messages, payload, emergency, "overflow", true, 0)
 			if compactErr == nil && report.Compacted {
 				messages = compacted
 				images = s.contextImages(ctx, req.Tenant, req.Agent, messages)
 				payload["messages"] = renderMessages(system, messages, images, "openai")
 				estimate = estimatePayloadTokens(payload)
+				if policy.Window > 0 {
+					payload["max_tokens"] = min(roundMaxTokens, max(1, policy.Window-estimate))
+				}
+				lastActual, lastEstimate, compactAt, cycleStart, suspended = 0, 0, policy.Trigger, -1, false
 				result, err = s.modelRound(ctx, req, live.id, model, payload)
 			}
 		}
-		if result.Usage != nil {
+		if result.Usage != nil && result.Usage.PromptTokens > 0 {
 			lastEstimate, lastActual = estimate, result.Usage.PromptTokens
 		}
 		if err != nil {
@@ -719,7 +754,14 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 		if steers > 0 || groupUpdates > 0 {
 			images = s.contextImages(ctx, req.Tenant, req.Agent, messages)
 		}
-		if err = s.recordContextMessages(ctx, req, live.id, messages[roundStart:]); err != nil {
+		sample = contextSample{}
+		if lastActual > 0 || suspended {
+			sample = contextSample{Model: model, Window: policy.Window, Count: roundStart, Prefix: contextPrefix(messages[:roundStart]), Estimate: lastEstimate, Actual: lastActual}
+			if suspended {
+				sample.RetryAt = compactAt
+			}
+		}
+		if err = s.recordContextMessages(ctx, req, live.id, messages[roundStart:], sample); err != nil {
 			return err
 		}
 		if !retryIncomplete && len(result.ToolCalls) == 0 && steers == 0 && groupUpdates == 0 {
@@ -810,6 +852,7 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 				_, err = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "assistant_message", &runID, map[string]any{"messageId": mid, "content": result.Text, "model": result.Model, "usage": result.Usage})
 			}
 			if err == nil && result.Usage != nil {
+				result.Usage.ContextLimit = req.contextLimit
 				_, err = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "run_log", &runID, map[string]any{"level": "info", "message": "Model context usage", "data": result.Usage})
 			}
 			if err == nil {

@@ -94,6 +94,7 @@ type NavEntry = {
 };
 
 const SPACE_ICONS: Record<string, IconComp> = {
+  models: Blocks,
   plugins: Puzzle,
   mcp: Cable,
   skills: Blocks,

@@ -20,6 +20,7 @@ type modelToolCall struct {
 }
 
 type modelUsage struct {
+	ContextLimit        int `json:"contextLimit,omitempty"`
 	PromptTokens        int `json:"promptTokens"`
 	CompletionTokens    int `json:"completionTokens"`
 	ReasoningTokens     int `json:"reasoningTokens,omitempty"`

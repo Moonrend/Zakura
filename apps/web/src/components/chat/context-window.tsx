@@ -101,7 +101,7 @@ export function ContextWindowButton({
             <Gauge className="size-4" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>内容窗口 {formatPercent(info.ratio)}</TooltipContent>
+        <TooltipContent>上下文窗口 {info.limitTokens ? formatPercent(info.ratio) : "容量未知"}</TooltipContent>
       </Tooltip>
 
       <Sheet open={open} onOpenChange={onOpenChange}>
@@ -142,12 +142,12 @@ export function ContextWindowButton({
                   />
                 </svg>
                 <span className="text-sm font-medium tabular-nums">
-                  {formatPercent(info.ratio)}
+                  {info.limitTokens ? formatPercent(info.ratio) : "—"}
                 </span>
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-base font-medium">
-                  {formatNumber(info.usedTokens)} / {formatNumber(info.limitTokens)}
+                  {formatNumber(info.usedTokens)} / {info.limitTokens ? formatNumber(info.limitTokens) : "容量未知"}
                 </div>
                 <div className="mt-1 text-muted-foreground">
                   {info.source === "measured"

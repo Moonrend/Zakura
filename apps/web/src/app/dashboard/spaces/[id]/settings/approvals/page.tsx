@@ -15,6 +15,7 @@ import {
   type ChatModelOption,
 } from "@/lib/cloud-agent";
 import { fetchSpaceApprovals, saveSpaceApprovals } from "@/lib/spaces";
+import { api } from "@/lib/api";
 import { useSpaceSettings } from "@/components/space-settings-layout";
 import {
   ModelRouteSelector,
@@ -62,6 +63,7 @@ export default function SpaceApprovalsPage() {
   const { spaceId } = useSpaceSettings();
   const [config, setConfig] = useState<SpaceToolApprovalConfig | null>(null);
   const [models, setModels] = useState<ChatModelOption[]>([]);
+  const [spaceModel, setSpaceModel] = useState("");
   const [loadError, setLoadError] = useState("");
   const [reload, setReload] = useState(0);
 
@@ -82,9 +84,11 @@ export default function SpaceApprovalsPage() {
     void Promise.all([
       fetchSpaceApprovals(spaceId),
       listModelsByCapability("evaluation"),
+      api<{ cloud: { evaluationModel?: string } }>(`/api/spaces/${encodeURIComponent(spaceId)}/gateway/config`, { cacheTtlMs: false }),
     ])
-      .then(([loadedConfig, availableModels]) => {
+      .then(([loadedConfig, availableModels, defaults]) => {
         if (!alive) return;
+        setSpaceModel(defaults.cloud.evaluationModel ?? "");
         setConfig(loadedConfig);
         setModels(availableModels);
       })
@@ -191,8 +195,8 @@ export default function SpaceApprovalsPage() {
               >
                 {evalItems.length > 0 ? (
                   <ModelRouteSelector
-                    items={evalItems}
-                    value={selectedRouteId}
+                    items={[{ value: "__inherit__", label: spaceModel ? `Space 默认 · ${spaceModel}` : "跟随 Space（人工确认）" }, ...evalItems]}
+                    value={selectedRouteId || (!legacyLlm && !gate?.routeAlias ? "__inherit__" : undefined)}
                     placeholder={
                       legacyLlm
                         ? `原模型：${gate?.llmModel || "传统模型"}`
@@ -201,6 +205,10 @@ export default function SpaceApprovalsPage() {
                           : "选择评估模型"
                     }
                     onSelectionChange={(routeId) => {
+                      if (routeId === "__inherit__") {
+                        update({ aiGate: { ...gate, provider: "jev", routeId: "", routeAlias: "", llmModel: "" } });
+                        return;
+                      }
                       const model = models.find((item) =>
                         item.providers.some((route) => route.id === routeId),
                       );

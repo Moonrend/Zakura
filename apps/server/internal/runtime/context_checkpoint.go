@@ -12,11 +12,15 @@ import (
 
 // Model-visible messages are written once after each completed round. Replay
 // uses this projection instead of reassembling stream chunks and tool events.
-func (s *Service) recordContextMessages(ctx context.Context, req TurnRequest, run string, messages []chatMessage) error {
+func (s *Service) recordContextMessages(ctx context.Context, req TurnRequest, run string, messages []chatMessage, samples ...contextSample) error {
 	if len(messages) == 0 {
 		return nil
 	}
-	_, err := s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "context.messages", &run, map[string]any{"messages": messages})
+	payload := map[string]any{"messages": messages}
+	if len(samples) > 0 && samples[0].Count > 0 {
+		payload["sample"] = samples[0]
+	}
+	_, err := s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "context.messages", &run, payload)
 	return err
 }
 
@@ -213,6 +217,9 @@ func (s *Service) CompactSession(ctx context.Context, tenant, agent, session str
 	if err != nil {
 		return compactionResult{}, err
 	}
+	cloud := parseCloudConfig(record.Config)
+	defaults := parseCloudConfig(space.Config)
+	policy.SummaryModel = firstNonEmpty(cloud.CompactModelRouteID, cloud.CompactModel, defaults.CompactModelRouteID, defaults.CompactModel)
 	images := s.contextImages(ctx, tenant, agent, messages)
 	payload := clonePayload(template.Payload)
 	payload["messages"] = renderMessages(template.System, messages, images, "openai")

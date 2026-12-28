@@ -12,6 +12,25 @@ import (
 type contextBudget struct {
 	Window, Output, MaxOutput, Reserve, Trigger, Target int
 	OutputKnown, Reasoning                              bool
+	SummaryModel                                        string
+	Keep                                                int
+	Held                                                *pendingSummary
+}
+
+func inputWindow(meta map[string]any) int {
+	w, input := gwInt(meta["contextLimit"]), gwInt(meta["inputLimit"])
+	if input > 0 && (w == 0 || input < w) {
+		return input
+	}
+	return w
+}
+
+func compactThreshold(window int) int {
+	reserve := window * 15 / 100
+	if window >= 32000 {
+		reserve = max(16000, reserve)
+	}
+	return window - reserve
 }
 
 func (s *Service) turnModel(ctx context.Context, tenant string, agent Agent, space Space, sess Session) (string, error) {
@@ -48,25 +67,20 @@ func (s *Service) contextPolicy(ctx context.Context, tenant, model string) (cont
 	}
 	window, output, maxKnownOutput := 0, 0, 0
 	anyReasoning := looksLikeReasoningModel(model)
-	for _, c := range candidates {
-		var row struct {
-			MetaJSON    string `gorm:"column:meta_json"`
-			OptionsJSON string `gorm:"column:options_json"`
-		}
-		err = s.store.deps.Gorm.WithContext(ctx).Table("upstream_models").Select("meta_json, options_json").Where("tenant_id=? AND upstream_id=? AND (native_model=? OR canonical_model=?) AND capability='chat'", tenant, c.Route.UpstreamID, c.Route.Model, c.Route.Model).Limit(1).Scan(&row).Error
-		if err != nil {
-			return contextBudget{}, err
-		}
-		meta := gatewayModelMetadata(c.Route, row.MetaJSON, row.OptionsJSON)
-		w, o := gwInt(meta["contextLimit"]), gwInt(meta["outputLimit"])
+	routes := make([]ModelRoute, len(candidates))
+	for i, c := range candidates {
+		routes[i] = c.Route
+	}
+	resolved, err := s.store.routesWithMetadata(ctx, tenant, routes)
+	if err != nil {
+		return contextBudget{}, err
+	}
+	for _, c := range resolved {
+		meta := c.limits
+		w, o := inputWindow(meta), gwInt(meta["outputLimit"])
 		isReasoning, _ := meta["reasoning"].(bool)
-		if isReasoning || looksLikeReasoningModel(c.Route.Model) {
+		if isReasoning || looksLikeReasoningModel(c.Model) {
 			anyReasoning = true
-		}
-		// Unknown deployments use a conservative input window; known capacities
-		// come from inventory. Budget against every eligible failover deployment.
-		if w <= 0 {
-			w = 32000
 		}
 		if o > 0 {
 			if maxKnownOutput == 0 || o < maxKnownOutput {
@@ -77,25 +91,28 @@ func (s *Service) contextPolicy(ctx context.Context, tenant, model string) (cont
 		} else {
 			o = 8192
 		}
-		if window == 0 || w < window {
+		if w > 0 && (window == 0 || w < window) {
 			window = w
 		}
 		if output == 0 || o < output {
 			output = o
 		}
 	}
-	reserve := min(max(1024, window/20), max(1, window/4))
-	outputReserve := min(output, min(8192, max(1, window/8)))
-	usable := window - outputReserve - reserve
-	if usable < 128 {
+	// Zero means no proactive compaction. Manual and overflow summaries can
+	// still run without inventing a deployment limit.
+	trigger := compactThreshold(window)
+	if window > 0 && trigger < 128 {
 		return contextBudget{}, errors.New("model context window is too small for agent requests")
 	}
 	outputCap := 16384
 	if anyReasoning {
 		outputCap = 32768
 	}
-	windowOutputCap := max(1, min(window/2, window-reserve-128))
-	if window < 16000 {
+	windowOutputCap := 32768
+	if window > 0 {
+		windowOutputCap = max(1, window/2)
+	}
+	if window > 0 && window < 16000 {
 		windowOutputCap = max(1, window/8)
 	}
 	output = min(output, min(outputCap, windowOutputCap))
@@ -110,9 +127,10 @@ func (s *Service) contextPolicy(ctx context.Context, tenant, model string) (cont
 		MaxOutput:   maxOutput,
 		OutputKnown: maxKnownOutput > 0,
 		Reasoning:   anyReasoning,
-		Reserve:     reserve,
-		Trigger:     usable * 85 / 100,
-		Target:      usable * 35 / 100,
+		Reserve:     window - trigger,
+		Trigger:     trigger,
+		Target:      trigger * 3 / 4,
+		Keep:        15000,
 	}, nil
 }
 

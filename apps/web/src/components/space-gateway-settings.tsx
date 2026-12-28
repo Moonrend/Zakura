@@ -4,17 +4,12 @@ import { safeConnectionText } from "@/lib/connection-text";
 
 import { SpaceSettingsSection } from "@/components/space-settings-section";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { listChatModels, type ChatModelOption } from "@/lib/cloud-agent";
 import type { SaveStatus } from "@/hooks/use-auto-save";
-import {
-  ModelRouteSelector,
-  type ModelRouteSelectorItem,
-} from "@/components/models/model-route-selector";
 import {
   SettingsRow,
   SettingsSaveIndicator,
@@ -37,8 +32,6 @@ const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 type ModelMapRow = { id: string; from: string; to: string };
 type GatewayConfig = {
   cloud: {
-    model?: string;
-    modelRouteId?: string | null;
     gatewayModelMap?: Record<string, string>;
     gatewayRequestDefaults?: Record<string, Record<string, unknown>>;
   };
@@ -47,13 +40,9 @@ type GatewayConfig = {
 export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [model, setModel] = useState("");
-  const [modelRouteId, setModelRouteId] = useState<string | null>(null);
-  const [chatModels, setChatModels] = useState<ChatModelOption[]>([]);
   const [mapRows, setMapRows] = useState<ModelMapRow[]>([]);
   const mapRowsRef = useRef(mapRows);
   mapRowsRef.current = mapRows;
-  const [saving, setSaving] = useState(false);
   const [savingMap, setSavingMap] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -101,14 +90,9 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([
-      api<GatewayConfig>(`/api/spaces/${spaceId}/gateway/config`),
-      listChatModels(),
-    ])
-      .then(([config, models]) => {
+    void api<GatewayConfig>(`/api/spaces/${spaceId}/gateway/config`)
+      .then((config) => {
         if (cancelled) return;
-        setModel(config.cloud.model ?? "");
-        setModelRouteId(config.cloud.modelRouteId ?? null);
         const formattedDefaults = config.cloud.gatewayRequestDefaults
           ? JSON.stringify(config.cloud.gatewayRequestDefaults, null, 2)
           : "";
@@ -123,7 +107,6 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
             }),
           ),
         );
-        setChatModels(models);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -137,43 +120,6 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
       cancelled = true;
     };
   }, [spaceId]);
-
-  const modelItems = useMemo<ModelRouteSelectorItem[]>(
-    () =>
-      chatModels.map((item) => ({
-        value: item.alias,
-        label: item.name || item.alias,
-        hint:
-          item.providers.map((provider) => provider.name).join(" / ") ||
-          item.upstream,
-        providers: item.providers,
-        reasoning: item.reasoning,
-        reasoningLevels: item.reasoningLevels,
-        defaultReasonLevel: item.defaultReasonLevel,
-      })),
-    [chatModels],
-  );
-
-  async function saveModel(alias: string, routeId: string | null) {
-    const previous = { model, modelRouteId };
-    setModel(alias);
-    setModelRouteId(routeId);
-    setSaving(true);
-    markSaving();
-    try {
-      await api(`/api/spaces/${spaceId}/gateway/config`, {
-        method: "PUT",
-        json: { model: alias || null, modelRouteId: routeId },
-      });
-      markSaved();
-    } catch (err) {
-      setModel(previous.model);
-      setModelRouteId(previous.modelRouteId);
-      markSaveError(err);
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function saveMap(rows: ModelMapRow[]) {
     const gatewayModelMap: Record<string, string> = {};
@@ -249,20 +195,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
         title="网关模型"
         action={saveStatus !== "idle" && <SettingsSaveIndicator status={saveStatus} error={saveError} />}
       >
-        <SettingsRow label="默认模型">
-          <ModelRouteSelector
-            items={modelItems}
-            value={
-              model || chatModels.find((item) => item.isDefault)?.alias || ""
-            }
-            routeId={modelRouteId}
-            onSelectionChange={(alias, routeId) => {
-              if (alias) void saveModel(alias, routeId);
-            }}
-            disabled={!chatModels.length || saving}
-            placeholder={chatModels.length ? "选择模型" : "暂无模型"}
-            className="h-9 max-w-full w-56 justify-between rounded-[6px] border border-input bg-transparent px-2.5 font-normal text-foreground sm:w-64"
-          />
+        <SettingsRow label="网关请求参数">
           <Button
             type="button"
             size="sm"

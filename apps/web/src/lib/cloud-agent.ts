@@ -1842,12 +1842,12 @@ export async function searchCloudSessions(q: string, agentId?: string, limit = 5
   });
 }
 
-export type ModelCapabilityFilter = "chat" | "embedding" | "rerank" | "image" | "evaluation";
+export type ModelCapabilityFilter = "chat" | "embedding" | "rerank" | "image" | "video" | "evaluation";
 
 export type ChatModelOption = {
   alias: string;
   name: string;
-  providers: Array<{ id: string; name: string }>;
+  providers: Array<{ id: string; name: string; contextLimit?: number }>;
   upstream?: string;
   isDefault?: boolean;
   /** 设为默认的具体上游部署 id（自动路由时为 undefined） */
@@ -1876,17 +1876,19 @@ function intersectStringSets(values: string[][]): string[] | undefined {
 /** 按能力列出可用模型（alias 去重，多上游聚合为 providers） */
 export async function listModelsByCapability(
   capability: ModelCapabilityFilter = "chat",
+  throwOnError = false,
 ): Promise<ChatModelOption[]> {
   try {
     const res = await api<{
       routes?: Array<{
         alias?: unknown;
+        status?: string;
         model?: unknown;
         id?: unknown;
         name?: unknown;
         isDefault?: unknown;
         meta?: unknown;
-        upstream?: { name?: unknown } | null;
+        upstream?: { name?: unknown; status?: string } | null;
       } | null>;
     }>(`/api/model-routes?capability=${encodeURIComponent(capability)}`, { timeoutMs: 12000 });
     const byAlias = new Map<
@@ -1895,7 +1897,7 @@ export async function listModelsByCapability(
         alias: string;
         name: string;
         upstreams: string[];
-        providers: Array<{ id: string; name: string }>;
+        providers: ChatModelOption["providers"];
         isDefault: boolean;
         defaultRouteId?: string;
         reasoningFlags: boolean[];
@@ -1905,7 +1907,8 @@ export async function listModelsByCapability(
       }
     >();
     for (const r of Array.isArray(res.routes) ? res.routes : []) {
-      if (!r || typeof r !== "object") continue;
+      if (!r || typeof r !== "object" || (r.status && r.status !== "ready")) continue;
+      if (r.upstream?.status && r.upstream.status !== "ready") continue;
       const alias = (typeof r.alias === "string" ? r.alias.trim() : "") ||
         (typeof r.model === "string" ? r.model.trim() : "");
       if (!alias) continue;
@@ -1931,8 +1934,15 @@ export async function listModelsByCapability(
         entry.upstreams.push(upstreamName);
       }
       const providerName = upstreamName || name || alias;
+      let contextLimit: number | undefined;
+      for (const limit of [meta?.contextLimit, meta?.inputLimit]) {
+        if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
+          contextLimit = Math.min(contextLimit ?? limit, limit);
+        }
+      }
+      if (contextLimit) entry.contextLimit = Math.min(entry.contextLimit ?? contextLimit, contextLimit);
       if (routeId && !entry.providers.some((p) => p.id === routeId)) {
-        entry.providers.push({ id: routeId, name: providerName });
+        entry.providers.push({ id: routeId, name: providerName, ...(contextLimit ? { contextLimit } : {}) });
       }
       if (r.isDefault === true) {
         entry.isDefault = true;
@@ -1948,9 +1958,6 @@ export async function listModelsByCapability(
       }
       if (!entry.defaultReasonLevel && typeof meta?.defaultReasonLevel === "string") {
         entry.defaultReasonLevel = meta.defaultReasonLevel.trim() || undefined;
-      }
-      if (typeof meta?.contextLimit === "number" && Number.isFinite(meta.contextLimit) && meta.contextLimit > 0) {
-        entry.contextLimit = Math.min(entry.contextLimit ?? meta.contextLimit, meta.contextLimit);
       }
       byAlias.set(alias, entry);
     }
@@ -1982,7 +1989,8 @@ export async function listModelsByCapability(
         contextLimit: entry.contextLimit,
       };
     });
-  } catch {
+  } catch (err) {
+    if (throwOnError) throw err;
     return [];
   }
 }
@@ -1993,8 +2001,8 @@ export async function listChatModels(): Promise<ChatModelOption[]> {
 }
 
 export async function getCloudConfig(agentId: string) {
-  if (gatewaySpaceId(agentId)) return { cloud: {} as CloudAgentConfig, hasChatRoute: false };
-  return api<{ cloud: CloudAgentConfig; hasChatRoute: boolean }>(
+  if (gatewaySpaceId(agentId)) return { cloud: {} as CloudAgentConfig, hasChatRoute: false, spaceDefaults: undefined };
+  return api<{ cloud: CloudAgentConfig; hasChatRoute: boolean; spaceDefaults?: { model?: string; modelRouteId?: string; compactModel?: string; compactModelRouteId?: string } }>(
     `/api/agents/${agentId}/cloud/config`, { timeoutMs: 12000 },
   );
 }

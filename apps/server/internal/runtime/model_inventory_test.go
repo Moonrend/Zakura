@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -23,6 +24,7 @@ func TestFetchUpstreamModelListParsing(t *testing.T) {
 		want    []remoteModel
 	}{
 		{"array", `[{"id":"a"},{"id":"b","name":"B"}]`, []remoteModel{{ID: "a", Capability: "chat"}, {ID: "b", Name: "B", Capability: "chat"}}},
+		{"limits", `[{"id":"models/x","context_length":100000,"max_input_tokens":92000,"max_output_tokens":8000},{"id":"clip","modalities":{"output":["video"]}}]`, []remoteModel{{ID: "models/x", Capability: "chat", Meta: map[string]any{"contextLimit": 100000, "inputLimit": 92000, "outputLimit": 8000}}, {ID: "clip", Capability: "video"}}},
 		{"data", `{"data":[{"id":"a","owned_by":"openai"}]}`, []remoteModel{{ID: "a", OwnedBy: "openai", Capability: "chat"}}},
 		{"models-name", `{"models":[{"name":"models/gemini-1.5-pro"}]}`, []remoteModel{{ID: "models/gemini-1.5-pro", Capability: "chat"}}},
 		{"display", `{"data":[{"id":"x","display_name":"X","owned_by":"z"}]}`, []remoteModel{{ID: "x", Name: "X", OwnedBy: "z", Capability: "chat"}}},
@@ -54,7 +56,7 @@ func TestFetchUpstreamModelListParsing(t *testing.T) {
 				t.Fatalf("got %#v want %#v", list, tc.want)
 			}
 			for i := range tc.want {
-				if list[i] != tc.want[i] {
+				if !reflect.DeepEqual(list[i], tc.want[i]) {
 					t.Fatalf("item %d got %#v want %#v", i, list[i], tc.want[i])
 				}
 			}
@@ -317,7 +319,7 @@ func TestListUpstreamModelsGroupedShape(t *testing.T) {
 func countModelRoutes(t *testing.T, d *appdeps.Dependencies, tenant, capability string) int {
 	t.Helper()
 	var n int
-	if e := d.DB.QueryRow(`SELECT COUNT(*) FROM model_routes WHERE tenant_id=? AND capability=?`, tenant, capability).Scan(&n); e != nil {
+	if e := d.DB.QueryRow(d.Rebind(`SELECT COUNT(*) FROM model_routes WHERE tenant_id=? AND capability=?`), tenant, capability).Scan(&n); e != nil {
 		t.Fatal(e)
 	}
 	return n
@@ -326,7 +328,7 @@ func countModelRoutes(t *testing.T, d *appdeps.Dependencies, tenant, capability 
 func countDefaultRoutes(t *testing.T, d *appdeps.Dependencies, tenant, capability string) int {
 	t.Helper()
 	var n int
-	if e := d.DB.QueryRow(`SELECT COUNT(*) FROM model_routes WHERE tenant_id=? AND capability=? AND is_default=1`, tenant, capability).Scan(&n); e != nil {
+	if e := d.DB.QueryRow(d.Rebind(`SELECT COUNT(*) FROM model_routes WHERE tenant_id=? AND capability=? AND is_default=TRUE`), tenant, capability).Scan(&n); e != nil {
 		t.Fatal(e)
 	}
 	return n
@@ -419,7 +421,7 @@ func TestSyncPreservesExistingRoute(t *testing.T) {
 	_, routes := doJSON(t, client, "GET", server.URL+"/api/model-routes?capability=chat", tok, nil)
 	list := routes["routes"].([]any)
 	row := findRouteByAlias(list, "A")
-	if row == nil || row["name"] != "Custom" || row["isDefault"] != true || row["upstreamId"] != up {
+	if row == nil || row["name"] != "Custom" || row["isDefault"] == true || row["upstreamId"] != up {
 		t.Fatalf("pre-existing route overwritten: %#v", row)
 	}
 	if n := countModelRoutes(t, d, "tenant-a", "chat"); n != 2 {
@@ -430,7 +432,7 @@ func TestSyncPreservesExistingRoute(t *testing.T) {
 	}
 }
 
-func TestSetDefaultModelRoute(t *testing.T) {
+func TestLegacyModelDefaultsCannotChangeOtherSpaces(t *testing.T) {
 	d := testDeps(t)
 	tok := seedProviderAdmin(t, d, "tenant-a")
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -452,44 +454,22 @@ func TestSetDefaultModelRoute(t *testing.T) {
 		t.Fatalf("sync: %d %#v", code, out)
 	}
 	code, out = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "chat", "modelId": "A", "upstreamId": up})
-	if code != 200 {
-		t.Fatalf("set default A: %d %#v", code, out)
+	if code != http.StatusGone {
+		t.Fatalf("legacy write: %d %#v", code, out)
 	}
-	if out["alias"] != "A" || out["isDefault"] != true {
-		t.Fatalf("default A response: %#v", out)
-	}
-	if n := countDefaultRoutes(t, d, "tenant-a", "chat"); n != 1 {
-		t.Fatalf("defaults after A = %d want 1", n)
-	}
-	code, out = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "chat", "modelId": "B", "upstreamId": up})
-	if code != 200 {
-		t.Fatalf("set default B: %d %#v", code, out)
-	}
-	if n := countDefaultRoutes(t, d, "tenant-a", "chat"); n != 1 {
-		t.Fatalf("defaults after B = %d want 1", n)
-	}
-	var aDefault bool
-	if e := d.DB.QueryRow(`SELECT is_default FROM model_routes WHERE tenant_id=? AND alias='A'`, "tenant-a").Scan(&aDefault); e != nil || aDefault {
-		t.Fatalf("A still default: %v %v", e, aDefault)
-	}
-	if code, _ = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "bogus", "modelId": "A", "upstreamId": up}); code != 400 {
-		t.Fatalf("invalid capability status = %d want 400", code)
-	}
-	if code, _ = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "chat", "modelId": "ZZZ", "upstreamId": up}); code != 404 {
-		t.Fatalf("unknown model status = %d want 404", code)
-	}
-	if code, _ = doJSON(t, client, "POST", server.URL+"/api/upstream-models", tok, map[string]any{"upstreamId": up, "nativeModel": "C"}); code != 201 {
+	if code, out = doJSON(t, client, "POST", server.URL+"/api/upstream-models", tok, map[string]any{"upstreamId": up, "nativeModel": "C", "isDefault": true}); code != 201 || out["isDefault"] == true {
 		t.Fatalf("manual model C: %d", code)
 	}
-	code, out = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "chat", "modelId": "C", "upstreamId": up})
-	if code != 200 || out["alias"] != "C" || out["isDefault"] != true {
-		t.Fatalf("create default C: %d %#v", code, out)
+	routes, err := NewStore(d).ListRoutes(context.Background(), "tenant-a", "chat")
+	if err != nil || len(routes) != 3 {
+		t.Fatalf("routes %v %v", routes, err)
 	}
-	if n := countModelRoutes(t, d, "tenant-a", "chat"); n != 3 {
-		t.Fatalf("routes after create = %d want 3", n)
+	code, out = doJSON(t, client, "PATCH", server.URL+"/api/model-routes/"+routes[0].ID, tok, map[string]any{"isDefault": true})
+	if code != 200 || out["isDefault"] == true {
+		t.Fatalf("legacy patch: %d %#v", code, out)
 	}
-	if n := countDefaultRoutes(t, d, "tenant-a", "chat"); n != 1 {
-		t.Fatalf("defaults after C = %d want 1", n)
+	if n := countDefaultRoutes(t, d, "tenant-a", "chat"); n != 0 {
+		t.Fatalf("tenant defaults = %d want 0", n)
 	}
 }
 
@@ -607,22 +587,13 @@ func TestResolveCandidatesFindsAutoRoutes(t *testing.T) {
 	if code, out = doJSON(t, client, "POST", server.URL+"/api/model-upstreams/"+up+"/sync-models", tok, nil); code != 200 {
 		t.Fatalf("sync: %d %#v", code, out)
 	}
-	if code, out = doJSON(t, client, "PUT", server.URL+"/api/model-routes/default", tok, map[string]any{"capability": "chat", "modelId": "A", "upstreamId": up}); code != 200 {
-		t.Fatalf("set default: %d %#v", code, out)
-	}
 	store := NewStore(d)
 	candidates, e := store.ResolveCandidates(context.Background(), "tenant-a", "chat", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	foundDefault := false
-	for _, c := range candidates {
-		if c.Route.Alias != nil && *c.Route.Alias == "A" && c.Route.IsDefault {
-			foundDefault = true
-		}
-	}
-	if !foundDefault {
-		t.Fatalf("default route A not among candidates = %#v", candidates)
+	if len(candidates) != 2 || candidates[0].Route.IsDefault || candidates[1].Route.IsDefault {
+		t.Fatalf("expected both auto routes without a tenant default: %#v", candidates)
 	}
 	candidates, e = store.ResolveCandidates(context.Background(), "tenant-a", "chat", "B")
 	if e != nil {

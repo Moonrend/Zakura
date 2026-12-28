@@ -180,6 +180,8 @@ func endpointFor(protocol, operation string) string {
 		return "/v1/rerank"
 	case "images":
 		return "/v1/images/generations"
+	case "videos":
+		return "/v1/videos"
 	}
 	if isAnthropicProtocol(protocol) {
 		return "/v1/messages"

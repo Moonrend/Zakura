@@ -8,6 +8,13 @@ function event(type: CloudAgentEvent["type"], seq: number, payload: Record<strin
   return { id: `event-${seq}`, sessionId: "session", runId, seq, type, payload, createdAt: "2026-10-24T00:00:00Z" } as CloudAgentEvent;
 }
 
+test("unknown capacity stays unknown until reported by the runtime", () => {
+  assert.equal(buildContextWindowInfo([], undefined).limitTokens, 0);
+  const info = buildContextWindowInfo([event("run_log", 1, { data: { promptTokens: 22500, contextLimit: 922000 } })], undefined);
+  assert.equal(info.limitTokens, 922000);
+  assert.equal(info.ratio, 22500 / 922000);
+});
+
 test("failed compaction preserves measured context and successful checkpoint", () => {
   const events = [
     event("context_compacted", 1, { compacted: true, beforeTokens: 12000, afterTokens: 3000, summary: "checkpoint" }),

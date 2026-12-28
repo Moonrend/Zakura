@@ -64,7 +64,7 @@ type Props = {
   /** onboarding 只需选择对话模型；manage 可管理全部能力。 */
   variant?: "onboarding" | "manage";
   confirmLabel?: string;
-  onReady?: (model: UpstreamModelItem) => void;
+  onReady?: (model: UpstreamModelItem) => void | Promise<void>;
 };
 
 const CAPABILITY_ITEMS = [
@@ -73,6 +73,7 @@ const CAPABILITY_ITEMS = [
   { value: "embedding", label: "向量化" },
   { value: "rerank", label: "重排序" },
   { value: "image", label: "生图" },
+  { value: "video", label: "视频生成" },
 ];
 
 const CAPABILITY_LABEL = Object.fromEntries(
@@ -329,17 +330,7 @@ export function UpstreamModelSetup({
     }
     setSaving(true);
     try {
-      const updated = await api<UpstreamModelItem>(`/api/upstream-models/${selected.id}`, {
-        method: "PATCH",
-        json: { isDefault: true },
-      });
-      setModels((current) =>
-        current.map((model) => ({
-          ...model,
-          isDefault: model.id === updated.id,
-        })),
-      );
-      onReady?.(updated);
+      await onReady?.(selected);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -503,7 +494,6 @@ export function UpstreamModelSetup({
                       })}
                     />
                     <span className="truncate">{model.nativeModel}</span>
-                    {model.isDefault && <span className="shrink-0 text-muted-foreground">默认</span>}
                   </Label>
                   <button type="button" disabled={saving} className="ml-1 rounded-full p-1 hover:bg-muted hover:text-destructive" aria-label={`删除 ${model.nativeModel}`} onClick={() => void removeModels([model])}><X className="size-3.5" /></button>
                 </div>

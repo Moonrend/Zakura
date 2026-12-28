@@ -14,15 +14,6 @@ import {
   modelCatalogUnmatchedReason,
   type ModelCatalogRefreshResult,
 } from "@/lib/model-catalog";
-import {
-  listModelsByCapability,
-  type ChatModelOption,
-  type ModelCapabilityFilter,
-} from "@/lib/cloud-agent";
-import {
-  ModelRouteSelector,
-  type ModelRouteSelectorItem,
-} from "@/components/models/model-route-selector";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,22 +82,9 @@ const CAPABILITY_LABEL: Record<string, string> = {
   embedding: "向量化",
   rerank: "重排序",
   image: "生图",
+  video: "视频生成",
   evaluation: "评估",
 };
-
-const DEFAULT_CAPABILITIES: ModelCapabilityFilter[] = [
-  "chat", "evaluation", "embedding", "rerank", "image",
-];
-
-function toSelectorItems(models: ChatModelOption[]): ModelRouteSelectorItem[] {
-  return models.map((m) => ({
-    value: m.alias,
-    label: m.name,
-    hint: m.upstream,
-    keywords: [m.alias, m.upstream ?? ""].filter(Boolean),
-    providers: m.providers,
-  }));
-}
 
 type FlatRow = Deployment & {
   modelName: string;
@@ -215,9 +193,6 @@ function ModelRoutesPageInner() {
   const [reasoningBudget, setReasoningBudget] = useState("");
   const [reasoningChanged, setReasoningChanged] = useState(false);
   const [metaJson, setMetaJson] = useState("{}");
-  const [defaultModels, setDefaultModels] = useState<
-    Partial<Record<ModelCapabilityFilter, ChatModelOption[]>>
-  >({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -226,7 +201,7 @@ function ModelRoutesPageInner() {
       const value = item.capability || item.id;
       return value ? [{ value, label: CAPABILITY_LABEL[value] ?? item.name }] : [];
     });
-    return items.length ? items : DEFAULT_CAPABILITIES.map((value) => ({
+    return items.length ? items : Object.keys(CAPABILITY_LABEL).map((value) => ({
       value, label: CAPABILITY_LABEL[value],
     }));
   }, [capabilities]);
@@ -246,7 +221,6 @@ function ModelRoutesPageInner() {
         providerName: d.upstream?.name || names.get(d.upstreamId) || "供应商不可用",
       })));
   }, [groups, upstreams, capFilter]);
-  const availableDefaults = DEFAULT_CAPABILITIES.filter((cap) => defaultModels[cap]?.length);
 
   const allSelected =
     rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -265,21 +239,16 @@ function ModelRoutesPageInner() {
     setLoading(true);
     setLoadError("");
     try {
-      const [upRes, modelRes, ...capEntries] = await Promise.all([
+      const [upRes, modelRes] = await Promise.all([
         api<{ upstreams: Upstream[] }>("/api/model-upstreams"),
         api<{ models: LogicalModel[]; capabilities: CapabilityMeta[] }>(
           "/api/upstream-models?grouped=1",
         ),
-        ...DEFAULT_CAPABILITIES.map(async (capability) => {
-          const models = await listModelsByCapability(capability);
-          return [capability, models] as const;
-        }),
       ]);
       setUpstreams(upRes.upstreams ?? []);
       setGroups(modelRes.models ?? []);
       setSelected(new Set());
       if (modelRes.capabilities?.length) setCapabilities(modelRes.capabilities);
-      setDefaultModels(Object.fromEntries(capEntries));
     } catch (err) {
       setLoadError(safeConnectionText(err));
     } finally {
@@ -466,36 +435,6 @@ function ModelRoutesPageInner() {
     }
   }
 
-  async function setCapabilityDefault(
-    capability: ModelCapabilityFilter,
-    alias: string | null,
-    routeId: string | null,
-  ) {
-    if (!alias) return;
-    const models = defaultModels[capability] ?? [];
-    const item = models.find((m) => m.alias === alias);
-    if (!item) {
-      toast.error("未找到该模型");
-      return;
-    }
-    const effectiveRouteId =
-      routeId || item.defaultRouteId || item.providers[0]?.id || null;
-    try {
-      await api(`/api/model-routes/default`, {
-        method: "PUT",
-        json: {
-          capability,
-          modelId: alias,
-          ...(effectiveRouteId ? { routeId: effectiveRouteId } : {}),
-        },
-      });
-      toast.success(`${item.name} 已设为默认${CAPABILITY_LABEL[capability] ?? capability}模型`);
-      await load();
-    } catch (err) {
-      toast.error(safeConnectionText(err));
-    }
-  }
-
   return (
     <div className="settings-page min-w-0">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -529,29 +468,6 @@ function ModelRoutesPageInner() {
           <span className="[overflow-wrap:anywhere]">模型加载失败，{loadError}</span>
           <Button variant="outline" onClick={() => void load()}>重试</Button>
         </div>
-      )}
-      {availableDefaults.length > 0 && (
-        <SettingsSection title="默认模型" id="model-defaults">
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
-            {availableDefaults.map((cap) => {
-              const models = defaultModels[cap] ?? [];
-              const active = models.find((m) => m.isDefault);
-              return (
-                <div key={cap} role="group" aria-labelledby={`default-${cap}`} className="min-w-0 space-y-2">
-                  <p id={`default-${cap}`} className="text-sm">{CAPABILITY_LABEL[cap]}</p>
-                  <ModelRouteSelector
-                    items={toSelectorItems(models)}
-                    value={active?.alias ?? null}
-                    routeId={active?.defaultRouteId ?? null}
-                    onSelectionChange={(alias, routeId) => void setCapabilityDefault(cap, alias, routeId)}
-                    placeholder="选择模型"
-                    className="h-9 w-full max-w-none justify-between border border-input bg-transparent px-3 text-sm font-normal text-foreground"
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </SettingsSection>
       )}
 
       {metadataRefresh?.unmatchedModels?.length ? (

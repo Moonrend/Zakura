@@ -686,13 +686,13 @@ export type CloudAgentEvent = {
 export type CloudAgentConfig = {
   /** 额外系统提示词（叠加平台 instructions） */
   systemPrompt?: string;
-  /** 模型路由 alias / model 名；空则用租户默认 chat 路由 */
+  /** 模型路由 alias / model 名，留空时继承 Space 的对话模型。 */
   model?: string;
   /** 固定到某个模型路由；未设置时按 model alias 动态路由 */
   modelRouteId?: string;
   /**
    * 上下文压缩专用模型 alias（宜选便宜/快的小模型）。
-   * 未设置时回退到 model / modelRouteId / 租户默认 chat 路由。
+   * 未设置时继承 Space 的压缩模型，未配置或不可用时跟随对话模型。
    */
   compactModel?: string;
   /** 压缩专用固定路由 id；优先于 compactModel */
@@ -721,21 +721,18 @@ export type CloudAgentConfig = {
   gatewayModelMap?: Record<string, string>;
   /**
    * 历史超长时自动 LLM 摘要压缩（默认 true）。
-   * 开启后摘要是 Run 执行的一部分：超硬阈值时**同步**压缩再继续对话；
-   * Run 结束后若仍超软阈值会预压缩，供下一轮使用。
-   * 关闭后仅做工具结果就地截断，不调用模型生成摘要。
+   * 按模型输入容量触发；未知容量仅在上游报告超长时恢复一次。手动压缩始终可用。
    */
   autoCompact?: boolean;
-  /** 硬阈值：达到则在本 Run 内同步摘要（默认 60000 字符，最小 8000） */
+  /** 在长任务中提前准备摘要，达到压缩阈值后再替换历史。 */
+  backgroundCompact?: boolean;
+  /** @deprecated 仅兼容旧配置，运行时按模型输入容量计算阈值。 */
   compactThresholdChars?: number;
-  /**
-   * 软阈值：Run 结束后预压缩（默认 hard×0.7）。
-   * 应 ≤ compactThresholdChars。
-   */
+  /** @deprecated 仅兼容旧配置，使用 backgroundCompact 控制后台摘要。 */
   compactSoftThresholdChars?: number;
-  /** 压缩后保留的最近消息条数上限（默认 16，范围 4–64） */
+  /** @deprecated 仅兼容旧配置，运行时按完整工具轮次保留近期消息。 */
   compactKeepRecent?: number;
-  /** 压缩后尽量保留的最近上下文字符量（默认 24000，按 user turn 边界切） */
+  /** @deprecated 仅兼容旧配置，运行时按 token 预算保留近期消息。 */
   compactKeepRecentChars?: number;
   /** 单条工具结果进入模型前的字符上限（默认 12000） */
   maxToolResultChars?: number;
@@ -826,6 +823,7 @@ export function parseCloudAgentConfig(raw: unknown): CloudAgentConfig {
     if (Object.keys(map).length) out.gatewayModelMap = map;
   }
   if (typeof cloud.autoCompact === "boolean") out.autoCompact = cloud.autoCompact;
+  if (typeof cloud.backgroundCompact === "boolean") out.backgroundCompact = cloud.backgroundCompact;
   if (typeof cloud.compactThresholdChars === "number" && cloud.compactThresholdChars >= 8_000) {
     out.compactThresholdChars = Math.floor(cloud.compactThresholdChars);
   }

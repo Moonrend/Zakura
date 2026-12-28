@@ -213,6 +213,9 @@ func (s *Service) effectiveApprovalConfig(ctx context.Context, a Agent, session,
 		return toolApprovalConfig{}, err
 	}
 	cfg, err := parseSpaceApprovalConfig(space.Config, fallback)
+	if err == nil && cfg.Policy == "ai" && (cfg.AI.Provider == "jev" || cfg.AI.Provider == "") && cfg.AI.LLMModel == "" && cfg.AI.RouteID == "" && cfg.AI.RouteAlias == "" {
+		cfg.AI.RouteID = spaceModelSelector(gwMap(catalogMetaJSON(string(space.Config))["cloud"]), "evaluation")
+	}
 	if err == nil && cfg.Policy == "allow_all" && session != "" {
 		sess, e := s.store.GetSession(ctx, a.TenantID, a.ID, session)
 		if e != nil {

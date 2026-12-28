@@ -223,6 +223,7 @@ export default function TenantOnboardingPage() {
             : Promise.resolve([]),
         ]);
 
+      if (cloudRes?.spaceDefaults?.model) setDefaultModelLabel(cloudRes.spaceDefaults.model);
       const attachedOnly = attachedCompRes.filter(
         (c) => c.role !== "server" && c.provider !== "server",
       );
@@ -571,6 +572,7 @@ export default function TenantOnboardingPage() {
             </h1>
             {step === "ai" ? (
               <StepAiProvider
+                spaceId={space?.id}
                 protocols={protocols}
                 upstreams={upstreams}
                 alreadyConfigured={hasChatModel}

@@ -9,19 +9,26 @@ import (
 
 // cloudConfig is the subset of agent.config.cloud the chat loop honours.
 type cloudConfig struct {
-	SystemPrompt       string
-	Model              string
-	ModelRouteID       string
-	MaxToolRounds      int
-	EnableTools        bool
-	AutoMemory         bool
-	AutoTitle          bool
-	MaxToolResultChars int
-	FollowUpMode       string
+	SystemPrompt        string
+	Model               string
+	ModelRouteID        string
+	CompactModel        string
+	CompactModelRouteID string
+	AutoCompact         bool
+	BackgroundCompact   bool
+	TitleModel          string
+	MemoryModel         string
+	VisionModel         string
+	MaxToolRounds       int
+	EnableTools         bool
+	AutoMemory          bool
+	AutoTitle           bool
+	MaxToolResultChars  int
+	FollowUpMode        string
 }
 
 func parseCloudConfig(raw json.RawMessage) cloudConfig {
-	cfg := cloudConfig{EnableTools: true, AutoMemory: true, AutoTitle: true}
+	cfg := cloudConfig{EnableTools: true, AutoMemory: true, AutoTitle: true, AutoCompact: true, BackgroundCompact: true}
 	var root map[string]any
 	if json.Unmarshal(raw, &root) != nil || root == nil {
 		return cfg
@@ -34,13 +41,18 @@ func parseCloudConfig(raw json.RawMessage) cloudConfig {
 	cfg.SystemPrompt = str("systemPrompt")
 	cfg.Model = str("model")
 	cfg.ModelRouteID = str("modelRouteId")
+	cfg.CompactModel = str("compactModel")
+	cfg.CompactModelRouteID = str("compactModelRouteId")
+	cfg.VisionModel = firstNonEmpty(str("visionModelRouteId"), str("visionModel"))
+	cfg.TitleModel = firstNonEmpty(str("titleModelRouteId"), str("titleModel"), str("toolModelRouteId"), str("toolModel"))
+	cfg.MemoryModel = firstNonEmpty(str("memoryModelRouteId"), str("memoryModel"), str("toolModelRouteId"), str("toolModel"))
 	if n, ok := cloud["maxToolRounds"].(float64); ok && n > 0 {
 		cfg.MaxToolRounds = int(n)
 	}
 	if n, ok := cloud["maxToolResultChars"].(float64); ok && n >= 1000 {
 		cfg.MaxToolResultChars = min(int(n), 80000)
 	}
-	for key, dst := range map[string]*bool{"enableTools": &cfg.EnableTools, "autoMemory": &cfg.AutoMemory, "autoTitle": &cfg.AutoTitle} {
+	for key, dst := range map[string]*bool{"enableTools": &cfg.EnableTools, "autoMemory": &cfg.AutoMemory, "autoTitle": &cfg.AutoTitle, "autoCompact": &cfg.AutoCompact, "backgroundCompact": &cfg.BackgroundCompact} {
 		if v, ok := cloud[key].(bool); ok {
 			*dst = v
 		}

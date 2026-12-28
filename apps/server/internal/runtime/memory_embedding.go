@@ -27,9 +27,10 @@ type memoryEmbeddingConfig struct {
 
 func (h *handler) agentEmbeddingConfig(ctx context.Context, tenant, agent string) (*memoryEmbeddingConfig, error) {
 	var agentRow struct {
+		SpaceID          string  `gorm:"column:space_id"`
 		MemoryProviderID *string `gorm:"column:memory_provider_id"`
 	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("agents").Select("memory_provider_id").Where("tenant_id = ? AND id = ?", tenant, agent).Take(&agentRow).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := h.deps.Gorm.WithContext(ctx).Table("agents").Select("memory_provider_id,space_id").Where("tenant_id = ? AND id = ?", tenant, agent).Take(&agentRow).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound
 	} else if err != nil {
 		return nil, err
@@ -89,6 +90,11 @@ func (h *handler) agentEmbeddingConfig(ctx context.Context, tenant, agent string
 	}
 	if cfg.BaseURL == "" && cfg.RouteID == "" && cfg.RouteSlug == "" {
 		cfg.Model = "router"
+		space, err := h.store.GetSpace(ctx, tenant, agentRow.SpaceID)
+		if err != nil {
+			return nil, err
+		}
+		cfg.RouteSlug = spaceModelSelector(gwMap(catalogMetaJSON(string(space.Config))["cloud"]), "embedding")
 	}
 	if cfg.BaseURL != "" && cfg.Model == "" {
 		return nil, nil

@@ -102,6 +102,7 @@ export const MODEL_CAPABILITIES = [
   "embedding",
   "rerank",
   "image",
+  "video",
   "evaluation",
 ] as const;
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
@@ -530,6 +531,7 @@ export const MODEL_CAPABILITY_META: Record<
   embedding: { name: "向量化", description: "文本 Embedding，供记忆检索等" },
   rerank: { name: "重排序", description: "Rerank / Ranker，供检索精排" },
   image: { name: "生图", description: "文生图 / 图像生成" },
+  video: { name: "视频生成", description: "视频生成请求" },
   evaluation: {
     name: "评估",
     description: "System One 结构化评估（choice / noul / score），供工具审批等",

@@ -52,7 +52,7 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 	}
 
 	if cfg.AutoTitle && origin.Platform != "zakurabot" && origin.Platform != "zakurabot-group" && (sess.Title == "" || sess.Title == "New conversation" || sess.Title == "新对话") {
-		title, err := s.postRunCompletion(ctx, req.Tenant, model, "Write a short conversation title in the user's language, at most 20 characters. Return only the title without quotes.", req.Content+"\n\n"+shrinkText(effectiveReply, 1000))
+		title, err := s.postRunCompletion(ctx, req.Tenant, firstNonEmpty(cfg.TitleModel, model), "Write a short conversation title in the user's language, at most 20 characters. Return only the title without quotes.", req.Content+"\n\n"+shrinkText(effectiveReply, 1000))
 		if err == nil {
 			title = strings.Trim(strings.TrimSpace(strings.SplitN(title, "\n", 2)[0]), "\"'`「」")
 			title = string([]rune(title)[:min(len([]rune(title)), 80)])
@@ -127,7 +127,7 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 		"tags (array of up to 4 short keywords). If nothing is worth remembering, return []."
 
 	exchange := shrinkText(req.Content, 6000) + "\n\nBot (" + agent.Name + "):\n" + shrinkText(effectiveReply, 3000)
-	text, err := s.postRunCompletion(ctx, req.Tenant, model, prompt, exchange)
+	text, err := s.postRunCompletion(ctx, req.Tenant, firstNonEmpty(cfg.MemoryModel, model), prompt, exchange)
 	if err != nil {
 		return
 	}

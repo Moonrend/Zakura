@@ -35,6 +35,7 @@ import {
 import { SettingsSaveIndicator } from "@/components/settings-shell";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ProgressLinear } from "@/components/ui/progress-linear";
+import { Switch } from "@/components/ui/switch";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
 const DEFAULT_MODEL_VALUE = "__default__";
@@ -44,6 +45,10 @@ type AgentFormState = BotAppearance & {
   systemPrompt: string;
   model: string;
   modelRouteId: string | null;
+  compactModel: string;
+  compactModelRouteId: string | null;
+  autoCompact: boolean;
+  backgroundCompact: boolean;
   followUpMode: CloudAgentFollowUpMode;
 };
 
@@ -83,6 +88,7 @@ function AgentEditor({
   const { confirm } = useConfirmDialog();
   const [state, setState] = useState<AgentFormState | null>(null);
   const [models, setModels] = useState<ChatModelOption[]>([]);
+  const [spaceDefaults, setSpaceDefaults] = useState<{ model?: string; compactModel?: string }>();
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -110,6 +116,7 @@ function AgentEditor({
           throw new Error("此 Bot 不在当前空间");
         }
         setModels(availableModels);
+        setSpaceDefaults(configRes.spaceDefaults);
         setState({
           avatarUrl: detail.avatarUrl ?? null,
           followUpMode: configRes.cloud.followUpMode === "queue" ? "queue" : "steer",
@@ -124,6 +131,10 @@ function AgentEditor({
           systemPrompt: configRes.cloud.systemPrompt ?? "",
           model: configRes.cloud.model ?? "",
           modelRouteId: configRes.cloud.modelRouteId ?? null,
+          compactModel: configRes.cloud.compactModel ?? "",
+          compactModelRouteId: configRes.cloud.compactModelRouteId ?? null,
+          autoCompact: configRes.cloud.autoCompact !== false,
+          backgroundCompact: configRes.cloud.backgroundCompact !== false,
         });
       })
       .catch((err) => {
@@ -143,7 +154,8 @@ function AgentEditor({
     async (patch: AgentFormPatch) => {
       const changes = { ...failed.current, ...patch };
       failed.current = changes;
-      const { model, modelRouteId, systemPrompt, followUpMode, ...profile } = changes;
+      const { model, modelRouteId, compactModel, compactModelRouteId, autoCompact, backgroundCompact, systemPrompt, followUpMode, ...profile } = changes;
+      const cloud = { model, modelRouteId, compactModel, compactModelRouteId, autoCompact, backgroundCompact, systemPrompt, followUpMode };
       if (profile.name !== undefined) {
         profile.name = profile.name.trim();
         if (!profile.name) throw new Error("名称不能为空");
@@ -152,15 +164,14 @@ function AgentEditor({
         await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", json: profile });
         invalidateApiCache("/api/agents");
         // A later cloud-config failure must not replay a successful rename.
-        failed.current = { model, modelRouteId, systemPrompt, followUpMode };
+        failed.current = cloud;
         onUpdated?.(profile);
       }
-      if (model !== undefined || systemPrompt !== undefined || followUpMode !== undefined) {
+      if (Object.values(cloud).some((value) => value !== undefined)) {
         await saveCloudConfig(agentId, {
+          ...cloud,
           model: model === "" ? null : model,
-          modelRouteId,
-          systemPrompt,
-          followUpMode,
+          compactModel: compactModel === "" ? null : compactModel,
         });
       }
       failed.current = {};
@@ -189,15 +200,15 @@ function AgentEditor({
   }, [closing, pending, status, onOpenChange]);
 
   const defaultModel = useMemo(
-    () => models.find((m) => m.isDefault) ?? models[0] ?? null,
-    [models],
+    () => models.find((m) => m.alias === spaceDefaults?.model) ?? models.find((m) => m.isDefault) ?? models[0] ?? null,
+    [models, spaceDefaults],
   );
 
   const modelItems = useMemo<ModelRouteSelectorItem[]>(() => {
     const list: ModelRouteSelectorItem[] = [
       {
         value: DEFAULT_MODEL_VALUE,
-        label: defaultModel ? `默认 · ${defaultModel.name}` : "暂无可用模型",
+        label: defaultModel ? `Space 默认 · ${defaultModel.name}` : "暂无可用模型",
       },
       ...models.map((m) => ({
         value: m.alias,
@@ -216,6 +227,15 @@ function AgentEditor({
     }
     return list;
   }, [models, defaultModel, state?.model]);
+
+  const compactSelection = models.find((model) => state?.compactModelRouteId
+    ? model.providers.some((provider) => provider.id === state.compactModelRouteId)
+    : model.alias === state?.compactModel);
+  const missingCompact = !!(state?.compactModel || state?.compactModelRouteId) && !compactSelection;
+  const compactItems = useMemo(() => [
+    { value: DEFAULT_MODEL_VALUE, label: spaceDefaults?.compactModel ? `Space 默认 · ${spaceDefaults.compactModel}` : "跟随对话模型" },
+    ...modelItems.slice(1, models.length + 1),
+  ], [modelItems, models.length, spaceDefaults]);
 
   function update(patch: AgentFormPatch, immediate = false) {
     setState((prev) => prev && { ...prev, ...patch });
@@ -370,6 +390,40 @@ function AgentEditor({
                       align="end"
                       className="h-11 max-w-none flex-1 justify-end gap-2 rounded-[6px] px-2 text-sm font-normal text-foreground disabled:opacity-100"
                     />
+                  </fieldset>
+                  <fieldset className="mt-2 min-w-0 rounded-xl bg-card px-3 py-1 shadow-surface-2">
+                    <legend className="sr-only">上下文压缩</legend>
+                    <div className="flex min-w-0 items-center gap-4">
+                      <span className={cn(styles.caption, "shrink-0")}>压缩模型</span>
+                      <ModelRouteSelector
+                        ariaLabel="选择压缩模型"
+                        items={compactItems}
+                        value={compactSelection?.alias ?? DEFAULT_MODEL_VALUE}
+                        routeId={compactSelection ? state.compactModelRouteId : null}
+                        onSelectionChange={(value, route) => {
+                          const compactModel = value && value !== DEFAULT_MODEL_VALUE ? value : "";
+                          update({ compactModel, compactModelRouteId: compactModel ? route : null }, true);
+                        }}
+                        align="end"
+                        className="h-11 max-w-none flex-1 justify-end gap-2 rounded-[6px] px-2 text-sm font-normal text-foreground"
+                      />
+                    </div>
+                    {missingCompact && (
+                      <p role="status" className="pb-2 text-xs break-words text-muted-foreground">
+                        {state.compactModel || "已选路由"} 暂不可用，当前跟随对话模型。
+                        <button type="button" className="ml-1 underline" onClick={() => update({ compactModel: "", compactModelRouteId: null }, true)}>清除失效设置</button>
+                      </p>
+                    )}
+                    <label className="flex min-h-11 items-center justify-between border-t text-sm">
+                      自动压缩上下文
+                      <Switch checked={state.autoCompact} onCheckedChange={(autoCompact) => update({ autoCompact }, true)} />
+                    </label>
+                    {state.autoCompact && (
+                      <label className="flex min-h-11 items-center justify-between gap-4 border-t py-2 text-sm">
+                        <span>提前生成摘要<span className="mt-1 block text-xs text-muted-foreground">接近容量上限时在后台处理，可能额外消耗模型用量。</span></span>
+                        <Switch checked={state.backgroundCompact} onCheckedChange={(backgroundCompact) => update({ backgroundCompact }, true)} />
+                      </label>
+                    )}
                   </fieldset>
                 </div>
                 <div className={cn("flex items-center justify-between", !expanded && "mt-3")}>

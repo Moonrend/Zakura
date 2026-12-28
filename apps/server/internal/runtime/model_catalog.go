@@ -157,7 +157,7 @@ func normalizeCatalogEntry(source, providerID string, provider map[string]any, m
 			meta[dest] = value
 		}
 	}
-	for dest, src := range map[string]string{"contextLimit": "context", "outputLimit": "output"} {
+	for dest, src := range map[string]string{"contextLimit": "context", "inputLimit": "input", "outputLimit": "output"} {
 		if value, ok := gwMap(model["limit"])[src].(float64); ok && value >= 0 {
 			meta[dest] = value
 		}
@@ -230,8 +230,8 @@ func normalizeCatalogEntry(source, providerID string, provider map[string]any, m
 		caps = append(caps, "rerank")
 	default:
 		for _, modality := range catalogStrings(modalities["output"]) {
-			if modality == "image" {
-				caps = append(caps, "image")
+			if modality == "image" || modality == "video" {
+				caps = append(caps, modality)
 			}
 		}
 		if len(caps) == 0 || containsCatalogString(modalities["output"], "text") {

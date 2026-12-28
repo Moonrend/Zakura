@@ -63,6 +63,7 @@ export function ModelRouteSelector({
   onSelectionChange,
   disabled,
   placeholder = "模型",
+  ariaLabel = "选择模型",
   className,
   align = "start",
   side = "bottom",
@@ -73,6 +74,7 @@ export function ModelRouteSelector({
   onSelectionChange?: (value: string | null, routeId: string | null) => void;
   disabled?: boolean;
   placeholder?: string;
+  ariaLabel?: string;
   className?: string;
   align?: "start" | "center" | "end";
   side?: "top" | "bottom" | "left" | "right";
@@ -114,7 +116,7 @@ export function ModelRouteSelector({
         <button
           type="button"
           disabled={disabled}
-          aria-label="选择模型"
+          aria-label={ariaLabel}
           aria-expanded={open}
           aria-haspopup="dialog"
           className={triggerClassName(open, className)}
@@ -135,7 +137,7 @@ export function ModelRouteSelector({
           className="max-h-[min(calc(var(--vv-height,100dvh)-1rem),36rem)] gap-0 rounded-t-2xl p-0"
         >
           <SheetHeader className="px-4 py-3">
-            <SheetTitle>选择模型</SheetTitle>
+            <SheetTitle>{ariaLabel}</SheetTitle>
           </SheetHeader>
 
           <div className="flex items-center gap-2 mx-3 mb-2 rounded-xl bg-surface-2 px-3 py-2">
@@ -287,7 +289,7 @@ export function ModelRouteSelector({
         render={
           <button
             type="button"
-            aria-label="选择模型"
+            aria-label={ariaLabel}
             className={triggerClassName(open, className)}
           />
         }

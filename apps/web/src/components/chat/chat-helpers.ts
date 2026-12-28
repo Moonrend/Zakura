@@ -5,7 +5,6 @@
  * 从 chat-app.tsx 拆出以便单测与复用。行为保持不变。
  */
 import {
-  DEFAULT_CONTEXT_LIMIT_TOKENS,
   estimateEventPayloadTokens,
   estimateTextTokens,
   estimateTokensFromChars,
@@ -348,12 +347,17 @@ export function buildContextWindowInfo(
     ? compactionPayload.afterTokens
     : summary ? estimateTextTokens(summary) + 20 : 0;
   let measured: number | null = null;
+  let reportedLimit = 0;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     if (ev.seq <= compactionSeq) break;
     if (ev.type !== "run_log") continue;
     const n = latestMeasuredPromptTokens([ev]);
-    if (n != null) { measured = n; baseline = n; baselineSeq = ev.seq; break; }
+    if (n != null) {
+      const limit = (ev.payload as { data?: { contextLimit?: number } }).data?.contextLimit;
+      if (typeof limit === "number" && limit > 0) reportedLimit = limit;
+      measured = n; baseline = n; baselineSeq = ev.seq; break;
+    }
   }
   const contentEvents = new Set(["user_message", "assistant_message", "tool_call_result", "message.created"]);
   const growth = events.filter((ev) => ev.seq > baselineSeq && contentEvents.has(ev.type)).reduce(
@@ -364,7 +368,7 @@ export function buildContextWindowInfo(
   const limitTokens =
     modelItem?.contextLimit && modelItem.contextLimit > 0
       ? modelItem.contextLimit
-      : DEFAULT_CONTEXT_LIMIT_TOKENS;
+      : reportedLimit;
 
   const beforeTokens =
     typeof compactionPayload.beforeTokens === "number"

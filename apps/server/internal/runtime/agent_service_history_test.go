@@ -128,6 +128,10 @@ func TestAgentSessionHistoryBudget(t *testing.T) {
 	store, agent, session, captured := historyHarness(t, func(call int, body map[string]any) string {
 		return textCompletion("ok")
 	})
+	// Only a known deployment limit can trigger proactive compaction.
+	if err := store.deps.Gorm.Table("model_routes").Where("tenant_id=?", "tenant").Update("options_json", `{"contextLimit":40000}`).Error; err != nil {
+		t.Fatal(err)
+	}
 	long := strings.Repeat("x", 80000)
 	if _, err := store.AppendEvent(context.Background(), "tenant", agent.ID, session.ID, "user_message", nil, map[string]any{"content": long}); err != nil {
 		t.Fatal(err)

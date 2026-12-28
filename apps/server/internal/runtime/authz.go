@@ -49,7 +49,7 @@ func RequireAPIScope(next http.Handler) http.Handler {
 }
 
 func gatewayPrincipalAllowed(p httpx.Principal) bool {
-	return p.APIKey && p.SpaceID != "" && apiKeyScopeAllows(p, "gateway", "gateway:models", "gateway:chat")
+	return p.APIKey && p.SpaceID != "" && apiKeyScopeAllows(p, "gateway", "gateway:models", "gateway:chat", "gateway:image", "gateway:video", "gateway:embedding", "gateway:rerank")
 }
 
 func providerAdminAllowed(p httpx.Principal) bool {

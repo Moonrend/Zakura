@@ -31,17 +31,20 @@ func (g *Gateway) resolveCandidates(ctx context.Context, tenant, capability, mod
 		}
 		return []ModelCandidate{{Route: route, Upstream: upstream}}, nil
 	}
-	matched := false
-	for _, route := range routes {
-		if route.Status == "ready" && (route.Model == model || route.Slug == model || (route.Alias != nil && *route.Alias == model)) {
-			matched = true
+	for _, name := range []string{model, catalogBaseID(model)} {
+		if name == "" {
+			continue
+		}
+		for _, route := range routes {
+			if route.Status == "ready" && (route.Model == name || route.Slug == name || (route.Alias != nil && *route.Alias == name)) {
+				return g.store.ResolveCandidates(ctx, tenant, capability, name)
+			}
+		}
+		if !strings.Contains(model, "/") {
 			break
 		}
 	}
-	if !matched {
-		return nil, ErrNotFound
-	}
-	return g.store.ResolveCandidates(ctx, tenant, capability, model)
+	return nil, ErrNotFound
 }
 
 func copyProviderResponse(w http.ResponseWriter, resp *ProviderResponse) error {

@@ -28,23 +28,14 @@ func (h *handler) gatewayModels(ctx context.Context, tenant string) ([]gatewayMo
 	for _, upstream := range upstreams {
 		ready[upstream] = true
 	}
-	var rows []struct {
-		UpstreamID  string `gorm:"column:upstream_id"`
-		NativeModel string `gorm:"column:native_model"`
-		MetaJSON    string `gorm:"column:meta_json"`
-		OptionsJSON string `gorm:"column:options_json"`
-	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("upstream_models").Select("upstream_id, native_model, meta_json, options_json").Where("tenant_id=? AND capability='chat' AND status='ready'", tenant).Scan(&rows).Error; err != nil {
+	resolved, err := h.store.routesWithMetadata(ctx, tenant, routes)
+	if err != nil {
 		return nil, err
-	}
-	type modelKey struct{ upstream, model string }
-	metadata := make(map[modelKey][]string, len(rows))
-	for _, row := range rows {
-		metadata[modelKey{row.UpstreamID, row.NativeModel}] = []string{row.MetaJSON, row.OptionsJSON}
 	}
 	out := make([]gatewayModel, 0, len(routes))
 	seen := make(map[string]bool, len(routes))
-	for _, route := range routes {
+	for _, item := range resolved {
+		route := item.ModelRoute
 		if route.Status != "ready" || !ready[route.UpstreamID] {
 			continue
 		}
@@ -56,32 +47,45 @@ func (h *handler) gatewayModels(ctx context.Context, tenant string) ([]gatewayMo
 			continue
 		}
 		seen[id] = true
-		raw := metadata[modelKey{route.UpstreamID, route.Model}]
-		out = append(out, gatewayModel{ID: id, Route: route, Metadata: gatewayModelMetadata(route, raw...)})
+		out = append(out, gatewayModel{ID: id, Route: route, Metadata: item.limits})
 	}
 	return out, nil
 }
 
 func gatewayModelMetadata(route ModelRoute, raw ...string) map[string]any {
 	metadata := map[string]any{}
+	var contextLimit, inputLimit, outputLimit int
 	for _, value := range append(raw, string(route.Options)) {
 		var values map[string]any
 		if json.Unmarshal([]byte(value), &values) == nil {
+			// Normalize each layer before applying the next. A route's nested
+			// limit must override a catalog's flat field of the same kind.
+			for _, layer := range []map[string]any{gwMap(values["raw"]), values} {
+				limits := gwMap(layer["limit"])
+				if n := gwFirstPositive(layer, "contextLimit", "contextWindow", "context_length", "context_window", "max_model_len"); n > 0 {
+					contextLimit = n
+				} else if n := gwInt(limits["context"]); n > 0 {
+					contextLimit = n
+				}
+				if n := gwFirstPositive(layer, "inputLimit", "max_input_tokens", "maxInputTokens", "input_token_limit"); n > 0 {
+					inputLimit = n
+				} else if n := gwInt(limits["input"]); n > 0 {
+					inputLimit = n
+				}
+				if n := gwFirstPositive(layer, "outputLimit", "maxTokens", "max_output_tokens", "maxOutputTokens"); n > 0 {
+					outputLimit = n
+				} else if n := gwInt(limits["output"]); n > 0 {
+					outputLimit = n
+				}
+			}
 			for key, value := range values {
 				metadata[key] = value
 			}
 		}
 	}
 	out := map[string]any{}
-	contextLimit := gwFirstPositive(metadata, "contextLimit", "contextWindow", "context_length", "context_window")
-	outputLimit := gwFirstPositive(metadata, "outputLimit", "maxTokens", "max_output_tokens", "maxOutputTokens")
-	if limits := gwMap(metadata["limit"]); limits != nil {
-		if contextLimit == 0 {
-			contextLimit = gwInt(limits["context"])
-		}
-		if outputLimit == 0 {
-			outputLimit = gwInt(limits["output"])
-		}
+	if inputLimit > 0 {
+		out["inputLimit"] = inputLimit
 	}
 	if contextLimit > 0 {
 		out["contextLimit"], out["context_length"] = contextLimit, contextLimit

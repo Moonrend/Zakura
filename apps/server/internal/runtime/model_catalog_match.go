@@ -77,7 +77,7 @@ func (index catalogIndex) resolve(native, canonical, capability, apiBase string)
 	if capability == "evaluation" {
 		return nil, "not_found"
 	}
-	matchID := func(id string) (*catalogEntry, string) {
+	exact := func(id string) (*catalogEntry, string) {
 		key := catalogModelKey(id)
 		var best []catalogEntry
 		bestRank := -1
@@ -141,6 +141,13 @@ func (index catalogIndex) resolve(native, canonical, capability, apiBase string)
 		}
 		return &entry, ""
 	}
+	matchID := func(id string) (*catalogEntry, string) {
+		entry, reason := exact(id)
+		if base := catalogBaseID(id); reason == "not_found" && base != "" && base != id {
+			return exact(base)
+		}
+		return entry, reason
+	}
 	best, reason := matchID(native)
 	if reason == "ambiguous" {
 		return nil, reason
@@ -167,7 +174,7 @@ func catalogConsensus(entries []catalogEntry, identity string) catalogEntry {
 		return entries[i].ProviderID+"/"+entries[i].ModelID < entries[j].ProviderID+"/"+entries[j].ModelID
 	})
 	meta := map[string]any{}
-	for _, key := range []string{"contextLimit", "outputLimit", "reasoning", "reasoningLevels", "defaultReasonLevel", "toolCall", "attachment", "openWeights", "modalities", "capabilities", "family", "knowledge", "releaseDate"} {
+	for _, key := range []string{"contextLimit", "inputLimit", "outputLimit", "reasoning", "reasoningLevels", "defaultReasonLevel", "toolCall", "attachment", "openWeights", "modalities", "capabilities", "family", "knowledge", "releaseDate"} {
 		value, exists := entries[0].Meta[key]
 		if !exists {
 			continue
@@ -188,4 +195,8 @@ func catalogConsensus(entries []catalogEntry, identity string) catalogEntry {
 	meta["modelId"], meta["name"] = model, model
 	meta["raw"] = map[string]any{"canonical_model_id": identity}
 	return catalogEntry{entries[0].Source, provider, provider, model, meta}
+}
+
+func catalogBaseID(id string) string {
+	return strings.TrimSpace(id[strings.LastIndexByte(id, '/')+1:])
 }
