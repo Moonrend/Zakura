@@ -9,6 +9,8 @@ import {
   useState,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
@@ -994,22 +996,20 @@ export function BotThread({
                         {(allSpaceBots && allSpaceBots.length > 0 ? allSpaceBots : effectiveMembers).map((b) => {
                           const checked = draftMemberIds.includes(b.id);
                           return (
-                            <label
+                            <Label
                               key={b.id}
-                              className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-xs hover:bg-muted/60"
+                              className="cursor-pointer rounded-xl px-2 py-1.5 text-xs transition-colors hover:bg-muted/60 has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50"
                             >
-                              <input
-                                type="checkbox"
+                              <Checkbox
+                                aria-label={b.name}
                                 checked={checked}
-                                disabled={!checked && draftMemberIds.length >= 8}
-                                onChange={(ev) => {
-                                  setDraftMemberIds((prev) =>
-                                    ev.target.checked
-                                      ? [...prev, b.id]
-                                      : prev.filter((id) => id !== b.id),
+                                disabled={savingGroup || (!checked && draftMemberIds.length >= 8)}
+                                onCheckedChange={(next) => {
+                                  setDraftMemberIds((prev) => next
+                                    ? [...prev, b.id]
+                                    : prev.filter((id) => id !== b.id),
                                   );
                                 }}
-                                className="rounded"
                               />
                               <AgentCharacter
                                 mood="idle"
@@ -1020,7 +1020,7 @@ export function BotThread({
                                 svgClassName="size-6"
                               />
                               <span className="truncate font-medium">{b.name}</span>
-                            </label>
+                            </Label>
                           );
                         })}
                       </div>

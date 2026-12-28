@@ -18,6 +18,7 @@ import {
   ArrowUp,
   RefreshCw,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -187,12 +188,11 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
     }
   }
 
-  function toggleSelect(path: string, e: React.MouseEvent) {
-    e.stopPropagation();
+  function selectEntry(path: string, checked: boolean) {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      if (checked) next.add(path);
+      else next.delete(path);
       return next;
     });
   }
@@ -428,12 +428,13 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                         }
                       }}
                     >
-                      <input
-                        type="checkbox"
-                        className="size-3.5 shrink-0 accent-[var(--primary)]"
+                      <Checkbox
+                        aria-label={`选择 ${entry.name}`}
+                        className="size-3.5 after:-inset-1.5"
                         checked={checked}
-                        onChange={() => undefined}
-                        onClick={(e) => toggleSelect(entry.path, e)}
+                        onCheckedChange={(next) => selectEntry(entry.path, next)}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
                       />
                       <Icon className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{entry.name}</span>

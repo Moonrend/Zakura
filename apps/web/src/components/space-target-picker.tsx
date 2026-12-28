@@ -61,6 +61,7 @@ export function SpaceTargetPicker({
         <Label className="min-h-10 cursor-pointer px-2 text-xs has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50">
           <Checkbox
             checked={value.all && spaces.length > 0}
+            indeterminate={!value.all && count > 0 && count < spaces.length}
             disabled={disabled || spaces.length === 0}
             onCheckedChange={(all) => onChange({ all, spaceIds: [] })}
           />

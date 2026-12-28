@@ -486,9 +486,25 @@ export function UpstreamModelSetup({
             <div className="flex max-h-80 flex-wrap gap-2 overflow-y-auto py-1" aria-label="已添加模型">
               {matchingModels.map(model => (
                 <div key={model.id} className={cn("inline-flex max-w-full items-center rounded-full border px-2 text-xs", marked.has(model.id) && "border-primary bg-muted")}>
-                  <button type="button" disabled={saving} aria-pressed={marked.has(model.id)} title={[model.displayName,model.nativeModel,CAPABILITY_LABEL[model.capability]].filter(Boolean).join(" · ")} className="flex min-w-0 items-center gap-1.5 py-1.5" onClick={() => setMarked(current => {const next = new Set(current); if (next.has(model.id)) next.delete(model.id); else next.add(model.id); return next;})}>
-                    {marked.has(model.id) && <Check className="size-3 shrink-0" />}<span className="truncate">{model.nativeModel}</span>{model.isDefault && <span className="shrink-0 text-muted-foreground">默认</span>}
-                  </button>
+                  <Label
+                    title={[model.displayName, model.nativeModel, CAPABILITY_LABEL[model.capability]].filter(Boolean).join(" · ")}
+                    className="min-w-0 cursor-pointer gap-1.5 py-1.5 text-xs font-normal has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50"
+                  >
+                    <Checkbox
+                      checked={marked.has(model.id)}
+                      disabled={saving}
+                      aria-label={`选择 ${model.nativeModel}`}
+                      className="size-3.5 after:-inset-1.5"
+                      onCheckedChange={(checked) => setMarked((current) => {
+                        const next = new Set(current);
+                        if (checked) next.add(model.id);
+                        else next.delete(model.id);
+                        return next;
+                      })}
+                    />
+                    <span className="truncate">{model.nativeModel}</span>
+                    {model.isDefault && <span className="shrink-0 text-muted-foreground">默认</span>}
+                  </Label>
                   <button type="button" disabled={saving} className="ml-1 rounded-full p-1 hover:bg-muted hover:text-destructive" aria-label={`删除 ${model.nativeModel}`} onClick={() => void removeModels([model])}><X className="size-3.5" /></button>
                 </div>
               ))}
@@ -589,7 +605,7 @@ export function UpstreamModelSetup({
                         </button>
                         <Checkbox
                           checked={allSelected}
-                          data-partial={selectedCount > 0 && !allSelected ? "true" : undefined}
+                          indeterminate={selectedCount > 0 && !allSelected}
                           onCheckedChange={(checked) => setSelectedInScope(group.models, checked)}
                           aria-label={`选择当前显示的 ${group.label} 模型${selectedCount > 0 && !allSelected ? "（部分已选）" : ""}`}
                         />
@@ -614,7 +630,6 @@ export function UpstreamModelSetup({
                                   <span className="block truncate text-sm">{model.name || model.id}</span>
                                   <code className="mt-0.5 block truncate text-[11px] text-muted-foreground">{model.id}</code>
                                 </span>
-                                {checked ? <Check className="size-4 shrink-0 text-foreground" /> : null}
                               </label>
                             );
                           })}
