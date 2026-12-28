@@ -30,6 +30,22 @@ func TestComposeRenewalAndBridgePin(t *testing.T) {
 		t.Fatal(err)
 	}
 	root, identity := read("node/ca.pem"), read("node/identity.pem")
+	device := read("server/device-issuer.pem")
+	t.Setenv("ZAKURA_RUNNER_URL", "https://external.test:443")
+	if err := Provision(dir, "first", false); err != nil {
+		t.Fatal(err)
+	}
+	serverFile := filepath.Join(dir, "server/identity.pem")
+	server, err := tls.LoadX509KeyPair(serverFile, serverFile)
+	if err != nil || server.Leaf.VerifyHostname("external.test") != nil || server.Leaf.VerifyHostname("server") != nil || server.Leaf.VerifyHostname("127.0.0.1") != nil {
+		t.Fatal("runner hostname rotation dropped server SANs")
+	}
+	if _, err := LoadDeviceIssuer(filepath.Join(dir, "issuer/authority.pem"), ""); err == nil {
+		t.Fatal("accepted unrestricted installation CA")
+	}
+	if !bytes.Equal(device, read("server/device-issuer.pem")) || bytes.Contains(read("issuer/device-issuer.crt"), []byte("PRIVATE")) {
+		t.Fatal("unexpected signing material rotation or disclosure")
+	}
 	if bytes.Contains(root, []byte("PRIVATE")) {
 		t.Fatal("leaked issuer key")
 	}
@@ -41,6 +57,12 @@ func TestComposeRenewalAndBridgePin(t *testing.T) {
 	}
 	if Provision(dir, "replacement", true) == nil {
 		t.Fatal("renewal silently rebound a device")
+	}
+	if err := os.Remove(filepath.Join(dir, "server/device-issuer.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if Provision(dir, "first", false) == nil {
+		t.Fatal("recreated missing device issuer")
 	}
 	cfg, err := Bridge(filepath.Join(dir, "bridge"), "127.0.0.1")
 	if err != nil {

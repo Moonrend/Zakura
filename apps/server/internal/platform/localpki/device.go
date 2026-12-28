@@ -1,6 +1,7 @@
 package localpki
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -25,14 +26,33 @@ type DeviceIssuer struct {
 
 func provisionDeviceIssuer(dir string, now time.Time) error {
 	path := filepath.Join(dir, "server", "device-issuer.pem")
+	// The offline volume pins the public issuer to detect an incomplete restore.
+	pin := filepath.Join(dir, "issuer", "device-issuer.crt")
+	expected, readErr := os.ReadFile(pin)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if readErr == nil {
+			return errors.New("missing device issuer; restore the server volume")
+		}
 		tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: "Zakura device issuer"}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(5, 0, 0), BasicConstraintsValid: true, IsCA: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 		if err := issue(path, tmpl, nil, 0600); err != nil {
 			return err
 		}
 	}
-	_, err := LoadDeviceIssuer(path, "")
-	return err
+	d, err := LoadDeviceIssuer(path, "")
+	if err != nil {
+		return err
+	}
+	public := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: d.Authority().Raw})
+	if readErr != nil {
+		return writeFile(pin, public, 0600)
+	}
+	if !bytes.Equal(expected, public) {
+		return errors.New("unexpected device issuer; check volume bindings")
+	}
+	return nil
 }
 
 func LoadDeviceIssuer(path, roots string) (*DeviceIssuer, error) {
@@ -64,8 +84,8 @@ func LoadDeviceIssuer(path, roots string) (*DeviceIssuer, error) {
 			}
 			d.ServerRoots = append(d.ServerRoots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})...)
 		}
-		if len(d.ServerRoots) == 0 {
-			return nil, errors.New("empty runner server CA")
+		if len(d.ServerRoots) == 0 || len(d.ServerRoots) > 16<<10 {
+			return nil, errors.New("empty or oversized runner server CA")
 		}
 	}
 	return d, nil

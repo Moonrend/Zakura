@@ -321,7 +321,7 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	}
 	pkg["bootstrapUrl"] = base + "/bootstrap.sh" + query
 	pkg["installShUrl"], pkg["installPs1Url"] = shURL, psURL
-	target := install.Target{Control: control, Server: server, ID: id, Kind: kind}
+	target := install.Target{Control: control, Server: server, ID: id, Kind: kind, Automatic: strings.HasPrefix(token, "ins_")}
 	pkg["installCurl"], pkg["installPs1"] = target.ShellCommand(shURL), target.PowerShellCommand(psURL)
 	pkg["script"] = runnerShellInstaller(control, server, id, kind, "")
 	return pkg

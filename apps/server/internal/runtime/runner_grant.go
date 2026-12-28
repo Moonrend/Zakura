@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -38,11 +39,13 @@ func (h *handler) grantToken(g runnerGrant) string {
 	_ = json.NewEncoder(mac).Encode(g)
 	return "ins_" + strconv.FormatInt(g.Until, 10) + "_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
+
 func (h *handler) pendingGrant(ctx context.Context, id string) (runnerGrant, error) {
 	var g runnerGrant
 	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT id,tenant_id,kind,token_hash,install_nonce,is_shared,install_expires FROM runtime_nodes WHERE id=? AND install_nonce<>'' AND install_expires>? AND `+pendingDevice), id, h.deps.Clock().Unix()).Scan(&g.ID, &g.Tenant, &g.Kind, &g.TokenHash, &g.Nonce, &g.Shared, &g.Until)
 	return g, err
 }
+
 func (h *handler) currentRunnerGrant(ctx context.Context, id string) (string, error) {
 	g, err := h.pendingGrant(ctx, id)
 	if err != nil {
@@ -50,6 +53,7 @@ func (h *handler) currentRunnerGrant(ctx context.Context, id string) (string, er
 	}
 	return h.grantToken(g), nil
 }
+
 func (h *handler) issueRunnerGrant(ctx context.Context, actor httpx.Principal, id string) (string, error) {
 	if h.deps.DeviceIssuer == nil || h.authorizeRuntimeNodeInstall(ctx, actor, id) != nil {
 		return "", errRuntimeNodeInstallForbidden
@@ -64,6 +68,7 @@ func (h *handler) issueRunnerGrant(ctx context.Context, actor httpx.Principal, i
 	}
 	return h.currentRunnerGrant(ctx, id)
 }
+
 func (h *handler) installCredential(ctx context.Context, id string) string {
 	if h.deps.DeviceIssuer != nil {
 		token, _ := h.currentRunnerGrant(ctx, id)
@@ -73,6 +78,7 @@ func (h *handler) installCredential(ctx context.Context, id string) string {
 	token, _ := cached.(string)
 	return token
 }
+
 func (h *handler) validGrant(r *http.Request, id string) (runnerGrant, bool) {
 	if h.deps.DeviceIssuer == nil || r.TLS == nil || len(r.TLS.VerifiedChains) != 0 || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ins_") {
 		return runnerGrant{}, false
@@ -118,7 +124,7 @@ func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var previous *x509.Certificate
-	var resultErr error
+	var result sql.Result
 	var grant runnerGrant
 	renewal := len(r.TLS.VerifiedChains) > 0
 	if renewal != strings.HasSuffix(r.URL.Path, "/renew") {
@@ -131,7 +137,7 @@ func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		previous = r.TLS.PeerCertificates[0]
-		if time.Until(previous.NotAfter) > 10*24*time.Hour || previous.CheckSignatureFrom(h.deps.DeviceIssuer.Authority()) != nil {
+		if time.Until(previous.NotAfter) > 10*24*time.Hour || runnerCertificateRevoked(base64.StdEncoding.EncodeToString(previous.Raw)) || previous.CheckSignatureFrom(h.deps.DeviceIssuer.Authority()) != nil {
 			httpx.Error(w, 403, "renewal denied")
 			return
 		}
@@ -153,22 +159,18 @@ func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
 	encoded := base64.StdEncoding.EncodeToString(der)
 	// Sign before the CAS so a signer failure cannot burn the authorization.
 	// Only the database winner can ever return a certificate to the client.
-	var changed int64
+
 	if renewal {
 		sum := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-		res, e := h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`UPDATE runtime_nodes SET device_certificate=? WHERE id=? AND token_hash=? AND device_certificate=? AND status IN ('online','offline','draining') AND `+unmanagedDevice), encoded, id, hex.EncodeToString(sum[:]), base64.StdEncoding.EncodeToString(previous.Raw))
-		resultErr = e
-		if e == nil {
-			changed, resultErr = res.RowsAffected()
-		}
+		result, err = h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`UPDATE runtime_nodes SET device_certificate=? WHERE id=? AND token_hash=? AND device_certificate=? AND status IN ('online','offline','draining') AND `+unmanagedDevice), encoded, id, hex.EncodeToString(sum[:]), base64.StdEncoding.EncodeToString(previous.Raw))
 	} else {
-		res, e := h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`UPDATE runtime_nodes SET device_certificate=?,token_hash=?,install_nonce='',install_expires=0 WHERE id=? AND tenant_id=? AND kind=? AND is_shared=? AND token_hash=? AND install_nonce=? AND install_expires=? AND install_expires>? AND `+pendingDevice), encoded, input.TokenHash, id, grant.Tenant, grant.Kind, grant.Shared, grant.TokenHash, grant.Nonce, grant.Until, h.deps.Clock().Unix())
-		resultErr = e
-		if e == nil {
-			changed, resultErr = res.RowsAffected()
-		}
+		result, err = h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`UPDATE runtime_nodes SET device_certificate=?,token_hash=?,install_nonce='',install_expires=0 WHERE id=? AND tenant_id=? AND kind=? AND is_shared=? AND token_hash=? AND install_nonce=? AND install_expires=? AND install_expires>? AND `+pendingDevice), encoded, input.TokenHash, id, grant.Tenant, grant.Kind, grant.Shared, grant.TokenHash, grant.Nonce, grant.Until, h.deps.Clock().Unix())
 	}
-	if resultErr != nil {
+	var changed int64
+	if err == nil {
+		changed, err = result.RowsAffected()
+	}
+	if err != nil {
 		httpx.Error(w, 503, "certificate storage unavailable")
 		return
 	}
@@ -197,10 +199,12 @@ func (h *handler) recoverDeviceCertificate(w http.ResponseWriter, r *http.Reques
 	}
 	h.writeDeviceCertificate(w, cert)
 }
+
 func (h *handler) writeDeviceCertificate(w http.ResponseWriter, encoded string) {
 	d := h.deps.DeviceIssuer
 	httpx.JSON(w, 200, map[string]any{"certificate": encoded, "issuer": d.Authority().Raw, "serverRoots": d.ServerRoots})
 }
+
 func installKind(kind string) string {
 	if kind == "server" {
 		return kind

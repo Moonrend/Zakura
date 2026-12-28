@@ -74,6 +74,9 @@ try {
   } finally { $stream.Dispose() }
   if ($auto) {
     if (Test-Path -LiteralPath $tokenFile) { throw '已有手动安装，未修改设备身份' }
+    if (!(Test-Path -LiteralPath (Join-Path $deviceDir 'identity.json'))) {
+      if ((Get-Service -Name $svc -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName $svc -ErrorAction SilentlyContinue)) { throw '已存在其他服务配置，未修改设备身份' }
+    }
     $entry = [IO.Directory]::CreateDirectory($deviceDir)
     if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Acl -LiteralPath $deviceDir).GetOwner([Security.Principal.SecurityIdentifier]) -notin $sids) { throw '设备目录不可信' }
     Set-Acl -LiteralPath $deviceDir -AclObject $acl

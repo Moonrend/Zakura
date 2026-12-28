@@ -4,6 +4,7 @@ set +x
 set -eu
 
 SERVER="${ZAKURA_AGENT_SERVER:-}"
+unset TOKEN
 TOKEN="${ZAKURA_AGENT_TOKEN:-}"
 unset ZAKURA_AGENT_TOKEN
 if [ "${ZAKURA_AGENT_TOKEN_STDIN:-}" = 1 ]; then IFS= read -r TOKEN; fi
@@ -73,6 +74,15 @@ case "$TOKEN" in
     [ ! -e "$token_file" ] && [ ! -L "$token_file" ] || fail '已有手动安装，未修改设备身份'
     if [ "$os" = darwin ] && [ "$(id -u)" -ne 0 ] && [ -e /Library/LaunchDaemons/dev.zakura.agent.plist ]; then fail '已有系统服务，未修改设备身份'; fi
     if [ "$os" = darwin ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then fail '请以登录用户执行安装命令'; fi
+    if [ ! -f "$device_dir/identity.json" ]; then
+      case "$os:$(id -u)" in
+        linux:0) service=/etc/systemd/system/zakura-agent.service ;;
+        linux:*) service="$HOME/.config/systemd/user/zakura-agent.service" ;;
+        darwin:0) service=/Library/LaunchDaemons/dev.zakura.agent.plist ;;
+        darwin:*) service="$HOME/Library/LaunchAgents/dev.zakura.agent.plist" ;;
+      esac
+      [ ! -e "$service" ] || fail '已存在其他服务配置，未修改设备身份'
+    fi
     mkdir -p -m 0700 "$device_dir"
     chmod 0700 "$tmp/zakura-agent"
     printf '%s\n' "$TOKEN" | "$tmp/zakura-agent" -prepare-device "$device_dir" -node-id "$ZAKURA_INSTALL_NODE" -control "$ZAKURA_INSTALL_CONTROL" -server "$SERVER" -kind "$KIND"

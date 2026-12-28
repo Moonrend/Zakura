@@ -37,7 +37,7 @@ services:
     container_name: zakura-server
     ports:
       - "${ZAKURA_BIND_HOST:-127.0.0.1}:8787:8787"
-      - "${ZAKURA_BIND_HOST:-127.0.0.1}:8788:8788"
+      - "${ZAKURA_RUNNER_BIND_HOST:-${ZAKURA_BIND_HOST:-127.0.0.1}}:8788:8788"
     environment:
       LISTEN_ADDR: ":8787"
       ZAKURA_TLS_CERT_FILE: /pki/server/identity.pem

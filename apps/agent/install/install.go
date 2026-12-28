@@ -14,13 +14,21 @@ var PowerShell string
 
 // Prompt separately: a pasted command may be retained in shell history. Keep the
 // header on stdin and check the final status before running any downloaded bytes.
-type Target struct{ Control, Server, ID, Kind string }
+type Target struct {
+	Control, Server, ID, Kind string
+	Automatic                 bool
+}
 
 func (t Target) args(escape string) string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", escape) + "'" }
 	return " -control " + quote(t.Control) + " -server " + quote(t.Server) + " -node-id " + quote(t.ID) + " -kind " + quote(t.Kind)
 }
 func (t Target) ShellCommand(scriptURL string) string {
+	source := "token=$ZAKURA_AGENT_TOKEN"
+	if t.Automatic {
+		source = `token=
+if [[ $ZAKURA_AGENT_TOKEN == ins_* ]]; then token=$ZAKURA_AGENT_TOKEN; fi`
+	}
 	return `bash <<'ZAKURA_INSTALL'
 set +x
 set -e
@@ -40,7 +48,8 @@ if [[ -d $state && -x $agent ]] && $as_root "$agent" -check-device "$state"` + t
   else systemctl --user start zakura-agent; fi
   printf '已复用本机设备身份。\n'; exit 0
 fi
-token=$ZAKURA_AGENT_TOKEN
+unset token
+` + source + `
 unset ZAKURA_AGENT_TOKEN
 if [ -z "$token" ]; then read -rsp 'Runner token: ' token </dev/tty; printf '\n'; fi
 [[ $token =~ ^(ins|rnr)_[a-zA-Z0-9_-]+$ ]] || exit 1
@@ -55,6 +64,10 @@ ZAKURA_INSTALL`
 }
 
 func (t Target) PowerShellCommand(scriptURL string) string {
+	source := `$RunnerInstallToken = $env:ZAKURA_AGENT_TOKEN`
+	if t.Automatic {
+		source = `$RunnerInstallToken = if ($env:ZAKURA_AGENT_TOKEN -clike 'ins_*') { $env:ZAKURA_AGENT_TOKEN } else { $null }`
+	}
 	return `& {
   $ErrorActionPreference = 'Stop'
   $user = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -75,7 +88,7 @@ func (t Target) PowerShellCommand(scriptURL string) string {
       Write-Host 'Existing device identity verified.'; return
     }
   }
-  $RunnerInstallToken = $env:ZAKURA_AGENT_TOKEN
+  ` + source + `
   $env:ZAKURA_AGENT_TOKEN = $null
   if (!$RunnerInstallToken) { $RunnerInstallToken = [Net.NetworkCredential]::new('', (Read-Host 'Runner token' -AsSecureString)).Password }
   if ($RunnerInstallToken -cnotmatch '\A(ins|rnr)_[a-zA-Z0-9_-]+\z') { throw 'Invalid Runner token' }

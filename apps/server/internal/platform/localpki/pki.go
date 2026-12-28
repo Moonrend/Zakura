@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -66,7 +67,7 @@ func Provision(dir, installation string, renew bool) error {
 	var external string
 	if endpoint := os.Getenv("ZAKURA_RUNNER_URL"); endpoint != "" {
 		u, err := url.Parse(endpoint)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(u.Hostname(), "*%") {
 			return errors.New("invalid runner URL")
 		}
 		external = u.Hostname()
