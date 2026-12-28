@@ -1,0 +1,17 @@
+default_model = "zakura/b"
+telemetry = false
+
+[models."zakura/a"]
+provider = "zakura"
+model = "a"
+max_context_size = 128000
+
+[models."zakura/b"]
+provider = "zakura"
+model = "b"
+max_context_size = 32768
+
+[providers.zakura]
+type = "openai_legacy"
+base_url = "https://gw.invalid/v1"
+api_key = "gateway-key"

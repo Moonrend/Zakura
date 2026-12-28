@@ -202,6 +202,10 @@ func TestACPZakuraRouteFilesPerAgent(t *testing.T) {
 	if !strings.Contains(grok, `xai_api_base_url = "https://gw.example/v1"`) || !strings.Contains(grok, `models_base_url = "https://gw.example/v1"`) {
 		t.Fatalf("grok endpoints missing: %q", grok)
 	}
+	setup := routedSetup("grok")
+	if resolveACPLaunch(acpProfileForSetup(setup), setup).Env["GROK_TITLE_REFRESH"] != "0" || !strings.Contains(grok, `session_summary = "gw-model"`) || !strings.Contains(grok, `default = "gw-model"`) || !strings.Contains(grok, `preferred_method = "api_key"`) {
+		t.Fatal("Grok title or credentials still use the native defaults")
+	}
 
 	files, env = acpRuntimeFiles(home, routedSetup("kimi-code"), models, "")
 	kimi := runtimeFileMap(files)

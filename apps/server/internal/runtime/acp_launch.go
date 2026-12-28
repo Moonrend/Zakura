@@ -212,16 +212,11 @@ func (h *handler) requirePrivateAtomicFS(ctx context.Context, runner *runnerSess
 }
 
 func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string) (map[string]string, error) {
-	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, nil, nil)
+	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, acpManagedFS{})
 }
 
-func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, onMutate func(bool), shell *acpShellEligibility) (map[string]string, error) {
+func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, fs acpManagedFS) (map[string]string, error) {
 	defer acpPhase(ctx, "profile.files")()
-	markMutating := func(active bool) {
-		if onMutate != nil {
-			onMutate(active)
-		}
-	}
 	home := "/workspace/.zakura/acp/" + profileID + "/home"
 	var models []acpGatewayModel
 	if setup.ModelProvider == "zakura" {
@@ -235,9 +230,18 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 			preferredModel = defaultModel
 		}
 	}
-	files, env := acpRuntimeFiles(home, setup, models, preferredModel)
-	if env == nil {
-		env = map[string]string{}
+	files, fileEnv := acpRuntimeFiles(home, setup, models, preferredModel)
+	env := resolveACPLaunch(acpProfileForSetup(setup), setup).Env
+	for key, value := range fileEnv {
+		env[key] = value
+	}
+	if setup.ModelProvider == "zakura" && strings.TrimSpace(env["ZAKURA_MODEL"]) == "" {
+		return nil, errors.New("ACP Zakura route has no model; select a model or configure the gateway inventory")
+	}
+	if fs.launch && setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self") && (profileID == "codex" || profileID == "grok") {
+		// A native account should never inherit a generated provider endpoint.
+		// Device authorization itself must not create an owned config file.
+		files = append(files, acpRuntimeFile{Path: home + "/." + profileID + "/config.toml", Content: "\n"})
 	}
 	oauthEnv, err := acpNativeOAuthEnv(setup)
 	if err != nil {
@@ -249,30 +253,39 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	for key, value := range acpProfileStorageEnv(profileID, home) {
 		env[key] = value
 	}
+	if profileID == "claude-code" && setup.SetupMode == "api_key" {
+		// Keep native account files out of the key-mode CLI's lookup path.
+		env["CLAUDE_CONFIG_DIR"] = home + "/.zakura/claude-key"
+		for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"} {
+			if _, set := env[name]; !set {
+				env[name] = "" // shadow any image default
+			}
+		}
+	}
 	remote := h.executionRemote(runner, exec)
 	scope, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, profileID})
-	fs := acpManagedFS{call: remote.callAny, space: exec.spaceID, home: home, scope: string(scope), secret: h.deps.Secret, onMutate: onMutate}
+	fs.call, fs.space, fs.home = remote.callAny, exec.spaceID, home
+	fs.scope, fs.secret = string(scope), h.deps.Secret
 	// Verify read-only capabilities before any remote write so outdated nodes
 	// fail cleanly without retaining an uncertain infrastructure claim.
 	if err := fs.verifyCapabilities(ctx); err != nil {
 		return nil, err
 	}
 	fs.capabilitiesVerified = true
-	fs.shell = shell
 	// The managed disk must already exist; its pinned mkdir never allocates it.
-	markMutating(true)
+	fs.markMutating(true)
 	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": "/"}, nil); err != nil {
 		return nil, errors.New("cannot create ACP workspace root")
 	}
-	markMutating(false)
-	// Callers already hold the shared profile writer lease. Reconcile only
-	// signed, fingerprint-matching generated files; never overwrite user OAuth.
+	fs.markMutating(false)
+	// Callers hold the profile writer lease. Launch projects owned configs in
+	// full; only a Grok key launch may clear its shadowing cached login.
 	if err := fs.reconcile(ctx, setup, files); err != nil {
 		return nil, err
 	}
 	if len(files) == 0 {
 		var result map[string]any
-		markMutating(true)
+		fs.markMutating(true)
 		dir := home
 		if profileID == "codex" && env["CODEX_HOME"] == home+"/.codex" {
 			dir = env["CODEX_HOME"]
@@ -280,7 +293,7 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(dir, "/workspace")}, &result); err != nil {
 			return nil, err
 		}
-		markMutating(false)
+		fs.markMutating(false)
 	}
 	return env, nil
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -25,6 +26,7 @@ type acpManagedRecord struct {
 }
 
 type acpManagedFS struct {
+	launch               bool // full process launch, not a login or a receipt-only reconciliation
 	shell                *acpShellEligibility
 	call                 func(context.Context, string, any, any) error
 	space, home, scope   string
@@ -213,9 +215,10 @@ func acpManagedName(name string) bool {
 	return name != "" && name != "." && name != acpManagedManifest && !strings.HasPrefix(name, "/") && path.Clean(name) == name && name != ".." && !strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\\\x00")
 }
 
-// reconcile owns only files whose signed provenance and current fingerprint
-// agree. An intent record precedes writes, allowing a retry after partial RPC
-// failure without mistaking our new file for a user's untracked credential.
+// An intent record precedes writes, allowing a retry after partial RPC failure
+// without mistaking our new file for a user's untracked credential. A launch
+// replaces owned configuration in full, including CLI-generated edits. Never
+// adopt a changed credential or infer ownership from a matching key.
 func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acpRuntimeFile) error {
 	if !f.capabilitiesVerified {
 		if err := f.verifyCapabilities(ctx); err != nil {
@@ -252,6 +255,18 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	for name := range desired {
 		names[name] = true
 	}
+	// Grok prefers a cached account over XAI_API_KEY. Purge only this exact
+	// file, only on a key launch. Never add the user's token to our receipt:
+	// an interrupted key launch must not delete a subsequent native login.
+	const grokLogin = ".grok/auth.json"
+	keyField := "api_key"
+	if setup.ModelProvider == "zakura" {
+		keyField = "zakura_api_key"
+	}
+	purgeGrok := f.launch && setup.ID == "grok" && (setup.SetupMode == "api_key" || setup.ModelProvider == "zakura") && strings.TrimSpace(setup.Managed[keyField]) != ""
+	if purgeGrok {
+		names[grokLogin] = true
+	}
 	if setup.SetupMode == "oauth" && setup.ModelProvider != "zakura" {
 		// Unprovenanced legacy artifacts are never deleted or adopted. Inspect
 		// only known generated locations; user OAuth and unrelated files survive.
@@ -286,29 +301,48 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		}
 		digest := acpManagedDigest(data)
 		observed[name] = digest
+		if purgeGrok && name == grokLogin {
+			continue
+		}
+		content, replacing := desired[name]
 		if hashes, managed := record.Files[name]; managed {
-			match := false
-			for _, hash := range hashes {
-				if hash == digest {
-					match = true
-				}
-			}
-			if !match {
+			// The CLIs edit these configs in place (e.g. Grok appends
+			// [marketplace]). Never extend that exception to credential files.
+			mutable := f.launch && replacing && (name == ".grok/config.toml" || name == ".codex/config.toml")
+			if !mutable && !slices.Contains(hashes, digest) {
 				return acpManagedConflict()
 			}
-		} else if _, replacing := desired[name]; replacing || !acpUnmanagedOAuthSafe(setup.ID, name, data) {
+			continue
+		}
+		if f.launch && setup.ID == "grok" && name == ".grok/config.toml" && replacing && strings.TrimSpace(string(data)) == "[marketplace]\ndefault_skills_installs_purged = true" {
+			// Grok 1.0.24 creates just this marker on a fresh native HOME.
+			continue
+		}
+		nativeReset := name == ".codex/config.toml" && strings.TrimSpace(string(content)) == "" && setup.SetupMode != "api_key" && setup.ModelProvider != "zakura"
+		if (replacing && !nativeReset) || !acpUnmanagedOAuthSafe(setup.ID, name, data) {
 			return acpManagedConflict()
 		}
+		delete(desired, name) // do not replace user-owned native settings with a blank file
 	}
-	// Include external OAuth/config changes in the reuse boundary without
-	// retaining their contents or doing additional remote reads.
+	// Key an empty shell by what the new process will see. In particular,
+	// first writing a blank Codex config and rewriting it on the next launch
+	// must have the same identity. Keep unowned OAuth/config digests too.
 	if f.shell != nil && f.shellV1 && f.managedRead {
-		encoded, _ := json.Marshal(observed)
+		projected := map[string]string{}
+		for name, digest := range observed {
+			if _, managed := record.Files[name]; !managed && !(purgeGrok && name == grokLogin) {
+				projected[name] = digest
+			}
+		}
+		for name, content := range desired {
+			projected[name] = acpManagedDigest(content)
+		}
+		encoded, _ := json.Marshal(projected)
 		f.shell.files = sha256.Sum256(encoded)
 		f.shell.enabled = true
 	}
-	// A signed final receipt plus verified content and private mode is
-	// already reconciled. A two-digest intent must still be finalized.
+	// A signed final receipt can be reused without rewriting the manifest.
+	// Login checks need no writes; a new process must still get fresh files.
 	unchanged := exists && !insecureMode && len(record.Files) == len(desired)
 	for name, content := range desired {
 		hashes := record.Files[name]
@@ -317,7 +351,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			break
 		}
 	}
-	if unchanged {
+	if unchanged && (!f.launch || len(desired) == 0) {
 		return nil
 	}
 	intent := acpManagedRecord{Version: 1, Files: map[string][]string{}}
@@ -338,8 +372,10 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		return nil
 	}
 	f.markMutating(true)
-	if err := f.save(ctx, intent); err != nil {
-		return err
+	if !unchanged {
+		if err := f.save(ctx, intent); err != nil {
+			return err
+		}
 	}
 	final := acpManagedRecord{Version: 1, Files: map[string][]string{}}
 	for _, name := range ordered {
@@ -365,8 +401,19 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			}
 		}
 	}
-	if err := f.save(ctx, final); err != nil {
-		return err
+	if !unchanged {
+		if err := f.save(ctx, final); err != nil {
+			return err
+		}
+	}
+	if purgeGrok && observed[grokLogin] != "" {
+		data, present, err := f.read(ctx, grokLogin)
+		if err != nil || !present || acpManagedDigest(data) != observed[grokLogin] {
+			return acpManagedConflict()
+		}
+		if err := f.call(ctx, "host.fs.remove", f.params(f.home+"/"+grokLogin), nil); err != nil {
+			return errors.New("cannot clear the cached Grok account before API-key launch")
+		}
 	}
 	f.markMutating(false)
 	return nil

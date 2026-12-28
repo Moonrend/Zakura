@@ -203,6 +203,7 @@ func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
 	pullStarted := make(chan struct{}, 1)
 	finishPull := make(chan error, 1)
 	pulls := 0
+	home := newACPHomeFixture()
 	h := builtinToolHarness(t, d, "rnr_acp-pull-cache", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
@@ -216,10 +217,13 @@ func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
 			pulls++
 			pullStarted <- struct{}{}
 			return nil, <-finishPull
-		case "host.fs.list":
-			return map[string]any{"entries": []any{}}, nil
 		case "host.fs.mkdir":
-			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+			if params["path"] == "/" {
+				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+			}
+			fallthrough
+		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+			return home.run(method, params)
 		case "docker.create":
 			return map[string]any{"dockerId": "cached-adapter"}, nil
 		case "docker.attach":
@@ -334,16 +338,20 @@ func TestACPStartWaitsForTransientLeaseAndFailsFastOnUncertainLease(t *testing.T
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	image := acpAdapterImage("codex", "")
+	home := newACPHomeFixture()
 	h := builtinToolHarness(t, d, "rnr_acp-transient-lease", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
 			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
 		case "docker.images":
 			return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
-		case "host.fs.list":
-			return map[string]any{"entries": []any{}}, nil
 		case "host.fs.mkdir":
-			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+			if params["path"] == "/" {
+				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+			}
+			fallthrough
+		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+			return home.run(method, params)
 		case "docker.create":
 			return map[string]any{"dockerId": "adapter-ok"}, nil
 		case "docker.attach":

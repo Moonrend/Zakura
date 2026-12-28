@@ -16,6 +16,10 @@ func acpProfileStorageEnv(profile, home string) map[string]string {
 	if !ok {
 		return env
 	}
+	if profile == "grok" {
+		env["GROK_HOME"] = home + "/.grok"
+		env["GROK_DISABLE_AUTOUPDATER"] = "1"
+	}
 	state := home
 	for _, artifact := range agent.Storage.Artifacts {
 		if artifact.Runtime != "" && artifact.Durable != artifact.Runtime && strings.HasSuffix(artifact.Durable, "/"+artifact.Runtime) {
@@ -26,6 +30,23 @@ func acpProfileStorageEnv(profile, home string) map[string]string {
 	for name, value := range agent.Storage.Env {
 		value = strings.NewReplacer("${RUNTIME_DIR}", home, "${HOME_DIR}", home, "${STATE_DIR}", state).Replace(value)
 		if strings.HasPrefix(value, home) && !strings.Contains(value, "${") {
+			env[name] = value
+		}
+	}
+	return env
+}
+
+// A managed adapter gets one credential source. Don't carry old provider,
+// config-path, executable or SDK overrides across changes of authentication.
+// Custom commands and self-managed profiles still own their own environment.
+func acpBaseLaunchEnv(setup acpSetup) map[string]string {
+	if setup.Command != "" || (setup.SetupMode == "self" && setup.ModelProvider != "zakura") {
+		return acpStringMap(setup.Env)
+	}
+	env := map[string]string{}
+	for name, value := range setup.Env {
+		switch strings.ToUpper(name) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "LANG", "LC_ALL", "TZ":
 			env[name] = value
 		}
 	}
@@ -46,6 +67,10 @@ func acpNativeOAuthEnv(setup acpSetup) (map[string]string, error) {
 	probe.Managed = map[string]string{"api_key": "probe", "base_url": "probe"}
 	profile := acpProfileForSetup(probe)
 	keys := resolveACPLaunch(profile, probe).Env
+	if setup.ID == "claude-code" {
+		// Official and compatible endpoints use mutually exclusive key forms.
+		keys["ANTHROPIC_API_KEY"], keys["ANTHROPIC_AUTH_TOKEN"] = "probe", "probe"
+	}
 	if agent, ok := acpRegistryAgentFor(setup.ID); ok {
 		for _, key := range agent.Auth.APIKeyEnv {
 			keys[key] = "probe"

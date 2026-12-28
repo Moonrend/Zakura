@@ -530,10 +530,7 @@ func resolveACPLaunch(profile acpPublicProfile, setup acpSetup) acpLaunch {
 	if len(setup.Args) > 0 {
 		args = append([]string{}, setup.Args...)
 	}
-	env := map[string]string{}
-	for key, value := range setup.Env {
-		env[key] = value
-	}
+	env := acpBaseLaunchEnv(setup)
 	managed := func(key string) string { return strings.TrimSpace(setup.Managed[key]) }
 	key, baseURL, model, oauthToken := managed("api_key"), managed("base_url"), managed("model"), managed("oauth_token")
 	id := profile.ID
@@ -544,7 +541,7 @@ func resolveACPLaunch(profile acpPublicProfile, setup acpSetup) acpLaunch {
 			env["ZAKURA_MODEL"] = model
 		}
 	}
-	if setup.SetupMode == "oauth" && id == "claude-code" && oauthToken != "" {
+	if setup.ModelProvider != "zakura" && setup.SetupMode == "oauth" && id == "claude-code" && oauthToken != "" {
 		env["CLAUDE_CODE_OAUTH_TOKEN"] = oauthToken
 	}
 	if setup.ModelProvider != "zakura" && setup.SetupMode == "api_key" && key != "" {
@@ -560,8 +557,11 @@ func resolveACPLaunch(profile acpPublicProfile, setup acpSetup) acpLaunch {
 		}
 		switch id {
 		case "claude-code":
-			set(key, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-			withBase("ANTHROPIC_BASE_URL")
+			if baseURL == "" {
+				env["ANTHROPIC_API_KEY"] = key
+			} else {
+				env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_BASE_URL"] = key, baseURL
+			}
 		case "codex":
 			set(key, "OPENAI_API_KEY")
 			withBase("OPENAI_BASE_URL")
@@ -650,6 +650,7 @@ func applyACPZakuraRouteEnv(env map[string]string, id, key, baseURL string) {
 		switch id {
 		case "grok":
 			set(key, "XAI_API_KEY", "GROK_API_KEY")
+			env["GROK_TITLE_REFRESH"] = "0"
 		case "kimi-code":
 			set(key, "KIMI_API_KEY", "MOONSHOT_API_KEY", "KIMI_AUTH_TOKEN", "KIMI_CODE_API_KEY", "LLM_API_KEY")
 		case "hermes":
@@ -870,38 +871,46 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 		if preferred == "" && len(models) > 0 {
 			preferred = models[0].ID
 		}
-		if baseURL != "" || preferred != "" {
-			lines := []string{}
-			if preferred != "" {
-				lines = append(lines, "model = "+acpTOMLString(preferred))
+		// A native key with no provider override needs a blank config and
+		// its own auth.json too; neither may inherit the previous route.
+		lines := []string{}
+		if preferred != "" {
+			lines = append(lines, "model = "+acpTOMLString(preferred))
+		}
+		if routed && baseURL != "" && len(models) > 0 {
+			catalogPath := home + "/.codex/models-catalog.json"
+			// model_catalog_json must appear before any [table] header in config.toml.
+			lines = append(lines, "model_catalog_json = "+acpTOMLString(catalogPath))
+			files = append(files, acpRuntimeFile{Path: catalogPath, Content: acpCodexModelsCatalog(models)})
+		}
+		if baseURL != "" {
+			providerID, name := "custom", "Custom Provider"
+			if routed {
+				providerID, name = "zakura", "Zakura Gateway"
 			}
-			if routed && baseURL != "" && len(models) > 0 {
-				catalogPath := home + "/.codex/models-catalog.json"
-				// model_catalog_json must appear before any [table] header in config.toml.
-				lines = append(lines, "model_catalog_json = "+acpTOMLString(catalogPath))
-				files = append(files, acpRuntimeFile{Path: catalogPath, Content: acpCodexModelsCatalog(models)})
-			}
-			if baseURL != "" {
-				providerID, name := "custom", "Custom Provider"
-				if routed {
-					providerID, name = "zakura", "Zakura Gateway"
-				}
-				lines = append(lines, "model_provider = "+acpTOMLString(providerID), "", "[model_providers."+providerID+"]", "name = "+acpTOMLString(name), "base_url = "+acpTOMLString(baseURL), `wire_api = "responses"`, "requires_openai_auth = true")
-			}
-			files = append(files, acpRuntimeFile{Path: home + "/.codex/config.toml", Content: strings.Join(lines, "\n") + "\n"})
-			if key != "" {
-				auth, _ := json.MarshalIndent(map[string]string{"OPENAI_API_KEY": key}, "", "  ")
-				files = append(files, acpRuntimeFile{Path: home + "/.codex/auth.json", Content: string(auth) + "\n"})
-			}
+			lines = append(lines, "model_provider = "+acpTOMLString(providerID), "", "[model_providers."+providerID+"]", "name = "+acpTOMLString(name), "base_url = "+acpTOMLString(baseURL), `wire_api = "responses"`, "requires_openai_auth = true")
+		}
+		files = append(files, acpRuntimeFile{Path: home + "/.codex/config.toml", Content: strings.Join(lines, "\n") + "\n"})
+		if key != "" {
+			auth, _ := json.MarshalIndent(map[string]string{"OPENAI_API_KEY": key}, "", "  ")
+			files = append(files, acpRuntimeFile{Path: home + "/.codex/auth.json", Content: string(auth) + "\n"})
 		}
 	case "grok":
 		// Grok Build ignores XAI_BASE_URL/XAI_API_BASE_URL and GROK_CONFIG_PATH;
 		// without these endpoints it sends the gateway key to api.x.ai, which
 		// rejects it and leaves only the grok.com browser login.
-		if routed && baseURL != "" {
+		config := "\n"
+		if baseURL != "" {
 			endpoint := acpTOMLString(strings.TrimRight(baseURL, "/"))
-			files = append(files, acpRuntimeFile{Path: home + "/.grok/config.toml", Content: "[endpoints]\nxai_api_base_url = " + endpoint + "\nmodels_base_url = " + endpoint + "\n"})
+			config = "[endpoints]\nxai_api_base_url = " + endpoint + "\nmodels_base_url = " + endpoint + "\n"
 		}
+		if routed && templateModel != "" {
+			// 1.0.24 generates the initial title via a separate /responses
+			// request (grok-4.6). Disabling later refreshes is not a model pin.
+			alias := acpTOMLString(templateModel)
+			config += "\n[auth]\npreferred_method = \"api_key\"\n\n[models]\ndefault = " + alias + "\nsession_summary = " + alias + "\n"
+		}
+		files = append(files, acpRuntimeFile{Path: home + "/.grok/config.toml", Content: config})
 	case "kimi-code":
 		// kimi acp ignores KIMI_*/OPENAI_* env and gates session/new on a local
 		// Kimi OAuth token file. A routed launch gets its own share dir (so a
@@ -962,7 +971,10 @@ func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayMode
 }
 
 func acpTOMLString(value string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
+	// JSON's string escapes are valid TOML basic string escapes. DEL must
+	// also be escaped in TOML. In particular, model aliases cannot add tables.
+	quoted, _ := json.Marshal(value)
+	return strings.ReplaceAll(string(quoted), "\x7f", `\u007f`)
 }
 
 func acpCodexModelsCatalog(models []acpGatewayModel) string {

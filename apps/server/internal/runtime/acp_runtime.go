@@ -739,12 +739,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			return nil, err
 		}
 		var eligibility acpShellEligibility
-		fileEnv, prepareErr := m.h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferred, setRemoteEffect, &eligibility)
-		if prepareErr != nil {
-			return nil, prepareErr
-		}
-		for key, value := range fileEnv {
-			env[key] = value
+		env, err = m.h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferred, acpManagedFS{launch: true, onMutate: setRemoteEffect, shell: &eligibility})
+		if err != nil {
+			return nil, err
 		}
 		if setup.ModelProvider == "zakura" && preferred == "" {
 			// Agents with their own model registry (pi) start on a vendor default
