@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -167,7 +168,7 @@ function ProviderRow({ provider, refresh, canManage }: {
           </div>
           {canConfigure && (
             <Dialog open={open} onOpenChange={changeDialog}>
-              <DialogContent className="grid-cols-1 overflow-y-auto rounded-[6px] shadow-none sm:max-w-md" showCloseButton={false}>
+              <DialogContent className="grid-cols-1 overflow-y-auto sm:max-w-md" showCloseButton={false}>
                 <DialogHeader>
                   <DialogTitle className="text-xl font-normal leading-tight [overflow-wrap:anywhere]">{meta.name} 凭据</DialogTitle>
                 </DialogHeader>
@@ -186,7 +187,7 @@ function ProviderRow({ provider, refresh, canManage }: {
                         onChange={(e) => setToken(e.target.value)}
                       />
                     </div>
-                    <div className="space-y-4 border-t pt-4">
+                    <div className="space-y-4 rounded-xl bg-surface-2 p-4">
                       <div className="space-y-2">
                         <label htmlFor="cf-account-id">Account ID</label>
                         <Input id="cf-account-id" className={inputClass} autoComplete="off" disabled={busy} value={accountId} onChange={(e) => setAccountId(e.target.value)} />
@@ -318,9 +319,7 @@ function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSett
   }
 
   return (
-    <section aria-labelledby="active-tunnels">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-        <h2 id="active-tunnels" className="text-xl font-normal">活跃隧道</h2>
+    <SettingsSection id="active-tunnels" title="活跃隧道" action={
         <div className="flex flex-wrap gap-2">
           {!feedback && (
             <Button variant="outline" className={buttonClass} disabled={busy || loading} onClick={() => void load()}>刷新</Button>
@@ -329,11 +328,11 @@ function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSett
             <Button variant="ghost" className={buttonClass} disabled={busy || loading} onClick={() => void stop()}>全部关闭</Button>
           )}
         </div>
-      </div>
+    }>
       {feedback}
-      {rows?.length === 0 && <p className="py-4 text-muted-foreground">暂无活跃隧道</p>}
+      {rows?.length === 0 && <p className="text-muted-foreground">暂无活跃隧道</p>}
       {rows && rows.length > 0 && (
-        <ul className="divide-y">
+        <ul className="space-y-2">
           {rows.map((row) => {
             const port = `${row.protocol?.toUpperCase() || "端口"} ${row.port}`;
             const name = [row.agentName || names.get(row.agentId), row.name, port].filter(Boolean).join(" · ");
@@ -356,7 +355,7 @@ function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSett
           })}
         </ul>
       )}
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -366,18 +365,17 @@ export default function NetworkExposureProvidersPage() {
   return (
     <NetworkPage title="公网暴露">
       <ActiveTunnels providers={data?.providers ?? []} canManage={canManage} />
-      <section aria-labelledby="exposure-providers">
-        <h2 id="exposure-providers" className="border-b pb-3 text-xl font-normal">转发通道</h2>
+      <SettingsSection title="转发通道" id="exposure-providers">
         {feedback}
-        {data?.providers.length === 0 && <p className="py-4 text-muted-foreground">暂无可用通道</p>}
+        {data?.providers.length === 0 && <p className="text-muted-foreground">暂无可用通道</p>}
         {data && (
-          <ul className="divide-y">
+          <ul className="space-y-2">
             {data.providers.map((provider) => (
               <ProviderRow key={provider.provider} provider={provider} refresh={load} canManage={canManage} />
             ))}
           </ul>
         )}
-      </section>
+      </SettingsSection>
     </NetworkPage>
   );
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { Label } from "@/components/ui/label";
+import { SettingsSection } from "@/components/settings-shell";
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -61,15 +63,13 @@ function AuditLog() {
   const me = useMe();
   const { data, feedback } = useNetworkData(recentEvents);
   return (
-    <section aria-labelledby="audit-title">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-        <h2 id="audit-title" className="text-xl font-normal">最近操作</h2>
+    <SettingsSection id="audit-title" title="最近操作" action={
         <Link href="/dashboard/settings/audit" className="underline-offset-4 hover:underline">完整审计日志</Link>
-      </div>
+    }>
       {feedback}
-      {data?.length === 0 && <p className="py-4 text-muted-foreground">暂无操作记录</p>}
+      {data?.length === 0 && <p className="text-muted-foreground">暂无操作记录</p>}
       {data && data.length > 0 && (
-        <ul className="divide-y">
+        <ul className="space-y-2">
           {data.map((row) => {
             const actor = row.actorId && row.actorId === me.user?.id ? "你"
               : row.actorType === "user" ? "用户" : row.actorType === "agent" ? "Agent" : "系统";
@@ -84,7 +84,7 @@ function AuditLog() {
           })}
         </ul>
       )}
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -138,12 +138,12 @@ export default function NetworkSecurityPage() {
       {feedback}
       {policy && (
         <>
-          <section aria-label="网络权限">
+          <SettingsSection aria-label="网络权限">
             {!canManage && <p className="pb-3 text-muted-foreground">仅管理员可修改安全策略</p>}
-            <div className="divide-y border-t">
+            <div className="grid gap-x-8 gap-y-2 lg:grid-cols-2">
               {permissions.map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between gap-4 py-3">
-                  <label htmlFor={key}>{label}</label>
+                <div key={key} className="flex items-center justify-between min-h-10 gap-4">
+                  <Label htmlFor={key} className="flex-1 py-2 leading-5 font-normal">{label}</Label>
                   <Switch
                     id={key}
                     aria-label={label}
@@ -154,43 +154,41 @@ export default function NetworkSecurityPage() {
                 </div>
               ))}
             </div>
-          </section>
+          </SettingsSection>
           <form onSubmit={saveLimits}>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-              <h2 className="text-xl font-normal">使用限制</h2>
-              {canManage && (
-                <Button type="submit" className={buttonClass} disabled={busy || !Object.keys(draft).length}>
-                  保存
-                </Button>
-              )}
-            </div>
-            <div className="divide-y">
-              {limits.map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between gap-4 py-2">
-                  <label htmlFor={key}>{label}</label>
+            <SettingsSection title="使用限制" action={canManage && (
+              <Button type="submit" className={buttonClass} disabled={busy || !Object.keys(draft).length}>
+                保存
+              </Button>
+            )}>
+              <div className="grid gap-x-8 gap-y-3 lg:grid-cols-2">
+                {limits.map(([key, label]) => (
+                  <div key={key} className="flex items-center justify-between gap-4">
+                    <Label htmlFor={key} className="flex-1 py-2 leading-5 font-normal">{label}</Label>
+                    <Input
+                      id={key}
+                      className={`${inputClass} w-24 shrink-0 tabular-nums`}
+                      type="number"
+                      min={1}
+                      required
+                      disabled={busy || !canManage}
+                      value={draft[key] ?? policy[key]}
+                      onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+                    />
+                  </div>
+                ))}
+                <div className="col-span-full grid gap-2">
+                  <label htmlFor="deniedPorts">禁止转发的端口（逗号分隔）</label>
                   <Input
-                    id={key}
-                    className={`${inputClass} w-24 shrink-0 tabular-nums`}
-                    type="number"
-                    min={1}
-                    required
+                    id="deniedPorts"
+                    className={inputClass}
                     disabled={busy || !canManage}
-                    value={draft[key] ?? policy[key]}
-                    onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+                    value={draft.deniedPorts ?? policy.deniedPorts.join(", ")}
+                    onChange={(event) => setDraft({ ...draft, deniedPorts: event.target.value })}
                   />
                 </div>
-              ))}
-              <div className="grid gap-2 py-3">
-                <label htmlFor="deniedPorts">禁止转发的端口（逗号分隔）</label>
-                <Input
-                  id="deniedPorts"
-                  className={inputClass}
-                  disabled={busy || !canManage}
-                  value={draft.deniedPorts ?? policy.deniedPorts.join(", ")}
-                  onChange={(event) => setDraft({ ...draft, deniedPorts: event.target.value })}
-                />
               </div>
-            </div>
+            </SettingsSection>
           </form>
         </>
       )}

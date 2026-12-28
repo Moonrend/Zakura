@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsHeader } from "@/components/settings-shell";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { safeConnectionText as networkMessage } from "@/lib/connection-text";
 import { useMe } from "@/components/me-context";
@@ -18,17 +19,14 @@ export function NetworkPage({ title, actions, children }: {
 }) {
   return (
     <div className="settings-page min-w-0 text-sm [overflow-wrap:anywhere]">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">{title}</h1>
-        {actions}
-      </header>
+      <SettingsHeader title={title} actions={actions} />
       {children}
     </div>
   );
 }
 
-export const buttonClass = "h-9 rounded-[6px] px-3 font-normal md:h-8";
-export const inputClass = "h-9 rounded-[6px] px-3";
+export const buttonClass = "h-9 px-3 font-normal md:h-8";
+export const inputClass = "h-9 px-3";
 
 export const providerNames = new Map([
   ["cloudflare-named", "Cloudflare Tunnel"],

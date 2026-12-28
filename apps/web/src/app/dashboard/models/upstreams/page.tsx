@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -436,18 +437,18 @@ export default function ModelUpstreamsPage() {
     <div className="settings-page min-w-0">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">模型供应商</h1>
-        <Button className="h-9 rounded-[6px] px-3" onClick={openCreate}>添加供应商</Button>
+        <Button className="h-9 px-3" onClick={openCreate}>添加供应商</Button>
       </header>
 
       {loadError && (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <span className="[overflow-wrap:anywhere]">供应商加载失败，{loadError}</span>
-          <Button variant="outline" className="rounded-[6px]" onClick={() => void load()}>重试</Button>
+          <Button variant="outline" onClick={() => void load()}>重试</Button>
         </div>
       )}
       {upstreams.length > 0 ? (
-        <section aria-label="已添加的供应商">
-          <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-b pb-2">
+        <SettingsSection aria-label="已添加的供应商">
+          <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <Checkbox
                 id="select-all-providers"
@@ -457,12 +458,12 @@ export default function ModelUpstreamsPage() {
               <Label htmlFor="select-all-providers" className="font-normal">全选</Label>
             </div>
             {selectedUpstreams.size > 0 && (
-              <Button variant="outline" className="rounded-[6px]" onClick={() => void removeSelectedUpstreams()}>
+              <Button variant="outline" onClick={() => void removeSelectedUpstreams()}>
                 删除已选（{selectedUpstreams.size}）
               </Button>
             )}
           </div>
-          <ul className="divide-y">
+          <ul className="-mx-2 space-y-1">
             {upstreams.map((u) => {
               const type = providerType(u);
               const host = endpointHost(String(u.resolvedConfig?.baseUrl || u.config.baseUrl || ""));
@@ -473,22 +474,23 @@ export default function ModelUpstreamsPage() {
                 u.status === "disabled" ? "已停用" : u.status && u.status !== "ready" ? "连接异常" : null,
               ].filter(Boolean).join(" · ");
               return (
-                <li key={u.id} className="flex items-start gap-3 py-3">
+                <li key={u.id} className="flex items-start gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-hover has-[[data-slot=checkbox][data-checked]]:bg-selected">
                   <Checkbox
                     className="mt-1"
+                    id={`upstream-${u.id}`}
                     checked={selectedUpstreams.has(u.id)}
                     onCheckedChange={(checked) => setSelectedUpstreams((prev) => toggleId(prev, u.id, checked))}
                     aria-label={`选择 ${u.name}`}
                   />
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
                     <div className="min-w-0 flex-[1_1_12rem] space-y-1 [overflow-wrap:anywhere]">
-                      <p className="text-base">{u.name}</p>
+                      <Label htmlFor={`upstream-${u.id}`} className="block cursor-pointer leading-5">{u.name}</Label>
                       {details && <p className="text-sm text-muted-foreground">{details}</p>}
                     </div>
                     <div className="flex max-w-full flex-wrap items-center gap-1">
                       <Button
                         variant="ghost"
-                        className="h-9 rounded-[6px] px-1 sm:px-2"
+                        className="h-9 px-1 sm:px-2"
                         aria-label={`管理模型 · ${u.name}`}
                         onClick={() => openEdit(u)}
                       >
@@ -496,7 +498,7 @@ export default function ModelUpstreamsPage() {
                       </Button>
                       <Button
                         variant="ghost"
-                        className="h-9 rounded-[6px] px-1 sm:px-2"
+                        className="h-9 px-1 sm:px-2"
                         aria-label={`${u.name} ${needsLogin ? "登录订阅" : "连接设置"}`}
                         onClick={() => openEdit(u, "connection")}
                       >
@@ -504,7 +506,7 @@ export default function ModelUpstreamsPage() {
                       </Button>
                       <Button
                         variant="ghost"
-                        className="h-9 rounded-[6px] px-1 sm:px-2"
+                        className="h-9 px-1 sm:px-2"
                         disabled={testing.has(u.id)}
                         aria-label={`测试 ${u.name} 的连接`}
                         onClick={() => void health(u)}
@@ -514,7 +516,7 @@ export default function ModelUpstreamsPage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="size-9 rounded-[6px] text-muted-foreground"
+                        className="size-9 text-muted-foreground"
                         aria-label={`删除 ${u.name}`}
                         title="删除供应商"
                         onClick={() => void removeOneUpstream(u)}
@@ -527,11 +529,11 @@ export default function ModelUpstreamsPage() {
               );
             })}
           </ul>
-        </section>
+        </SettingsSection>
       ) : loading ? (
         <p role="status" className="text-sm text-muted-foreground">正在加载供应商…</p>
       ) : !loadError ? (
-        <p className="border-t py-6 text-sm text-muted-foreground">尚未添加供应商</p>
+        <p className="py-6 text-sm text-muted-foreground">尚未添加供应商</p>
       ) : null}
 
       <Sheet
@@ -543,9 +545,9 @@ export default function ModelUpstreamsPage() {
       >
         <SheetContent
           side="right"
-          className="gap-0 overflow-hidden border-l p-0 shadow-none data-[side=right]:w-full sm:max-w-2xl"
+          className="gap-0 overflow-hidden border-l p-0 data-[side=right]:w-full sm:max-w-2xl"
         >
-          <SheetHeader className="border-b pr-12">
+          <SheetHeader className="pr-12">
             <SheetTitle className="text-xl font-normal [overflow-wrap:anywhere]">
               {edit ? edit.name : "添加供应商"}
             </SheetTitle>
@@ -562,7 +564,7 @@ export default function ModelUpstreamsPage() {
                 <TabsTrigger value="connection">连接设置</TabsTrigger>
               </TabsList>
             )}
-            <TabsContent value="connection" className="min-w-0 space-y-4">
+            <TabsContent value="connection" className="min-w-0 space-y-4 rounded-xl bg-surface-2 p-4">
               {!edit ? (
                 <div role="group" aria-labelledby="provider-type" className="space-y-2">
                   <p id="provider-type">服务类型</p>
@@ -575,7 +577,7 @@ export default function ModelUpstreamsPage() {
                       if (value === "typesafe" && !name.trim()) setName("Jev");
                       setBaseUrl(defaultBaseUrlFor(value, region));
                     }}
-                    triggerClassName="h-9 rounded-[6px]"
+                    triggerClassName="h-9"
                     placeholder="选择供应商"
                     searchPlaceholder="搜索供应商…"
                   />
@@ -587,7 +589,7 @@ export default function ModelUpstreamsPage() {
                 <Label htmlFor="provider-name">名称</Label>
                 <Input
                   id="provider-name"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
@@ -605,7 +607,7 @@ export default function ModelUpstreamsPage() {
                     }}
                     items={REGION_ITEMS}
                   >
-                    <SelectTrigger id="provider-region" className="mt-2 w-full rounded-[6px]">
+                    <SelectTrigger id="provider-region" className="mt-2 w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -623,7 +625,7 @@ export default function ModelUpstreamsPage() {
                 <Label htmlFor="provider-url">API 地址</Label>
                 <Input
                   id="provider-url"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   type={privateEndpoint(baseUrl) ? "password" : "text"}
                   autoComplete="off"
                   spellCheck={false}
@@ -639,7 +641,7 @@ export default function ModelUpstreamsPage() {
                   <Label htmlFor="provider-key">API 密钥</Label>
                   <Input
                     id="provider-key"
-                    className="mt-2 h-9 rounded-[6px]"
+                    className="mt-2 h-9"
                     type="password"
                     autoComplete="new-password"
                     value={apiKey}
@@ -654,7 +656,7 @@ export default function ModelUpstreamsPage() {
                   <Label htmlFor="provider-azure-version">Azure API 版本</Label>
                   <Input
                     id="provider-azure-version"
-                    className="mt-2 h-9 rounded-[6px]"
+                    className="mt-2 h-9"
                     value={apiVersion}
                     onChange={(e) => setApiVersion(e.target.value)}
                   />
@@ -666,7 +668,7 @@ export default function ModelUpstreamsPage() {
                   <Label htmlFor="provider-deployment">默认部署名称（可选）</Label>
                   <Input
                     id="provider-deployment"
-                    className="mt-2 h-9 rounded-[6px]"
+                    className="mt-2 h-9"
                     value={deploymentId}
                     onChange={(e) => setDeploymentId(e.target.value)}
                   />
@@ -678,7 +680,7 @@ export default function ModelUpstreamsPage() {
                   <Label htmlFor="provider-anthropic-version">Anthropic API 版本</Label>
                   <Input
                     id="provider-anthropic-version"
-                    className="mt-2 h-9 rounded-[6px]"
+                    className="mt-2 h-9"
                     value={anthropicVersion}
                     onChange={(e) => setAnthropicVersion(e.target.value)}
                   />
@@ -690,7 +692,7 @@ export default function ModelUpstreamsPage() {
                   <Label htmlFor="provider-rerank-url">重排序 API 地址（可选）</Label>
                   <Input
                     id="provider-rerank-url"
-                    className="mt-2 h-9 rounded-[6px]"
+                    className="mt-2 h-9"
                     type={privateEndpoint(rerankBaseUrl) ? "password" : "text"}
                     autoComplete="off"
                     spellCheck={false}
@@ -713,9 +715,9 @@ export default function ModelUpstreamsPage() {
                 />
               ) : null}
 
-              <div className="flex justify-end border-t pt-4">
+              <div className="flex justify-end pt-2">
                 <Button
-                  className="h-9 rounded-[6px] px-3"
+                  className="h-9 px-3"
                   disabled={busy || !name.trim()}
                   onClick={() => void save()}
                 >

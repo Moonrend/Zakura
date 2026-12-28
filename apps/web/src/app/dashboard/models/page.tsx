@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
@@ -504,19 +505,19 @@ function ModelRoutesPageInner() {
             {groups.length > 0 && (
               <Button
                 variant="outline"
-                className="h-9 rounded-[6px] px-3"
+                className="h-9 px-3"
                 disabled={refreshingMeta}
                 onClick={() => void refreshMeta()}
               >
                 {refreshingMeta ? "刷新中…" : "刷新模型信息"}
               </Button>
             )}
-            <Button className="h-9 rounded-[6px] px-3" onClick={openAdd}>添加模型</Button>
+            <Button className="h-9 px-3" onClick={openAdd}>添加模型</Button>
           </div>
         ) : !loading && !loadError ? (
           <Link
             href="/dashboard/models/upstreams"
-            className="inline-flex h-9 items-center rounded-[6px] bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/80"
+            className="inline-flex h-9 items-center rounded-lg bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/80"
           >
             配置供应商
           </Link>
@@ -526,12 +527,11 @@ function ModelRoutesPageInner() {
       {loadError && (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <span className="[overflow-wrap:anywhere]">模型加载失败，{loadError}</span>
-          <Button variant="outline" className="rounded-[6px]" onClick={() => void load()}>重试</Button>
+          <Button variant="outline" onClick={() => void load()}>重试</Button>
         </div>
       )}
       {availableDefaults.length > 0 && (
-        <section aria-labelledby="model-defaults" className="space-y-3">
-          <h2 id="model-defaults" className="text-xl font-normal">默认模型</h2>
+        <SettingsSection title="默认模型" id="model-defaults">
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
             {availableDefaults.map((cap) => {
               const models = defaultModels[cap] ?? [];
@@ -545,13 +545,13 @@ function ModelRoutesPageInner() {
                     routeId={active?.defaultRouteId ?? null}
                     onSelectionChange={(alias, routeId) => void setCapabilityDefault(cap, alias, routeId)}
                     placeholder="选择模型"
-                    className="h-9 w-full max-w-none justify-between rounded-[6px] border border-input bg-transparent px-3 text-sm font-normal text-foreground"
+                    className="h-9 w-full max-w-none justify-between border border-input bg-transparent px-3 text-sm font-normal text-foreground"
                   />
                 </div>
               );
             })}
           </div>
-        </section>
+        </SettingsSection>
       )}
 
       {metadataRefresh?.unmatchedModels?.length ? (
@@ -565,8 +565,8 @@ function ModelRoutesPageInner() {
       ) : null}
 
       {groups.length > 0 ? (
-        <section aria-label="已添加的模型">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+        <SettingsSection aria-label="已添加的模型">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               {rows.length > 0 && (
                 <Checkbox
@@ -585,7 +585,7 @@ function ModelRoutesPageInner() {
                 }}
                 items={[{ value: "all", label: "全部能力" }, ...capabilityItems]}
               >
-                <SelectTrigger aria-label="筛选模型能力" className="w-32 rounded-[6px]">
+                <SelectTrigger aria-label="筛选模型能力" className="w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -597,7 +597,7 @@ function ModelRoutesPageInner() {
               </Select>
             </div>
             {selected.size > 0 && (
-              <Button variant="outline" className="rounded-[6px]" onClick={() => void removeSelected()}>
+              <Button variant="outline" onClick={() => void removeSelected()}>
                 删除已选（{selected.size}）
               </Button>
             )}
@@ -605,10 +605,11 @@ function ModelRoutesPageInner() {
           {rows.length === 0 ? (
             <p className="py-6 text-sm text-muted-foreground">暂无符合条件的模型</p>
           ) : (
-            <ul className="divide-y">
+            <ul className="-mx-2 space-y-1">
               {rows.map((d) => (
-                <li key={d.id} className="flex items-center gap-3 py-3">
+                <li key={d.id} className="flex items-center gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-hover has-[[data-slot=checkbox][data-checked]]:bg-selected">
                   <Checkbox
+                    id={`model-${d.id}`}
                     checked={selected.has(d.id)}
                     onCheckedChange={(checked) => setSelected((prev) => {
                       const next = new Set(prev);
@@ -619,7 +620,7 @@ function ModelRoutesPageInner() {
                     aria-label={`选择 ${d.providerName} 的 ${d.modelName}`}
                   />
                   <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
-                    <p className="text-base">{d.modelName}</p>
+                    <Label htmlFor={`model-${d.id}`} className="block cursor-pointer leading-5">{d.modelName}</Label>
                     <p className="text-sm text-muted-foreground">
                       {[d.providerName, CAPABILITY_LABEL[d.capability] ?? d.capability,
                         d.nativeModel !== d.modelName ? d.nativeModel : null].filter(Boolean).join(" · ")}
@@ -628,7 +629,7 @@ function ModelRoutesPageInner() {
                   <div className="flex items-center gap-1">
                     <Button
                       variant="ghost"
-                      className="h-9 rounded-[6px] px-2"
+                      className="h-9 px-2"
                       aria-label={`编辑 ${d.providerName} 的 ${d.modelName}`}
                       onClick={() => openEdit(d)}
                     >
@@ -637,7 +638,7 @@ function ModelRoutesPageInner() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 rounded-[6px] text-muted-foreground"
+                      className="size-9 text-muted-foreground"
                       aria-label={`删除 ${d.providerName} 的 ${d.modelName}`}
                       title="删除模型"
                       onClick={() => void remove(d)}
@@ -649,11 +650,11 @@ function ModelRoutesPageInner() {
               ))}
             </ul>
           )}
-        </section>
+        </SettingsSection>
       ) : loading ? (
         <p role="status" className="text-sm text-muted-foreground">正在加载模型…</p>
       ) : !loadError ? (
-        <p className="border-t py-6 text-sm text-muted-foreground">
+        <p className="py-6 text-sm text-muted-foreground">
           {upstreams.length ? "尚未添加模型" : "添加模型前，请先连接供应商。"}
         </p>
       ) : null}
@@ -661,14 +662,14 @@ function ModelRoutesPageInner() {
       <Sheet open={addOpen} onOpenChange={setAddOpen}>
         <SheetContent
           side="right"
-          className="gap-0 overflow-hidden border-l p-0 shadow-none data-[side=right]:w-full sm:max-w-xl"
+          className="gap-0 overflow-hidden border-l p-0 data-[side=right]:w-full sm:max-w-xl"
         >
-          <SheetHeader className="border-b border-border pr-12">
+          <SheetHeader className="pr-12">
             <SheetTitle className="text-xl font-normal">{editDep ? "编辑模型" : "添加模型"}</SheetTitle>
           </SheetHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto bg-background p-4">
+            <SettingsSection>
               {!editDep ? (
                 <div>
                   <Label htmlFor="model-provider">供应商</Label>
@@ -679,7 +680,7 @@ function ModelRoutesPageInner() {
                     }}
                     items={upstreamItems}
                   >
-                    <SelectTrigger id="model-provider" className="mt-2 w-full rounded-[6px]">
+                    <SelectTrigger id="model-provider" className="mt-2 w-full">
                       <SelectValue className="min-w-0 truncate" placeholder="选择供应商" />
                     </SelectTrigger>
                     <SelectContent>
@@ -700,7 +701,7 @@ function ModelRoutesPageInner() {
                 <Label htmlFor="model-native">供应商模型名</Label>
                 <Input
                   id="model-native"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   value={nativeModel}
                   onChange={(e) => setNativeModel(e.target.value)}
                   required
@@ -710,7 +711,7 @@ function ModelRoutesPageInner() {
                 <Label htmlFor="model-canonical">统一模型名（可选）</Label>
                 <Input
                   id="model-canonical"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   value={canonicalModel}
                   onChange={(e) => setCanonicalModel(e.target.value)}
                 />
@@ -719,12 +720,14 @@ function ModelRoutesPageInner() {
                 <Label htmlFor="model-display">显示名称（可选）</Label>
                 <Input
                   id="model-display"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="使用目录名称"
                 />
               </div>
+            </SettingsSection>
+            <SettingsSection className="mt-4">
               <div>
                 <Label htmlFor="model-capability">能力</Label>
                 <Select
@@ -734,7 +737,7 @@ function ModelRoutesPageInner() {
                   }}
                   items={capabilityItems}
                 >
-                  <SelectTrigger id="model-capability" className="mt-2 w-full rounded-[6px]">
+                  <SelectTrigger id="model-capability" className="mt-2 w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -750,7 +753,7 @@ function ModelRoutesPageInner() {
                 <Label htmlFor="model-weight">分配权重</Label>
                 <Input
                   id="model-weight"
-                  className="mt-2 h-9 rounded-[6px]"
+                  className="mt-2 h-9"
                   type="number"
                   min={1}
                   value={weight}
@@ -771,7 +774,7 @@ function ModelRoutesPageInner() {
                       }}
                       items={formReasoningPresets}
                     >
-                      <SelectTrigger id="model-reasoning" className="mt-2 w-full rounded-[6px]">
+                      <SelectTrigger id="model-reasoning" className="mt-2 w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -788,7 +791,7 @@ function ModelRoutesPageInner() {
                       <Label htmlFor="model-budget">思考预算（Token）</Label>
                       <Input
                         id="model-budget"
-                        className="mt-2 h-9 rounded-[6px]"
+                        className="mt-2 h-9"
                         type="number"
                         min={1}
                         value={reasoningBudget}
@@ -805,7 +808,6 @@ function ModelRoutesPageInner() {
               <Button
                 type="button"
                 variant="outline"
-                className="rounded-[6px]"
                 onClick={() => {
                   setMetaDraft(metaJson);
                   setMetaOpen(true);
@@ -813,11 +815,11 @@ function ModelRoutesPageInner() {
               >
                 编辑元数据 JSON
               </Button>
-            </div>
+            </SettingsSection>
           </div>
 
-          <div className="flex shrink-0 justify-end gap-2 border-t p-4">
-            <Button className="h-9 rounded-[6px] px-3" disabled={busy} onClick={() => void save()}>
+          <div className="flex shrink-0 justify-end gap-2 bg-surface-2 p-4">
+            <Button className="h-9 px-3" disabled={busy} onClick={() => void save()}>
               {busy ? "保存中…" : editDep ? "保存" : "添加模型"}
             </Button>
           </div>
@@ -825,7 +827,7 @@ function ModelRoutesPageInner() {
       </Sheet>
 
       <Dialog open={unmatchedOpen} onOpenChange={setUnmatchedOpen}>
-        <DialogContent className="overflow-y-auto rounded-[6px] shadow-none sm:max-w-lg">
+        <DialogContent className="overflow-y-auto sm:max-w-lg">
           <DialogHeader className="pr-8">
             <DialogTitle className="text-xl font-normal">
               未匹配模型（{metadataRefresh?.unmatchedModels?.length ?? 0}）
@@ -834,7 +836,7 @@ function ModelRoutesPageInner() {
               刷新模型目录元数据时未能匹配的模型名称及原因
             </DialogDescription>
           </DialogHeader>
-          <ul className="min-w-0 divide-y border-t">
+          <ul className="min-w-0 space-y-1">
             {(metadataRefresh?.unmatchedModels ?? []).map((model) => (
               <li
                 key={model.id}
@@ -853,23 +855,22 @@ function ModelRoutesPageInner() {
       </Dialog>
 
       <Dialog open={metaOpen} onOpenChange={setMetaOpen}>
-        <DialogContent className="overflow-y-auto rounded-[6px] shadow-none sm:max-w-lg" showCloseButton={false}>
+        <DialogContent className="overflow-y-auto sm:max-w-lg" showCloseButton={false}>
           <DialogHeader>
             <DialogTitle className="text-xl font-normal">编辑元数据 JSON</DialogTitle>
           </DialogHeader>
           <Textarea
             aria-label="模型元数据 JSON"
-            className="max-h-[50dvh] min-w-0 rounded-[6px] font-mono text-sm"
+            className="max-h-[50dvh] min-w-0 font-mono text-sm"
             rows={10}
             value={metaDraft}
             onChange={(e) => setMetaDraft(e.target.value)}
           />
           <DialogFooter>
-            <Button className="rounded-[6px]" variant="outline" onClick={() => setMetaOpen(false)}>
+            <Button variant="outline" onClick={() => setMetaOpen(false)}>
               取消
             </Button>
             <Button
-              className="rounded-[6px]"
               onClick={() => {
                 try {
                   JSON.parse(metaDraft.trim() || "{}");

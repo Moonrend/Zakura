@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -45,10 +46,10 @@ function DeviceList({ data }: { data: MeshPayload }) {
   }
 
   if (!devices.length) {
-    return <p className="py-4 text-muted-foreground">暂无设备。安装 Runner 后可同步设备。</p>;
+    return <p className="text-muted-foreground">暂无设备。安装 Runner 后可同步设备。</p>;
   }
   return (
-    <ul className="divide-y">
+    <ul className="space-y-2">
       {devices.map((device) => (
         <li key={device.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
           <div>
@@ -186,13 +187,13 @@ export default function NetworkMeshPage() {
         </Button>
       )}
     >
-      <section aria-label="连接状态" className="border-t">
+      <SettingsSection aria-label="连接状态">
         {platform ? (
-          <p className="pt-4">{data.platform?.status === "connected" || data.connected
+          <p>{data.platform?.status === "connected" || data.connected
             ? "平台组网已启用，Runner 自动加入。" : "平台组网未连接"}</p>
         ) : (
-          <div className="divide-y">
-            <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-1">
               <div className="min-w-0 space-y-1">
                 <p>Tailscale OAuth {connected ? "已连接" : "未连接"}</p>
                 {connected && data.oauth?.displayName && <p className="text-muted-foreground">{data.oauth.displayName}</p>}
@@ -201,7 +202,7 @@ export default function NetworkMeshPage() {
                 <Button variant="ghost" className={buttonClass} disabled={busy} onClick={() => void disconnect()}>断开连接</Button>
               )}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-1">
               <span>预授权密钥{data.hasAuthKey ? "已配置" : "未配置"}</span>
               {connected && canManage && (
                 <div className="flex flex-wrap gap-2">
@@ -215,19 +216,17 @@ export default function NetworkMeshPage() {
           </div>
         )}
         {lastError && <p role="alert" className="pt-2">{networkMessage(lastError)}</p>}
-      </section>
+      </SettingsSection>
 
-      <section aria-labelledby="mesh-devices">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-          <h2 id="mesh-devices" className="text-xl font-normal">设备</h2>
+      <SettingsSection id="mesh-devices" title="设备" action={
           <Button variant="outline" className={buttonClass} disabled={busy} onClick={() => void run(sync)}>同步设备</Button>
-        </div>
+      }>
         <DeviceList data={data} />
-      </section>
+      </SettingsSection>
 
       {!platform && canManage && (
         <Dialog open={open} onOpenChange={changeDialog}>
-          <DialogContent className="grid-cols-1 gap-6 overflow-y-auto rounded-[6px] shadow-none sm:max-w-lg">
+          <DialogContent className="grid-cols-1 gap-6 overflow-y-auto sm:max-w-lg">
             <DialogHeader className="pr-8">
               <DialogTitle className="text-xl font-normal leading-tight">连接 Tailscale</DialogTitle>
             </DialogHeader>
@@ -247,7 +246,7 @@ export default function NetworkMeshPage() {
                 <Button className={buttonClass} disabled={busy || !authKey.trim()} onClick={() => void run(saveKey)}>保存密钥</Button>
               </div>
             </div>
-            <div className="space-y-4 border-t pt-4">
+            <div className="space-y-4 rounded-xl bg-surface-2 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-medium">OAuth 客户端</h3>
                 <Button variant="link" className={buttonClass} disabled={busy} onClick={() => void run(openConsole)}>创建客户端</Button>

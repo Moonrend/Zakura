@@ -134,11 +134,11 @@ export function ModelRouteSelector({
           showCloseButton={false}
           className="max-h-[min(calc(var(--vv-height,100dvh)-1rem),36rem)] gap-0 rounded-t-2xl p-0"
         >
-          <SheetHeader className="border-b border-border/70 px-4 py-3">
+          <SheetHeader className="px-4 py-3">
             <SheetTitle>选择模型</SheetTitle>
           </SheetHeader>
 
-          <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2">
+          <div className="flex items-center gap-2 mx-3 mb-2 rounded-xl bg-surface-2 px-3 py-2">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               value={query}
@@ -307,7 +307,7 @@ export function ModelRouteSelector({
         sideOffset={8}
         className="max-h-[min(25rem,var(--available-height))] w-auto min-w-48 max-w-[min(22rem,calc(100vw-1.5rem))]"
       >
-        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border/70 bg-popover px-2 py-1.5">
+        <div className="sticky top-0 z-10 flex items-center gap-2 mb-1 rounded-lg bg-surface-2 px-2 py-1.5">
           <Search className="size-3.5 shrink-0 text-muted-foreground" />
           <input
             value={query}
