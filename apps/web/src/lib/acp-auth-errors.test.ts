@@ -68,3 +68,13 @@ test("device attempt errors name the cause", () => {
   assert.match(describeAcpDeviceAttemptError("Runtime node requires secure credential write support"), /升级节点/);
   assert.equal(describeAcpDeviceAttemptError(undefined), "设备登录失败");
 });
+
+test("HOME guidance survives a 409 and device completion without entering the poll loop", () => {
+  const message = "ACP HOME conflict (codex) .codex/config.toml — 请在 ACP 代理设置中选择未使用的登录目录后重试。";
+  for (const code of ["auth_home_conflict", "auth_failed"]) {
+    const failure = classifyAcpAuthError(apiError(message, 409, { code }));
+    assert.equal(failure.kind, "failed");
+    assert.equal(failure.message, message);
+    assert.equal(describeAcpDeviceAttemptError(message), message);
+  }
+});

@@ -30,6 +30,9 @@ function errorParts(error: unknown): { status?: number; code?: string; message: 
 export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
   const { status, code, message, name } = errorParts(error);
   const lower = message.toLowerCase();
+  if (code === "auth_home_conflict" || (code === "auth_failed" && message.startsWith("ACP HOME "))) {
+    return { kind: "failed", retryable: true, message };
+  }
   if (code === "auth_failed") {
     const reason = lower.includes("session/new") || lower.includes("session could not reopen")
       ? "登录后未能打开 Agent 会话，请先重新检查登录。"

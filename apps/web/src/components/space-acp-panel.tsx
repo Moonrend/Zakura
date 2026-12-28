@@ -370,6 +370,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const supportsZakura = selectedProfile ? supportsAcpZakuraRoute(selectedProfile) : false;
   const modelProvider =
     supportsZakura && selectedSetup.modelProvider === "zakura" ? "zakura" : "native";
+  const homeField = modelProvider === "zakura" ? "home_route"
+    : selectedSetup.setupMode === "api_key" ? "home_api" : "home_native";
+  const homeSlot = selectedSetup.managed[homeField] || "original";
   const manualCommand = selectedProfile ? acpManualSetupCommand(selectedProfile.id) : null;
 
   const enabledOptions = Object.values(config.agents)
@@ -639,6 +642,34 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     </Select>
                   </SettingsRow>
 
+                  {selectedProfile.managed && !selectedSetup.command && (
+                    <SettingsRow
+                      label="登录目录"
+                      description="遇到文件冲突或需换账号时，选未使用的独立目录，等保存完成后重新登录或连接。原目录保留已有文件。独立目录按账号登录、API Key 和 Zakura 路由分别保存。"
+                    >
+                      <Select
+                        value={homeSlot}
+                        items={loginHomes}
+                        onValueChange={(value) => {
+                          if (!value || value === homeSlot) return;
+                          const managed = { ...selectedSetup.managed };
+                          if (value === "original") delete managed[homeField];
+                          else managed[homeField] = value;
+                          upsert({ ...selectedSetup, managed }, true);
+                        }}
+                      >
+                        <SelectTrigger aria-label="登录目录" className="w-44">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {loginHomes.map(({ value, label }) => (
+                            <SelectItem key={value} value={value}>{label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </SettingsRow>
+                  )}
+
                   {modelProvider === "zakura" ? (
                     <SettingsRow
                       label="模型"
@@ -779,7 +810,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     ) : null}
                     {selectedProfile.id === "codex" ? (
                       <CodexDevicePanel
-                        key={`${id}:${authRecoveryVersion}`}
+                        key={`${id}:${homeSlot}:${authRecoveryVersion}`}
                         agentId={{ spaceId: id }}
                       />
                     ) : null}
@@ -1073,6 +1104,11 @@ function ManagedFieldRow({
   );
 }
 
+const loginHomes = [
+  { value: "original", label: "原目录" },
+  ...Array.from({ length: 9 }, (_, i) => ({ value: String(i + 1), label: `独立目录 ${i + 1}` })),
+];
+
 function defaultSetupForProfile(profile: AcpPublicProfile): AcpAgentSetup {
   const supportsZakura = supportsAcpZakuraRoute(profile);
   const defaultMode: AcpSetupMode = supportsZakura
@@ -1104,7 +1140,7 @@ function rowState(
   profile: AcpPublicProfile,
   setup: AcpAgentSetup,
 ): "off_empty" | "off_configured" | "on_needs_config" | "on_ready" {
-  const hasCredentials = Object.values(setup.managed).some((v) => v.trim() !== "");
+  const hasCredentials = Object.entries(setup.managed).some(([key, value]) => !key.startsWith("home_") && value.trim() !== "");
   if (!setup.enabled) return hasCredentials ? "off_configured" : "off_empty";
   return missingRequiredAcpField(profile, setup) ? "on_needs_config" : "on_ready";
 }
