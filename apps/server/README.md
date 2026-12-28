@@ -83,8 +83,11 @@ flow, race/vet/build, and all native stdio sidecar image builds.
   rolling out application replicas
 - Supply `ZAKURA_TLS_CERT_FILE` and `ZAKURA_TLS_KEY_FILE` for HTTPS on 8787.
   Set `ZAKURA_RUNNER_CA_FILE` and `ZAKURA_RUNNER_URL` for the separate mTLS
-  listener on 8788. A reverse proxy must verify the API certificate and pass
-  Runner TLS through at layer 4. Only trust proxy CIDRs that overwrite `X-Real-IP`.
+  listener on 8788. With `ZAKURA_RUNNER_URL=https://server:8788`, automatic
+  devices connect through `/api/runtime-nodes/tunnel` on the public HTTPS
+  origin. Enable WebSocket upgrades and verify the API certificate. Keep 8788
+  internal. An explicitly advertised external Runner host still uses direct
+  mTLS or TCP passthrough. Only trust proxy CIDRs that overwrite `X-Real-IP`.
 - For automatic device installation, expose a system-trusted HTTPS API for
   downloads and CSR exchange. Set `ZAKURA_RUNNER_ISSUER_FILE` to a dedicated
   clientAuth-only CA with its key. Set `ZAKURA_RUNNER_SERVER_CA_FILE` to the

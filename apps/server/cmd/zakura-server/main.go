@@ -66,13 +66,29 @@ func main() {
 		os.Exit(1)
 	}
 	deps := platformserver.NewDependencies(cfg, conn.DB, conn.Dialect, conn.Rebind, gormDB)
+	if len(listeners) == 2 {
+		deps.RunnerListener = listeners[1].Addr()
+	}
 	deps.Context = ctx
 	if err := deps.Validate(); err != nil {
 		log.Error("invalid dependencies", "error", err)
 		os.Exit(2)
 	}
 	var hijacked sync.Map
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: platformserver.Router(cfg, deps, log), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: cfg.ReadTimeout, WriteTimeout: cfg.WriteTimeout, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20,
+	type connKey struct{}
+	router := platformserver.Router(cfg, deps, log)
+	srv := &http.Server{Addr: cfg.ListenAddr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: cfg.ReadTimeout, WriteTimeout: cfg.WriteTimeout, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, conn)
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// StateHijacked is terminal. The tunnel and Hub handlers own the
+			// upgraded socket until return, including failed challenge attempts.
+			if r.Header.Get("Upgrade") != "" {
+				defer hijacked.Delete(r.Context().Value(connKey{}))
+			}
+			router.ServeHTTP(w, r)
+		}),
 		ConnState: func(conn net.Conn, state http.ConnState) {
 			if state == http.StateHijacked {
 				hijacked.Store(conn, struct{}{})

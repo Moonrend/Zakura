@@ -139,7 +139,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 				return
 			}
 			count.Add(1)
-			_ = json.NewEncoder(w).Encode(certificate{newLeaf, ca.Raw, bundle})
+			_ = json.NewEncoder(w).Encode(certificate{Certificate: newLeaf, Issuer: ca.Raw, ServerRoots: bundle})
 		case "/api/runtime-nodes/register":
 			if unavailable.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -175,7 +175,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 		newLeaf = issue(cert, &key.PublicKey)
 		token = r.Token
 		r.Grant = ""
-		r.Issued = certificate{old, ca.Raw, bundle}
+		r.Issued = certificate{Certificate: old, Issuer: ca.Raw, ServerRoots: bundle}
 		return statefs.Write(root, filename, r, true)
 	})
 	if err != nil {

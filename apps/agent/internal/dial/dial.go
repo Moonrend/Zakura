@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Moonrend/Zakura/apps/agent/internal/device"
 	"github.com/Moonrend/Zakura/apps/agent/internal/rpc"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
@@ -53,7 +54,8 @@ func Loop(ctx context.Context, cfg Config) {
 }
 
 func connectOnce(ctx context.Context, cfg Config) error {
-	u, err := hubURL(cfg.ServerURL)
+	base, tunnel := strings.CutSuffix(cfg.ServerURL, transport.DeviceTunnelPath)
+	u, err := hubURL(base)
 	if err != nil {
 		return err
 	}
@@ -62,7 +64,10 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	dialer := *websocket.DefaultDialer
 	dialer.Proxy = sys.LoopbackAwareProxy
 	dialer.TLSClientConfig = cfg.DeviceTLS
-	if cfg.DeviceTLS == nil {
+	if tunnel {
+		dialer.Proxy = nil
+		dialer.NetDialContext = device.TunnelDialer(cfg.ServerURL, cfg.DeviceTLS)
+	} else if cfg.DeviceTLS == nil {
 		dialer.TLSClientConfig, err = transport.ClientTLS(true)
 		if err != nil {
 			return err

@@ -15,7 +15,10 @@ export function RunnerInstallPanel({ install, compact }: {
   const nodeId = install.nodeId;
   // Older packages embed the token in the URL. Never copy those commands.
   if (!token?.startsWith("ins_") || !nodeId || !shell || !powershell || shell.includes(token) || powershell.includes(token)) {
-    return <p role="status" className="text-sm text-destructive">无法生成安全安装命令，请管理员检查设备签发服务和 HTTPS 地址。</p>;
+    const message = token?.startsWith("rnr_")
+      ? "服务器返回了旧版设备令牌。请管理员核对前后端版本，并在 Zakura Server 启用设备证书签发。"
+      : "无法生成安全安装命令。请管理员检查 Zakura Server 的设备证书和 HTTPS 地址。";
+    return <p role="status" className="text-sm text-destructive">{message}</p>;
   }
 
   async function copy(value: string, message: string) {

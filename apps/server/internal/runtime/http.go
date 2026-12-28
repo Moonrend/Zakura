@@ -19,9 +19,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -34,6 +36,7 @@ type handler struct {
 	store            *Store
 	service          *Service
 	hub              *runnerHub
+	pendingTunnels   atomic.Int32
 	acp              *acpRuntimeManager
 	logins           acpLoginRegistry
 	mcpMu            sync.Mutex
@@ -82,6 +85,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Get("/api/files/shared/{token}", h.downloadSharedFile)
 	r.Get("/api/mcp/upstream-oauth/callback", h.mcpOAuthCallback)
 	r.Post("/api/runtime-nodes/installation/enroll", h.enrollComposeNode)
+	r.Get(transport.DeviceTunnelPath, h.deviceTunnel)
 	r.Post("/api/runtime-nodes/register", h.registerRuntimeNode)
 	r.Post("/api/runtime-nodes/{id}/certificate", h.deviceCertificate)
 	r.Get("/api/runtime-nodes/{id}/certificate", h.recoverDeviceCertificate)

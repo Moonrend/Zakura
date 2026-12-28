@@ -29,6 +29,7 @@ type Dependencies struct {
 	DevHTTP                bool
 	DeviceIssuer           *localpki.DeviceIssuer
 	RunnerURL              string
+	RunnerListener         net.Addr // actual local mTLS socket, never derived from a request
 	NodeUpdateURL          string
 	Context                context.Context
 	DB                     *sql.DB

@@ -88,20 +88,25 @@ func (h *handler) validGrant(r *http.Request, id string) (runnerGrant, bool) {
 }
 
 func runnerCertificateRevoked(encoded string) bool {
+	return activeRunnerCertificate(encoded) == nil
+}
+
+// Callers separately verify the issuer, lifetime and device binding.
+func activeRunnerCertificate(encoded string) *x509.Certificate {
 	der, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return true
+		return nil
 	}
 	c, err := x509.ParseCertificate(der)
 	if err != nil {
-		return true
+		return nil
 	}
 	for _, s := range strings.Split(os.Getenv("ZAKURA_RUNNER_REVOKED_SERIALS"), ",") {
 		if n, ok := new(big.Int).SetString(strings.TrimSpace(s), 16); ok && n.Cmp(c.SerialNumber) == 0 {
-			return true
+			return nil
 		}
 	}
-	return false
+	return c
 }
 
 func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +207,11 @@ func (h *handler) recoverDeviceCertificate(w http.ResponseWriter, r *http.Reques
 
 func (h *handler) writeDeviceCertificate(w http.ResponseWriter, encoded string) {
 	d := h.deps.DeviceIssuer
-	httpx.JSON(w, 200, map[string]any{"certificate": encoded, "issuer": d.Authority().Raw, "serverRoots": d.ServerRoots})
+	result := map[string]any{"certificate": encoded, "issuer": d.Authority().Raw, "serverRoots": d.ServerRoots}
+	if name := h.tunnelServerName(); name != "" {
+		result["tunnelServerName"] = name
+	}
+	httpx.JSON(w, 200, result)
 }
 
 func installKind(kind string) string {

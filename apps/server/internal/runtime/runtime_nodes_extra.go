@@ -348,7 +348,14 @@ func (h *handler) runnerInstallURLs() (control, server string, ok bool) {
 	}
 	public, _ := url.Parse(control)
 	hub, _ := url.Parse(server)
-	return control, server, !strings.EqualFold(public.Host, hub.Host) && (transport.Loopback(public.Hostname()) || !transport.Loopback(hub.Hostname()) && hub.Hostname() != "server" && hub.Hostname() != "host.docker.internal")
+	if strings.EqualFold(public.Host, hub.Host) {
+		return control, server, false
+	}
+	internal := transport.Loopback(hub.Hostname()) || strings.EqualFold(hub.Hostname(), "server") || strings.EqualFold(hub.Hostname(), "host.docker.internal")
+	if internal && h.deps.DeviceIssuer != nil && h.deps.RunnerListener != nil {
+		return control, control + transport.DeviceTunnelPath, len(h.deps.DeviceIssuer.ServerRoots) > 0
+	}
+	return control, server, !internal || transport.Loopback(public.Hostname())
 }
 
 func (h *handler) runnerTailscaleMeta(ctx context.Context, tenantID string) (string, bool) {

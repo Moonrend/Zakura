@@ -7,6 +7,7 @@ replace github.com/Moonrend/Zakura/apps/agent => ../agent
 require (
 	github.com/Moonrend/Zakura/apps/agent v0.0.0
 	github.com/alicebob/miniredis/v2 v2.39.0
+	github.com/coder/websocket v1.8.17
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.4.0

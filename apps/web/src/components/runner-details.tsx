@@ -142,7 +142,7 @@ function Install({ node }: { node: RuntimeNode }) {
         setState({ kind: "error", message, retry: false });
       } else {
         // A lost POST response may already have committed. Retry only the read.
-        const message = code === "runner_install_unconfigured" ? "安装服务不可用，请联系管理员检查证书和 HTTPS 配置。" :
+        const message = code === "runner_install_unconfigured" ? "请管理员检查 Zakura Server 的设备证书和 HTTPS 地址。" :
           failure?.status === 409 ? "设备状态已变化，请重新获取安装命令。" :
           revision ? "未能确认生成结果，请重试以获取当前命令。" : "未能获取安装命令，请检查网络后重试。";
         setState({ kind: "error", message, retry: true });

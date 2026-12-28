@@ -1,6 +1,6 @@
 # 传输安全、部署与升级
 
-新安装先看[本机 Compose](#本机-compose)。已有部署先做[备份和版本切换](#备份和版本切换)，尤其要保留原来的 `ZAKURA_SECRET`、安装材料、节点状态和工作区卷。远程 Runner 的部署者先配置[公开 HTTPS 和专用 mTLS 入口](#自托管和-hk1-部署)。用户只需复制设备页命令，在终端按提示粘贴一次性授权，证书由 Agent 自动申请。
+新安装先看[本机 Compose](#本机-compose)。已有部署先做[备份和版本切换](#备份和版本切换)，尤其要保留原来的 `ZAKURA_SECRET`、安装材料、节点状态和工作区卷。远程设备可复用[公开 HTTPS 和 WSS 入口](#自托管和-hk1-部署)。用户只需复制设备页命令，在终端按提示粘贴一次性授权，证书由 Agent 自动申请。
 
 ## 连接在哪里解密
 
@@ -10,7 +10,7 @@ Zakura 采用逐段 TLS。浏览器到代理、代理到 API 是两条独立连�
 | --- | --- | --- |
 | 浏览器 → Web 或公共 API | HTTPS、WSS，浏览器校验证书和域名。Socket.IO 的 polling 同样走 HTTPS，会话通过握手认证数据提交 | 终止 TLS 的网关、Web 代理和处理请求的 API |
 | 反向代理 → `web:3001` 或 `server:8787` | 独立 HTTPS 连接，验证 CA、SNI 与证书 SAN。保留 WebSocket Upgrade 和流式响应 | 代理与对应的上游服务 |
-| Runner → `server:8788` | TLS 1.3 双向验证。登记校验安装密钥，Hub 校验节点令牌、证书身份和当前登记。控制、心跳、取消、文件流、终端和远程 ACP RPC 复用一条 WSS | Runner 和 API。只转发 TCP 的四层代理不解密 |
+| Runner → `server:8788` | 直连或通过公开 API 的 WSS 隧道进行 TLS 1.3 双向验证。登记校验安装密钥，Hub 校验节点令牌、证书身份和当前登记。控制、心跳、取消、文件流、终端和远程 ACP RPC 复用一条 WSS | Runner 和 API。外层代理可见隧道握手和设备 ID，内部 TLS 保护运行令牌和 RPC 内容 |
 | 安装或更新 → 公共 API 或内部 `server:8787` | HTTPS 校验站点身份。手工安装用请求头，内置更新用绑定系统和架构的 15 分钟签名票据 | 下载站点和终止 HTTPS 的代理 |
 | API → 模型上游，ACP 适配器 → `/v1`、`/mcp` | HTTPS 校验各自的目标。模型网关保留地址过滤、DNS 校验和同源重定向限制 | 实际处理请求的网关、适配器和所选提供商 |
 | API → 原生 stdio MCP 容器的 TCP 端口 | TLS 1.3。通过已授权的 Runner RPC 取得容器公开证书，固定目标 IP 并校验 IP SAN，再发送桥接令牌 | API 和该桥接进程 |
@@ -94,18 +94,20 @@ docker compose exec -T postgres psql -X -U zakura -d zakura -c \
 
 ## 自托管和 hk1 部署
 
-以下是部署要求和示例地址，hk1 的实际域名、负载均衡、端口和卷名由运维核对。示例采用同源 Web 和 API，专用 Runner 域名单独解析到可透传 TCP 的地址。
+设备页自动安装只需公开 API 的 HTTPS/WSS 443 入口。下面以同源 Web 和 API 为例。分域部署沿用已有 API 域名。签发和隧道均由同一个 `zakura-server` 进程处理。`tls-init` 只在初始化和维护时运行。
 
 ```dotenv
 PUBLIC_BASE_URL=https://app.example.org
 WEB_PUBLIC_URL=https://app.example.org
-ZAKURA_RUNNER_URL=https://runner.example.org:8788
+ZAKURA_RUNNER_URL=https://server:8788
 ZAKURA_BIND_HOST=127.0.0.1
 ZAKURA_RUNNER_BIND_HOST=127.0.0.1
 ```
 
 1. 让公网 443 使用新设备系统已信任的证书和完整链，回源时校验内部 HTTPS。将 `/api/` 转给 API，保留请求体、`Authorization` 和 `X-Zakura-Node`。脚本、二进制、`/api/runtime-nodes/{id}/certificate` 的 POST 和恢复 GET 均不能重定向、缓存或记录凭据。分域时将 `PUBLIC_BASE_URL` 和 `ZAKURA_PUBLIC_API_URL` 改为真正的外部 API 地址并核对跨域来源。保留 `ZAKURA_NODE_UPDATE_URL=https://server:8787` 供 Compose 受管节点使用。
-2. 上例要求同机四层代理将公网 TCP 8788 透传到 `127.0.0.1:8788`。直连或异机负载均衡时，将 `ZAKURA_RUNNER_BIND_HOST` 单独改为目标网卡地址，按需开放安全组和主机防火墙。核对 A/AAAA 记录、NAT、长连接超时和 TLS 1.3。勿在 CDN 或 HTTPS 代理终止这段 TLS。不要给外网设备下发 `localhost`、`server` 或 Docker 内部地址。仅启动默认回环 Compose 无法满足外网安装要求。
+2. Cloudflare Tunnel、OpenResty 等代理需要为 `/api/runtime-nodes/tunnel` 保留 WebSocket Upgrade，禁用缓存和缓冲并允许长连接。启用设备签发、配置服务端信任根后，Runner 主机名为 `server`、`host.docker.internal` 或回环地址时，设备安装命令自动使用公开 API 的隧道地址。8788 仅需内部可达，可省略宿主端口映射。
+   * 每次连接由 Server 发出随机挑战，Agent 用本地设备私钥签名。Server 根据当前绑定的设备证书校验签名、有效期和撤销状态，再将字节流接到本进程的 mTLS 监听地址。Agent 在隧道内校验服务端名称和证书链，注册、续签和 Hub 继续要求设备证书和运行令牌。安装脚本、首次授权和信任材料仍依赖公开 HTTPS 与可信代理。
+   * 已配置独立外部 Runner 地址的部署保留原直连模式，例如 `https://runner.example.org:8788`。这时需直连或四层 TCP 透传。已安装设备固定了原地址，切换方式前应保留旧路径并安排设备迁移。Compose 受管节点继续直连内部监听器。
 3. 保留原项目名、`ZAKURA_SECRET`、数据库、工作区、`node-bootstrap` 和节点状态，先做一致备份。`tls-issuer` 保存离线根和 `device-issuer.crt` 公开指纹依据，`tls-server` 保存独立的 `device-issuer.pem` 签发密钥。两卷须一起加密备份。固定记录与密钥不符或密钥缺失时从匹配备份恢复。API 只读挂载 `tls-server`，禁止把 `tls-issuer` 挂给 API。
 4. 固定同一发行版的 `tls-init`、server、web 和 node 镜像摘要。发布 `latest` 不会同步现场 Compose、证书或数据库配置；切换前排除 Watchtower 等自动更新，核对运行容器和持久配置，并按[备份和版本切换](#备份和版本切换)验证当前 TLS 环境的恢复点。不能用切换 TLS 之前的备份代替。
    * 构建 server 镜像时打包本版 Agent 的 Linux、macOS、Windows × amd64、arm64 六个产物，设置可追溯的 `ZAKURA_AGENT_VERSION`。执行 `docker compose config -q` 和 `docker compose run --rm --no-deps tls-init`，沿用已有数据库和 profile。确认 PostgreSQL TCP 使用 `verify-full`，健康检查使用 HTTPS。每个 API 副本必须使用相同签发材料和撤销表。
@@ -180,7 +182,7 @@ docker compose up -d --no-deps --force-recreate web node
 ## 备份和版本切换
 
 1. 记录镜像摘要、地址、代理和防火墙配置、数据库版本、卷映射、安装 ID 和证书序列号。排空写入，取得数据库与工作区的一致备份，同时保护原密钥、签发卷、引导和状态卷。先在隔离副本演练恢复。此传输变更不要求清表或重建历史节点。
-2. 准备可验证的 HTTPS 站点、专用 8788 路由、证书和信任包。预置受信的安装包和设备签发材料，检查适配器到 API 的 DNS 和 CA。已有手动节点仍需保留有效证书。旧版仅支持 HTTP 或缺少客户端证书时，安排维护窗口并预置新客户端，不依赖旧明文通道分发密钥或指望切换后再在线自更新。
+2. 准备可验证的 HTTPS 站点、WSS 隧道或直连路由、证书和信任包。预置受信的安装包和设备签发材料，检查适配器到 API 的 DNS 和 CA。已有手动节点仍需保留有效证书。旧版仅支持 HTTP 或缺少客户端证书时，安排维护窗口并预置新客户端，不依赖旧明文通道分发密钥或指望切换后再在线自更新。
 3. 先运行新镜像的 `tls-init`，沿用原 `node-bootstrap`。按需切换数据库 TLS，启动新 API 并确认 8787 和 8788 各自的认证边界，再切代理和 Web。多副本沿用原有单次数据库迁移策略，所有副本使用一致的节点信任、安装材料和撤销规则。禁止把严格和旧式入口混在可随机回退的同一上游池。
 4. 先切一台 Runner 做登记和 RPC 验证，再分批升级其余设备。旧受管节点记录的地址若**恰好**是 `http://server:8787`，可在首次启动新节点时执行以下命令。其他地址使用实际保存的旧值，勿携带凭据。新目标固定为 HTTPS，客户端不会访问旧地址。
 

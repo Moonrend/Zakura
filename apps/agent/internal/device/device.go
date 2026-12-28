@@ -37,7 +37,10 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 var validGrant = regexp.MustCompile(`^ins_[0-9]+_[a-zA-Z0-9_-]{43}$`)
 
 type Target struct{ Control, Server, ID, Kind string }
-type certificate struct{ Certificate, Issuer, ServerRoots []byte }
+type certificate struct {
+	Certificate, Issuer, ServerRoots []byte
+	TunnelServerName                 string `json:",omitempty"`
+}
 type record struct {
 	Target
 	PrivateKey   []byte
@@ -54,6 +57,9 @@ func (t Target) validate() error {
 	}
 	if !validID.MatchString(t.ID) || t.Kind != "computer" && t.Kind != "server" || t.Control == t.Server {
 		return errors.New("invalid device target")
+	}
+	if strings.HasSuffix(t.Server, transport.DeviceTunnelPath) && t.Server != t.Control+transport.DeviceTunnelPath {
+		return errors.New("device tunnel must use the control origin")
 	}
 	return nil
 }
@@ -148,7 +154,7 @@ func newToken() string {
 }
 
 func (s *record) register(ctx context.Context, cfg *tls.Config) error {
-	return request(ctx, s.Server+"/api/runtime-nodes/register", "Bearer "+s.Token, cfg, map[string]string{"id": s.ID, "endpoint": "hub", "agentVersion": sys.Version}, nil)
+	return request(ctx, s.Server, "/api/runtime-nodes/register", "Bearer "+s.Token, cfg, map[string]string{"id": s.ID, "endpoint": "hub", "agentVersion": sys.Version}, nil)
 }
 
 // Check verifies the exact target with both local factors before a repeated
@@ -188,6 +194,12 @@ func (s *record) clientTLS() (*tls.Config, error) {
 		return nil, err
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key, Leaf: leaf}}}
+	if strings.HasSuffix(s.Server, transport.DeviceTunnelPath) {
+		if s.Issued.TunnelServerName == "" || len(s.Issued.ServerRoots) == 0 {
+			return nil, errors.New("missing tunnel server identity")
+		}
+		cfg.ServerName = s.Issued.TunnelServerName
+	}
 	if len(s.Issued.ServerRoots) > 0 {
 		cfg.RootCAs = x509.NewCertPool()
 		if !cfg.RootCAs.AppendCertsFromPEM(s.Issued.ServerRoots) {
@@ -199,7 +211,7 @@ func (s *record) clientTLS() (*tls.Config, error) {
 
 // Public bootstrap and recovery use only system trust. No node certificate or
 // long-lived token goes to the public listener, even on a redirect.
-func request(ctx context.Context, endpoint, auth string, cfg *tls.Config, body any, out *certificate) error {
+func request(ctx context.Context, base, path, auth string, cfg *tls.Config, body any, out *certificate) error {
 	var buf bytes.Buffer
 	method := "GET"
 	if body != nil {
@@ -208,13 +220,18 @@ func request(ctx context.Context, endpoint, auth string, cfg *tls.Config, body a
 			return err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, &buf)
+	tr := &http.Transport{Proxy: sys.LoopbackAwareProxy, TLSClientConfig: cfg, DisableKeepAlives: true}
+	if cfg != nil && strings.HasSuffix(base, transport.DeviceTunnelPath) {
+		tr.Proxy = nil
+		tr.DialContext = TunnelDialer(base, cfg)
+		base = strings.TrimSuffix(base, transport.DeviceTunnelPath)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, &buf)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Content-Type", "application/json")
-	tr := &http.Transport{Proxy: sys.LoopbackAwareProxy, TLSClientConfig: cfg, DisableKeepAlives: true}
 	client := &http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
@@ -248,15 +265,15 @@ func (s *record) exchange(ctx context.Context, root *os.Root, current *tls.Confi
 	hash := hex.EncodeToString(digest[:])
 	var got certificate
 	if current == nil {
-		err = request(ctx, s.Control+path, "Bearer "+s.Grant, nil, map[string]any{"csr": csr, "kind": s.Kind, "tokenHash": hash}, &got)
+		err = request(ctx, s.Control, path, "Bearer "+s.Grant, nil, map[string]any{"csr": csr, "kind": s.Kind, "tokenHash": hash}, &got)
 	} else {
-		err = request(ctx, s.Server+path+"/renew", "Bearer "+s.Token, current, map[string]any{"csr": csr}, &got)
+		err = request(ctx, s.Server, path+"/renew", "Bearer "+s.Token, current, map[string]any{"csr": csr}, &got)
 	}
 	if err != nil {
 		// CAS may have succeeded even if the response never reached us.
 		proof := sha256.Sum256([]byte("runner-recovery-v1/" + s.ID + "/" + hash))
 		got = certificate{}
-		if request(ctx, s.Control+path, "Recovery "+hex.EncodeToString(proof[:]), nil, nil, &got) != nil || bytes.Equal(got.Certificate, s.Issued.Certificate) {
+		if request(ctx, s.Control, path, "Recovery "+hex.EncodeToString(proof[:]), nil, nil, &got) != nil || bytes.Equal(got.Certificate, s.Issued.Certificate) {
 			return err
 		}
 	}
