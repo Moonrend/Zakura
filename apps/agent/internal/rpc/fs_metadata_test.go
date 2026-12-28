@@ -137,3 +137,30 @@ func TestFilesystemStatNoFollowRPCLinksAndBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestACPPrivateCreateRPC(t *testing.T) {
+	h := New("computer", t.TempDir())
+	root := host.SpaceWorkspace(h.StorageRoot, "space")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		raw, _ := json.Marshal(map[string]any{"spaceId": "space", "path": "login", "atomic": i != 0, "mode": 0600, "base64": "eA=="})
+		var response Msg
+		h.Dispatch(context.Background(), Msg{ID: "create", Method: "host.fs.privateCreate", Params: raw}, func(m Msg) { response = m })
+		if i == 0 {
+			if response.Error == "" {
+				t.Fatal("non-atomic create allowed")
+			}
+			continue
+		}
+		var ack struct {
+			Created *bool
+			Atomic  bool
+			Mode    int
+		}
+		if response.Error != "" || json.Unmarshal(response.Result, &ack) != nil || ack.Created == nil || *ack.Created != (i == 1) || i == 1 && (!ack.Atomic || ack.Mode != 0600) {
+			t.Fatal("unexpected create acknowledgment", i)
+		}
+	}
+}
