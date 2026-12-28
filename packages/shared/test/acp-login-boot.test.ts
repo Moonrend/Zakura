@@ -32,6 +32,11 @@ test("the adapter login script never overrides HOME", () => {
   }
 });
 
+test("adapter login hands the exit status of the official command back to the bridge", () => {
+  assert.match(acpAdapterLoginBootScript("grok").commandLine, /; exec grok login --device-auth$/);
+  assert.match(acpAdapterLoginBootScript("codex").commandLine, /; exec codex login --device-auth$/);
+});
+
 test("the workspace boot script still exports a HOME", () => {
   // The workspace shell has no ACP environment of its own, so the export is
   // required there. This guards the two scripts from being collapsed into one.

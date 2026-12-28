@@ -155,7 +155,7 @@ export function acpAdapterLoginBootScript(profileId: string): {
   display: string;
 } {
   const setup = acpManualSetupCommand(profileId);
-  const line = `clear; echo "· ${setup.display} ·"; ${setup.command.join(" ")}`;
+  const line = `clear; echo "· ${setup.display} ·"; exec ${setup.command.join(" ")}`;
   return { commandLine: line, initialInput: setup.initialInput, display: setup.display };
 }
 
@@ -167,7 +167,7 @@ function shellEnvQuote(value: string): string {
 export function acpManualSetupCommand(profileId: string): AcpManualSetupCommand {
   switch (normalizeAcpProfileId(profileId)) {
     case "grok":
-      return { command: ["grok"], display: "grok" };
+      return { command: ["grok", "login", "--device-auth"], display: "grok login --device-auth" };
     case "copilot":
       return { command: ["copilot"], initialInput: "/login\n", display: "copilot → /login" };
     case "kimi-code":
