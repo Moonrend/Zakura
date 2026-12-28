@@ -3,7 +3,6 @@ package runtime
 
 import (
 	"context"
-	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,14 +34,19 @@ type realtimeClient struct {
 	createdAt time.Time
 	lastSeen  time.Time
 	authTimer *time.Timer
-	onAuth    func()
-	onClose   func()
-	subs      map[string]context.CancelFunc
-	syncSubs  map[string]bool
-	send      func(string) error
-	done      chan struct{}
-	queue     []string
-	wake      chan struct{}
+	// Serialize polling writes with the final transport handoff, never with a long poll.
+	inputMu    sync.Mutex
+	origin     string
+	probing    bool
+	probeReady bool
+	pong       chan struct{}
+	onClose    func()
+	subs       map[string]context.CancelFunc
+	syncSubs   map[string]bool
+	send       func(string) error
+	done       chan struct{}
+	queue      []string
+	wake       chan struct{}
 }
 
 var realtimeHub = struct {
@@ -116,11 +120,16 @@ func (h *handler) loadYjsDocument(ctx context.Context, tenantID, sessionID strin
 }
 
 func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("EIO") != "4" {
+	query := r.URL.Query()
+	if query.Get("EIO") != "4" {
 		httpx.Error(w, 400, "Engine.IO 4 required")
 		return
 	}
-	transport := r.URL.Query().Get("transport")
+	if values, present := query["sid"]; present && (len(values) != 1 || values[0] == "") {
+		httpx.Error(w, 400, "invalid sid")
+		return
+	}
+	transport := query.Get("transport")
 	if transport == "websocket" {
 		h.socketWebsocket(w, r)
 		return
@@ -129,13 +138,14 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "unsupported transport")
 		return
 	}
-	sid := r.URL.Query().Get("sid")
+	sid := query.Get("sid")
 	if sid == "" {
 		if r.Method != http.MethodGet {
 			httpx.Error(w, 400, "polling handshake requires GET")
 			return
 		}
 		c := h.newRealtimeClient(true)
+		c.origin = r.Header.Get("Origin")
 		if !registerRealtimeClient(c) {
 			c.close()
 			httpx.Error(w, http.StatusServiceUnavailable, "too many realtime connections")
@@ -145,21 +155,31 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "0{\"sid\":%q,\"upgrades\":[\"websocket\"],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":2000000}", c.id)
 		return
 	}
-	realtimeHub.Lock()
-	c := realtimeHub.clients[sid]
-	realtimeHub.Unlock()
+	c := h.pollingSession(sid, r.Header.Get("Origin"), false)
 	if c == nil {
 		httpx.Error(w, 400, "unknown sid")
 		return
 	}
-	c.touch()
-	switch r.Method {
-	case http.MethodPost:
-		raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
-		if e != nil {
+	var raw []byte
+	if r.Method == http.MethodPost {
+		var err error
+		raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+		if err != nil {
 			httpx.Error(w, 413, "payload too large")
 			return
 		}
+	}
+	if r.Method != http.MethodGet {
+		c.inputMu.Lock()
+		defer c.inputMu.Unlock()
+		// A slow POST may have lost ownership while its body was in flight.
+		if h.pollingSession(sid, r.Header.Get("Origin"), false) != c {
+			httpx.Error(w, 400, "unknown sid")
+			return
+		}
+	}
+	switch r.Method {
+	case http.MethodPost:
 		for _, packet := range strings.Split(string(raw), "\x1e") {
 			if packet != "" {
 				_ = c.handlePacket(r.Context(), packet)
@@ -167,23 +187,28 @@ func (h *handler) socketIO(w http.ResponseWriter, r *http.Request) {
 		}
 		io.WriteString(w, "ok")
 	case http.MethodGet:
-		timer := time.NewTimer(20 * time.Second)
-		defer timer.Stop()
+		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
 		for {
 			c.mu.Lock()
+			if !c.polling || c.probeReady {
+				// Engine.IO waits for the outstanding GET to finish before sending 5.
+				c.mu.Unlock()
+				io.WriteString(w, "6")
+				return
+			}
 			if len(c.queue) > 0 {
-				packets := append([]string(nil), c.queue...)
+				packets := c.queue
 				c.queue = nil
 				c.mu.Unlock()
 				io.WriteString(w, strings.Join(packets, "\x1e"))
 				return
 			}
+			wake := c.wake
 			c.mu.Unlock()
 			select {
-			case <-c.wake:
-				continue
-			case <-timer.C:
-				io.WriteString(w, "2")
+			case <-wake:
+			case <-c.done:
+				io.WriteString(w, "1")
 				return
 			case <-r.Context().Done():
 				return
@@ -208,18 +233,25 @@ func (h *handler) newRealtimeClient(polling bool) *realtimeClient {
 		syncSubs:  map[string]bool{},
 		done:      make(chan struct{}),
 		wake:      make(chan struct{}, 1),
+		pong:      make(chan struct{}, 1),
 	}
 	c.send = func(packet string) error {
 		c.mu.Lock()
-		if len(c.queue) >= realtimeMaxQueuePackets {
-			c.queue = c.queue[1:]
-		}
-		c.queue = append(c.queue, packet)
-		c.mu.Unlock()
 		select {
-		case c.wake <- struct{}{}:
+		case <-c.done:
+			c.mu.Unlock()
+			return io.ErrClosedPipe
 		default:
 		}
+		if len(c.queue) >= realtimeMaxQueuePackets {
+			c.mu.Unlock()
+			// Never silently discard an ACK or heartbeat during an upgrade.
+			c.close()
+			return errors.New("realtime queue full")
+		}
+		c.queue = append(c.queue, packet)
+		c.notifyWriterLocked()
+		c.mu.Unlock()
 		return nil
 	}
 	c.authTimer = time.AfterFunc(realtimeAuthTimeout, func() {
@@ -233,10 +265,66 @@ func (h *handler) newRealtimeClient(polling bool) *realtimeClient {
 	return c
 }
 
-func (c *realtimeClient) touch() {
+func (c *realtimeClient) notifyWriterLocked() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Engine.IO v4 heartbeats belong to the session, including while probing.
+func (c *realtimeClient) heartbeat(interval, timeout time.Duration) {
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	waiting := false
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-timer.C:
+			if waiting {
+				c.close()
+				return
+			}
+			waiting = true
+			_ = c.send("2")
+			timer.Reset(timeout)
+		case <-c.pong:
+			if waiting {
+				waiting = false
+				timer.Reset(interval)
+			}
+		}
+	}
+}
+
+func (h *handler) pollingSession(sid, origin string, probe bool) *realtimeClient {
+	realtimeHub.Lock()
+	c := realtimeHub.clients[sid]
+	realtimeHub.Unlock()
+	if c == nil || c.h != h {
+		return nil
+	}
 	c.mu.Lock()
-	c.lastSeen = time.Now()
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.done:
+		return nil
+	default:
+	}
+	if !c.polling || probe && c.probing || origin != "" && c.origin != "" && c.origin != origin || time.Since(c.lastSeen) >= realtimeIdleTimeout {
+		return nil
+	}
+	if probe {
+		c.probing = true
+	} else {
+		// Same-origin polling GETs can omit Origin. Bind the first POST instead.
+		if c.origin == "" {
+			c.origin = origin
+		}
+		c.lastSeen = time.Now()
+	}
+	return c
 }
 
 func registerRealtimeClient(c *realtimeClient) bool {
@@ -262,68 +350,10 @@ func registerRealtimeClient(c *realtimeClient) bool {
 		return false
 	}
 	realtimeHub.clients[c.id] = c
+	go c.heartbeat(25*time.Second, 20*time.Second)
 	return true
 }
 
-func (h *handler) socketWebsocket(w http.ResponseWriter, r *http.Request) {
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		httpx.Error(w, 426, "websocket upgrade required")
-		return
-	}
-	key := r.Header.Get("Sec-WebSocket-Key")
-	hijacker, ok := w.(http.Hijacker)
-	if !ok || key == "" {
-		httpx.Error(w, 400, "invalid websocket handshake")
-		return
-	}
-	c := h.newRealtimeClient(false)
-	if !registerRealtimeClient(c) {
-		c.close()
-		httpx.Error(w, http.StatusServiceUnavailable, "too many realtime connections")
-		return
-	}
-	conn, rw, e := hijacker.Hijack()
-	if e != nil {
-		c.close()
-		return
-	}
-	sum := sha1.Sum([]byte(key + wsGUID))
-	accept := base64.StdEncoding.EncodeToString(sum[:])
-	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
-	_ = rw.Flush()
-	var writeMu sync.Mutex
-	c.mu.Lock()
-	c.send = func(packet string) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeWSFrame(rw.Writer, 0x1, []byte(packet))
-	}
-	c.onAuth = func() { _ = conn.SetReadDeadline(time.Time{}) }
-	c.onClose = func() { _ = conn.Close() }
-	c.mu.Unlock()
-	_ = conn.SetReadDeadline(time.Now().Add(realtimeAuthTimeout))
-	_ = c.send(fmt.Sprintf("0{\"sid\":%q,\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":2000000}", c.id))
-	defer func() { c.close(); conn.Close() }()
-	for {
-		opcode, payload, e := readWSFrame(rw.Reader)
-		if e != nil {
-			return
-		}
-		c.touch()
-		if opcode == 0x8 {
-			return
-		}
-		if opcode == 0x9 {
-			writeMu.Lock()
-			_ = writeWSFrame(rw.Writer, 0xA, payload)
-			writeMu.Unlock()
-			continue
-		}
-		if opcode == 0x1 {
-			_ = c.handlePacket(r.Context(), string(payload))
-		}
-	}
-}
 func (c *realtimeClient) close() {
 	c.mu.Lock()
 	select {
@@ -356,8 +386,23 @@ func (c *realtimeClient) close() {
 	}
 }
 func (c *realtimeClient) handlePacket(ctx context.Context, packet string) error {
-	if packet == "2" {
+	select {
+	case <-c.done:
+		return errors.New("closed session")
+	default:
+	}
+	switch packet {
+	case "1", "41":
+		c.close()
+		return nil
+	case "2":
 		return c.send("3")
+	case "3":
+		select {
+		case c.pong <- struct{}{}:
+		default:
+		}
+		return nil
 	}
 	if strings.HasPrefix(packet, "40") {
 		var auth struct {
@@ -371,28 +416,26 @@ func (c *realtimeClient) handlePacket(ctx context.Context, packet string) error 
 		if e != nil {
 			return c.send(`44{"message":"unauthorized"}`)
 		}
+		// Publish the immutable principal to both hub broadcasts and packet readers.
+		realtimeHub.Lock()
 		c.mu.Lock()
+		if c.authed || realtimeHub.clients[c.id] != c {
+			c.mu.Unlock()
+			realtimeHub.Unlock()
+			return c.send(`44{"message":"already connected"}`)
+		}
 		c.principal = p
 		c.authed = true
 		if c.authTimer != nil {
 			c.authTimer.Stop()
 		}
-		onAuth := c.onAuth
 		c.mu.Unlock()
-		if onAuth != nil {
-			onAuth()
-		}
-		realtimeHub.Lock()
 		if realtimeHub.presence[p.TenantID] == nil {
 			realtimeHub.presence[p.TenantID] = map[string]map[string]any{}
 		}
 		realtimeHub.Unlock()
 		_ = c.send(`40{"sid":"` + c.id + `"}`)
 		return c.emitPresenceState()
-	}
-	if packet == "41" {
-		c.close()
-		return nil
 	}
 	if !strings.HasPrefix(packet, "42") {
 		return nil
