@@ -1,30 +1,21 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
-  type ComponentType,
 } from "react";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
-  Brain,
-  Cable,
   Check,
   ChevronDown,
-  Globe,
-  Plug,
   Plus,
-  Puzzle,
-  Search,
   Settings2,
-  Terminal,
-  Zap,
 } from "lucide-react";
 import type { AcpAgentConfig, AcpPublicProfile } from "@zakura/shared";
 import { api } from "@/lib/api";
@@ -40,7 +31,6 @@ import {
 } from "@/lib/mcp-config";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import {
-  acpHomepageForId,
   CATEGORY_ALLOWED_SCOPES,
   coerceScopeForCategory,
   fetchAcpCatalog,
@@ -54,14 +44,11 @@ import {
   listAgentMcpInstances,
   listSpaceMcpInstances,
   listTenantMcpInstances,
-  matchCuratedMcp,
   mcpStatusLabel,
   MESSAGING_PLATFORM_CATALOG,
-  MESSAGING_PLATFORM_HOMEPAGES,
   MESSAGING_PLATFORM_LABELS,
   PLUGIN_CATEGORIES,
   pluginScopeKey,
-  resolveMcpEndpoint,
   resolveMcpInstallScope,
   resolveMcpOwnerAgentId,
   resolveMcpOwnerSpaceId,
@@ -93,7 +80,6 @@ import {
   type SpaceItem,
   type SpaceProviderOptions,
 } from "@/lib/spaces";
-import { spring } from "@/lib/springs";
 import { cn } from "@/lib/utils";
 import { useMeOptional } from "@/components/me-context";
 import { AgentPlatformsPanel } from "@/components/agent-platforms-panel";
@@ -169,19 +155,6 @@ export type PluginsStudioProps = {
   ) => void;
 };
 
-type IconComponent = ComponentType<{ className?: string }>;
-
-const CATEGORY_ICON: Record<PluginCategory, IconComponent> = {
-  all: Puzzle,
-  skills: Zap,
-  mcp: Cable,
-  acp: Terminal,
-  connectors: Plug,
-  web: Globe,
-  memory: Brain,
-};
-
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 
 type InstalledDisplayEntry = {
   key: string;
@@ -190,12 +163,6 @@ type InstalledDisplayEntry = {
   provenance: string;
   provenanceTone: "inherited" | "muted" | "error";
   statusSuffix?: string | null;
-  brandId?: string | null;
-  homepage?: string | null;
-  mcpUrl?: string | null;
-  iconUrl?: string | null;
-  fallbackIcon: IconComponent;
-  railIcon: IconComponent;
   checked?: boolean;
   switchDisabled?: boolean;
   onToggle?: (next: boolean) => void;
@@ -236,8 +203,6 @@ export function PluginsStudio({
   const router = useRouter();
   const me = useMeOptional();
   const tenantName = me?.tenant?.name?.trim() || "团队全局";
-  const railNavId = useId();
-  const mobileNavId = useId();
 
   const initialFallbackSpace = fixedSpaceId || fallbackSpaceId;
   const lastSpaceIdRef = useRef<string | undefined>(
@@ -272,7 +237,6 @@ export function PluginsStudio({
   const [allAgents, setAllAgents] = useState<AgentListItem[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
 
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -824,6 +788,8 @@ export function PluginsStudio({
 
   function selectCategory(next: PluginCategory) {
     if (next === category) return;
+    setSearchQuery("");
+    setDebouncedSearch("");
     const nextScope = coerceScopeForCategory(
       scope,
       next,
@@ -893,7 +859,7 @@ export function PluginsStudio({
         setMcpDialogConfig(fromStorePreview(like, preferred));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
       const rawOpts = item.preview ?? [];
       const opts =
         scope.kind === "tenant"
@@ -954,7 +920,7 @@ export function PluginsStudio({
       );
       await loadScopeState(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
       await loadScopeState(true);
     } finally {
       setBusyToggleKey(null);
@@ -986,7 +952,7 @@ export function PluginsStudio({
         await setAgentSkillEnabled(scope.agentId, skill.id, next);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
       await loadScopeState(true);
     } finally {
       setBusyToggleKey(null);
@@ -1012,7 +978,7 @@ export function PluginsStudio({
         `${cap === "web" ? "网页检索" : "长期记忆"}已${next ? "开启" : "关闭"}`,
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setBusyToggleKey(null);
     }
@@ -1036,7 +1002,7 @@ export function PluginsStudio({
     try {
       await setRemoteChannelEnabled(binding.id, next);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
       await loadScopeState(true);
     } finally {
       setBusyToggleKey(null);
@@ -1050,9 +1016,6 @@ export function PluginsStudio({
     if (scope.kind === "tenant") {
       for (const inst of tenantMcpInstances) {
         if (resolveMcpInstallScope(inst) !== "tenant") continue;
-        const curated = matchCuratedMcp(inst);
-        const endpoint = resolveMcpEndpoint(inst);
-        const isRemote = !isStdioMcp(inst);
         const isErr = hasMcpError(inst);
         const enabled = isMcpEffectiveEnabled(inst, scope);
         entries.push({
@@ -1061,11 +1024,6 @@ export function PluginsStudio({
           title: inst.name,
           provenance: `${mcpStatusLabel(inst)} · MCP 服务`,
           provenanceTone: isErr ? "error" : "muted",
-          brandId: curated?.oauth?.providerId ?? curated?.id,
-          homepage: curated?.docsUrl,
-          mcpUrl: isRemote ? endpoint : undefined,
-          fallbackIcon: Cable,
-          railIcon: Cable,
           checked: enabled,
           switchDisabled: busyToggleKey === `mcp:${inst.id}`,
           onToggle: (next) => void handleToggleMcpInScope(inst, next),
@@ -1087,11 +1045,9 @@ export function PluginsStudio({
           key: `skill:${skill.id}`,
           category: "skills",
           title: skill.title || skill.name,
-          provenance: isBuiltin ? "内置系统技能" : "已安装 · 技能",
+          provenance: isBuiltin ? "内置技能" : "技能",
           provenanceTone: "muted",
           statusSuffix: enabled ? null : " · 已停用",
-          fallbackIcon: Zap,
-          railIcon: Zap,
           checked: enabled,
           switchDisabled: busyToggleKey === `skill:${skill.id}`,
           onToggle: (next) => void handleToggleSkillInScope(skill, next),
@@ -1105,22 +1061,14 @@ export function PluginsStudio({
         const enabled = isMcpEffectiveEnabled(inst, scope, boundMcpIds);
         const isErr = hasMcpError(inst);
 
-        const curated = matchCuratedMcp(inst);
-        const endpoint = resolveMcpEndpoint(inst);
-        const isRemote = !isStdioMcp(inst);
 
         entries.push({
           key: `mcp:${inst.id}`,
           category: "mcp",
           title: inst.name,
-          provenance: `${mcpStatusLabel(inst)} · ${isRemote ? "MCP" : "Stdio MCP"}`,
+          provenance: `${mcpStatusLabel(inst)} · ${isStdioMcp(inst) ? "Stdio MCP" : "MCP"}`,
           provenanceTone: isErr ? "error" : "muted",
           statusSuffix: enabled || isErr || bound ? null : " · 本空间已停用",
-          brandId: curated?.oauth?.providerId ?? curated?.id,
-          homepage: curated?.docsUrl,
-          mcpUrl: isRemote ? endpoint : undefined,
-          fallbackIcon: Cable,
-          railIcon: Cable,
           checked: enabled,
           switchDisabled: busyToggleKey === `mcp:${inst.id}`,
           onToggle: (next) => void handleToggleMcpInScope(inst, next),
@@ -1144,11 +1092,9 @@ export function PluginsStudio({
           key: `skill:${skill.id}`,
           category: "skills",
           title: skill.title || skill.name,
-          provenance: isBuiltin ? "内置系统技能" : "已安装 · 技能",
+          provenance: isBuiltin ? "内置技能" : "技能",
           provenanceTone: "muted",
           statusSuffix: enabled ? null : " · 本空间已停用",
-          fallbackIcon: Zap,
-          railIcon: Zap,
           checked: enabled,
           switchDisabled: busyToggleKey === `skill:${skill.id}`,
           onToggle: (next) => void handleToggleSkillInScope(skill, next),
@@ -1170,11 +1116,8 @@ export function PluginsStudio({
             key: `acp:${profileId}`,
             category: "acp",
             title: displayName,
-            provenance: "已配置 · ACP 代理",
+            provenance: "ACP 代理",
             provenanceTone: "muted",
-            homepage: acpHomepageForId(profileId),
-            fallbackIcon: Terminal,
-            railIcon: Terminal,
             onOpen: () => selectCategory("acp"),
           });
         }
@@ -1187,13 +1130,9 @@ export function PluginsStudio({
           key: `ch:${binding.id}`,
           category: "connectors",
           title: binding.label || platLabel,
-          provenance: `已接入 · ${platLabel}`,
+          provenance: platLabel,
           provenanceTone: "muted",
           statusSuffix: binding.enabled ? null : " · 已停用",
-          brandId: binding.platform,
-          homepage: MESSAGING_PLATFORM_HOMEPAGES[binding.platform],
-          fallbackIcon: Plug,
-          railIcon: Plug,
           checked: binding.enabled,
           switchDisabled: busyToggleKey === `ch:${binding.id}`,
           onToggle: (next) => void handleToggleChannel(binding, next),
@@ -1208,9 +1147,6 @@ export function PluginsStudio({
         if (resolveMcpInstallScope(inst) !== "agent") continue;
         const enabled = isMcpEffectiveEnabled(inst, scope);
         const isErr = hasMcpError(inst);
-        const curated = matchCuratedMcp(inst);
-        const endpoint = resolveMcpEndpoint(inst);
-        const isRemote = !isStdioMcp(inst);
 
         entries.push({
           key: `mcp:${inst.id}`,
@@ -1220,11 +1156,6 @@ export function PluginsStudio({
           provenanceTone: isErr ? "error" : "muted",
           statusSuffix:
             enabled || isErr || !inst.agentDisabled ? null : " · 本 Agent 已停用",
-          brandId: curated?.oauth?.providerId ?? curated?.id,
-          homepage: curated?.docsUrl,
-          mcpUrl: isRemote ? endpoint : undefined,
-          fallbackIcon: Cable,
-          railIcon: Cable,
           checked: enabled,
           switchDisabled: busyToggleKey === `mcp:${inst.id}`,
           onToggle: (next) => void handleToggleMcpInScope(inst, next),
@@ -1242,11 +1173,9 @@ export function PluginsStudio({
           key: `skill:${skill.id}`,
           category: "skills",
           title: skill.title || skill.name,
-          provenance: "已安装 · 专属技能",
+          provenance: "专属技能",
           provenanceTone: "muted",
           statusSuffix: enabled ? null : " · 本 Agent 已停用",
-          fallbackIcon: Zap,
-          railIcon: Zap,
           checked: enabled,
           switchDisabled: busyToggleKey === `skill:${skill.id}`,
           onToggle: (next) => void handleToggleSkillInScope(skill, next),
@@ -1262,13 +1191,9 @@ export function PluginsStudio({
           key: `ch:${binding.id}`,
           category: "connectors",
           title: binding.label || platLabel,
-          provenance: "已接入 · 专属渠道",
+          provenance: "专属渠道",
           provenanceTone: "muted",
           statusSuffix: binding.enabled ? null : " · 已停用",
-          brandId: binding.platform,
-          homepage: MESSAGING_PLATFORM_HOMEPAGES[binding.platform],
-          fallbackIcon: Plug,
-          railIcon: Plug,
           checked: binding.enabled,
           switchDisabled: busyToggleKey === `ch:${binding.id}`,
           onToggle: (next) => void handleToggleChannel(binding, next),
@@ -1428,162 +1353,35 @@ export function PluginsStudio({
     return list.find((s) => s.id === manageSkillId) ?? null;
   }, [scope.kind, globalSkills, spaceSkills, agentSkills, manageSkillId]);
 
-  const scopeAnimKey = `${pluginScopeKey(scope)}:${category}`;
   const showTenantGroup = allowedScopes.includes("tenant");
   const showSpacesGroup = allowedScopes.includes("space") && spaces.length > 0;
   const showAgentsGroup =
     allowedScopes.includes("agent") && visibleAgents.length > 0;
 
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
-      {/* ── Mobile / Tablet Horizontal Category Pills ── */}
-      <div className="lg:hidden">
-        <LayoutGroup id={mobileNavId}>
-          <div
-            role="tablist"
-            aria-label="插件与扩展分类"
-            className="scrollbar-subtle scrollbar-x-compact -mx-1 flex items-center gap-1 overflow-x-auto px-1 pb-1"
-          >
-            {PLUGIN_CATEGORIES.map((cat) => {
-              const Icon = CATEGORY_ICON[cat.id];
-              const active = category === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => selectCategory(cat.id)}
-                  className={cn(
-                    "relative inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors",
-                    active
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {active ? (
-                    <motion.span
-                      layoutId="plugins-mobile-cat-pill"
-                      transition={spring.moderate}
-                      className="pointer-events-none absolute inset-0 rounded-xl bg-selected/80 dark:bg-surface-3"
-                    />
-                  ) : null}
-                  <Icon className="relative z-[1] size-3.5 shrink-0" />
-                  <span className="relative z-[1]">{cat.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </LayoutGroup>
-      </div>
-
-      {/* ── Desktop Left Customizations Rail ── */}
-      <aside className="hidden w-52 shrink-0 select-none lg:sticky lg:top-4 lg:block">
-        <div className="px-2.5 pb-1.5 text-xs font-medium text-muted-foreground">
-          插件与扩展
-        </div>
-        <LayoutGroup id={railNavId}>
-          <nav aria-label="插件与扩展分类" className="space-y-0.5">
-            {PLUGIN_CATEGORIES.map((cat) => {
-              const Icon = CATEGORY_ICON[cat.id];
-              const active = category === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => selectCategory(cat.id)}
-                  className={cn(
-                    "relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm transition-colors",
-                    active
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-hover hover:text-foreground",
-                  )}
-                >
-                  {active ? (
-                    <motion.span
-                      layoutId="plugins-rail-active-pill"
-                      transition={spring.moderate}
-                      className="pointer-events-none absolute inset-0 rounded-xl bg-selected/75 dark:bg-surface-3"
-                    />
-                  ) : null}
-                  <Icon className="relative z-[1] size-4 shrink-0 opacity-85" />
-                  <span className="relative z-[1] truncate">{cat.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </LayoutGroup>
-
-        <div className="mt-6 border-t border-border/60 pt-4">
-          <div className="mb-1.5 flex items-center justify-between px-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <span>已安装</span>
-              {!loadingInstalled && allInstalledEntries.length > 0 ? (
-                <span className="tabular-nums text-[11px] opacity-75">
-                  {allInstalledEntries.length}
-                </span>
-              ) : null}
-            </span>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="添加自定义插件"
-              title="添加自定义插件"
-              onClick={() => setCustomAddOpen(true)}
-            >
-              <Plus className="size-3.5 text-muted-foreground" />
-            </Button>
-          </div>
-
-          {allInstalledEntries.length === 0 ? (
-            <p className="px-2.5 py-1 text-xs text-muted-foreground/65">
-              {loadingInstalled ? "加载中…" : "暂无已安装项"}
-            </p>
-          ) : (
-            <div className="scrollbar-subtle max-h-60 space-y-0.5 overflow-y-auto pr-0.5">
-              {allInstalledEntries.map((entry) => {
-                const RailIcon = entry.railIcon;
-                return (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    onClick={entry.onOpen}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-foreground"
-                  >
-                    <RailIcon className="size-3.5 shrink-0 opacity-75" />
-                    <span className="truncate">{entry.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* ── Right Main Canvas ── */}
-      <div className="min-w-0 max-w-4xl flex-1 space-y-7">
-        {/* Devin-Style Header */}
-        <header className="space-y-2.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <h1 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xl font-semibold tracking-tight text-foreground">
-                <span>为</span>
+    <div className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
+      <div className="space-y-6">
+        <header className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">插件</h1>
+            <div className="flex min-w-0 max-w-full items-center gap-2">
                 <DropdownMenu>
                   <DropdownMenuTrigger
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-surface-2/80 px-2 py-0.5 text-[#2563eb] transition-colors hover:bg-[#2563eb]/10 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-white/[0.06] dark:text-[#6b97ff] dark:hover:bg-[#6b97ff]/15"
+                    aria-label={`插件范围：${scopeDisplayName}`}
+                    className="inline-flex min-w-0 items-center gap-2 rounded-[6px] border px-3 py-2 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <span className="max-w-52 truncate">{scopeDisplayName}</span>
+                    <span className="max-w-60 truncate">{scopeDisplayName}</span>
                     <ChevronDown className="size-4 shrink-0 opacity-80" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent
                     align="start"
                     sideOffset={6}
-                    className="max-h-96 w-72 min-w-72 overflow-y-auto p-1.5"
+                    className="max-h-96 w-72 max-w-[calc(100vw-32px)] overflow-y-auto p-1"
                   >
                     {showTenantGroup ? (
                       <DropdownMenuGroup>
                         <DropdownMenuItem
-                          className="items-center justify-between gap-2 rounded-lg px-2.5 py-2"
+                          className="items-center justify-between gap-2 rounded-[6px] px-2.5 py-2"
                           onClick={() => selectScope({ kind: "tenant" })}
                         >
                           <div className="min-w-0 flex-1">
@@ -1591,7 +1389,7 @@ export function PluginsStudio({
                               {tenantName}
                             </div>
                             <div className="truncate text-xs text-muted-foreground">
-                              团队内所有 Space 与 Agent 共享
+                              全团队
                             </div>
                           </div>
                           {scope.kind === "tenant" ? (
@@ -1606,7 +1404,7 @@ export function PluginsStudio({
                         {showTenantGroup ? <DropdownMenuSeparator /> : null}
                         <DropdownMenuGroup>
                           <DropdownMenuLabel className="px-2.5 pt-1.5 pb-1">
-                            Spaces
+                            空间
                           </DropdownMenuLabel>
                           {spaces.map((sp) => {
                             const selected =
@@ -1614,7 +1412,7 @@ export function PluginsStudio({
                             return (
                               <DropdownMenuItem
                                 key={sp.id}
-                                className="items-center justify-between gap-2 rounded-lg px-2.5 py-2"
+                                className="items-center justify-between gap-2 rounded-[6px] px-2.5 py-2"
                                 onClick={() =>
                                   selectScope({ kind: "space", spaceId: sp.id })
                                 }
@@ -1622,9 +1420,6 @@ export function PluginsStudio({
                                 <div className="min-w-0 flex-1">
                                   <div className="truncate text-sm font-medium">
                                     {sp.name}
-                                  </div>
-                                  <div className="truncate text-xs text-muted-foreground">
-                                    该空间内的工作区与 Agent 共享
                                   </div>
                                 </div>
                                 {selected ? (
@@ -1644,7 +1439,7 @@ export function PluginsStudio({
                         ) : null}
                         <DropdownMenuGroup>
                           <DropdownMenuLabel className="px-2.5 pt-1.5 pb-1">
-                            Agents
+                            Agent
                           </DropdownMenuLabel>
                           {visibleAgents.map((ag) => {
                             const selected =
@@ -1656,7 +1451,7 @@ export function PluginsStudio({
                             return (
                               <DropdownMenuItem
                                 key={ag.id}
-                                className="items-center justify-between gap-2 rounded-lg px-2.5 py-2"
+                                className="items-center justify-between gap-2 rounded-[6px] px-2.5 py-2"
                                 onClick={() =>
                                   selectScope({ kind: "agent", agentId: ag.id })
                                 }
@@ -1666,7 +1461,7 @@ export function PluginsStudio({
                                     {ag.name}
                                   </div>
                                   <div className="truncate text-xs text-muted-foreground">
-                                    仅该 Agent 生效 · {agSpaceLabel}
+                                    {agSpaceLabel}
                                   </div>
                                 </div>
                                 {selected ? (
@@ -1686,98 +1481,46 @@ export function PluginsStudio({
                     ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
-
-                <span>
-                  {activeCategoryMeta.actionVerb}
-                  {activeCategoryMeta.actionNoun}
-                </span>
-
-                {scope.kind === "space" && tenantName ? (
-                  <span className="font-normal text-muted-foreground">
-                    in {tenantName}
-                  </span>
-                ) : scope.kind === "agent" && effectiveAgentSpaceName ? (
-                  <span className="font-normal text-muted-foreground">
-                    in {effectiveAgentSpaceName}
-                  </span>
-                ) : null}
-              </h1>
-
-              <p className="mt-1 text-xs text-muted-foreground">
-                {scope.kind === "tenant"
-                  ? activeCategoryMeta.tenantSubtitle
-                  : scope.kind === "space"
-                    ? activeCategoryMeta.spaceSubtitle
-                    : activeCategoryMeta.agentSubtitle}
-              </p>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1 pt-0.5">
-              <Button
-                size="icon-sm"
-                variant={searchOpen || Boolean(searchQuery) ? "secondary" : "ghost"}
-                aria-label="搜索插件"
-                title="搜索插件"
-                onClick={() => {
-                  if (searchOpen && !searchQuery) {
-                    setSearchOpen(false);
-                  } else {
-                    setSearchOpen(true);
-                  }
-                }}
-              >
-                <Search className="size-4" />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="插件源设置"
-                title="插件源设置"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <Settings2 className="size-4" />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="添加自定义插件"
-                title="添加自定义插件"
-                onClick={() => setCustomAddOpen(true)}
-              >
-                <Plus className="size-4" />
-              </Button>
+              {showInstalledBlock && (
+                <Button size="sm" className="shrink-0 rounded-[6px]" aria-label="添加自定义插件" onClick={() => setCustomAddOpen(true)}>
+                  <Plus />添加
+                </Button>
+              )}
             </div>
           </div>
-
-          <AnimatePresence initial={false}>
-            {searchOpen || Boolean(searchQuery) ? (
-              <motion.div
-                key="plugins-search-bar"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18, ease: FLUID_EASE }}
-                className="overflow-hidden pt-0.5"
+          <nav aria-label="插件分类" className="flex flex-wrap gap-x-4 border-b text-sm">
+            {PLUGIN_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                aria-current={category === cat.id ? "page" : undefined}
+                onClick={() => selectCategory(cat.id)}
+                className={cn("border-b-2 py-2 hover:text-foreground", category === cat.id
+                  ? "border-foreground" : "border-transparent text-muted-foreground")}
               >
-                <SearchField
-                  autoFocus
-                  value={searchQuery}
-                  onValueChange={setSearchQuery}
-                  placeholder={`在${activeCategoryMeta.label}中搜索已安装项或插件市场…`}
-                />
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
+                {cat.id === "all" ? "全部" : cat.label}
+              </button>
+            ))}
+          </nav>
+          {showInstalledBlock && (
+            <div className="flex items-center gap-2">
+              <SearchField className="flex-1 [&_input]:rounded-[6px]" value={searchQuery} onValueChange={setSearchQuery}
+                aria-label="搜索插件" placeholder={`搜索${activeCategoryMeta.label}`} />
+              <Button size="icon-sm" variant="ghost" aria-label="插件源设置" title="插件源设置" onClick={() => setSettingsOpen(true)}>
+                <Settings2 />
+              </Button>
+            </div>
+          )}
         </header>
 
         {/* ── Dynamic Installed Section (by Scope & Category) ── */}
         {showInstalledBlock ? (
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h2 className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <h2 className="inline-flex items-center gap-1.5 text-base font-medium">
                 <span>已安装</span>
                 {!loadingInstalled ? (
-                  <span className="tabular-nums opacity-80">
+                  <span className="text-sm tabular-nums text-muted-foreground">
                     {visibleInstalledEntries.length}
                   </span>
                 ) : null}
@@ -1789,111 +1532,55 @@ export function PluginsStudio({
                 <button
                   type="button"
                   onClick={() => setCustomAddOpen(true)}
-                  className="text-xs text-[#2563eb] hover:underline dark:text-[#6b97ff]"
+                  className="text-sm underline underline-offset-4"
                 >
                   发现 {unregisteredDirs.length} 个未登记工作区技能目录
                 </button>
               ) : null}
             </div>
 
-            <AnimatePresence mode="wait" initial={false}>
-              {loadingInstalled ? (
-                <motion.div
-                  key={`${scopeAnimKey}:installed-loading`}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.14, ease: FLUID_EASE }}
-                >
-                  <PluginRowSkeleton count={2} />
-                </motion.div>
-              ) : visibleInstalledEntries.length === 0 ? (
-                <motion.div
-                  key={`${scopeAnimKey}:installed-empty`}
-                  initial={{ opacity: 0, y: 3 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.15, ease: FLUID_EASE }}
-                  className="rounded-xl bg-surface-2/50 px-4 py-3.5 text-xs text-muted-foreground dark:bg-surface-3/40"
-                >
-                  {searchQuery
-                    ? `已安装项中没有匹配「${searchQuery}」的条目`
-                    : `当前范围尚未安装${category === "all" ? "自定义插件" : activeCategoryMeta.label}，可从下方插件市场直接接入。`}
-                </motion.div>
-              ) : (
-                <motion.div
-                  key={scopeAnimKey}
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -3 }}
-                  transition={{ duration: 0.16, ease: FLUID_EASE }}
-                  className="grid gap-1.5 sm:grid-cols-2"
-                >
-                  {visibleInstalledEntries.map((entry) => (
-                    <InstalledPluginRow
-                      key={entry.key}
-                      title={entry.title}
-                      provenance={entry.provenance}
-                      provenanceTone={entry.provenanceTone}
-                      statusSuffix={entry.statusSuffix}
-                      brandId={entry.brandId}
-                      homepage={entry.homepage}
-                      mcpUrl={entry.mcpUrl}
-                      iconUrl={entry.iconUrl}
-                      fallbackIcon={entry.fallbackIcon}
-                      checked={entry.checked}
-                      switchDisabled={entry.switchDisabled}
-                      onToggle={entry.onToggle}
-                      onOpen={entry.onOpen}
-                    />
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {loadingInstalled ? (
+              <PluginRowSkeleton count={2} />
+            ) : visibleInstalledEntries.length === 0 ? (
+              <p className="py-2 text-sm text-muted-foreground">
+                {searchQuery ? "没有匹配的已安装插件" : "尚未安装"}
+              </p>
+            ) : (
+              <div className="divide-y border-b">
+                {visibleInstalledEntries.map((entry) => (
+                  <InstalledPluginRow
+                    key={entry.key}
+                    title={entry.title}
+                    provenance={entry.provenance}
+                    provenanceTone={entry.provenanceTone}
+                    statusSuffix={entry.statusSuffix}
+                    checked={entry.checked}
+                    switchDisabled={entry.switchDisabled}
+                    onToggle={entry.onToggle}
+                    onOpen={entry.onOpen}
+                  />
+                ))}
+              </div>
+            )}
           </section>
         ) : null}
 
         {/* ── Category Views / Marketplace ── */}
         {category === "all" ? (
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-medium text-muted-foreground">
-                插件市场
-              </h2>
-              <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                <button
-                  type="button"
-                  onClick={() => selectCategory("mcp")}
-                  className="hover:text-foreground"
-                >
-                  全部 MCP
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectCategory("skills")}
-                  className="hover:text-foreground"
-                >
-                  全部技能
-                </button>
-              </div>
-            </div>
-
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <h2 className="text-base font-medium">插件市场</h2>
+            <div className="grid gap-x-6 sm:grid-cols-2">
               {unifiedCuratedMcps.map((mcp) => (
                 <MarketplacePluginRow
                   key={`mcp:${mcp.id}`}
                   title={mcp.name}
-                  description={mcp.description ?? mcp.mcpUrl ?? "官方远程 MCP 服务"}
+                  description={mcp.description ?? "远程 MCP"}
                   installed={isCuratedMcpInstalled(
                     mcp,
                     activeMcpPool,
                     scope,
                     boundMcpIds,
                   )}
-                  brandId={mcp.oauth?.providerId ?? mcp.id}
-                  mcpUrl={mcp.mcpUrl}
-                  homepage={mcp.docsUrl}
-                  fallbackIcon={Cable}
                   onClick={() => openCuratedOrCustomMcp(mcp)}
                 />
               ))}
@@ -1903,11 +1590,10 @@ export function PluginsStudio({
                   <MarketplacePluginRow
                     key={`skill:${skill.id}`}
                     title={skill.name}
-                    description={skill.description || skill.source}
+                    description={skill.description || safeConnectionText(skill.source)}
                     installed={installedSkillNamesLower.has(
                       skill.name.toLowerCase(),
                     )}
-                    fallbackIcon={Zap}
                     onClick={() => setSkillInstallSource(skill.installSpec)}
                   />
                 ))}
@@ -1919,9 +1605,6 @@ export function PluginsStudio({
                     title={agent.name}
                     description={agent.description}
                     installed={configuredAcpIds.has(agent.id.toLowerCase())}
-                    homepage={agent.homepage}
-                    iconUrl={agent.iconUrl}
-                    fallbackIcon={Terminal}
                     onClick={() => selectCategory("acp")}
                   />
                 ))}
@@ -1933,9 +1616,6 @@ export function PluginsStudio({
                     title={plat.name}
                     description={plat.description}
                     installed={boundChannelPlatforms.has(plat.id.toLowerCase())}
-                    brandId={plat.id}
-                    homepage={plat.homepage}
-                    fallbackIcon={Plug}
                     onClick={() => {
                       setPendingChannelTarget({ platform: plat.id });
                       selectCategory("connectors");
@@ -1949,14 +1629,14 @@ export function PluginsStudio({
             filteredAcpCatalog.length === 0 &&
             filteredMessagingCatalog.length === 0 &&
             !loadingMarketplaceAll ? (
-              <div className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground">
-                没有匹配「{searchQuery}」的市场插件
+              <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                没有匹配的市场插件
               </div>
             ) : null}
           </section>
         ) : category === "skills" ? (
           <section className="space-y-3">
-            <h2 className="text-xs font-medium text-muted-foreground">
+            <h2 className="text-base font-medium">
               技能市场
             </h2>
             <SkillsMarketplaceSection
@@ -1970,7 +1650,7 @@ export function PluginsStudio({
           </section>
         ) : category === "mcp" ? (
           <section className="space-y-3">
-            <h2 className="text-xs font-medium text-muted-foreground">
+            <h2 className="text-base font-medium">
               MCP 服务市场
             </h2>
             <McpMarketplaceSection
@@ -1989,8 +1669,8 @@ export function PluginsStudio({
           ) : !spacesLoaded ? (
             <PluginRowSkeleton count={4} />
           ) : (
-            <div className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground">
-              当前团队还没有 Space，请先创建一个工作空间后再配置 ACP 代理。
+            <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+              请先创建空间，再配置 ACP 代理。
             </div>
           )
         ) : category === "connectors" ? (
@@ -2027,14 +1707,13 @@ export function PluginsStudio({
           ) : !spacesLoaded ? (
             <PluginRowSkeleton count={4} />
           ) : (
-            <div className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground">
-              当前团队还没有 Space 或 Agent，请先创建一个工作空间后再配置消息连接。
+            <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+              请先创建空间，再连接消息平台。
             </div>
           )
         ) : category === "web" ? (
           scope.kind === "tenant" ? (
             <GlobalWebPanel
-              embedded
               onChanged={() => void loadScopeState(true)}
             />
           ) : scope.kind === "space" && scope.spaceId ? (
@@ -2052,7 +1731,6 @@ export function PluginsStudio({
           )
         ) : scope.kind === "tenant" ? (
           <GlobalMemoryPanel
-            embedded
             onChanged={() => void loadScopeState(true)}
           />
         ) : scope.kind === "agent" && scope.agentId ? (

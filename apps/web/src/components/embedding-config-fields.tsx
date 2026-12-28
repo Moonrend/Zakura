@@ -139,15 +139,12 @@ export function EmbeddingConfigFields({
     : undefined;
 
   return (
-    <div className={cn("space-y-3 rounded-lg border border-border p-3", className)}>
+    <div className={cn("space-y-3", className)}>
       <div className="flex items-center justify-between gap-3">
-        <div>
-          <Label>启用向量语义种子</Label>
-          <p className="text-xs text-muted-foreground">
-            与关键词、图谱混合召回；从已配置的 embedding 模型中选择
-          </p>
-        </div>
+        <Label htmlFor="memory-vector">启用向量检索</Label>
         <Switch
+          id="memory-vector"
+          aria-label="启用向量检索"
           checked={value.enabled}
           onCheckedChange={(enabled) => patch({ enabled })}
         />
@@ -158,25 +155,25 @@ export function EmbeddingConfigFields({
           {modelsLoading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
-              加载 embedding 模型…
+              加载向量模型…
             </div>
           ) : !hasModels ? (
-            <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
+            <div className="text-sm">
               <p className="text-muted-foreground">
-                尚未配置 embedding 模型。请先在上游中同步或添加向量模型。
+                请先添加或同步向量模型。
               </p>
               <Link
                 href="/dashboard/models/upstreams"
                 className="mt-1 inline-flex items-center text-sm text-primary underline-offset-4 hover:underline"
               >
-                前往上游
+                配置供应商
                 <ExternalLink className="ml-1 size-3" />
               </Link>
             </div>
           ) : (
             <>
               <div className="space-y-1.5">
-                <Label>Embedding 模型</Label>
+                <Label>向量模型</Label>
                 <ModelRouteSelector
                   items={items}
                   value={displayModel}
@@ -190,37 +187,13 @@ export function EmbeddingConfigFields({
                 />
               </div>
 
-              {selected ? (
-                <div className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                  <div>
-                    调用名{" "}
-                    <span className="font-mono text-foreground">{selected.alias}</span>
-                  </div>
-                  {selectedProvider ? (
-                    <div>
-                      上游{" "}
-                      <span className="text-foreground">{selectedProvider.name}</span>
-                    </div>
-                  ) : selected.upstream ? (
-                    <div>
-                      路由{" "}
-                      <span className="text-foreground">自动 · {selected.upstream}</span>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>API Key 与端点由上游统一管理，无需手填</span>
-                {onReloadModels ? (
-                  <button
-                    type="button"
-                    className="underline-offset-2 hover:underline"
-                    onClick={() => onReloadModels()}
-                  >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+                <span>{selectedProvider?.name ?? (selected?.upstream && `自动选择 · ${selected.upstream}`)}</span>
+                {onReloadModels && (
+                  <button type="button" className="underline-offset-2 hover:underline" onClick={onReloadModels}>
                     刷新列表
                   </button>
-                ) : null}
+                )}
               </div>
             </>
           )}
@@ -278,14 +251,14 @@ export function validateEmbeddingForm(
 ): string | null {
   if (!value.enabled) return null;
   if (models.length === 0) {
-    return "暂无 embedding 模型，请先在上游配置并同步向量模型";
+    return "请先添加或同步向量模型";
   }
-  if (!value.model) return "请选择 embedding 模型";
+  if (!value.model) return "请选择 向量模型";
   if (!models.some((m) => m.alias === value.model)) {
-    return "请选择已有的 embedding 模型";
+    return "请选择已有的 向量模型";
   }
   if (value.routeId && !models.some((m) => m.providers.some((p) => p.id === value.routeId))) {
-    return "请选择已有的 embedding 模型";
+    return "请选择已有的 向量模型";
   }
   return null;
 }

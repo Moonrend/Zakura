@@ -1,17 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowRight,
-  Brain,
-  Cable,
-  Globe,
   Loader2,
   RefreshCw,
-  Zap,
 } from "lucide-react";
 import type { AgentListItem } from "@/lib/agents";
 import { api } from "@/lib/api";
@@ -50,10 +48,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import {
   MarketplacePluginRow,
-  PluginIconTile,
   PluginRowSkeleton,
 } from "@/components/plugins/plugin-row-card";
-import { spring } from "@/lib/springs";
 import { cn } from "@/lib/utils";
 
 const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
@@ -83,7 +79,6 @@ export function SkillsMarketplaceSection({
   refreshToken: number;
   onOpenInstall: (spec: string) => void;
 }) {
-  const pillGroupId = useId();
   const [store, setStore] = useState<SkillStoreId>(DEFAULT_SKILL_STORE);
   const [repoSlug, setRepoSlug] = useState<string | null>(null);
   const [repos, setRepos] = useState<SkillRepoSummary[]>([]);
@@ -127,7 +122,7 @@ export function SkillsMarketplaceSection({
     } catch (err) {
       if (id !== reqIdRef.current) return;
       setPage({ ...EMPTY_SKILL_PAGE, store });
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       if (id === reqIdRef.current) setLoading(false);
     }
@@ -150,7 +145,7 @@ export function SkillsMarketplaceSection({
       if (res.store !== store) return;
       setPage((prev) => ({ ...res, items: [...prev.items, ...res.items] }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setLoadingMore(false);
     }
@@ -166,7 +161,7 @@ export function SkillsMarketplaceSection({
         loadRepos();
         void load();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        toast.error(safeConnectionText(err));
       } finally {
         setSyncingSlug(null);
       }
@@ -176,11 +171,10 @@ export function SkillsMarketplaceSection({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <LayoutGroup id={pillGroupId}>
           <div
-            role="tablist"
+            role="group"
             aria-label="技能来源"
-            className="scrollbar-subtle scrollbar-x-compact inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl bg-surface-2 p-1 dark:bg-surface-3"
+            className="flex flex-wrap gap-1"
           >
             {SKILL_STORES.map((s) => {
               const active = store === s.id;
@@ -188,32 +182,23 @@ export function SkillsMarketplaceSection({
                 <button
                   key={s.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => {
                     setStore(s.id);
                     if (s.id !== "curated") setRepoSlug(null);
                   }}
                   className={cn(
-                    "relative shrink-0 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                    "rounded-[6px] px-2 py-2 text-sm aria-pressed:bg-muted",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {active ? (
-                    <motion.span
-                      layoutId="plugins-skill-store-pill"
-                      transition={spring.moderate}
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-card shadow-surface-2"
-                    />
-                  ) : null}
-                  <span className="relative z-[1]">{s.name}</span>
+                  {s.name}
                 </button>
               );
             })}
           </div>
-        </LayoutGroup>
 
         {!loading && page.total > 0 ? (
           <span className="text-xs tabular-nums text-muted-foreground">
@@ -228,7 +213,7 @@ export function SkillsMarketplaceSection({
             type="button"
             onClick={() => void selectRepo(null)}
             className={cn(
-              "shrink-0 rounded-lg px-2.5 py-1 text-xs transition-colors",
+              "shrink-0 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
               repoSlug === null
                 ? "bg-selected font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -242,7 +227,7 @@ export function SkillsMarketplaceSection({
               type="button"
               onClick={() => void selectRepo(r.slug)}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
                 repoSlug === r.slug
                   ? "bg-selected font-medium text-foreground"
                   : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -267,11 +252,11 @@ export function SkillsMarketplaceSection({
         <button
           type="button"
           onClick={() => onOpenInstall(page.direct!.installSpec)}
-          className="flex w-full items-center gap-2.5 rounded-xl bg-surface-2/80 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-2 dark:bg-surface-3"
+          className="flex w-full items-center gap-2.5 rounded-[6px] bg-surface-2/80 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-2 dark:bg-surface-3"
         >
           <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            直接解析并安装 {page.direct.source}
+            直接解析并安装 {safeConnectionText(page.direct.source)}
           </span>
           <span className="shrink-0 text-xs text-muted-foreground">预览</span>
         </button>
@@ -295,10 +280,10 @@ export function SkillsMarketplaceSection({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15, ease: FLUID_EASE }}
-            className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground"
+            className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]"
           >
             {searchQuery
-              ? `没有匹配「${searchQuery}」的技能`
+              ? `没有匹配的技能`
               : "当前来源暂无可安装技能"}
           </motion.div>
         ) : (
@@ -310,14 +295,13 @@ export function SkillsMarketplaceSection({
             transition={{ duration: 0.16, ease: FLUID_EASE }}
             className="space-y-4"
           >
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="grid gap-x-6 sm:grid-cols-2">
               {page.items.map((item: SkillSearchItem) => (
                 <MarketplacePluginRow
                   key={item.id}
                   title={item.name}
-                  description={item.description || item.source}
+                  description={item.description || safeConnectionText(item.source)}
                   installed={installedNames.has(item.name.toLowerCase())}
-                  fallbackIcon={Zap}
                   onClick={() => onOpenInstall(item.installSpec)}
                 />
               ))}
@@ -383,7 +367,6 @@ export function McpMarketplaceSection({
   onSelectCurated: (mcp: UnifiedMcpConfig) => void;
   onSelectCommunity: (item: CommunityStoreServer) => void;
 }) {
-  const pillGroupId = useId();
   const [source, setSource] = useState<string>("curated");
   const [kindFilter, setKindFilter] = useState<"all" | "http" | "stdio">("all");
   const isTenantScope = scope.kind === "tenant";
@@ -415,7 +398,7 @@ export function McpMarketplaceSection({
         setCommunityTotal(res.total ?? 0);
         if (res.sources?.length) setSources(res.sources);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        toast.error(safeConnectionText(err));
       } finally {
         setLoadingCommunity(false);
       }
@@ -479,11 +462,10 @@ export function McpMarketplaceSection({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <LayoutGroup id={pillGroupId}>
           <div
-            role="tablist"
+            role="group"
             aria-label="MCP 来源"
-            className="scrollbar-subtle scrollbar-x-compact inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl bg-surface-2 p-1 dark:bg-surface-3"
+            className="flex flex-wrap gap-1"
           >
             {tabs.map((t) => {
               const active = source === t.id;
@@ -491,56 +473,33 @@ export function McpMarketplaceSection({
                 <button
                   key={t.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => setSource(t.id)}
                   className={cn(
-                    "relative shrink-0 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                    "rounded-[6px] px-2 py-2 text-sm aria-pressed:bg-muted",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {active ? (
-                    <motion.span
-                      layoutId="plugins-mcp-source-pill"
-                      transition={spring.moderate}
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-card shadow-surface-2"
-                    />
-                  ) : null}
-                  <span className="relative z-[1]">{t.label}</span>
+                  {t.label}
                 </button>
               );
             })}
           </div>
-        </LayoutGroup>
 
         {isTenantScope ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-lg bg-selected px-2.5 py-1 text-xs font-medium text-foreground">
-              HTTP
-            </span>
-            <button
-              type="button"
-              disabled
-              title="Stdio 本地容器服务需切换至具体 Space 或 Agent 安装"
-              className="cursor-not-allowed rounded-lg px-2 py-1 text-xs text-muted-foreground/45"
-            >
-              Stdio
-            </button>
-            <span className="text-[11px] text-muted-foreground">
-              Stdio 本地容器服务需切换至具体 Space 或 Agent 安装
-            </span>
-          </div>
+          <p className="text-sm text-muted-foreground">安装 Stdio 服务需选择空间或 Agent。</p>
         ) : (
           <div className="flex items-center gap-1">
             {(["all", "http", "stdio"] as const).map((k) => (
               <button
                 key={k}
                 type="button"
+                aria-pressed={effectiveKindFilter === k}
                 onClick={() => setKindFilter(k)}
                 className={cn(
-                  "rounded-lg px-2.5 py-1 text-xs transition-colors",
+                  "rounded-[6px] px-2.5 py-1 text-xs transition-colors",
                   effectiveKindFilter === k
                     ? "bg-selected font-medium text-foreground"
                     : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -555,23 +514,19 @@ export function McpMarketplaceSection({
 
       {source === "curated" ? (
         filteredCurated.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground">
+          <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
             {effectiveKindFilter === "stdio"
-              ? "官方精选均为远程 HTTP MCP 服务，可切换至社区源浏览 Stdio 服务"
-              : `没有匹配「${searchQuery}」的精选 MCP 服务`}
+              ? "请切换来源查看 Stdio 服务"
+              : `没有匹配的精选 MCP 服务`}
           </div>
         ) : (
-          <div className="grid gap-1.5 sm:grid-cols-2">
+          <div className="grid gap-x-6 sm:grid-cols-2">
             {filteredCurated.map((mcp) => (
               <MarketplacePluginRow
                 key={mcp.id}
                 title={mcp.name}
-                description={mcp.description ?? mcp.mcpUrl ?? "官方远程 MCP 服务"}
+                description={mcp.description ?? "远程 MCP"}
                 installed={isCuratedMcpInstalled(mcp, instances, scope, boundIds)}
-                brandId={mcp.oauth?.providerId ?? mcp.id}
-                mcpUrl={mcp.mcpUrl}
-                homepage={mcp.docsUrl}
-                fallbackIcon={Cable}
                 onClick={() => onSelectCurated(mcp)}
               />
             ))}
@@ -580,16 +535,16 @@ export function McpMarketplaceSection({
       ) : loadingCommunity ? (
         <PluginRowSkeleton count={8} />
       ) : visibleCommunityItems.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border/80 py-12 text-center text-xs text-muted-foreground">
+        <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {searchQuery
-            ? `没有匹配「${searchQuery}」的社区 MCP 服务`
+            ? `没有匹配的社区 MCP 服务`
             : isTenantScope
-              ? "当前社区源暂无可全局安装的远程 HTTP MCP 服务，切换至具体 Space 或 Agent 可安装 Stdio 服务"
-              : "当前社区源暂无结果，可在右上角设置中同步注册表"}
+              ? "此来源暂无 HTTP 服务"
+              : "暂无结果，请在插件源设置中同步"}
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="grid gap-1.5 sm:grid-cols-2">
+          <div className="grid gap-x-6 sm:grid-cols-2">
             {visibleCommunityItems.map((item) => {
               const title = item.title || item.name.split("/").pop() || item.name;
               const installed =
@@ -601,15 +556,13 @@ export function McpMarketplaceSection({
                   title={title}
                   description={item.description || item.name}
                   installed={installed}
-                  homepage={item.repository?.url}
-                  fallbackIcon={Cable}
                   onClick={() => onSelectCommunity(item)}
                 />
               );
             })}
           </div>
           {communityTotal > visibleCommunityItems.length ? (
-            <p className="pt-1 text-center text-[11px] text-muted-foreground">
+            <p className="pt-1 text-center text-xs text-muted-foreground">
               已显示前 {visibleCommunityItems.length} 项（共 {communityTotal} 项），可通过搜索精确筛选
             </p>
           ) : null}
@@ -620,7 +573,7 @@ export function McpMarketplaceSection({
 }
 
 function summarizeSpaceWeb(opts: SpaceProviderOptions | null): string {
-  if (!opts) return "使用团队全局配置的搜索引擎与网页抓取服务";
+  if (!opts) return "未能获取网页检索设置，请刷新重试";
   const web = opts.web;
   const searchReady =
     web?.searchConfigured ?? opts.webSearch?.status === "ready";
@@ -640,13 +593,13 @@ function summarizeSpaceWeb(opts: SpaceProviderOptions | null): string {
 }
 
 function summarizeSpaceMemory(opts: SpaceProviderOptions | null): string {
-  if (!opts?.memory) return "使用团队全局默认的长期记忆后端";
+  if (!opts?.memory) return "使用团队默认记忆服务";
   if (opts.memory.defaultProviderName) {
-    return `默认后端：${opts.memory.defaultProviderName}`;
+    return `默认服务：${opts.memory.defaultProviderName}`;
   }
   return opts.memory.configured === false
-    ? "团队全局尚未配置记忆后端"
-    : "使用团队全局默认的长期记忆后端";
+    ? "团队尚未配置记忆服务"
+    : "使用团队默认记忆服务";
 }
 
 export function SpaceCapabilityPanel({
@@ -673,44 +626,17 @@ export function SpaceCapabilityPanel({
     : summarizeSpaceMemory(providers);
 
   return (
-    <div className="rounded-2xl bg-card p-5 shadow-surface-2">
+    <section className="space-y-4">
       <div className="flex items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3.5">
-          <PluginIconTile
-            name={title}
-            fallbackIcon={isWeb ? Globe : Brain}
-          />
-          <div className="min-w-0 space-y-1">
-            <h3 className="text-sm font-medium text-foreground">{title}</h3>
-            <p className="text-xs text-success">已在团队全局配置</p>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
+        <div className="min-w-0 space-y-1">
+          <h2 className="font-medium">{title}</h2>
+          <p className="text-sm text-muted-foreground">{summary}</p>
         </div>
-
-        <div className="flex shrink-0 items-center gap-2 pt-1">
-          <span className="text-xs text-muted-foreground">
-            {enabled ? "已开启" : "已关闭"}
-          </span>
-          <Switch
-            checked={enabled}
-            disabled={saving}
-            aria-label={`在 ${spaceName} 启用${title}`}
-            onCheckedChange={onToggle}
-          />
-        </div>
+        <Switch checked={enabled} disabled={saving || !providers}
+          aria-label={`在 ${spaceName} 启用${title}`} onCheckedChange={onToggle} />
       </div>
-
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3.5">
-        <p className="text-xs text-muted-foreground">
-          {isWeb
-            ? `控制「${spaceName}」内的会话与 Agent 是否允许访问互联网搜索与抓取。`
-            : `控制「${spaceName}」内的会话与 Agent 是否读写长期记忆。`}
-        </p>
-        <Button size="xs" variant="outline" onClick={onSwitchToTenant}>
-          {isWeb ? "切换至团队全局配置引擎" : "切换至团队全局管理后端"}
-        </Button>
-      </div>
-    </div>
+      <Button size="sm" variant="outline" onClick={onSwitchToTenant}>团队设置</Button>
+    </section>
   );
 }
 
@@ -883,7 +809,7 @@ export function AgentMemoryCapabilityPanel({
       onChanged?.();
     } catch (err) {
       setEnableMemory(!next);
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setSavingToggle(false);
     }
@@ -902,12 +828,12 @@ export function AgentMemoryCapabilityPanel({
         json: { memoryProviderId: nextId },
       });
       toast.success(
-        nextId ? "已切换该 Agent 的记忆后端" : "已恢复跟随团队默认记忆后端",
+        nextId ? "已切换该 Agent 的记忆服务" : "已恢复跟随团队默认记忆服务",
       );
       onChanged?.();
     } catch (err) {
       setMemoryProviderId(prev);
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setSavingProvider(false);
     }
@@ -921,20 +847,13 @@ export function AgentMemoryCapabilityPanel({
     <div className="agent-memory space-y-4 border-b pb-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-48">
-          <h3 className="text-base font-semibold">{agentName}的长期记忆</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {defaultProvider ? `团队默认使用「${defaultProvider.name}」` : "未找到可用的团队记忆后端，请检查团队配置。"}
-          </p>
-          {resolvedSpaceId && spaceMemoryEnabled && (
-            <p className="mt-1 text-sm text-muted-foreground">
-              {spaceProviders ? `空间「${spaceName}」已启用长期记忆` : `无法确认空间「${spaceName}」的记忆状态，请检查空间设置。`}
-            </p>
+          <h2 className="font-medium">{agentName}的长期记忆</h2>
+          {!defaultProvider && <p className="mt-1 text-sm text-muted-foreground">请先配置团队记忆服务。</p>}
+          {resolvedSpaceId && !spaceProviders && (
+            <p className="mt-1 text-sm text-muted-foreground">无法确认空间「{spaceName}」的记忆状态，请检查空间设置。</p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 pt-1">
-          <span className="text-xs text-muted-foreground">
-            {enableMemory ? "Agent 已开启" : "Agent 已关闭"}
-          </span>
+        <div className="shrink-0">
           <Switch
             checked={enableMemory}
             disabled={savingToggle}
@@ -958,7 +877,7 @@ export function AgentMemoryCapabilityPanel({
               variant="outline"
               onClick={() => onSwitchToSpace(resolvedSpaceId)}
             >
-              切换至空间开启
+              空间记忆设置
             </Button>
           ) : null}
         </div>
@@ -966,7 +885,7 @@ export function AgentMemoryCapabilityPanel({
 
       <div className="max-w-lg space-y-2">
         <div className="flex items-center justify-between">
-          <Label>记忆后端</Label>
+          <Label>记忆服务</Label>
           {savingProvider ? (
             <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
           ) : null}
@@ -977,7 +896,7 @@ export function AgentMemoryCapabilityPanel({
           disabled={savingProvider || memoryProviders.length === 0}
           items={selectItems}
         >
-          <SelectTrigger aria-label="记忆后端" className="w-full min-w-0 bg-background">
+          <SelectTrigger aria-label="记忆服务" className="w-full min-w-0 bg-background">
             <SelectValue placeholder="跟随团队默认" />
           </SelectTrigger>
           <SelectContent>
@@ -988,7 +907,6 @@ export function AgentMemoryCapabilityPanel({
             ))}
           </SelectContent>
         </Select>
-        <p className="text-xs text-muted-foreground">仅影响此 Agent 跨会话保存和检索记忆的方式。</p>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3.5">
@@ -1003,7 +921,7 @@ export function AgentMemoryCapabilityPanel({
             </Button>
           ) : null}
           <Button size="xs" variant="outline" onClick={onSwitchToTenant}>
-            管理团队记忆后端
+            管理团队记忆服务
           </Button>
         </div>
       </div>

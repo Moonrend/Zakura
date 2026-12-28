@@ -1,25 +1,23 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import { Cloud, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import {
-  SettingsHeader,
   SettingsSaveIndicator,
-  SettingsSection,
 } from "@/components/settings-shell";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -30,7 +28,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { cn } from "@/lib/utils";
 
 type ExtraField = {
   key: string;
@@ -148,11 +145,6 @@ function managedFor(
 
 const ZAKURA_AUTO_NAME = "Zakura 自动";
 
-function platformLabel(slot: SlotPublic) {
-  if (!slot.usePlatform) return null;
-  return slot.label?.trim() || ZAKURA_AUTO_NAME;
-}
-
 function isZakuraAutoOnly(slots: SlotPublic[] | undefined): boolean {
   const list = slots ?? [];
   return list.length > 0 && list.every((s) => s.usePlatform);
@@ -178,10 +170,8 @@ function collectSavedKeySlotIds(
 }
 
 export function GlobalWebPanel({
-  embedded = false,
   onChanged,
 }: {
-  embedded?: boolean;
   onChanged?: () => void;
 } = {}) {
   const [engines, setEngines] = useState<EngineMeta[]>([]);
@@ -264,7 +254,9 @@ export function GlobalWebPanel({
     { debounceMs: 500 },
   );
 
+  const [loadError, setLoadError] = useState("");
   const load = useCallback(async () => {
+    setLoadError("");
     try {
       const res = await api<{
         webSearch: { engines: EngineMeta[]; config: SearchConfig };
@@ -290,7 +282,7 @@ export function GlobalWebPanel({
       setPlatformDefaults(res.platformDefaults ?? null);
       setLoaded(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setLoadError(safeConnectionText(err));
     }
   }, []);
 
@@ -571,22 +563,18 @@ export function GlobalWebPanel({
     addSlot(item.kind, item.meta.id, { usePlatform: false, openEditor: true });
   }
 
-  return (
-    <div className={cn("settings-page", embedded && "space-y-4")}>
-      {embedded ? (
-        loaded && (status !== "idle" || error) ? (
-          <div className="flex justify-end">
-            <SettingsSaveIndicator status={status} error={error} />
-          </div>
-        ) : null
-      ) : (
-        <SettingsHeader
-          title="网页"
-          description="配置搜索引擎与网页抓取"
-          actions={loaded ? <SettingsSaveIndicator status={status} error={error} /> : null}
-        />
-      )}
+  if (loadError) return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+      {loadError}
+      <Button variant="outline" size="sm" onClick={() => void load()}>重试</Button>
+    </div>
+  );
 
+  return (
+    <div className="space-y-6">
+      {loaded && (status !== "idle" || error) && (
+        <SettingsSaveIndicator status={status} error={error && safeConnectionText(error)} />
+      )}
       {!loaded ? (
         <PageLoading />
       ) : (
@@ -614,7 +602,7 @@ export function GlobalWebPanel({
 
           <ServiceSection
             title="抓取"
-            defaultLabel="默认后端"
+            defaultLabel="默认抓取服务"
             defaultValue={fetchConfig.defaultBackend ?? fetchEnabledIds[0] ?? ""}
             defaultItems={fetchEnabledIds.map((id) => {
               const metaName = backends.find((b) => b.id === id)?.name ?? id;
@@ -636,14 +624,14 @@ export function GlobalWebPanel({
       )}
 
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="rounded-[6px] overflow-y-auto shadow-none sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>
               添加{pickerKind === "search" ? "搜索" : "抓取"}提供商
             </DialogTitle>
-            <DialogDescription>选择一项以继续</DialogDescription>
           </DialogHeader>
           <div className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
+            {pickerCatalog.length === 0 && <p className="py-3 text-sm text-muted-foreground">暂无可添加的服务</p>}
             {pickerCatalog.map((item) => {
               if (item.type === "zakura-auto") {
                 const multiAuto =
@@ -662,7 +650,7 @@ export function GlobalWebPanel({
                           ? `Zakura 自动 · ${item.platform.name}`
                           : "Zakura 自动"}
                       </span>
-                      <span className="block text-[11px] text-muted-foreground">
+                      <span className="block text-xs text-muted-foreground">
                         使用平台托管，无需配置
                       </span>
                     </span>
@@ -679,12 +667,10 @@ export function GlobalWebPanel({
                   <span className="min-w-0">
                     <span className="block text-sm font-medium">{item.meta.name}</span>
                     {item.meta.requiresApiKey ? (
-                      <span className="block text-[11px] text-muted-foreground">需 API Key</span>
+                      <span className="block text-xs text-muted-foreground">需 API Key</span>
                     ) : item.meta.requiresBaseUrl ? (
-                      <span className="block text-[11px] text-muted-foreground">需自建端点</span>
-                    ) : (
-                      <span className="block text-[11px] text-muted-foreground">点击配置</span>
-                    )}
+                      <span className="block text-xs text-muted-foreground">需自建端点</span>
+                    ) : null}
                   </span>
                 </button>
               );
@@ -699,7 +685,7 @@ export function GlobalWebPanel({
           if (!o) closeEditor();
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="rounded-[6px] overflow-y-auto shadow-none sm:max-w-md">
           {editRow ? (
             <>
               <DialogHeader>
@@ -711,14 +697,9 @@ export function GlobalWebPanel({
                     ? ` · ${editRow.slot.label}`
                     : ""}
                 </DialogTitle>
-                <DialogDescription>
-                  {editRow.slot.usePlatform
-                    ? "使用 Zakura 平台托管服务"
-                    : editRow.meta.description}
-                </DialogDescription>
               </DialogHeader>
               <div className="space-y-3">
-                {!editRow.slot.usePlatform ? (
+                {!editRow.slot.usePlatform && (editRow.meta.apiKeyUrl || editRow.meta.docsUrl) ? (
                   <div className="flex flex-wrap gap-3 text-[12px]">
                     {editRow.meta.apiKeyUrl ? (
                       <a
@@ -746,14 +727,15 @@ export function GlobalWebPanel({
                 ) : null}
 
                 {editRow.slot.usePlatform ? (
-                  <p className="rounded-xl bg-surface-2/60 px-3 py-2.5 text-xs text-muted-foreground ring-1 ring-border/65">
+                  <p className="text-sm text-muted-foreground">
                     由平台托管，无需额外配置。
                   </p>
                 ) : (
                   <>
                     <div className="space-y-1">
-                      <Label className="text-xs">备注（可选）</Label>
+                      <Label htmlFor="web-label">备注（可选）</Label>
                       <Input
+                        id="web-label"
                         value={editRow.slot.label ?? ""}
                         placeholder="如：主账号 / 备用"
                         onChange={(e) =>
@@ -769,22 +751,12 @@ export function GlobalWebPanel({
                       editRow.slot.apiKey !== undefined) && (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between">
-                          <Label className="text-xs">API Key</Label>
-                          {editRow.meta.apiKeyUrl ? (
-                            <a
-                              href={editRow.meta.apiKeyUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline"
-                            >
-                              获取
-                              <ExternalLink className="size-2.5" />
-                            </a>
-                          ) : null}
+                          <Label htmlFor="web-key">API Key</Label>
                         </div>
                         <Input
                           type="password"
                           autoComplete="off"
+                          id="web-key"
                           value={editRow.slot.apiKey ?? ""}
                           placeholder={
                             editRow.slot.hasApiKey ? "•••• 留空不改" : "必填"
@@ -810,9 +782,12 @@ export function GlobalWebPanel({
                     editRow.serviceId === "jina-reader" ||
                     editRow.serviceId === "cloudflare-markdown" ? (
                       <div className="space-y-1">
-                        <Label className="text-xs">Base URL</Label>
+                        <Label htmlFor="web-url">Base URL</Label>
                         <Input
-                          className="font-mono text-xs"
+                          className="font-mono text-sm"
+                          id="web-url"
+                          autoComplete="off"
+                          type={safeConnectionText(editRow.slot.baseUrl ?? "") === (editRow.slot.baseUrl ?? "") ? "text" : "password"}
                           value={editRow.slot.baseUrl ?? ""}
                           placeholder={
                             editRow.serviceId === "jina-reader"
@@ -838,6 +813,7 @@ export function GlobalWebPanel({
                         <div key={f.key} className="space-y-1">
                           <Label className="text-xs">{f.title}</Label>
                           <Input
+                            aria-label={f.title}
                             type={f.secret ? "password" : "text"}
                             value={editRow.slot.extra?.[f.key] ?? ""}
                             placeholder={f.placeholder}
@@ -895,6 +871,7 @@ function ServiceSection({
   onEdit: (row: FlatRow) => void;
   onRemove: (row: FlatRow) => void;
 }) {
+  const { confirm } = useConfirmDialog();
   const counts = useMemo(() => {
     const m = new Map<string, number>();
     for (const r of rows) {
@@ -904,17 +881,15 @@ function ServiceSection({
   }, [rows]);
 
   return (
-    <SettingsSection
-      title={title}
-      action={
-        <Button size="sm" variant="outline" onClick={onAdd}>
-          <Plus className="size-3.5" />
-          添加
+    <section className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-medium">{title}</h2>
+        <Button size="sm" variant="outline" aria-label={`添加${title}服务`} onClick={onAdd}>
+          <Plus />添加
         </Button>
-      }
-    >
-      {defaultItems.length > 0 ? (
-        <div className="mb-3 max-w-xs space-y-1.5">
+      </div>
+      {defaultItems.length > 1 ? (
+        <div className="mb-3 max-w-xs space-y-2">
           <Label className="text-xs">{defaultLabel}</Label>
           <Select
             value={defaultValue}
@@ -923,13 +898,13 @@ function ServiceSection({
             }}
             items={defaultItems}
           >
-            <SelectTrigger className="w-full">
+            <SelectTrigger aria-label={defaultLabel} className="w-full">
               <SelectValue placeholder="选择默认">
                 {(value) => {
                   const v = Array.isArray(value) ? value[0] : value;
                   if (v == null || v === "") return null;
                   return (
-                    defaultItems.find((it) => it.value === v)?.label ?? String(v)
+                    defaultItems.find((it) => it.value === v)?.label ?? "请选择"
                   );
                 }}
               </SelectValue>
@@ -946,82 +921,31 @@ function ServiceSection({
       ) : null}
 
       {rows.length === 0 ? (
-        <button
-          type="button"
-          onClick={onAdd}
-          className={cn(
-            "flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border",
-            "px-4 py-8 text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-muted/30",
-          )}
-        >
-          <Plus className="size-5 opacity-60" />
-          <span>点击添加{title}服务</span>
-        </button>
+        <p className="text-sm text-muted-foreground">尚未添加{title}服务</p>
       ) : (
-        <div className="-mb-2">
-          <AnimatePresence initial={false}>
-            {rows.map((row) => {
-              const multi = (counts.get(row.serviceId) ?? 0) > 1;
-              const platLabel = platformLabel(row.slot);
-              const hasKey = row.slot.hasApiKey || Boolean(row.slot.apiKey?.trim());
-              return (
-                <motion.div
-                  key={`${row.serviceId}:${row.slot.id}`}
-                  initial={{ opacity: 0, height: 0, y: -6 }}
-                  animate={{ opacity: 1, height: "auto", y: 0 }}
-                  exit={{ opacity: 0, height: 0, y: -6 }}
-                  transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
-                  className="overflow-hidden"
-                >
-                  <div className="p-px pb-2">
-                    <div className="flex items-center gap-3 rounded-xl bg-surface-2/60 px-3.5 py-2.5 ring-1 ring-border/65 transition-colors hover:bg-surface-2">
-                      <button
-                        type="button"
-                        className="min-w-0 flex-1 text-left"
-                        onClick={() => onEdit(row)}
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-medium">{row.serviceName}</span>
-                          {platLabel ? (
-                            <Badge variant="secondary" className="text-[10px]">
-                              {platLabel === "Zakura 自动" ? "平台" : platLabel}
-                            </Badge>
-                          ) : null}
-                          {multi ? (
-                            <Badge variant="outline" className="text-[10px]">
-                              轮询
-                            </Badge>
-                          ) : null}
-                          {!row.slot.usePlatform && row.slot.label ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              {row.slot.label}
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                          {row.slot.usePlatform
-                            ? "由 Zakura 托管"
-                            : row.slot.baseUrl ||
-                              (hasKey ? "已配置 API Key" : "点击配置凭据")}
-                        </p>
-                      </button>
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        className="shrink-0 text-muted-foreground hover:text-destructive"
-                        onClick={() => onRemove(row)}
-                        aria-label="删除"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
-        </div>
+        <ul className="divide-y border-y">
+          {rows.map((row) => {
+            const label = row.slot.label?.trim();
+            const name = label && label !== row.serviceName ? `${row.serviceName} · ${label}` : row.serviceName;
+            const needsKey = !row.slot.usePlatform && row.meta.requiresApiKey && !row.slot.hasApiKey && !row.slot.apiKey?.trim();
+            const needsUrl = !row.slot.usePlatform && row.meta.requiresBaseUrl && !row.slot.baseUrl?.trim();
+            const detail = [needsKey && "请填写 API Key", needsUrl && "请填写服务地址", (counts.get(row.serviceId) ?? 0) > 1 && "轮询"].filter(Boolean).join(" · ");
+            return (
+              <li key={`${row.serviceId}:${row.slot.id}`} className="flex items-center gap-3 py-2">
+                <button type="button" onClick={() => onEdit(row)} className="min-w-0 flex-1 py-1 text-left text-sm hover:underline">
+                  {name}
+                  {detail && <span className="mt-1 block text-[13px] text-muted-foreground">{detail}</span>}
+                </button>
+                <Button variant="ghost" size="icon" aria-label={`删除 ${name}`} onClick={async () => {
+                  if (await confirm({ title: `删除「${name}」？`, description: `此${title}配置将从团队中移除。`, confirmLabel: "删除" })) onRemove(row);
+                }}>
+                  <Trash2 />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </SettingsSection>
+    </section>
   );
 }
