@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
@@ -29,13 +30,34 @@ type acpAuthStepError struct {
 func (e *acpAuthStepError) Error() string { return e.Step + ": " + e.Err.Error() }
 func (e *acpAuthStepError) Unwrap() error { return e.Err }
 
-// acpAuthOutcomeDefinite reports whether the adapter answered the request with
-// a JSON-RPC error. A reply means its handler returned, so no write from this
-// request is still in flight and the profile does not need reconciliation.
-// Timeouts, cancellation and a closed adapter remain unknown outcomes.
-func acpAuthOutcomeDefinite(err error) bool {
+// A transport may surface a disconnect or cancellation as a JSON-RPC
+// internal error. Do not treat it as an answer, even if the select in call
+// picked the reply channel before noticing the connection had closed.
+func (rt *acpLiveRuntime) replyError(ctx context.Context, err error) error {
 	var rpcErr *acpRPCError
-	return errors.As(err, &rpcErr)
+	if !errors.As(err, &rpcErr) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var disconnected <-chan struct{}
+	if rt.runner != nil {
+		disconnected = rt.runner.done
+	}
+	select {
+	case <-disconnected:
+		return errors.New("ACP runner disconnected before confirming the request")
+	case <-rt.done:
+		return errors.New("ACP adapter closed before confirming the request")
+	default:
+		return err
+	}
+}
+
+func (rt *acpLiveRuntime) authOutcomeDefinite(ctx context.Context, err error) bool {
+	var rpcErr *acpRPCError
+	return errors.As(rt.replyError(ctx, err), &rpcErr)
 }
 
 func acpAuthStep(err error) string {
@@ -46,11 +68,22 @@ func acpAuthStep(err error) string {
 	return ""
 }
 
-// writeACPAuthFailed answers a definite rejection. The message contains only
-// the redacted adapter error, never request env or headers.
+// Only a structured adapter answer can supply user-visible detail. Admission,
+// transport and snapshot errors may contain internal runner or database data.
 func writeACPAuthFailed(w http.ResponseWriter, operation string, err error) {
+	message := "ACP " + operation + " could not finish. Reconnect to check the account and retry."
+	switch acpAuthStep(err) {
+	case "authenticate", "logout":
+		message = "ACP " + operation + " failed; retry or choose another sign-in method."
+	case "session/new":
+		message = "ACP sign-in answered, but the session could not reopen. Reconnect to check the account."
+	}
+	var rpc *acpRPCError
+	if errors.As(err, &rpc) {
+		message += " " + rpc.Error()
+	}
 	httpx.JSON(w, http.StatusConflict, map[string]any{
-		"error":     "ACP " + operation + " failed; the agent rejected the request and the profile was not locked, retry or choose another sign-in method: " + err.Error(),
+		"error":     message,
 		"code":      acpAuthCodeFailed,
 		"retryable": true,
 	})
@@ -66,12 +99,12 @@ func logACPAuthFailure(live *acpLiveRuntime, operation, method, nodeID string, e
 		"agent", live.agentID,
 		"session", live.sid,
 		"profile", live.profileID,
-		"method", method,
+		"method", acpErrorText(method),
 		"node", nodeID,
 		"image", live.adapterImage,
 		"step", acpAuthStep(err),
 		"definite", definite,
-		"error", acpRedactSecrets(err.Error()),
+		"error", acpErrorText(err.Error()),
 	}
 	var rpcErr *acpRPCError
 	if errors.As(err, &rpcErr) {
@@ -95,7 +128,7 @@ func acpRPCErrorDetail(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &text) != nil {
 		var object map[string]any
 		if json.Unmarshal(raw, &object) == nil {
-			for _, key := range []string{"details", "message", "error", "reason"} {
+			for _, key := range []string{"message", "details", "error", "reason"} {
 				if value, ok := object[key].(string); ok && strings.TrimSpace(value) != "" {
 					text = value
 					break
@@ -106,9 +139,13 @@ func acpRPCErrorDetail(raw json.RawMessage) string {
 				return ""
 			}
 		} else {
-			text = string(raw)
+			return ""
 		}
 	}
+	return acpErrorText(text)
+}
+
+func acpErrorText(text string) string {
 	text = strings.Join(strings.Fields(acpRedactSecrets(text)), " ")
 	if len(text) > acpRPCDetailLimit {
 		text = strings.ToValidUTF8(text[:acpRPCDetailLimit], "") + "…"
@@ -120,7 +157,9 @@ var acpSecretPatterns = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
-	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{6,}`), "$1 [REDACTED]"},
+	{regexp.MustCompile(`(?i)https?://[^\s"'<>?]+\?[^\s"'<>]+`), "[REDACTED URL]"},
+	{regexp.MustCompile(`(?i)((?:user|device)[ _-]?code["']?\s*[:=]\s*["']?)[^"'\s,;&}]+`), "${1}[REDACTED]"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]+`), "$1 [REDACTED]"},
 	{regexp.MustCompile(`(?i)((?:api[_-]?key|apikey|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|authorization|token|cookie)["']?\s*[:=]\s*["']?)[^"'\s,;&}]+`), "${1}[REDACTED]"},
 	{regexp.MustCompile(`\b(?:sk-|sk_|xai-|zak_|ghp_|gho_|ghu_|ghs_|github_pat_|vck_|AIza|ya29\.|eyJ)[A-Za-z0-9._\-]{6,}`), "[REDACTED]"},
 	{regexp.MustCompile(`\b[A-Za-z0-9_\-]{40,}\b`), "[REDACTED]"},
@@ -179,20 +218,32 @@ func (t *acpStderrTail) summary() string {
 	return out
 }
 
-// finishDefiniteACPAuthFailure handles an adapter-rejected authenticate or
-// logout: log, release the profile lock now and answer with a retryable error.
-// It returns false when the outcome is unknown and the caller must quarantine.
-// A failed release keeps the caller's quarantine path, as on success.
-func (h *handler) finishDefiniteACPAuthFailure(ctx context.Context, w http.ResponseWriter, live *acpLiveRuntime, operation, method string, exec *resolvedExecution, token string, err error) bool {
-	if !acpAuthOutcomeDefinite(err) {
+// finishACPAuthFailure returns false only if a writer may still be running or
+// its claim could not be released. The caller must then retain both claims.
+func (h *handler) finishACPAuthFailure(ctx context.Context, w http.ResponseWriter, live *acpLiveRuntime, operation, method string, exec *resolvedExecution, token string, err error) bool {
+	// Admission, snapshot persistence and reopening a session are outside
+	// the credential RPC. Only losing that RPC's reply can strand a writer.
+	step := acpAuthStep(err)
+	lost := (step == "authenticate" || step == "logout") && !live.authOutcomeDefinite(ctx, err)
+	logACPAuthFailure(live, operation, method, exec.nodeID, err, !lost)
+	if lost {
+		// A confirmed container removal permits a fresh account check. It
+		// cannot tell us whether the adapter completed the original request.
+		if stopped, _ := live.closeQuiesced(errors.New("ACP " + operation + " interrupted")); !stopped {
+			return false
+		}
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if releaseErr := h.releaseACPAuthLock(cleanup, live.tenantID, exec.spaceID, live.profileID, token); releaseErr != nil {
+		slog.Warn("ACP authentication lock release failed", "profile", live.profileID, "space", exec.spaceID, "error", acpErrorText(releaseErr.Error()))
 		return false
 	}
-	logACPAuthFailure(live, operation, method, exec.nodeID, err, true)
-	if releaseErr := h.releaseACPAuthLock(context.WithoutCancel(ctx), live.tenantID, exec.spaceID, live.profileID, token); releaseErr != nil {
-		slog.Warn("ACP authentication lock release failed", "profile", live.profileID, "space", exec.spaceID, "error", releaseErr.Error())
-		return false
+	if lost || errors.Is(err, errACPAuthLockLost) {
+		writeACPAuthError(w, err, "ACP "+operation+" interrupted; reconnect to check the account before retrying")
+	} else {
+		writeACPAuthFailed(w, operation, err)
 	}
-	writeACPAuthFailed(w, operation, err)
 	return true
 }
 
@@ -241,7 +292,7 @@ func acpAuthMethodsWithTypes(methods []any, known map[string]string) []any {
 // and quarantines the profile as an unknown credential write.
 func (rt *acpLiveRuntime) refineAuthMethods(err error) {
 	var rpcErr *acpRPCError
-	if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 || len(rpcErr.Data) == 0 {
+	if !errors.As(err, &rpcErr) || !acpAuthRequired(err) || len(rpcErr.Data) == 0 {
 		return
 	}
 	var data struct {

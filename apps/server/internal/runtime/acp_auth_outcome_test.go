@@ -5,8 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 func TestACPRPCErrorIncludesRedactedDataDetails(t *testing.T) {
@@ -18,8 +22,16 @@ func TestACPRPCErrorIncludesRedactedDataDetails(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &reply); err != nil {
 		t.Fatal(err)
 	}
-	if got := reply.Error.Error(); got != "ACP error -32603: Internal error (spawn xdg-open ENOENT)" {
+	if got := reply.Error.Error(); got != "ACP error -32603: spawn xdg-open ENOENT" {
 		t.Fatalf("detail not surfaced: %q", got)
+	}
+	reply.Error.Data = json.RawMessage(`{"message":"account expired", "details":"less specific"}`)
+	if got := reply.Error.Error(); got != "ACP error -32603: account expired" {
+		t.Fatalf("data.message must take priority: %q", got)
+	}
+	device := &acpRPCError{Code: -32603, Message: `https://accounts.x.ai/oauth2/device?user_code=PRIVATE user_code="SECRET" device_code=CONFIDENTIAL Device code: TEST-CODE`}
+	if got := device.Error(); strings.Contains(got, "PRIVATE") || strings.Contains(got, "SECRET") || strings.Contains(got, "CONFIDENTIAL") || strings.Contains(got, "TEST-CODE") {
+		t.Fatalf("device sign-in leaked: %q", got)
 	}
 	leaky := &acpRPCError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"details":"401 for Authorization: Bearer zak_acp_abcdefghijklmnop api_key=sk-live1234567890"}`)}
 	if got := leaky.Error(); strings.Contains(got, "zak_acp_abcdefghijklmnop") || strings.Contains(got, "sk-live1234567890") || !strings.Contains(got, "[REDACTED]") {
@@ -37,7 +49,9 @@ func TestACPRPCErrorIncludesRedactedDataDetails(t *testing.T) {
 
 func TestACPAuthOutcomeDefinite(t *testing.T) {
 	rejected := &acpAuthStepError{Step: "authenticate", Err: &acpRPCError{Code: -32603, Message: "Internal error"}}
-	if !acpAuthOutcomeDefinite(rejected) || acpAuthStep(rejected) != "authenticate" {
+	ctx := context.Background()
+	rt := &acpLiveRuntime{runner: &runnerSession{done: make(chan struct{})}, done: make(chan struct{})}
+	if !rt.authOutcomeDefinite(ctx, rejected) || acpAuthStep(rejected) != "authenticate" {
 		t.Fatal("JSON-RPC reply must be a definite outcome")
 	}
 	for _, err := range []error{
@@ -45,8 +59,77 @@ func TestACPAuthOutcomeDefinite(t *testing.T) {
 		&acpAuthStepError{Step: "authenticate", Err: errors.New("ACP adapter closed")},
 		context.Canceled,
 	} {
-		if acpAuthOutcomeDefinite(err) {
+		if rt.authOutcomeDefinite(ctx, err) {
 			t.Fatalf("lost response treated as definite: %v", err)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if rt.authOutcomeDefinite(cancelled, rejected) || !errors.Is(rt.replyError(cancelled, rejected), context.Canceled) {
+		t.Fatal("cancelled RPC treated as an answer")
+	}
+	close(rt.runner.done)
+	if rt.authOutcomeDefinite(ctx, rejected) {
+		t.Fatal("disconnected runner treated as an answer")
+	}
+	rt.runner = nil
+	close(rt.done)
+	if rt.authOutcomeDefinite(ctx, rejected) || acpAuthRequired(rt.replyError(ctx, &acpRPCError{Code: -32000})) {
+		t.Fatal("closed adapter treated as an answer")
+	}
+}
+
+func TestACPAuthOutcomeRetryAfterReopenFailureOrConfirmedStop(t *testing.T) {
+	for _, phase := range []string{"reopen", "lost-reply"} {
+		t.Run(phase, func(t *testing.T) {
+			fake := &fakeACPAdapter{requireAuth: true}
+			fake.onRPC = func(process string, rpc map[string]any, send func(any)) bool {
+				if phase == "lost-reply" && rpc["method"] == "authenticate" {
+					fake.exit(process)
+					return true
+				}
+				if rpc["method"] == "session/new" && fake.authenticated {
+					// No session ID: a local protocol error after authentication.
+					send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "result": map[string]any{}})
+					return true
+				}
+				return false
+			}
+			m, agent, sess := acpAuthHarness(t, fake)
+			m.h.acp = m
+			live, err := m.ensure(context.Background(), "tenant", agent.ID, sess.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "session could not reopen"
+			if phase == "lost-reply" {
+				live.containerID = "fake-container"
+				want = "interrupted"
+			}
+			w := httptest.NewRecorder()
+			actor := httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID}
+			m.h.acpAuthenticate(w, acpInfrastructureRequest(actor, agent.ID, sess.ID, `{"methodId":"login"}`))
+			if !fake.has("authenticate") || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "outcome unknown") {
+				t.Fatalf("unexpected authentication result: %d %s", w.Code, w.Body.String())
+			}
+			assertACPInfrastructureClaims(t, m.h, agent.SpaceID, false)
+		})
+	}
+}
+
+func TestACPAuthRequiredExplicitStatusOnly(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		data string
+		want bool
+	}{
+		{-32000, `null`, true}, {-32603, `{"http_status":401}`, true}, {-32603, `{"http_status":403}`, true},
+		{-32603, `{"http_status":429}`, false}, {-32603, `{"http_status":"401"}`, false},
+		{-32603, `{"message":"401 sign in"}`, false}, {-32603, `"403"`, false}, {-32603, `null`, false},
+	} {
+		err := &acpAuthStepError{Step: "session/new", Err: &acpRPCError{Code: tc.code, Message: "Authentication required", Data: json.RawMessage(tc.data)}}
+		if got := acpAuthRequired(err); got != tc.want {
+			t.Errorf("code=%d data=%s: auth required=%t", tc.code, tc.data, got)
 		}
 	}
 }

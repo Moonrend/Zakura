@@ -64,15 +64,14 @@ type acpRPCError struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// Error includes the adapter's data detail (ACP SDKs report a thrown handler
-// error as -32603 "Internal error" with the real cause in data.details), after
-// secret redaction and truncation, so users and logs see an actionable reason.
+// Prefer the adapter's explanation over the generic JSON-RPC message. Both
+// fields are untrusted and may be persisted in a session snapshot.
 func (e *acpRPCError) Error() string {
-	text := fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
-	if detail := acpRPCErrorDetail(e.Data); detail != "" && !strings.Contains(e.Message, detail) {
-		text += " (" + detail + ")"
+	text := acpErrorText(e.Message)
+	if detail := acpRPCErrorDetail(e.Data); detail != "" {
+		text = detail
 	}
-	return text
+	return fmt.Sprintf("ACP error %d: %s", e.Code, text)
 }
 
 // Only JSON-RPC rejections known to precede execution authorize a fallback.
@@ -83,7 +82,18 @@ func acpMethodRejected(err error) bool {
 }
 func acpAuthRequired(err error) bool {
 	var rpcErr *acpRPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == -32000
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	if rpcErr.Code == -32000 {
+		return true
+	}
+	// Only an explicit HTTP status counts. A model error mentioning a 401,
+	// for example, must not send the user through the login flow.
+	var data struct {
+		Status int `json:"http_status"`
+	}
+	return json.Unmarshal(rpcErr.Data, &data) == nil && (data.Status == 401 || data.Status == 403)
 }
 
 type acpInbound struct {
@@ -1072,7 +1082,7 @@ func (rt *acpLiveRuntime) checkAuthMethod(methodID string) error {
 	methods, _ := rt.state["authMethods"].([]any)
 	for _, raw := range methods {
 		method, _ := raw.(map[string]any)
-		kind, _ := method["type"].(string)
+		kind := acpAuthMethodType(method)
 		if methodID != "" && method["id"] == methodID && (kind == "" || kind == "agent") {
 			return nil
 		}
@@ -1452,7 +1462,7 @@ func (rt *acpLiveRuntime) call(ctx context.Context, method string, params any, o
 			return ctx.Err()
 		}
 		if reply.err != nil {
-			return reply.err
+			return rt.replyError(ctx, reply.err)
 		}
 		if (out != nil || config) && len(reply.result) == 0 {
 			return errors.New("ACP response is missing a result")
