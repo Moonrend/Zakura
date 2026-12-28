@@ -19,12 +19,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { cn } from "@/lib/utils";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 
-const MFA_OPTIONS: Array<{ value: string; label: string; description: string }> = [
-  { value: "optional", label: "自愿启用", description: "由成员自己在账号设置中开启" },
-  { value: "admins", label: "管理员必须", description: "owner 与 admin 需要启用" },
-  { value: "all", label: "全员必须", description: "所有成员登录时都必须完成两步验证" },
+const MFA_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "optional", label: "成员自选" },
+  { value: "admins", label: "所有者和管理员必须启用" },
+  { value: "all", label: "全员必须启用" },
 ];
 
 type Domain = {
@@ -60,6 +60,7 @@ type Sso = {
 
 export default function IdentitySettingsPage() {
   const me = useMe();
+  const { confirm } = useConfirmDialog();
   const admin = me.role === "owner" || me.role === "admin";
   const [domains, setDomains] = useState<Domain[]>([]);
   const [sso, setSso] = useState<Sso | null>(null);
@@ -154,24 +155,29 @@ export default function IdentitySettingsPage() {
     }
   }
 
-  useEffect(() => {
-    void load().catch((err) =>
-      toast.error(err instanceof Error ? err.message : String(err)),
-    );
+  const [loadFailed, setLoadFailed] = useState(false);
+  const reload = useCallback(() => {
+    setLoadFailed(false);
+    void load().catch((err) => {
+      setLoadFailed(true);
+      toast.error(err instanceof Error ? err.message : String(err));
+    });
   }, [load]);
+  useEffect(reload, [reload]);
 
   if (!admin) {
     return (
       <div className="settings-page">
-        <SettingsHeader title="身份" description="仅团队管理员可配置域名、SSO 与 SCIM。" />
+        <SettingsHeader title="身份认证" description="仅团队管理员可配置域名、SSO 与 SCIM。" />
       </div>
     );
   }
+  if (loadFailed) return <Button variant="outline" onClick={reload}>重新加载身份认证</Button>;
   if (!sso || !scim) return <PageLoading />;
 
   return (
     <div className="settings-page">
-      <SettingsHeader title="身份" description="验证域名、企业 SSO 与目录同步" />
+      <SettingsHeader title="身份认证" />
 
       <SettingsSection
         title="验证域名"
@@ -188,22 +194,21 @@ export default function IdentitySettingsPage() {
         {domains.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂未添加验证域名</p>
         ) : (
-          <div className="space-y-2.5">
+          <div className="divide-y">
             {domains.map((row) => (
               <div
                 key={row.id}
-                className="space-y-2 rounded-xl bg-surface-2 p-3.5 text-sm"
+                className="space-y-3 py-4 text-sm first:pt-0 last:pb-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{row.domain}</span>
                   <span className="text-xs text-muted-foreground">
-                    {row.verified ? "已验证" : "未验证"} ·{" "}
-                    {JOIN_MODE_LABELS[row.joinMode] ?? row.joinMode}
+                    {row.verified ? "已验证" : "未验证"}
                   </span>
                 </div>
-                <p className="font-mono text-xs text-muted-foreground break-all">
-                  TXT {row.txtHost} = {row.txtToken}
-                </p>
+                {!row.verified ? (
+                  <p className="font-mono text-[13px] break-all select-all">TXT {row.txtHost} = {row.txtToken}</p>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
@@ -222,35 +227,36 @@ export default function IdentitySettingsPage() {
                   >
                     验证 DNS
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!row.verified}
-                    title={row.verified ? undefined : "验证域名后可切换加入方式"}
-                    onClick={async () => {
-                      const next =
-                        row.joinMode === "auto_join"
-                          ? "sso_required"
-                          : row.joinMode === "sso_required"
-                            ? "invite_only"
-                            : "auto_join";
-                      try {
-                        await api(`/api/tenant/identity/domains/${row.id}`, {
-                          method: "PATCH",
-                          json: { joinMode: next },
-                        });
-                        await load();
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                  >
-                    加入方式：{JOIN_MODE_LABELS[row.joinMode] ?? row.joinMode}
-                  </Button>
+                  <label className="flex items-center gap-2 text-sm">
+                    加入方式
+                    <select
+                      className="h-9 rounded-[6px] border bg-background px-2 disabled:opacity-70"
+                      disabled={!row.verified}
+                      title={row.verified ? undefined : "验证域名后可切换加入方式"}
+                      value={row.joinMode}
+                      onChange={async (event) => {
+                        const next = event.target.value;
+                        try {
+                          await api(`/api/tenant/identity/domains/${row.id}`, {
+                            method: "PATCH",
+                            json: { joinMode: next },
+                          });
+                          await load();
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                    >
+                      {Object.entries(JOIN_MODE_LABELS).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
                   <Button
                     size="sm"
                     variant="ghost"
                     onClick={async () => {
+                      if (!(await confirm({ title: `删除域名 ${row.domain}？`, description: "删除后，该域名的加入规则将失效。", confirmLabel: "删除" }))) return;
                       try {
                         await api(`/api/tenant/identity/domains/${row.id}`, {
                           method: "DELETE",
@@ -271,8 +277,8 @@ export default function IdentitySettingsPage() {
       </SettingsSection>
 
       <SettingsSection title="SSO">
-        <SettingsRow label="启用">
-          <Switch
+        <SettingsRow label="启用 SSO">
+          <Switch aria-label="启用 SSO"
             checked={sso.enabled}
             onCheckedChange={(enabled) => setSso({ ...sso, enabled })}
           />
@@ -281,6 +287,7 @@ export default function IdentitySettingsPage() {
           <div className="flex gap-2">
             <Button
               size="sm"
+              aria-pressed={sso.protocol === "oidc"}
               variant={sso.protocol === "oidc" ? "default" : "outline"}
               onClick={() => setSso({ ...sso, protocol: "oidc" })}
             >
@@ -288,6 +295,7 @@ export default function IdentitySettingsPage() {
             </Button>
             <Button
               size="sm"
+              aria-pressed={sso.protocol === "saml"}
               variant={sso.protocol === "saml" ? "default" : "outline"}
               onClick={() => setSso({ ...sso, protocol: "saml" })}
             >
@@ -298,19 +306,19 @@ export default function IdentitySettingsPage() {
         {sso.protocol === "oidc" ? (
           <>
             <SettingsRow label="Issuer">
-              <Input
+              <Input aria-label="Issuer"
                 value={sso.issuer}
                 onChange={(e) => setSso({ ...sso, issuer: e.target.value })}
               />
             </SettingsRow>
             <SettingsRow label="Client ID">
-              <Input
+              <Input aria-label="Client ID"
                 value={sso.clientId}
                 onChange={(e) => setSso({ ...sso, clientId: e.target.value })}
               />
             </SettingsRow>
             <SettingsRow label="Client Secret">
-              <Input
+              <Input aria-label="Client Secret"
                 type="password"
                 placeholder={sso.hasClientSecret ? "已配置" : ""}
                 value={clientSecret}
@@ -322,13 +330,13 @@ export default function IdentitySettingsPage() {
         ) : (
           <>
             <SettingsRow label="IdP SSO URL">
-              <Input
+              <Input aria-label="IdP SSO URL"
                 value={sso.idpSsoUrl ?? ""}
                 onChange={(e) => setSso({ ...sso, idpSsoUrl: e.target.value })}
               />
             </SettingsRow>
             <SettingsRow label="IdP 证书">
-              <Input
+              <Input aria-label="IdP 证书"
                 value={idpCert}
                 onChange={(e) => setIdpCert(e.target.value)}
                 placeholder="已配置则留空"
@@ -341,14 +349,14 @@ export default function IdentitySettingsPage() {
             </p>
           </>
         )}
-        <SettingsRow label="自动开通">
-          <Switch
+        <SettingsRow label="首次登录自动创建账号">
+          <Switch aria-label="首次登录自动创建账号"
             checked={sso.jitEnabled}
             onCheckedChange={(jitEnabled) => setSso({ ...sso, jitEnabled })}
           />
         </SettingsRow>
         <SettingsRow label="强制 SSO">
-          <Switch
+          <Switch aria-label="强制 SSO"
             checked={sso.enforceSso}
             onCheckedChange={(enforceSso) => setSso({ ...sso, enforceSso })}
           />
@@ -357,6 +365,7 @@ export default function IdentitySettingsPage() {
           <div className="flex gap-2">
             <Button
               size="sm"
+              aria-pressed={sso.defaultRole === "member"}
               variant={sso.defaultRole === "member" ? "default" : "outline"}
               onClick={() => setSso({ ...sso, defaultRole: "member" })}
             >
@@ -364,6 +373,7 @@ export default function IdentitySettingsPage() {
             </Button>
             <Button
               size="sm"
+              aria-pressed={sso.defaultRole === "admin"}
               variant={sso.defaultRole === "admin" ? "default" : "outline"}
               onClick={() => setSso({ ...sso, defaultRole: "admin" })}
             >
@@ -441,6 +451,7 @@ export default function IdentitySettingsPage() {
                   size="sm"
                   variant="ghost"
                   onClick={async () => {
+                    if (!(await confirm({ title: `吊销 ${row.name}？`, description: "使用此令牌的目录同步将停止。", confirmLabel: "吊销" }))) return;
                     try {
                       await api(`/api/tenant/identity/scim/tokens/${row.id}`, {
                         method: "DELETE",
@@ -460,28 +471,19 @@ export default function IdentitySettingsPage() {
         )}
       </SettingsSection>
 
-      <SettingsSection
-        title="两步验证策略"
-        description="控制在登录时是否强制成员完成两步验证。"
-      >
-        <div className="space-y-2">
+      <SettingsSection title="两步验证">
+        <div className="divide-y">
           {MFA_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => void updateMfaPolicy(option.value)}
-              className={cn(
-                "w-full rounded-xl px-3.5 py-2.5 text-left transition-colors",
-                mfaPolicy === option.value
-                  ? "bg-selected/50 text-foreground"
-                  : "bg-surface-2 hover:bg-hover",
-              )}
-            >
-              <div className="text-sm font-medium">{option.label}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
-                {option.description}
-              </div>
-            </button>
+            <label key={option.value} className="flex cursor-pointer items-center gap-3 py-3 text-sm">
+              <input
+                type="radio"
+                name="team-mfa-policy"
+                className="size-4 accent-foreground"
+                checked={mfaPolicy === option.value}
+                onChange={() => void updateMfaPolicy(option.value)}
+              />
+              {option.label}
+            </label>
           ))}
         </div>
       </SettingsSection>
@@ -552,7 +554,7 @@ export default function IdentitySettingsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="rounded-xl bg-surface-2 p-3.5 font-mono text-xs break-all select-all">
+          <div className="rounded-[6px] bg-muted p-3 font-mono text-xs break-all select-all">
             {newToken}
           </div>
 

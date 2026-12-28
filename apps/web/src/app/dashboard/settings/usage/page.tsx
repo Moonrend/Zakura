@@ -9,7 +9,7 @@ import { fetchTenantUsage } from "@/lib/user-usage";
 import type { UserUsageTenantRowDto } from "@zakura/shared";
 import { useMe } from "@/components/me-context";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
-import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
+import { SettingsHeader } from "@/components/settings-shell";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   Table,
@@ -25,6 +25,8 @@ export default function TenantUsagePage() {
   const router = useRouter();
   const saas = me.edition === "saas" || me.multiTenant === true;
   const isAdmin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [rows, setRows] = useState<UserUsageTenantRowDto[] | null>(null);
 
   useEffect(() => {
@@ -33,17 +35,21 @@ export default function TenantUsagePage() {
 
   useEffect(() => {
     if (!saas || !isAdmin) return;
+    setFailed(false);
     void fetchTenantUsage(30)
       .then((r) => setRows(r.users))
-      .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
-  }, [isAdmin]);
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : String(err));
+        setFailed(true);
+      });
+  }, [isAdmin, saas, attempt]);
 
   if (!saas) return null;
 
   if (!isAdmin) {
     return (
       <div className="settings-page">
-        <SettingsHeader title="我的用量" description="近 30 天" />
+        <SettingsHeader title="我的用量" />
         <UserUsagePanel scope="me" />
       </div>
     );
@@ -51,66 +57,62 @@ export default function TenantUsagePage() {
 
   return (
     <div className="settings-page">
-      <SettingsHeader
-        title="成员用量"
-        description="近 30 天成员用量"
-      />
-
-      <SettingsSection title="团队成员">
-        {!rows ? (
-          <PageLoading />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>成员</TableHead>
-                <TableHead>最近活跃</TableHead>
-                <TableHead>登录</TableHead>
-                <TableHead>会话</TableHead>
-                <TableHead>回合</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((u) => (
-                <TableRow key={u.userId}>
-                  <TableCell>
-                    <Link
-                      href={`/dashboard/settings/usage/${encodeURIComponent(u.userId)}`}
-                      className="font-medium hover:underline"
-                    >
-                      {u.name || u.email}
-                    </Link>
-                    {u.name?.trim() ? (
-                      <div className="text-xs text-muted-foreground">{u.email}</div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell
-                    className="text-xs text-muted-foreground"
-                    title={u.lastSeenAt ? formatAbsolute(u.lastSeenAt) : undefined}
+      <SettingsHeader title="成员用量" description="近 30 天" />
+      {failed ? (
+        <button className="text-sm underline" onClick={() => setAttempt(attempt + 1)}>重新加载用量</button>
+      ) : !rows ? (
+        <PageLoading />
+      ) : (
+        <Table data-records>
+          <TableHeader>
+            <TableRow>
+              <TableHead>成员</TableHead>
+              <TableHead>最近活跃</TableHead>
+              <TableHead>登录</TableHead>
+              <TableHead>会话</TableHead>
+              <TableHead>回合</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((u) => (
+              <TableRow key={u.userId}>
+                <TableCell>
+                  <Link
+                    href={`/dashboard/settings/usage/${encodeURIComponent(u.userId)}`}
+                    className="font-medium hover:underline"
                   >
-                    {u.lastSeenAt ? formatRelative(u.lastSeenAt) : "—"}
-                  </TableCell>
-                  <TableCell className="tabular-nums text-xs">{u.logins}</TableCell>
-                  <TableCell className="tabular-nums text-xs">{u.sessionsStarted}</TableCell>
-                  <TableCell className="tabular-nums text-xs">
-                    {u.runsOk + u.runsError}
-                    {u.runsError ? (
-                      <span className="text-muted-foreground"> · {u.runsError} 失败</span>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-              {rows.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                    当前团队还没有成员
-                  </TableCell>
-                </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-        )}
-      </SettingsSection>
+                    {u.name || u.email}
+                  </Link>
+                  {u.name?.trim() ? (
+                    <div className="text-[13px] text-muted-foreground">{u.email}</div>
+                  ) : null}
+                </TableCell>
+                <TableCell data-label="最近活跃"
+                  className="text-[13px] text-muted-foreground"
+                  title={u.lastSeenAt ? formatAbsolute(u.lastSeenAt) : undefined}
+                >
+                  {u.lastSeenAt ? formatRelative(u.lastSeenAt) : "—"}
+                </TableCell>
+                <TableCell data-label="登录" className="tabular-nums">{u.logins}</TableCell>
+                <TableCell data-label="会话" className="tabular-nums">{u.sessionsStarted}</TableCell>
+                <TableCell data-label="回合" className="tabular-nums">
+                  {u.runsOk + u.runsError}
+                  {u.runsError ? (
+                    <span className="text-muted-foreground"> · {u.runsError} 失败</span>
+                  ) : null}
+                </TableCell>
+              </TableRow>
+            ))}
+            {rows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  当前团队还没有成员
+                </TableCell>
+              </TableRow>
+            ) : null}
+          </TableBody>
+        </Table>
+      )}
     </div>
   );
 }

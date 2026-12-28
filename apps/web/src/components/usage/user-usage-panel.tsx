@@ -9,20 +9,10 @@ import {
   fetchMyUsage,
   fetchUserUsage,
   USAGE_ACTION_LABEL,
-  USAGE_CATEGORY_LABEL,
   type UserUsageBundle,
 } from "@/lib/user-usage";
 import { SettingsSection } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
 import { PageLoading } from "@/components/ui/progress-linear";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
 export function UserUsagePanel({
   userId,
@@ -31,12 +21,14 @@ export function UserUsagePanel({
   userId?: string;
   scope?: "tenant" | "all" | "me";
 }) {
+  const [attempt, setAttempt] = useState(0);
   const [data, setData] = useState<UserUsageBundle | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setData(null);
     const load =
       scope === "me" || !userId
         ? fetchMyUsage(30)
@@ -54,22 +46,17 @@ export function UserUsagePanel({
     return () => {
       cancelled = true;
     };
-  }, [userId, scope]);
+  }, [userId, scope, attempt]);
 
-  if (loading || !data) {
-    return (
-      <SettingsSection title="用量（近 30 天）">
-        <PageLoading />
-      </SettingsSection>
-    );
-  }
+  if (loading) return <PageLoading />;
+  if (!data) return <button className="text-sm underline" onClick={() => setAttempt(attempt + 1)}>重新加载用量</button>;
 
   const { totals } = data.summary;
 
   return (
     <>
       <SettingsSection title="用量（近 30 天）">
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <Stat label="登录" value={totals.logins} />
           <Stat label="会话" value={totals.sessionsStarted} />
           <Stat
@@ -85,76 +72,39 @@ export function UserUsagePanel({
         </div>
       </SettingsSection>
 
-      <SettingsSection title={`活动日志（${data.eventTotal}）`}>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>时间</TableHead>
-              <TableHead>类型</TableHead>
-              <TableHead>动作</TableHead>
-              <TableHead>状态</TableHead>
-              <TableHead>说明</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.events.map((ev) => (
-              <TableRow key={ev.id}>
-                <TableCell className="text-xs text-muted-foreground" title={formatAbsolute(ev.createdAt)}>
-                  {formatRelative(ev.createdAt)}
-                </TableCell>
-                <TableCell className="text-xs">{USAGE_CATEGORY_LABEL[ev.category] ?? ev.category}</TableCell>
-                <TableCell className="text-xs">{USAGE_ACTION_LABEL[ev.action] ?? ev.action}</TableCell>
-                <TableCell>
-                  <Badge variant={ev.status === "ok" ? "success" : "destructive"}>
-                    {ev.status === "ok" ? "正常" : "异常"}
-                  </Badge>
-                </TableCell>
-                <TableCell className="max-w-[220px] truncate font-mono text-[11px] text-muted-foreground">
-                  {ev.summary || ev.sessionId || "—"}
-                </TableCell>
-              </TableRow>
+      <SettingsSection title={`活动（${data.eventTotal}）`}>
+        {data.events.length ? (
+          <ul className="divide-y text-sm">
+            {data.events.map((event) => (
+              <li key={event.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  {USAGE_ACTION_LABEL[event.action] ?? event.action}
+                  {event.status !== "ok" && <span className="ml-2 text-destructive">异常</span>}
+                  {event.summary && <p className="mt-1 text-[13px] text-muted-foreground">{event.summary}</p>}
+                </div>
+                <time className="shrink-0 text-[13px] text-muted-foreground" dateTime={event.createdAt} title={formatAbsolute(event.createdAt)}>
+                  {formatRelative(event.createdAt)}
+                </time>
+              </li>
             ))}
-            {data.events.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                  尚无按用户记录的活动。登录或发起对话后会出现在这里。
-                </TableCell>
-              </TableRow>
-            ) : null}
-          </TableBody>
-        </Table>
+          </ul>
+        ) : <p className="text-sm text-muted-foreground">暂无活动</p>}
       </SettingsSection>
 
       {data.sessions.length ? (
-        <SettingsSection title={`最近会话（${data.sessions.length}）`}>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>标题</TableHead>
-                <TableHead>类型</TableHead>
-                <TableHead>更新</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.sessions.map((s) => (
-                <TableRow key={s.id}>
-                  <TableCell className="font-medium">
-                    <Link
-                      href={chatSessionHref(s.agentId, s.id)}
-                      className="hover:underline"
-                    >
-                      {s.title || "未命名"}
-                    </Link>
-                    <div className="font-mono text-[11px] text-muted-foreground">{s.id}</div>
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{s.kind}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground" title={formatAbsolute(s.updatedAt)}>
-                    {formatRelative(s.updatedAt)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+        <SettingsSection title="最近会话">
+          <ul className="divide-y text-sm">
+            {data.sessions.map((session) => (
+              <li key={session.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <Link href={chatSessionHref(session.agentId, session.id)} className="hover:underline">
+                  {session.title || "未命名"}
+                </Link>
+                <time className="shrink-0 text-[13px] text-muted-foreground" dateTime={session.updatedAt} title={formatAbsolute(session.updatedAt)}>
+                  {formatRelative(session.updatedAt)}
+                </time>
+              </li>
+            ))}
+          </ul>
         </SettingsSection>
       ) : null}
     </>
@@ -173,10 +123,10 @@ function Stat({
   title?: string;
 }) {
   return (
-    <div className="rounded-lg border px-3 py-2.5" title={title}>
-      <div className="text-[11px] text-muted-foreground">{label}</div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
-      {hint ? <div className="text-[11px] text-muted-foreground">{hint}</div> : null}
+    <div className="min-w-0" title={title}>
+      <div className="text-[13px] text-muted-foreground">{label}</div>
+      <div className="mt-1 text-xl font-normal tabular-nums">{value}</div>
+      {hint ? <div className="text-[13px] text-muted-foreground">{hint}</div> : null}
     </div>
   );
 }

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { api } from "@/lib/api";
+import { personName, type Person } from "@/lib/people";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -20,6 +22,16 @@ export default function TenantUserUsagePage() {
     if (!saas) router.replace("/dashboard/settings/team");
   }, [saas, router]);
 
+  const [member, setMember] = useState("");
+  useEffect(() => {
+    if (!saas || !userId) return;
+    let active = true;
+    void api<{ person: Person }>(`/api/tenant/people/${encodeURIComponent(userId)}`)
+      .then(({ person }) => { if (active) setMember(personName(person)); })
+      .catch(() => { if (active) setMember(""); });
+    return () => { active = false; };
+  }, [saas, userId]);
+
   if (!saas) return null;
 
   return (
@@ -34,10 +46,7 @@ export default function TenantUserUsagePage() {
         <ArrowLeft />
         返回成员用量
       </Button>
-      <SettingsHeader
-        title="用户活动"
-        description={<span className="font-mono">{userId}</span>}
-      />
+      <SettingsHeader title="成员用量" description={member} />
       <UserUsagePanel userId={userId} scope="tenant" />
     </div>
   );

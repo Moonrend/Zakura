@@ -6,7 +6,6 @@ import { Check, Copy, Loader2, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { SettingsHeader, TableActions } from "@/components/settings-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -45,6 +44,7 @@ export default function KeysPage() {
   const { confirm } = useConfirmDialog();
   const [rows, setRows] = useState<KeyRow[]>([]);
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -66,9 +66,11 @@ export default function KeysPage() {
         api<KeyRow[]>("/api/api-keys"),
         fetchSpaces().catch(() => [] as SpaceItem[]),
       ]);
+      setLoadFailed(false);
       setRows(keysRes);
       setSpaces(spacesRes);
     } catch (err) {
+      setLoadFailed(true);
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
@@ -110,12 +112,12 @@ export default function KeysPage() {
       scopes.length > 0 && !scopes.includes("*") ? scopes.join(", ") : null;
 
     if (spaceId) {
-      const spaceLabel = spaceNameById.get(spaceId) ?? spaceId.slice(0, 8);
+      const spaceLabel = spaceNameById.get(spaceId) ?? "名称不可用";
       return (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge variant="secondary">Space · {spaceLabel}</Badge>
+          <span>Space · {spaceLabel}</span>
           {customScopes ? (
-            <code className="text-[11px] text-muted-foreground">{customScopes}</code>
+            <code className="text-[13px] text-muted-foreground">{customScopes}</code>
           ) : null}
         </div>
       );
@@ -123,18 +125,17 @@ export default function KeysPage() {
 
     if (customScopes) {
       return (
-        <code className="text-[11px] text-muted-foreground">{customScopes}</code>
+        <code className="text-[13px] text-muted-foreground">{customScopes}</code>
       );
     }
 
-    return <span className="text-xs text-muted-foreground">租户全局</span>;
+    return <span className="text-xs text-muted-foreground">整个团队</span>;
   }
 
   return (
     <div className="settings-page">
       <SettingsHeader
         title="API 密钥"
-        description="用于 CLI、自动化脚本与外部客户端鉴权"
         actions={
           <Button
             size="sm"
@@ -146,16 +147,20 @@ export default function KeysPage() {
             }}
           >
             <Plus />
-            新建
+            新建密钥
           </Button>
         }
       />
 
       {loading ? (
         <PageLoading />
+      ) : loadFailed ? (
+        <Button variant="outline" onClick={() => void load()}>重新加载密钥</Button>
+      ) : !rows.length ? (
+        <p className="text-sm text-muted-foreground">暂无 API 密钥</p>
       ) : (
         <>
-          {rows.length > 5 ? (
+          {rows.length > 5 || q ? (
             <SearchField
               value={q}
               onValueChange={setQ}
@@ -163,30 +168,25 @@ export default function KeysPage() {
               className="max-w-sm"
             />
           ) : null}
-          <Table>
+          <Table data-records data-actions>
             <TableHeader>
               <TableRow>
-                <TableHead>名称</TableHead>
-                <TableHead>前缀</TableHead>
+                <TableHead>密钥</TableHead>
                 <TableHead>范围</TableHead>
                 <TableHead>最近使用</TableHead>
-                <TableHead>创建时间</TableHead>
-                <TableHead className="w-12" />
+                <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filtered.map((r) => (
                 <TableRow key={r.id}>
-                  <TableCell className="font-medium">{r.name}</TableCell>
                   <TableCell>
-                    <code className="text-[11px] text-muted-foreground">{r.keyPrefix}…</code>
+                    <div className="font-medium">{r.name}</div>
+                    <code className="text-[13px] text-muted-foreground">{r.keyPrefix}…</code>
                   </TableCell>
-                  <TableCell>{renderScopeCell(r)}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {r.lastUsedAt ? new Date(r.lastUsedAt).toLocaleString() : "—"}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {new Date(r.createdAt).toLocaleString()}
+                  <TableCell data-label="范围">{renderScopeCell(r)}</TableCell>
+                  <TableCell data-label="最近使用" className="text-[13px] text-muted-foreground">
+                    {r.lastUsedAt ? new Date(r.lastUsedAt).toLocaleString() : "从未使用"}
                   </TableCell>
                   <TableCell>
                     <TableActions>
@@ -211,8 +211,8 @@ export default function KeysPage() {
               ))}
               {!filtered.length ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
-                    {rows.length ? `没有匹配「${q}」的密钥` : "暂无 API 密钥"}
+                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                    {`没有匹配「${q}」的密钥`}
                   </TableCell>
                 </TableRow>
               ) : null}
@@ -224,14 +224,14 @@ export default function KeysPage() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{created ? "Key 已创建" : "新建 API 密钥"}</DialogTitle>
+            <DialogTitle>{created ? "密钥已创建" : "新建 API 密钥"}</DialogTitle>
             <DialogDescription className={created ? undefined : "sr-only"}>
               {created ? "密钥明文仅显示一次，请妥善保存。" : "创建新的租户 API 密钥"}
             </DialogDescription>
           </DialogHeader>
           {created ? (
             <div className="space-y-3">
-              <code className="block break-all rounded-xl bg-surface-2/60 px-3 py-2.5 font-mono text-xs ring-1 ring-border/65">
+              <code className="block break-all rounded-[6px] bg-muted px-3 py-2.5 font-mono text-xs ring-1 ring-border/65">
                 {created}
               </code>
               <DialogFooter className="gap-2 sm:justify-between">
