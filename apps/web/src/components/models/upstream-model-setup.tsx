@@ -537,7 +537,7 @@ export function UpstreamModelSetup({
           side="right"
           className="w-full gap-0 overflow-hidden p-0 sm:max-w-xl"
         >
-          <SheetHeader className="border-b border-border bg-muted/20 pr-12">
+          <SheetHeader className="pr-12">
             <SheetTitle className="flex items-center gap-2">
               选择要添加的模型
               <Badge variant="secondary">{remoteModels.length.toLocaleString()} 个</Badge>
@@ -547,7 +547,7 @@ export function UpstreamModelSetup({
             </SheetDescription>
           </SheetHeader>
 
-          <div className="border-b border-border px-4 py-3">
+          <div className="px-4 pb-3">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -587,11 +587,11 @@ export function UpstreamModelSetup({
                   const selectedCount = group.models.filter((model) => selectedRemoteIds.has(model.id)).length;
                   const allSelected = selectedCount === group.models.length;
                   return (
-                    <section key={group.key} className="overflow-hidden rounded-lg border border-border/80 bg-card">
-                      <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
+                    <section key={group.key} className="rounded-xl bg-surface-2 p-1">
+                      <div className="flex items-center gap-2 px-3 py-1">
                         <button
                           type="button"
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() => setCollapsedGroups((current) => {
                             const next = new Set(current);
                             if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
@@ -612,11 +612,11 @@ export function UpstreamModelSetup({
                         <span className="sr-only">选择整组</span>
                       </div>
                       {!collapsed ? (
-                        <div className="divide-y divide-border/60">
+                        <div className="space-y-1">
                           {group.models.map((model) => {
                             const checked = selectedRemoteIds.has(model.id);
                             return (
-                              <label key={model.id} className={cn("flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-muted/40", checked && "bg-muted/25")}>
+                              <label key={model.id} className={cn("flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-hover active:bg-selected", checked && "bg-selected")}>
                                 <Checkbox
                                   checked={checked}
                                   onCheckedChange={(value) => setSelectedRemoteIds((current) => {
@@ -646,7 +646,7 @@ export function UpstreamModelSetup({
             )}
           </div>
 
-          <SheetFooter className="border-t border-border bg-background sm:flex-row sm:items-center sm:justify-between">
+          <SheetFooter className="bg-background sm:flex-row sm:items-center sm:justify-between">
             <Button variant="ghost" onClick={() => setSelectedRemoteIds(new Set())} disabled={selectedRemoteCount === 0}>
               清空选择
             </Button>
