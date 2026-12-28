@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
@@ -21,7 +22,6 @@ import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -118,7 +118,7 @@ export default function AccountSettingsPage() {
   const [defaultChatMode, setDefaultChatMode] = useState<DefaultChatMode>("agent");
 
   const [loadFailed, setLoadFailed] = useState(false);
-  const load = useCallback(async () => {
+  const load = useCallback(async (initial = false) => {
     setLoadFailed(false);
     const [meRes, mfaRes, sessRes, identitiesRes] = await Promise.all([
       api<Me>("/api/me"),
@@ -128,16 +128,19 @@ export default function AccountSettingsPage() {
     ]);
     setMe(meRes);
     setDefaultChatMode(readDefaultChatMode(meRes.tenant?.onboardingSteps));
-    setName(meRes.user.name ?? "");
-    setTitle(meRes.user.title ?? "");
-    setBio(meRes.user.bio ?? "");
+    // Security updates also refresh /me; do not replace unsaved profile edits.
+    if (initial) {
+      setName(meRes.user.name ?? "");
+      setTitle(meRes.user.title ?? "");
+      setBio(meRes.user.bio ?? "");
+    }
     setMfa(mfaRes);
     setSessions(sessRes.sessions);
     setIdentities(identitiesRes.identities);
   }, []);
 
   const loadAccount = useCallback(() => {
-    void load().catch((err) => {
+    void load(true).catch((err) => {
       setLoadFailed(true);
       toast.error(errMessage(err));
     });
@@ -300,7 +303,7 @@ export default function AccountSettingsPage() {
                   maxLength={280}
                   onChange={(e) => setBio(e.target.value)}
                 />
-                <p className="text-xs text-muted-foreground">{bio.trim().length}/280</p>
+                <p className="text-xs text-muted-foreground">{bio.length}/280</p>
               </div>
               <div className="flex justify-end">
                 <Button size="sm" disabled={savingProfile || !dirty} onClick={() => void saveProfile()}>
@@ -312,9 +315,7 @@ export default function AccountSettingsPage() {
           </SettingsSection>
 
           <SettingsSection>
-            <SettingsRow
-              label="默认对话模式"
-            >
+            <SettingsRow label="默认对话模式">
               <Tabs
                 value={defaultChatMode}
                 onValueChange={(value) => {
@@ -399,7 +400,6 @@ export default function AccountSettingsPage() {
               />
             }
           >
-
             <div className="divide-y">
               <SettingsRow
                 label="验证器应用"
@@ -418,7 +418,7 @@ export default function AccountSettingsPage() {
                   </div>
                 ) : (
                   <Button size="sm" variant="outline" onClick={() => setTotpSetup(true)}>
-                    设置
+                    设置验证器
                   </Button>
                 )}
               </SettingsRow>
@@ -466,7 +466,7 @@ export default function AccountSettingsPage() {
                     <div className="min-w-0">
                       <div className="wrap-anywhere text-sm">{providerLabel(identity.provider)}</div>
                       <div className="wrap-anywhere text-xs text-muted-foreground">
-                        {[identity.name || identity.email || "", formatWhen(identity.createdAt)]
+                        {[identity.name, identity.email]
                           .filter(Boolean)
                           .join(" · ")}
                       </div>
@@ -618,7 +618,7 @@ function EmailChangeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-sm">
+      <SettingsDialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>更改邮箱</DialogTitle>
           <DialogDescription>新邮箱需要重新验证，验证前无法接收通知邮件。</DialogDescription>
@@ -657,7 +657,7 @@ function EmailChangeDialog({
             保存
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -711,7 +711,7 @@ function PasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <SettingsDialogContent>
         <DialogHeader>
           <DialogTitle>更改密码</DialogTitle>
           <DialogDescription>改完之后，除当前会话外的登录都会失效。</DialogDescription>
@@ -765,7 +765,7 @@ function PasswordDialog({
             更新密码
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -7,7 +8,6 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -86,7 +86,7 @@ export function EmailMfaEnrollDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>启用邮箱验证码</DialogTitle>
           <DialogDescription>
@@ -144,7 +144,7 @@ export function EmailMfaEnrollDialog({
             </Button>
           )}
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -226,7 +226,7 @@ export function EmailMfaDisableDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>关闭邮箱验证码</DialogTitle>
           <DialogDescription>
@@ -329,7 +329,7 @@ export function EmailMfaDisableDialog({
             </Button>
           )}
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -418,7 +418,7 @@ export function MfaDisableConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>关闭两步验证</DialogTitle>
           <DialogDescription>
@@ -536,7 +536,7 @@ export function MfaDisableConfirmDialog({
             </Button>
           )}
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Check, Copy, Loader2, Plus, Trash2 } from "lucide-react";
@@ -12,7 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -114,7 +114,7 @@ export default function KeysPage() {
     if (spaceId) {
       const spaceLabel = spaceNameById.get(spaceId) ?? "名称不可用";
       return (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span>Space · {spaceLabel}</span>
           {customScopes ? (
             <code className="text-[13px] text-muted-foreground">{customScopes}</code>
@@ -222,7 +222,7 @@ export default function KeysPage() {
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <SettingsDialogContent>
           <DialogHeader>
             <DialogTitle>{created ? "密钥已创建" : "新建 API 密钥"}</DialogTitle>
             <DialogDescription className={created ? undefined : "sr-only"}>
@@ -231,7 +231,7 @@ export default function KeysPage() {
           </DialogHeader>
           {created ? (
             <div className="space-y-3">
-              <code className="block break-all rounded-[6px] bg-muted px-3 py-2.5 font-mono text-xs ring-1 ring-border/65">
+              <code className="block break-all rounded-[6px] bg-muted px-3 py-3 font-mono text-xs ring-1 ring-border/65">
                 {created}
               </code>
               <DialogFooter className="gap-2 sm:justify-between">
@@ -271,7 +271,7 @@ export default function KeysPage() {
                 }
               }}
             >
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="key-name">名称</Label>
                 <Input
                   id="key-name"
@@ -292,7 +292,7 @@ export default function KeysPage() {
               </DialogFooter>
             </form>
           )}
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );

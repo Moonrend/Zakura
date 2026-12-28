@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -10,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -110,7 +110,7 @@ export function TotpSetupDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-md" showCloseButton={!blocking}>
+      <SettingsDialogContent className="sm:max-w-md" showCloseButton={!blocking}>
         <DialogHeader>
           <DialogTitle>
             {step === "intro"
@@ -233,7 +233,7 @@ export function TotpSetupDialog({
             </Button>
           ) : null}
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -283,7 +283,7 @@ export function TotpDisableDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>关闭验证器</DialogTitle>
           <DialogDescription>
@@ -331,7 +331,7 @@ export function TotpDisableDialog({
             关闭验证器
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -387,7 +387,7 @@ export function RecoveryRotateDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-md" showCloseButton={!(recovery && !saved)}>
+      <SettingsDialogContent className="sm:max-w-md" showCloseButton={!(recovery && !saved)}>
         <DialogHeader>
           <DialogTitle>{recovery ? "保存新的恢复码" : "重新生成恢复码"}</DialogTitle>
           <DialogDescription>
@@ -445,7 +445,7 @@ export function RecoveryRotateDialog({
             </>
           )}
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

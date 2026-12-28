@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -9,7 +10,6 @@ import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/setti
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -210,7 +210,7 @@ export default function IdentitySettingsPage() {
                   <p className="font-mono text-[13px] break-all select-all">TXT {row.txtHost} = {row.txtToken}</p>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
-                  <Button
+                  {!row.verified && <Button
                     size="sm"
                     variant="outline"
                     onClick={async () => {
@@ -226,7 +226,7 @@ export default function IdentitySettingsPage() {
                     }}
                   >
                     验证 DNS
-                  </Button>
+                  </Button>}
                   <label className="flex items-center gap-2 text-sm">
                     加入方式
                     <select
@@ -247,6 +247,7 @@ export default function IdentitySettingsPage() {
                         }
                       }}
                     >
+                      {!Object.hasOwn(JOIN_MODE_LABELS, row.joinMode) && <option value={row.joinMode}>未知</option>}
                       {Object.entries(JOIN_MODE_LABELS).map(([value, label]) => (
                         <option key={value} value={value}>{label}</option>
                       ))}
@@ -276,7 +277,7 @@ export default function IdentitySettingsPage() {
         )}
       </SettingsSection>
 
-      <SettingsSection title="SSO">
+      <SettingsSection title="SSO" className="space-y-3 [&>div]:py-0">
         <SettingsRow label="启用 SSO">
           <Switch aria-label="启用 SSO"
             checked={sso.enabled}
@@ -305,19 +306,19 @@ export default function IdentitySettingsPage() {
         </SettingsRow>
         {sso.protocol === "oidc" ? (
           <>
-            <SettingsRow label="Issuer">
+            <SettingsRow label="Issuer" stacked>
               <Input aria-label="Issuer"
                 value={sso.issuer}
                 onChange={(e) => setSso({ ...sso, issuer: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="Client ID">
+            <SettingsRow label="Client ID" stacked>
               <Input aria-label="Client ID"
                 value={sso.clientId}
                 onChange={(e) => setSso({ ...sso, clientId: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="Client Secret">
+            <SettingsRow label="Client Secret" stacked>
               <Input aria-label="Client Secret"
                 type="password"
                 placeholder={sso.hasClientSecret ? "已配置" : ""}
@@ -325,17 +326,17 @@ export default function IdentitySettingsPage() {
                 onChange={(e) => setClientSecret(e.target.value)}
               />
             </SettingsRow>
-            <p className="text-xs text-muted-foreground">回调 {sso.redirectUri}</p>
+            <p className="text-[13px] text-muted-foreground">回调 {sso.redirectUri}</p>
           </>
         ) : (
           <>
-            <SettingsRow label="IdP SSO URL">
+            <SettingsRow label="IdP SSO URL" stacked>
               <Input aria-label="IdP SSO URL"
                 value={sso.idpSsoUrl ?? ""}
                 onChange={(e) => setSso({ ...sso, idpSsoUrl: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="IdP 证书">
+            <SettingsRow label="IdP 证书" stacked>
               <Input aria-label="IdP 证书"
                 value={idpCert}
                 onChange={(e) => setIdpCert(e.target.value)}
@@ -497,14 +498,14 @@ export default function IdentitySettingsPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <SettingsDialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>添加验证域名</DialogTitle>
             <DialogDescription className="sr-only">
               输入要绑定并验证的企业域名
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="identity-new-domain">域名</Label>
             <Input
               id="identity-new-domain"
@@ -534,7 +535,7 @@ export default function IdentitySettingsPage() {
               添加
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <Dialog
@@ -546,7 +547,7 @@ export default function IdentitySettingsPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <SettingsDialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>SCIM 访问令牌已生成</DialogTitle>
             <DialogDescription>
@@ -577,7 +578,7 @@ export default function IdentitySettingsPage() {
               {tokenCopied ? "已复制" : "复制令牌"}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );

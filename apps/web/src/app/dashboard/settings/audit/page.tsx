@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Clock, Download, Loader2 } from "lucide-react";
@@ -10,7 +11,6 @@ import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -75,12 +75,11 @@ export default function AuditSettingsPage() {
     return () => { active = false; };
   }, [admin, filter, attempt]);
 
+  const days = Number(draftRetention);
+  const validRetention = Number.isInteger(days) && days >= 1 && days <= 3650;
+
   async function saveRetention() {
-    const days = Number(draftRetention);
-    if (!Number.isInteger(days) || days < 1 || days > 3650) {
-      toast.error("保留天数须为 1 至 3650 的整数");
-      return;
-    }
+    if (!validRetention || savingRetention) return;
     setSavingRetention(true);
     try {
       const res = await api<{ retentionDays: number }>("/api/tenant/audit/retention", {
@@ -105,7 +104,6 @@ export default function AuditSettingsPage() {
     );
   }
 
-
   return (
     <div className="settings-page">
       <SettingsHeader
@@ -127,22 +125,23 @@ export default function AuditSettingsPage() {
             <Button
               size="sm"
               variant="outline"
-              disabled={loading || !!error}
+              disabled={loading || !!error || action.trim() !== filter}
               onClick={async () => {
-                const res = await fetch(
-                  apiUrl(`/api/tenant/audit?format=csv${filter ? `&action=${encodeURIComponent(filter)}` : ""}`),
-                  {
-                    headers: { Authorization: `Bearer ${getSession() ?? ""}` },
-                  },
-                );
-                if (!res.ok) return toast.error("导出失败，请重试");
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = "audit.csv";
-                a.click();
-                URL.revokeObjectURL(url);
+                try {
+                  const res = await fetch(
+                    apiUrl(`/api/tenant/audit?format=csv${filter ? `&action=${encodeURIComponent(filter)}` : ""}`),
+                    { headers: { Authorization: `Bearer ${getSession() ?? ""}` } },
+                  );
+                  if (!res.ok) throw new Error("导出失败");
+                  const url = URL.createObjectURL(await res.blob());
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "audit.csv";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch {
+                  toast.error("导出失败，请重试");
+                }
               }}
             >
               <Download className="size-3.5" />
@@ -201,14 +200,14 @@ export default function AuditSettingsPage() {
       )}
 
       <Dialog open={retentionOpen} onOpenChange={setRetentionOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <SettingsDialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>审计日志保留期限</DialogTitle>
             <DialogDescription>
               超过保留天数的历史审计事件将自动清理。
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="audit-retention-days">保留天数</Label>
             <Input
               id="audit-retention-days"
@@ -216,19 +215,24 @@ export default function AuditSettingsPage() {
               min={1}
               max={3650}
               value={draftRetention}
+              aria-invalid={!validRetention}
+              aria-describedby={validRetention ? undefined : "retention-error"}
               onChange={(e) => setDraftRetention(e.target.value)}
             />
+            {!validRetention ? (
+              <p id="retention-error" role="alert" className="text-sm text-destructive">请输入 1 至 3650 之间的整数。</p>
+            ) : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRetentionOpen(false)}>
               取消
             </Button>
-            <Button disabled={savingRetention} onClick={() => void saveRetention()}>
+            <Button disabled={!validRetention || savingRetention} onClick={() => void saveRetention()}>
               {savingRetention ? <Loader2 className="animate-spin" /> : null}
               保存
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );

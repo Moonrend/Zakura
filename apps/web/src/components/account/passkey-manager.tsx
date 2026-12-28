@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -9,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -148,7 +148,7 @@ export function PasskeyManagerDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-md">
+        <SettingsDialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>通行密钥</DialogTitle>
             <DialogDescription>
@@ -218,7 +218,7 @@ export function PasskeyManagerDialog({
               添加通行密钥
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <Dialog
@@ -233,7 +233,7 @@ export function PasskeyManagerDialog({
           }
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <SettingsDialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>添加通行密钥</DialogTitle>
             <DialogDescription>
@@ -271,7 +271,7 @@ export function PasskeyManagerDialog({
               继续验证
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <Dialog
@@ -284,7 +284,7 @@ export function PasskeyManagerDialog({
           }
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <SettingsDialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>重命名通行密钥</DialogTitle>
             <DialogDescription className="sr-only">
@@ -328,7 +328,7 @@ export function PasskeyManagerDialog({
               保存
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </>
   );

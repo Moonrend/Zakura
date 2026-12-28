@@ -19,7 +19,11 @@ export default function PersonPage() {
   const me = useMe();
   const [person, setPerson] = useState<Person | null | undefined>(undefined);
 
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setPerson(undefined);
+    setError("");
     let alive = true;
     void api<{ person: Person }>(`/api/tenant/people/${encodeURIComponent(params.id)}`)
       .then((res) => {
@@ -29,14 +33,14 @@ export default function PersonPage() {
         if (!alive) return;
         if (err instanceof ApiError && err.status === 404) setPerson(null);
         else {
-          toast.error(err instanceof Error ? err.message : String(err));
+          setError(err instanceof Error ? err.message : String(err));
           setPerson(null);
         }
       });
     return () => {
       alive = false;
     };
-  }, [params.id]);
+  }, [params.id, attempt]);
 
   if (person === undefined) return <PageLoading />;
 
@@ -47,7 +51,12 @@ export default function PersonPage() {
           <ArrowLeft />
           返回团队
         </Button>
-        <p className="text-sm text-muted-foreground">找不到这个人，可能已经离开团队。</p>
+        {error ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-destructive">{error}</p>
+            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>重新加载资料</Button>
+          </div>
+        ) : <p className="text-sm text-muted-foreground">找不到这个人，可能已经离开团队。</p>}
       </div>
     );
   }
@@ -84,7 +93,7 @@ export default function PersonPage() {
       <dl className="grid gap-4 border-t pt-5 text-sm sm:grid-cols-2">
         <div className="space-y-1">
           <dt className="text-xs text-muted-foreground">邮箱</dt>
-          <dd className="flex items-center gap-1.5">
+          <dd className="flex items-center gap-2">
             <span className="min-w-0 wrap-anywhere">{person.email}</span>
             <Button
               size="icon-xs"

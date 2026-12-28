@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,7 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -164,7 +164,7 @@ export default function TeamsSettingsPage() {
                     <span className="shrink-0 text-xs text-muted-foreground">当前</span>
                   ) : null}
                 </div>
-                <div className="mt-0.5 text-xs text-muted-foreground">
+                <div className="mt-1 text-xs text-muted-foreground">
                   {ROLE_LABELS[item.role] ?? item.role}
                   {!item.tenant.onboardingCompleted ? " · 未完成引导" : ""}
                 </div>
@@ -197,14 +197,14 @@ export default function TeamsSettingsPage() {
       </SettingsSection>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <SettingsDialogContent>
           <DialogHeader>
             <DialogTitle>新建团队</DialogTitle>
             <DialogDescription className="sr-only">
               创建新团队并进入初始化引导
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="tenant-name">团队名称</Label>
             <Input
               id="tenant-name"
@@ -221,7 +221,7 @@ export default function TeamsSettingsPage() {
               创建并进入引导
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );

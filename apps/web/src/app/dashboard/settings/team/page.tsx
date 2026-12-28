@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -20,7 +21,6 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -107,7 +107,10 @@ export default function TeamSettingsPage() {
       const [current, peopleResult, memberResult, inviteResult, teamsResult] =
         await Promise.all([
           api<TeamInfo>("/api/tenant/current"),
-          api<{ people: Person[] }>("/api/tenant/people").catch(() => null),
+          api<{ people: Person[] }>("/api/tenant/people").catch((error) => {
+            if (!needAdmin) throw error;
+            return null;
+          }),
           needAdmin
             ? api<{ members: Member[] }>("/api/tenant/members")
             : null,
@@ -167,8 +170,8 @@ export default function TeamSettingsPage() {
       setInviteUrl(result.acceptUrl);
       setInviteEmailed(Boolean(result.emailed));
       setInviteEmail("");
-      await load();
-      toast.success(result.emailed ? "邀请邮件已发送" : "邀请已创建");
+      const { invites } = await api<{ invites: Invite[] }>("/api/tenant/invites", { cacheTtlMs: false });
+      setInvites(invites);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -337,7 +340,7 @@ export default function TeamSettingsPage() {
       ) : null}
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
-        <DialogContent>
+        <SettingsDialogContent>
           <DialogHeader>
             <DialogTitle>邀请加入 {team.name}</DialogTitle>
             <DialogDescription className="sr-only">
@@ -348,36 +351,63 @@ export default function TeamSettingsPage() {
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
                 {inviteEmailed
-                  ? "邀请邮件已发送，仍可复制链接发给对方。链接仅在这里显示一次。"
-                  : "复制邀请链接并发送给成员。若已配置系统邮件，对方也会收到邮件。链接仅在这里显示一次。"}
+                  ? "邀请邮件已发送。链接仅显示一次。"
+                  : "请复制链接并发给成员。链接仅显示一次。"}
               </p>
               <code className="block break-all rounded-[6px] border bg-muted/40 p-3 font-mono text-xs">{inviteUrl}</code>
               <Button variant="outline" onClick={async () => { await navigator.clipboard.writeText(inviteUrl); toast.success("邀请链接已复制"); }}><Copy className="size-3.5" />复制链接</Button>
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_140px]">
-              <div className="space-y-1.5"><Label htmlFor="invite-email">邮箱</Label><Input id="invite-email" type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="name@example.com" /></div>
-              <div className="space-y-1.5"><Label htmlFor="invite-role">角色</Label><Select value={inviteRole} onValueChange={(value) => setInviteRole(value as "member" | "admin")} items={[{ value: "member", label: "成员" }, { value: "admin", label: "管理员" }]}><SelectTrigger id="invite-role" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="member">成员</SelectItem><SelectItem value="admin">管理员</SelectItem></SelectContent></Select></div>
+              <div className="space-y-2">
+                <Label htmlFor="invite-email">邮箱</Label>
+                <Input id="invite-email" type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="invite-role">角色</Label>
+                <Select
+                  value={inviteRole}
+                  onValueChange={(value) => { if (value === "member" || value === "admin") setInviteRole(value); }}
+                  items={[{ value: "member", label: "成员" }, { value: "admin", label: "管理员" }]}
+                >
+                  <SelectTrigger id="invite-role" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="member">成员</SelectItem>
+                    <SelectItem value="admin">管理员</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           )}
-          <DialogFooter>{inviteUrl ? <Button onClick={() => setInviteOpen(false)}>完成</Button> : <Button disabled={inviteBusy} onClick={() => void createInvite()}>{inviteBusy ? <Loader2 className="animate-spin" /> : null}创建邀请</Button>}</DialogFooter>
-        </DialogContent>
+          <DialogFooter>
+            {inviteUrl ? <Button onClick={() => setInviteOpen(false)}>完成</Button> : (
+              <Button disabled={inviteBusy || !inviteEmail.trim()} onClick={() => void createInvite()}>
+                {inviteBusy ? <Loader2 className="animate-spin" /> : null}创建邀请
+              </Button>
+            )}
+          </DialogFooter>
+        </SettingsDialogContent>
       </Dialog>
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent>
+        <SettingsDialogContent>
           <DialogHeader>
             <DialogTitle>永久删除“{team.name}”？</DialogTitle>
-            <DialogDescription className="sr-only">
-              确认永久删除当前团队及其全部配置
+            <DialogDescription>
+              团队内的 Space、模型、MCP、成员关系和所有配置都会永久删除。请输入团队名称确认。
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">团队内的 Space、模型、MCP、成员关系和所有配置都会永久删除。请输入团队名称确认。</p>
-            <div className="space-y-1.5"><Label htmlFor="delete-team-confirm">团队名称</Label><Input id="delete-team-confirm" value={deleteConfirm} onChange={(event) => setDeleteConfirm(event.target.value)} autoComplete="off" /></div>
+          <div className="space-y-2">
+            <Label htmlFor="delete-team-confirm">团队名称</Label>
+            <Input id="delete-team-confirm" value={deleteConfirm} onChange={(event) => setDeleteConfirm(event.target.value)} autoComplete="off" />
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setDeleteOpen(false)}>取消</Button><Button variant="destructive" disabled={deleteBusy || deleteConfirm !== team.name} onClick={() => void deleteTeam()}>{deleteBusy ? <Loader2 className="animate-spin" /> : <Trash2 />}永久删除团队</Button></DialogFooter>
-        </DialogContent>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteOpen(false)}>取消</Button>
+            <Button variant="destructive" disabled={deleteBusy || deleteConfirm !== team.name} onClick={() => void deleteTeam()}>
+              {deleteBusy ? <Loader2 className="animate-spin" /> : <Trash2 />}永久删除团队
+            </Button>
+          </DialogFooter>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );
