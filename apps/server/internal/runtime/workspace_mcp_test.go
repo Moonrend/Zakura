@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ import (
 
 func TestWorkspaceMCPProvisionAndRetiredCleanup(t *testing.T) {
 	var requests atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
@@ -78,6 +79,8 @@ func TestWorkspaceMCPProvisionAndRetiredCleanup(t *testing.T) {
 			creates++
 			mu.Unlock()
 			return map[string]any{"dockerId": "mcp-container", "name": params["name"], "status": "running", "ports": []map[string]any{{"containerPort": 3100, "hostPort": port, "protocol": "tcp"}}}, nil
+		case "docker.exec":
+			return map[string]any{"stdout": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}))}, nil
 		case "docker.inspect":
 			return map[string]any{"status": "running"}, nil
 		case "docker.stop":

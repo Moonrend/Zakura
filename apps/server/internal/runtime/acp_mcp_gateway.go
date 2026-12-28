@@ -10,10 +10,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
@@ -163,8 +163,8 @@ func (h *handler) acpConfiguredMCPCount(ctx context.Context, tenantID, spaceID, 
 }
 
 func acpMCPGatewayURL(publicURL string, containerized bool) (string, error) {
-	base, err := url.Parse(strings.TrimSpace(publicURL))
-	if err != nil || !base.IsAbs() || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && base.Scheme != "http") {
+	base, err := transport.BaseURL(strings.TrimSpace(publicURL))
+	if err != nil || containerized && base.Scheme != "https" {
 		return "", errors.New("ACP MCP requires a configured runner-reachable PublicURL")
 	}
 	if containerized && isACPLoopbackHost(base.Hostname()) {

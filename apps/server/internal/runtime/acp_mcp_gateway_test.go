@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -332,7 +333,10 @@ func TestACPMCPGatewayCapabilityAndReliableActor(t *testing.T) {
 }
 
 func TestACPMCPGatewayAggregatesIntoSingleStdioBridgeWhenAdapterLacksHTTPCapability(t *testing.T) {
-	if got, err := acpMCPGatewayURL("http://localhost:8787", true); err != nil || got != "http://host.docker.internal:8787/mcp" {
+	if _, err := acpMCPGatewayURL("http://localhost:8787", true); err == nil {
+		t.Fatal("plaintext address escaped loopback")
+	}
+	if got, err := acpMCPGatewayURL("https://localhost:8787", true); err != nil || got != "https://host.docker.internal:8787/mcp" {
 		t.Fatalf("containerized loopback PublicURL should rewrite to host.docker.internal, got %q (%v)", got, err)
 	}
 	if got, err := acpMCPGatewayURL("http://localhost:8787", false); err != nil || got != "http://localhost:8787/mcp" {
@@ -387,8 +391,19 @@ func TestACPMCPGatewayAggregatesIntoSingleStdioBridgeWhenAdapterLacksHTTPCapabil
 
 	router := chi.NewRouter()
 	router.Handle("/mcp", http.HandlerFunc(h.mcpEntry))
-	gatewayServer := httptest.NewServer(router)
-	t.Cleanup(gatewayServer.Close)
+	pki := newNodePKI(t)
+	// Model the public reverse proxy. Some system Python builds use LibreSSL
+	// without TLS 1.3. The API and mTLS listeners are tested separately.
+	edge := pki.public.Clone()
+	edge.MinVersion = tls.VersionTLS12
+	gatewayServer := testTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.TLS.Version < tls.VersionTLS12 {
+			t.Error("insecure relay connection")
+			return
+		}
+		t.Logf("MCP relay %s: %s", r.UserAgent(), tls.VersionName(r.TLS.Version))
+		router.ServeHTTP(w, r)
+	}), edge)
 	h.deps.PublicURL = gatewayServer.URL
 
 	var receivedServers []any
@@ -432,7 +447,7 @@ func TestACPMCPGatewayAggregatesIntoSingleStdioBridgeWhenAdapterLacksHTTPCapabil
 		cmdArgs = append(cmdArgs, s)
 	}
 	rawEnv, _ := desc["env"].([]any)
-	bridgeEnv := append([]string(nil), os.Environ()...)
+	bridgeEnv := append(os.Environ(), "NODE_EXTRA_CA_CERTS="+pki.trust, "SSL_CERT_FILE="+pki.trust, "CURL_CA_BUNDLE="+pki.trust)
 	var envMap = map[string]string{}
 	for _, item := range rawEnv {
 		kv, _ := item.(map[string]any)

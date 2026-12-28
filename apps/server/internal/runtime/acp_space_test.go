@@ -31,7 +31,7 @@ func TestACPConfigUsesSpaceCatalogAndPreservesMaskedSecrets(t *testing.T) {
 	if code != 200 || len(out["profiles"].([]any)) < 40 {
 		t.Fatalf("catalog: %d %#v", code, out)
 	}
-	body := map[string]any{"agents": map[string]any{"custom": map[string]any{"enabled": true, "command": "custom-acp", "setupMode": "self", "env": map[string]any{"PRIVATE_TOKEN": "env-secret"}, "managed": map[string]any{"api_key": "sk-full-secret", "base_url": "http://example.test"}}}}
+	body := map[string]any{"agents": map[string]any{"custom": map[string]any{"enabled": true, "command": "custom-acp", "setupMode": "self", "env": map[string]any{"PRIVATE_TOKEN": "env-secret"}, "managed": map[string]any{"api_key": "sk-full-secret", "base_url": "https://example.test"}}}}
 	code, out = doJSON(t, server.Client(), http.MethodPut, endpoint, token, body)
 	if code != 200 {
 		t.Fatalf("save: %d %#v", code, out)
@@ -124,7 +124,7 @@ func TestACPConfigLegacyProfilesResolveUntilSpaceIsConfigured(t *testing.T) {
 
 func TestACPZakuraRouteAutoProvisionsAndHealsSpaceGatewayKey(t *testing.T) {
 	d := testDeps(t)
-	d.PublicURL = "http://localhost:8787"
+	d.PublicURL = "https://localhost:8787"
 	token := seedTenant(t, d, "tenant")
 	store := NewStore(d)
 	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", WorkspaceKind: "host"})
@@ -168,13 +168,13 @@ func TestACPZakuraRouteAutoProvisionsAndHealsSpaceGatewayKey(t *testing.T) {
 	if !isMaskedACPSecret(respManaged["zakura_api_key"].(string)) {
 		t.Fatalf("expected masked zakura_api_key in response, got %#v", respManaged)
 	}
-	if respManaged["zakura_base_url"] != "http://host.docker.internal:8787/v1" {
+	if respManaged["zakura_base_url"] != "https://host.docker.internal:8787/v1" {
 		t.Fatalf("expected container gateway URL, got %#v", respManaged["zakura_base_url"])
 	}
 
 	// Host-executed custom command on host workspace keeps localhost.
 	hostManaged := out["config"].(map[string]any)["agents"].(map[string]any)["host-cli"].(map[string]any)["managed"].(map[string]any)
-	if hostManaged["zakura_base_url"] != "http://localhost:8787/v1" {
+	if hostManaged["zakura_base_url"] != "https://localhost:8787/v1" {
 		t.Fatalf("expected host gateway URL, got %#v", hostManaged["zakura_base_url"])
 	}
 
@@ -241,14 +241,14 @@ func TestACPZakuraRouteAutoProvisionsAndHealsSpaceGatewayKey(t *testing.T) {
 		t.Fatalf("expected existing Space to self-heal on acpProfile, got: %v", err)
 	}
 	env := stringMap(runtimeProfile["env"])
-	if !strings.HasPrefix(env["OPENAI_API_KEY"], acpManagedKeyPrefix) || env["OPENAI_BASE_URL"] != "http://host.docker.internal:8787/v1" {
+	if !strings.HasPrefix(env["OPENAI_API_KEY"], acpManagedKeyPrefix) || env["OPENAI_BASE_URL"] != "https://host.docker.internal:8787/v1" {
 		t.Fatalf("unexpected healed launch env: %#v", env)
 	}
 }
 
 func TestACPEnablingWithoutModelProviderDefaultsToZakuraAndHealsEmptyNative(t *testing.T) {
 	d := testDeps(t)
-	d.PublicURL = "http://localhost:8787"
+	d.PublicURL = "https://localhost:8787"
 	token := seedTenant(t, d, "tenant")
 	store := NewStore(d)
 	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "AutoKey", WorkspaceKind: "local"})
@@ -285,7 +285,7 @@ func TestACPEnablingWithoutModelProviderDefaultsToZakuraAndHealsEmptyNative(t *t
 		t.Fatalf("expected opencode to default to zakura route, got %#v", oc)
 	}
 	ocManaged := oc["managed"].(map[string]any)
-	if !isMaskedACPSecret(ocManaged["zakura_api_key"].(string)) || ocManaged["zakura_base_url"] != "http://host.docker.internal:8787/v1" {
+	if !isMaskedACPSecret(ocManaged["zakura_api_key"].(string)) || ocManaged["zakura_base_url"] != "https://host.docker.internal:8787/v1" {
 		t.Fatalf("expected auto-provisioned zakura key & base URL, got %#v", ocManaged)
 	}
 	ccManaged := out["config"].(map[string]any)["agents"].(map[string]any)["claude-code"].(map[string]any)["managed"].(map[string]any)
@@ -341,7 +341,7 @@ func TestACPEnablingWithoutModelProviderDefaultsToZakuraAndHealsEmptyNative(t *t
 		t.Fatalf("expected empty native opencode to self-heal with Zakura key, got: %v", err)
 	}
 	healedEnv := stringMap(healed["env"])
-	if !strings.HasPrefix(healedEnv["OPENAI_API_KEY"], acpManagedKeyPrefix) || healedEnv["OPENAI_BASE_URL"] != "http://host.docker.internal:8787/v1" {
+	if !strings.HasPrefix(healedEnv["OPENAI_API_KEY"], acpManagedKeyPrefix) || healedEnv["OPENAI_BASE_URL"] != "https://host.docker.internal:8787/v1" {
 		t.Fatalf("unexpected healed launch env: %#v", healedEnv)
 	}
 	if _, err := h.acpProfile(userCtx, "tenant", legacyAgent.ID, "claude-code"); err == nil || !strings.Contains(err.Error(), "ACP profile requires") {

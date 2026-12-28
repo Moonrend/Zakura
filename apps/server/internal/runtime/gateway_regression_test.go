@@ -178,7 +178,7 @@ func TestGatewayTransportRetryCancellation(t *testing.T) {
 	})}}
 	done := make(chan error, 1)
 	go func() {
-		_, err := gateway.doCandidate(ctx, "tenant", "chat", []byte(`{}`), ModelRoute{Model: "m"}, Upstream{Config: raw(map[string]any{"baseUrl": "http://example.test"})})
+		_, err := gateway.doCandidate(ctx, "tenant", "chat", []byte(`{}`), ModelRoute{Model: "m"}, Upstream{Config: raw(map[string]any{"baseUrl": "https://example.test"})})
 		done <- err
 	}()
 	<-called
@@ -293,7 +293,7 @@ func TestGatewayHTTPResponseReadFailures(t *testing.T) {
 				t.Fatal(spaceErr)
 			}
 			store := NewStore(d)
-			u, err := store.CreateUpstream(context.Background(), "tenant", Upstream{Name: "broken", Config: raw(map[string]any{"baseUrl": "http://example.test"})})
+			u, err := store.CreateUpstream(context.Background(), "tenant", Upstream{Name: "broken", Config: raw(map[string]any{"baseUrl": "https://example.test"})})
 			if err != nil {
 				t.Fatal(err)
 			}

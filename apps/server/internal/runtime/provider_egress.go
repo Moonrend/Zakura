@@ -3,6 +3,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +14,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
 
 type providerLookup func(context.Context, string) ([]netip.Addr, error)
@@ -107,6 +111,19 @@ func providerURL(baseURL, endpoint string, allowPrivate bool) (*url.URL, error) 
 	return u, nil
 }
 
+// Internal platform service URLs and general web fetches use the same SSRF
+// checks, but credential-bearing model and remote provider requests need TLS.
+func secureUpstreamURL(baseURL, endpoint string, allowPrivate bool) (*url.URL, error) {
+	u, err := providerURL(baseURL, endpoint, allowPrivate)
+	if err != nil {
+		return nil, errors.New("invalid or unsafe upstream URL or address")
+	}
+	if u.Scheme != "https" && !transport.AllowHTTP(u) {
+		return nil, errors.New("upstream requires HTTPS")
+	}
+	return u, nil
+}
+
 func safeProviderURL(baseURL, endpoint string) (*url.URL, error) {
 	return providerURL(baseURL, endpoint, false)
 }
@@ -126,7 +143,7 @@ func (h *handler) providerURL(baseURL, endpoint string) (*url.URL, error) {
 	if h != nil && h.service != nil && h.service.gateway != nil {
 		return h.service.gateway.providerURL(baseURL, endpoint)
 	}
-	return providerURL(baseURL, endpoint, h != nil && h.deps.AllowPrivateProviders())
+	return secureUpstreamURL(baseURL, endpoint, h != nil && h.deps.AllowPrivateProviders())
 }
 
 func (h *handler) egressHTTPClient() *http.Client {
@@ -183,7 +200,7 @@ func sameProviderRedirectHost(current, previous *url.URL) bool {
 	}
 	currentHost := strings.TrimSuffix(strings.ToLower(current.Hostname()), ".")
 	previousHost := strings.TrimSuffix(strings.ToLower(previous.Hostname()), ".")
-	return currentHost != "" && currentHost == previousHost
+	return currentHost != "" && currentHost == previousHost && current.Port() == previous.Port() && current.Scheme == previous.Scheme
 }
 
 func providerRedirectPolicy(allowPrivate bool) func(*http.Request, []*http.Request) error {
@@ -226,7 +243,12 @@ func newProviderHTTPClient(allowPrivate bool) *http.Client {
 	}
 }
 
-func newPinnedProviderHTTPClient(addr netip.Addr) *http.Client {
+func newPinnedProviderHTTPClient(addr netip.Addr, certificate string) (*http.Client, error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(certificate)) {
+		return nil, errors.New("missing stdio bridge trust; reprovision the bridge")
+	}
+
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	dialContext := func(ctx context.Context, network, address string) (net.Conn, error) {
 		_, port, err := net.SplitHostPort(address)
@@ -235,10 +257,12 @@ func newPinnedProviderHTTPClient(addr netip.Addr) *http.Client {
 		}
 		return dialer.DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
 	}
+	tr := providerTransport(dialContext)
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
 	return &http.Client{
-		Transport: providerTransport(dialContext),
+		Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("runtime MCP redirects are not allowed")
 		},
-	}
+	}, nil
 }

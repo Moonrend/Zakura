@@ -344,6 +344,7 @@ func TestTelegramAutoWebhookLifecycleAndCredentialMerge(t *testing.T) {
 }
 
 func TestTelegramEndToEndWebhookConversationAndCommands(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1") // loopback model fixture
 	d, token, _ := setup(t)
 	d.PublicURL = "https://zakura.example.test"
 	d.ProviderTestPrivate = true

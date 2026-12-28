@@ -158,7 +158,7 @@ func clientWithTimeout(client *http.Client, timeoutMs int) *http.Client {
 }
 
 func (g *Gateway) providerURL(baseURL, endpoint string) (*url.URL, error) {
-	return providerURL(baseURL, endpoint, g.allowPrivate)
+	return secureUpstreamURL(baseURL, endpoint, g.allowPrivate)
 }
 
 func (g *Gateway) providerHTTPClient() *http.Client {

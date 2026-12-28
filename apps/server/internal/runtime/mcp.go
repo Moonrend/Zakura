@@ -24,6 +24,7 @@ import (
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -234,13 +235,14 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		WorkspaceTarget *protocol.Target  `json:"workspaceTarget"`
 	}
 	var sec struct {
-		Headers          map[string]string `json:"headers"`
-		Token            string            `json:"token"`
-		APIKey           string            `json:"apiKey"`
-		AccessToken      string            `json:"access_token"`
-		AccessTokenCamel string            `json:"accessToken"`
-		BridgeToken      string            `json:"bridgeToken"`
-		Enc              string            `json:"enc"`
+		Headers           map[string]string `json:"headers"`
+		Token             string            `json:"token"`
+		APIKey            string            `json:"apiKey"`
+		AccessToken       string            `json:"access_token"`
+		AccessTokenCamel  string            `json:"accessToken"`
+		BridgeToken       string            `json:"bridgeToken"`
+		BridgeCertificate string            `json:"bridgeCertificate"`
+		Enc               string            `json:"enc"`
 	}
 	if json.Unmarshal(inst.Config, &cfg) != nil || cfg.URL == "" {
 		return nil, errors.New("MCP instance has no HTTP URL")
@@ -315,7 +317,14 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		if parseErr != nil || primaryIP.Zone() != "" || !primaryIP.IsValid() || primaryIP.IsUnspecified() || primaryIP.IsMulticast() {
 			return nil, errors.New("MCP runtime node has no usable primary address")
 		}
-		client = newPinnedProviderHTTPClient(primaryIP)
+		if safe.Scheme != "https" {
+			return nil, errors.New("legacy HTTP stdio bridge: stop and reprovision with a TLS-capable image")
+		}
+		client, e = newPinnedProviderHTTPClient(primaryIP, sec.BridgeCertificate)
+		if e != nil {
+			return nil, e
+		}
+		defer client.CloseIdleConnections()
 	}
 	relay, _ := ctx.Value(mcpRelayKey{}).(*mcpCallRelay)
 	caps := map[string]any{}
@@ -1305,7 +1314,7 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 		return fmt.Errorf("generate stdio bridge token: %w", err)
 	}
 	bridgeToken := hex.EncodeToString(tokenBytes)
-	env := map[string]string{"MCP_COMMAND": body.Command, "MCP_CWD": body.WorkingDir, "MCP_PORT": "3100", "MCP_PATH": "/mcp", "MCP_BRIDGE_TOKEN": bridgeToken}
+	env := map[string]string{"MCP_TLS_IP": primaryIP.Unmap().String(), "MCP_COMMAND": body.Command, "MCP_CWD": body.WorkingDir, "MCP_PORT": "3100", "MCP_PATH": "/mcp", "MCP_BRIDGE_TOKEN": bridgeToken}
 	args, _ := json.Marshal(body.Args)
 	env["MCP_ARGS"] = string(args)
 	for key, value := range body.Env {
@@ -1406,8 +1415,34 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	if port == 0 {
 		return cleanup(errors.New("runner did not publish stdio bridge port"))
 	}
-	endpoint := "http://" + net.JoinHostPort(primaryIP.Unmap().String(), strconv.Itoa(port)) + "/mcp"
-	if err = h.probeStdioBridge(ctx, endpoint, newPinnedProviderHTTPClient(primaryIP), bridgeToken); err != nil {
+	// Do not learn trust from the network being authenticated. Read only the
+	// public leaf through the authorized workspace RPC, before sending a token.
+	var public struct {
+		Stdout string `json:"stdout"`
+	}
+	var client *http.Client
+	for attempt := 0; attempt < 10; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return cleanup(ctx.Err())
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		params := map[string]any{"id": running.DockerID, "command": []string{"cat", localpki.BridgePublic}, "maxOutputBytes": 8192, "timeoutMs": 2000}
+		if err = remote.call(ctx, "docker.exec", params, &public); err == nil {
+			client, err = newPinnedProviderHTTPClient(primaryIP, public.Stdout)
+			if err == nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return cleanup(errors.New("cannot read stdio bridge certificate; use a TLS-capable image"))
+	}
+	defer client.CloseIdleConnections()
+	endpoint := "https://" + net.JoinHostPort(primaryIP.Unmap().String(), strconv.Itoa(port)) + "/mcp"
+	if err = h.probeStdioBridge(ctx, endpoint, client, bridgeToken); err != nil {
 		return cleanup(fmt.Errorf("stdio bridge readiness failed: %w", err))
 	}
 	envKeys := make([]string, 0, len(body.Env))
@@ -1435,6 +1470,7 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 		}
 	}
 	secMap["bridgeToken"] = bridgeToken
+	secMap["bridgeCertificate"] = public.Stdout
 	secPayload, _ := json.Marshal(secMap)
 	secEnc, encErr := secretBox(h.deps.Secret, "mcp:"+instanceID, secPayload)
 	if encErr != nil {

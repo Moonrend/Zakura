@@ -51,10 +51,10 @@ jobs:
       - name: Build native stdio bridge images
         run: |
           set -euo pipefail
-          docker build --file Dockerfile.stdio --target npm --tag zakura/stdio-bridge-node:ci .
-          docker build --file Dockerfile.stdio --target pypi --tag zakura/stdio-bridge-python:ci .
-          docker build --file Dockerfile.stdio --target oci --tag zakura/stdio-bridge-oci:ci .
-          docker build --file Dockerfile.stdio --target binary --tag zakura/stdio-bridge-binary:ci .
+          docker build --file Dockerfile.stdio --target npm --tag zakura/stdio-bridge-node:ci ../..
+          docker build --file Dockerfile.stdio --target pypi --tag zakura/stdio-bridge-python:ci ../..
+          docker build --file Dockerfile.stdio --target oci --tag zakura/stdio-bridge-oci:ci ../..
+          docker build --file Dockerfile.stdio --target binary --tag zakura/stdio-bridge-binary:ci ../..
       - name: Boot and health-check every stdio bridge image
         run: |
           set -euo pipefail
@@ -70,12 +70,15 @@ jobs:
           for item in "${images[@]}"; do
             image="${item%%|*}"
             command="${item#*|}"
-            id="$(docker run -d -p 127.0.0.1::3100 -e MCP_COMMAND="$command" "$image")"
+            export MCP_BRIDGE_TOKEN="$(openssl rand -hex 32)"
+            id="$(docker run -d -p 127.0.0.1::3100 -e MCP_TLS_IP=127.0.0.1 -e MCP_BRIDGE_TOKEN -e MCP_COMMAND="$command" "$image")"
             containers+=("$id")
             port="$(docker port "$id" 3100/tcp | awk -F: 'NR == 1 { print $NF }')"
             test -n "$port"
             for attempt in $(seq 1 30); do
-              if curl --fail --silent "http://127.0.0.1:${port}/health" | grep -q '"ok":true'; then break; fi
+              cert="$RUNNER_TEMP/$id.crt"
+              if docker exec "$id" cat /tmp/zakura-bridge-tls/server.crt > "$cert" &&
+                printf 'Authorization: Bearer %s\n' "$MCP_BRIDGE_TOKEN" | curl --fail --silent --cacert "$cert" --header @- "https://127.0.0.1:${port}/health" | grep -q '"ok":true'; then break; fi
               if [ "$attempt" = 30 ]; then docker logs "$id"; exit 1; fi
               sleep 1
             done
@@ -125,6 +128,7 @@ jobs:
         env:
           ZAKURA_SECRET: 0123456789abcdef0123456789abcdef
           DATABASE_URL: postgres://zakura:zakura-test-only@127.0.0.1:5432/zakura_browser?sslmode=disable
+          ZAKURA_DEV_HTTP: "1"
           LISTEN_ADDR: 127.0.0.1:8787
           PUBLIC_BASE_URL: http://127.0.0.1:8787
           WEB_PUBLIC_URL: http://127.0.0.1:3001

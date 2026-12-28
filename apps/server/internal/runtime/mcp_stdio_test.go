@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -183,7 +184,7 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 	var bridgeInit, bridgeList, bridgeDelete atomic.Int64
 	var expectedBridgeToken atomic.Value
 	expectedBridgeToken.Store("")
-	bridgeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bridgeServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if want, _ := expectedBridgeToken.Load().(string); want != "" {
 			if r.Header.Get("Authorization") != "Bearer "+want {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -309,6 +310,8 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 				if container != nil {
 					result = []any{container}
 				}
+			case "docker.exec":
+				result = map[string]any{"stdout": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: bridgeServer.Certificate().Raw}))}
 			case "docker.inspect":
 				result = container
 			case "docker.stop":

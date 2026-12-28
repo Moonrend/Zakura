@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/integrations"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 )
 
 func main() {
@@ -39,6 +40,10 @@ func main() {
 	if path == "" {
 		path = "/mcp"
 	}
+	if strings.TrimSpace(os.Getenv("MCP_BRIDGE_TOKEN")) == "" {
+		log.Error("MCP_BRIDGE_TOKEN is required")
+		os.Exit(2)
+	}
 	bridge, err := integrations.NewStdioBridge(integrations.StdioBridgeOptions{
 		Command:     command,
 		Args:        args,
@@ -53,7 +58,13 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	identity, err := localpki.Bridge(localpki.BridgeDir, os.Getenv("MCP_TLS_IP"))
+	if err != nil {
+		log.Error("invalid bridge TLS configuration", "error", err)
+		os.Exit(2)
+	}
 	srv := &http.Server{
+		TLSConfig:         identity,
 		Addr:              ":" + strconv.Itoa(port),
 		Handler:           bridge,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -65,7 +76,7 @@ func main() {
 	}
 	go func() {
 		log.Info("stdio bridge listening", "address", srv.Addr, "path", path, "command", command)
-		if serveErr := srv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := srv.ListenAndServeTLS("", ""); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			log.Error("stdio bridge failed", "error", serveErr)
 			cancel()
 		}

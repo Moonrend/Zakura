@@ -44,7 +44,7 @@ func newInMemoryGroupHarness(t *testing.T, modelHandler func(reqBody map[string]
 	up, err := store.CreateUpstream(ctx, "tenant", Upstream{
 		Name:     "inmem-model",
 		Protocol: "openai",
-		Config:   raw(map[string]any{"baseUrl": "http://inmem.model.local"}),
+		Config:   raw(map[string]any{"baseUrl": "https://inmem.model.local"}),
 	})
 	if err != nil {
 		t.Fatal(err)

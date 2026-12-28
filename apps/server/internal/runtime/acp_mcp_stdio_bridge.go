@@ -78,12 +78,13 @@ fi
 set -u
 tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t zakura-mcp)"
 sid=""
+bridge_headers() {
+  printf 'Authorization: Bearer %s\n' "$ZAKURA_MCP_TOKEN"
+  if [ -n "$sid" ]; then printf 'Mcp-Session-Id: %s\n' "$sid"; fi
+}
 cleanup() {
   if [ -n "$sid" ] && command -v curl >/dev/null 2>&1; then
-    curl -sS -m 2 -X DELETE \
-      -H "Authorization: Bearer $ZAKURA_MCP_TOKEN" \
-      -H "Mcp-Session-Id: $sid" \
-      "$ZAKURA_MCP_URL" >/dev/null 2>&1 || true
+    bridge_headers | curl -q -sS -m 2 -X DELETE -H @- "$ZAKURA_MCP_URL" >/dev/null 2>&1 || true
   fi
   rm -rf "$tmpdir" >/dev/null 2>&1 || true
 }
@@ -98,26 +99,13 @@ while IFS= read -r line || [ -n "$line" ]; do
   body="$tmpdir/b.$seq"
   req="$tmpdir/r.$seq"
   printf '%s' "$line" >"$req"
-  if [ -n "$sid" ]; then
-    code="$(curl -sS -N -D "$hdr" -o "$body" -w '%{http_code}' \
-      -X POST \
-      -H "Authorization: Bearer $ZAKURA_MCP_TOKEN" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "MCP-Protocol-Version: 2025-06-18" \
-      -H "Mcp-Session-Id: $sid" \
-      --data-binary "@$req" \
-      "$ZAKURA_MCP_URL" 2>/dev/null || printf '000')"
-  else
-    code="$(curl -sS -N -D "$hdr" -o "$body" -w '%{http_code}' \
-      -X POST \
-      -H "Authorization: Bearer $ZAKURA_MCP_TOKEN" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "MCP-Protocol-Version: 2025-06-18" \
-      --data-binary "@$req" \
-      "$ZAKURA_MCP_URL" 2>/dev/null || printf '000')"
-  fi
+  code="$(bridge_headers | curl -q -sS -N -D "$hdr" -o "$body" -w '%{http_code}' \
+    -X POST -H @- \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "MCP-Protocol-Version: 2025-06-18" \
+    --data-binary "@$req" \
+    "$ZAKURA_MCP_URL" 2>/dev/null || printf '000')"
   if [ -f "$hdr" ]; then
     nsid="$(awk 'tolower($1)=="mcp-session-id:" { sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print; exit }' "$hdr")"
     [ -n "$nsid" ] && sid="$nsid"
@@ -190,7 +178,7 @@ async function forward(rawLine, msg, hasId, isInit) {
   }
   let res;
   try {
-    res = await fetch(url, { method: "POST", headers, body: rawLine });
+    res = await fetch(url, { redirect: "error", method: "POST", headers, body: rawLine });
   } catch (err) {
     if (hasId) writeError(msg.id, -32603, err && err.message ? err.message : String(err));
     return;
@@ -270,7 +258,7 @@ async function closeSession() {
   await Promise.allSettled([...inFlight]);
   if (sessionId) {
     try {
-      await fetch(url, {
+      await fetch(url, { redirect: "error",
         method: "DELETE",
         headers: { Authorization: "Bearer " + token, "Mcp-Session-Id": sessionId },
         signal: AbortSignal.timeout(2000),
@@ -312,8 +300,14 @@ process.on("SIGINT", () => {
 });
 `
 
-const acpMCPStdioBridgePY = `import json, os, sys, threading, urllib.error, urllib.request
+const acpMCPStdioBridgePY = `import json, os, ssl, sys, threading, urllib.error, urllib.request
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+tls_context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or None)
+opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=tls_context))
 url = os.environ.get("ZAKURA_MCP_URL", "")
 token = os.environ.get("ZAKURA_MCP_TOKEN", "")
 if not url or not token:
@@ -385,7 +379,7 @@ def forward(raw_line, msg, has_id, is_init, wait_init):
             headers["Mcp-Session-Id"] = sid
         req = urllib.request.Request(url, data=raw_line.encode("utf-8"), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            with opener.open(req, timeout=300) as resp:
                 nsid = resp.headers.get("Mcp-Session-Id")
                 if nsid:
                     with session_lock:
@@ -449,7 +443,7 @@ with session_lock:
 if sid:
     try:
         req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "Mcp-Session-Id": sid}, method="DELETE")
-        with urllib.request.urlopen(req, timeout=2):
+        with opener.open(req, timeout=2):
             pass
     except Exception:
         pass

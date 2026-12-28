@@ -11,10 +11,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 )
@@ -148,6 +148,13 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 			return nil, errors.New("ACP profile requires " + field.Label)
 		}
 	}
+	for key, raw := range setup.Managed {
+		if (key == "base_url" || key == "zakura_base_url") && raw != "" {
+			if _, err := transport.BaseURL(strings.TrimSpace(raw)); err != nil {
+				return nil, errors.New("ACP provider requires a trusted HTTPS base URL")
+			}
+		}
+	}
 	launch := resolveACPLaunch(profile, setup)
 	if strings.TrimSpace(launch.Command) == "" {
 		return nil, errors.New("ACP profile command required")
@@ -193,8 +200,8 @@ func acpZakuraGatewayBaseURL(publicURL string, containerAdapter bool) string {
 	if trimmed == "" {
 		return ""
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil || !u.IsAbs() || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	u, err := transport.BaseURL(trimmed)
+	if err != nil || containerAdapter && u.Scheme != "https" {
 		return ""
 	}
 	if containerAdapter && isACPLoopbackHost(u.Hostname()) {
