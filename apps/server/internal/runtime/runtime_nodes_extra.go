@@ -243,7 +243,7 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
 	if token == "" {
-		httpx.Error(w, http.StatusBadRequest, "registration token is no longer available; recreate the node")
+		h.runnerInstallExpired(w, r)
 		return
 	}
 	h.writeRunnerInstallInfo(w, r, node, token)

@@ -148,6 +148,7 @@ func (h *handler) registerWorkspace(r chi.Router) {
 	r.Delete("/runtime-nodes/{id}", h.deleteRuntimeNode)
 	r.Get("/runtime-nodes/mesh-status", h.runtimeMeshStatus)
 	r.Get("/runtime-nodes/{id}/install", h.runtimeInstallInfo)
+	r.Post("/runtime-nodes/{id}/install/reissue", h.reissueRuntimeNodeInstall)
 	r.Get("/runtime-nodes/{id}/detail", h.runtimeNodeDetail)
 	r.Get("/runtime-nodes/{id}/version", h.runtimeNodeVersion)
 	r.Get("/runtime-nodes/{id}/update-runner", h.runtimeUpdateInfo)
