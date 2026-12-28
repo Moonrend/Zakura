@@ -151,6 +151,7 @@ export default function TeamsSettingsPage() {
       />
 
       <SettingsSection>
+        {!list.length ? <p className="text-sm text-muted-foreground">暂无团队</p> : null}
         <ul className="divide-y">
           {list.map((item) => (
             <li
@@ -170,7 +171,7 @@ export default function TeamsSettingsPage() {
                 </div>
               </div>
               <div className="flex gap-2">
-                {!item.tenant.onboardingCompleted ? (
+                {item.tenant.id === currentId && !item.tenant.onboardingCompleted ? (
                   <Button
                     size="sm"
                     variant="outline"
@@ -187,7 +188,7 @@ export default function TeamsSettingsPage() {
                     disabled={busy}
                     onClick={() => void switchTo(item.tenant.id)}
                   >
-                    切换
+                    {item.tenant.onboardingCompleted ? "切换" : "切换并继续引导"}
                   </Button>
                 ) : null}
               </div>
