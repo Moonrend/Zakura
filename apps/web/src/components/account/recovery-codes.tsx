@@ -27,7 +27,7 @@ export function RecoveryCodesView({ codes }: { codes: string[] }) {
 
   return (
     <div className="space-y-3">
-      <ul className="grid grid-cols-2 gap-1.5 rounded-lg border bg-muted/30 p-3 font-mono text-xs tabular-nums">
+      <ul className="grid grid-cols-2 gap-2 rounded-[6px] border p-3 font-mono text-xs tabular-nums">
         {codes.map((code) => (
           <li key={code}>{code}</li>
         ))}

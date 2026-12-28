@@ -10,7 +10,6 @@ import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -124,7 +123,7 @@ export default function TeamsSettingsPage() {
     return <PageLoading />;
   }
 
-  if (!multiTenant) return null;
+  if (!multiTenant) return <Button variant="outline" onClick={() => void load()}>重新加载团队</Button>;
 
   return (
     <div className="settings-page">
@@ -137,7 +136,7 @@ export default function TeamsSettingsPage() {
           render={<Link href="/dashboard/settings/team" />}
         >
           <ArrowLeft className="size-3.5" />
-          团队与成员
+          返回团队
         </Button>
       </div>
 
@@ -151,22 +150,22 @@ export default function TeamsSettingsPage() {
         }
       />
 
-      <SettingsSection title="团队列表">
-        <ul className="divide-y divide-border/70 rounded-xl bg-surface-2/60 ring-1 ring-border/65">
+      <SettingsSection>
+        <ul className="divide-y">
           {list.map((item) => (
             <li
               key={item.tenant.id}
-              className="flex items-center justify-between gap-3 px-4 py-3"
+              className="flex items-center justify-between gap-3 py-3"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium">{item.tenant.name}</span>
+                  <span className="wrap-anywhere text-sm font-medium">{item.tenant.name}</span>
                   {item.tenant.id === currentId ? (
-                    <Badge variant="secondary">当前</Badge>
+                    <span className="shrink-0 text-xs text-muted-foreground">当前</span>
                   ) : null}
                 </div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
-                  {item.tenant.slug} · {ROLE_LABELS[item.role] ?? item.role}
+                  {ROLE_LABELS[item.role] ?? item.role}
                   {!item.tenant.onboardingCompleted ? " · 未完成引导" : ""}
                 </div>
               </div>
@@ -211,7 +210,6 @@ export default function TeamsSettingsPage() {
               id="tenant-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如 Acme"
             />
           </div>
           <DialogFooter>

@@ -125,9 +125,9 @@ export function TotpSetupDialog({
             {step === "intro"
               ? "登录时除了密码，还要输入验证器上的 6 位数字。"
               : step === "scan"
-                ? "用 1Password、Google Authenticator 或系统密码应用扫描。扫不了就手动输入密钥。"
+                ? "用验证器扫描二维码，或手动输入密钥。"
                 : step === "verify"
-                  ? "验证器会每 30 秒刷新一次。输入当前显示的 6 位数字。"
+                  ? "输入验证器显示的 6 位数字，每 30 秒更新。"
                   : "这些码只显示一次。验证器丢失时，用它们登录。每个只能用一次。"}
           </DialogDescription>
         </DialogHeader>

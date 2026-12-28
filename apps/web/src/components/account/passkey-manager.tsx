@@ -152,7 +152,7 @@ export function PasskeyManagerDialog({
           <DialogHeader>
             <DialogTitle>通行密钥</DialogTitle>
             <DialogDescription>
-              本机指纹、面容或硬件密钥。登录时可直接免密登录，也可作为第二验证因素。
+              使用指纹、面容或硬件密钥登录或完成两步验证。
             </DialogDescription>
           </DialogHeader>
 
@@ -237,7 +237,7 @@ export function PasskeyManagerDialog({
           <DialogHeader>
             <DialogTitle>添加通行密钥</DialogTitle>
             <DialogDescription>
-              名称仅用于在列表中区分设备，点击继续后将调起系统验证。
+              继续后，系统会验证你的身份。
             </DialogDescription>
           </DialogHeader>
 

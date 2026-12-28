@@ -5,14 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Copy,
-  Crown,
   Loader2,
   MailPlus,
   MoreHorizontal,
-  ShieldCheck,
   Trash2,
-  UserRound,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, setSession } from "@/lib/api";
@@ -20,7 +16,7 @@ import { type Person } from "@/lib/people";
 import { useMe } from "@/components/me-context";
 import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
 import { UserAvatar } from "@/components/user-avatar";
-import { Badge } from "@/components/ui/badge";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -76,6 +72,7 @@ const roleLabels = { owner: "所有者", admin: "管理员", member: "成员" } 
 export default function TeamSettingsPage() {
   const me = useMe();
   const router = useRouter();
+  const { confirm } = useConfirmDialog();
   const [team, setTeam] = useState<TeamInfo | null>(null);
   const [name, setName] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
@@ -189,7 +186,12 @@ export default function TeamSettingsPage() {
     }
   }
 
-  async function removeMember(id: string) {
+  async function removeMember(id: string, email: string) {
+    if (!(await confirm({
+      title: `将 ${email} 移出团队？`,
+      description: "该成员将立即失去团队访问权限。",
+      confirmLabel: "移出团队",
+    }))) return;
     try {
       await api(`/api/tenant/members/${id}`, { method: "DELETE" });
       setMembers((items) => items.filter((item) => item.id !== id));
@@ -227,199 +229,117 @@ export default function TeamSettingsPage() {
   }
 
   const peopleById = new Map(people.map((person) => [person.id, person]));
-  const totalCount = canLoadMembers ? members.length : people.length;
-  const memberSummary = `${totalCount} 位成员${invites.length ? ` · ${invites.length} 个待接受邀请` : ""}`;
+  const roster = canLoadMembers
+    ? members.map((member) => {
+        const id = member.userId ?? member.user.id;
+        return { ...peopleById.get(id), ...member.user, id, role: member.role, memberId: member.id };
+      })
+    : people.map((person) => ({ ...person, memberId: null }));
 
-  if (loading || !team) {
-    return <PageLoading />;
-  }
+  if (loading) return <PageLoading />;
+  if (!team) return <Button variant="outline" onClick={() => void load()}>重新加载团队</Button>;
 
   return (
     <div className="settings-page">
       <SettingsHeader
-        title="团队与成员"
-        actions={me.multiTenant ? (
-          <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/settings/teams" />}>
-            <Users className="size-3.5" />所有团队
-          </Button>
-        ) : null}
+        title="团队"
+        actions={
+          <>
+            {me.multiTenant ? (
+              <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/settings/teams" />}>
+                所有团队
+              </Button>
+            ) : null}
+            {canLoadMembers ? (
+              <Button size="sm" onClick={() => {
+                setInviteUrl(null);
+                setInviteEmailed(false);
+                setInviteOpen(true);
+              }}>
+                <MailPlus />邀请成员
+              </Button>
+            ) : null}
+          </>
+        }
       />
 
-      <SettingsSection title="团队资料">
-        <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(220px,.7fr)]">
-          <div className="space-y-1.5">
-            <Label htmlFor="team-name">团队名称</Label>
-            <Input id="team-name" value={name} disabled={!canManage} onChange={(event) => setName(event.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="team-slug">团队标识</Label>
-            <Input id="team-slug" value={team.slug} disabled className="font-mono text-xs" />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant="secondary">{roleLabels[team.role]}</Badge>
-            {!team.onboardingCompleted ? <Link href="/onboarding" className="underline underline-offset-2">继续团队引导</Link> : <span>团队已完成设置</span>}
-          </div>
-          {canManage ? (
-            <Button size="sm" disabled={saving || !name.trim() || name.trim() === team.name} onClick={() => void saveTeam()}>
-              {saving ? <Loader2 className="animate-spin" /> : null}保存更改
+      <SettingsSection>
+        {canManage ? (
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-0 flex-1 basis-44 space-y-2">
+              <Label htmlFor="team-name">团队名称</Label>
+              <Input id="team-name" value={name} onChange={(event) => setName(event.target.value)} />
+            </div>
+            <Button size="sm" variant="outline" disabled={saving || !name.trim() || name.trim() === team.name} onClick={() => void saveTeam()}>
+              {saving ? <Loader2 className="animate-spin" /> : null}保存名称
             </Button>
-          ) : null}
-        </div>
+          </div>
+        ) : <p className="text-sm">{team.name} · {roleLabels[team.role]}</p>}
+        {!team.onboardingCompleted ? <Link href="/onboarding" className="text-sm underline underline-offset-2">继续团队引导</Link> : null}
       </SettingsSection>
 
-      {canLoadMembers ? (
-        <SettingsSection
-          title="成员"
-          description={memberSummary}
-          action={<Button size="sm" onClick={() => { setInviteUrl(null); setInviteEmailed(false); setInviteOpen(true); }}><MailPlus className="size-3.5" />邀请成员</Button>}
-        >
-          <div className="divide-y">
-            {members.map((member) => {
-              const userId = member.userId ?? member.user.id;
-              const person = peopleById.get(userId);
-              const href = `/dashboard/people/${encodeURIComponent(userId)}`;
-              return (
-                <div key={member.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-                  <Link href={href} className="shrink-0">
-                    <UserAvatar
-                      userId={userId}
-                      name={member.user.name}
-                      email={member.user.email}
-                      avatarRev={person?.avatarRev}
-                    />
-                  </Link>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <Link
-                        href={href}
-                        className="truncate text-sm font-medium hover:underline"
-                      >
-                        {member.user.name || member.user.email}
-                      </Link>
-                      {userId === me.user?.id ? (
-                        <Badge variant="secondary">我</Badge>
-                      ) : null}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {[person?.title, member.user.email].filter(Boolean).join(" · ")}
-                    </div>
+      <SettingsSection title={`成员（${roster.length}）`}>
+        <ul className="divide-y">
+          {roster.map(({ id, name, email, avatarRev, title, role, memberId }) => (
+            <li key={id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+              <Link className="group flex min-w-0 flex-1 items-center gap-3" href={`/dashboard/people/${encodeURIComponent(id)}`}>
+                <UserAvatar userId={id} name={name} email={email} avatarRev={avatarRev} />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium group-hover:underline">
+                    {name || email}{id === me.user?.id ? "（我）" : ""}
                   </div>
-                  <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-                    {member.role === "owner" ? <Crown className="size-3.5" /> : member.role === "admin" ? <ShieldCheck className="size-3.5" /> : <UserRound className="size-3.5" />}
-                    {roleLabels[member.role]}
-                  </div>
-                  {member.role !== "owner" ? (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="成员操作" />}><MoreHorizontal /></DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => void updateMemberRole(member.id, member.role === "admin" ? "member" : "admin")}>
-                          {member.role === "admin" ? "设为普通成员" : "设为管理员"}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem variant="destructive" onClick={() => void removeMember(member.id)}>移出团队</DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  ) : <div className="w-8" />}
+                  <div className="text-[13px] text-muted-foreground">{[title, name && email].filter(Boolean).join(" · ")}</div>
                 </div>
-              );
-            })}
-          </div>
-
-          {invites.length ? (
-            <div className="border-t pt-3">
-              <div className="mb-2 text-xs font-medium text-muted-foreground">待接受邀请</div>
-              <div className="space-y-1">
-                {invites.map((invite) => (
-                  <div key={invite.id} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted/50">
-                    <MailPlus className="size-4 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate text-sm">{invite.email}</span>
-                    <Badge variant="outline">{roleLabels[invite.role]}</Badge>
-                    <Button size="sm" variant="ghost" onClick={() => void revokeInvite(invite.id)}>撤销</Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </SettingsSection>
-      ) : (
-        <SettingsSection
-          title="成员"
-          description={people.length > 0 ? memberSummary : undefined}
-        >
-          {people.length > 0 ? (
-            <div className="divide-y">
-              {people.map((person) => {
-                const href = `/dashboard/people/${encodeURIComponent(person.id)}`;
-                const roleKey = person.role as keyof typeof roleLabels;
-                return (
-                  <div key={person.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-                    <Link href={href} className="shrink-0">
-                      <UserAvatar
-                        userId={person.id}
-                        name={person.name}
-                        email={person.email}
-                        avatarRev={person.avatarRev}
-                      />
-                    </Link>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <Link
-                          href={href}
-                          className="truncate text-sm font-medium hover:underline"
-                        >
-                          {person.name || person.email}
-                        </Link>
-                        {person.id === me.user?.id ? (
-                          <Badge variant="secondary">我</Badge>
-                        ) : null}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {[person.title, person.email].filter(Boolean).join(" · ")}
-                      </div>
-                    </div>
-                    <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-                      {person.role === "owner" ? <Crown className="size-3.5" /> : person.role === "admin" ? <ShieldCheck className="size-3.5" /> : <UserRound className="size-3.5" />}
-                      {roleLabels[roleKey] ?? person.role}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {canManage
-                ? "当前部署无需单独邀请成员。"
-                : `你是${roleLabels[team.role]}，请联系管理员调整成员。`}
-            </p>
-          )}
-        </SettingsSection>
-      )}
-
-      <SettingsSection title="危险操作" className="border-destructive/30">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-medium">删除这个团队</div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {team.isDefault
-                ? "默认团队不能删除。"
-                : teamCount <= 1
-                  ? "至少保留一个团队。"
-                  : team.role !== "owner"
-                    ? "仅所有者可删除。"
-                    : "不可撤销；删除后切换到其他团队。"}
-            </p>
-          </div>
-          <Button size="sm" variant="destructive" disabled={!canDelete} onClick={() => { setDeleteConfirm(""); setDeleteOpen(true); }}>
-            <Trash2 className="size-3.5" />删除团队
-          </Button>
-        </div>
+              </Link>
+              <span className="shrink-0 text-[13px] text-muted-foreground">{roleLabels[role as keyof typeof roleLabels] ?? role}</span>
+              {memberId && role !== "owner" ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`${name || email} 的成员操作`} />}><MoreHorizontal /></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => void updateMemberRole(memberId, role === "admin" ? "member" : "admin")}>
+                      {role === "admin" ? "设为普通成员" : "设为管理员"}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onClick={() => void removeMember(memberId, email)}>移出团队</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : canLoadMembers ? <span className="w-7" /> : null}
+            </li>
+          ))}
+        </ul>
+        {!roster.length ? <p className="text-sm text-muted-foreground">暂无可显示的成员</p> : null}
       </SettingsSection>
+
+      {canLoadMembers && invites.length ? (
+        <SettingsSection title="待接受邀请">
+          <ul className="divide-y">
+            {invites.map((invite) => (
+              <li key={invite.id} className="flex items-center gap-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">{invite.email}</span>
+                <span className="text-[13px] text-muted-foreground">{roleLabels[invite.role]}</span>
+                <Button size="sm" variant="ghost" aria-label={`撤销 ${invite.email} 的邀请`} onClick={() => void revokeInvite(invite.id)}>撤销</Button>
+              </li>
+            ))}
+          </ul>
+        </SettingsSection>
+      ) : null}
+
+      {team.role === "owner" && me.multiTenant ? (
+        <SettingsSection>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] text-muted-foreground">
+              {team.isDefault ? "默认团队不能删除。" : teamCount <= 1 ? "至少保留一个团队。" : "删除后无法恢复，将切换到其他团队。"}
+            </p>
+            <Button size="sm" variant="destructive" disabled={!canDelete} onClick={() => { setDeleteConfirm(""); setDeleteOpen(true); }}>
+              <Trash2 />删除团队
+            </Button>
+          </div>
+        </SettingsSection>
+      ) : null}
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>邀请成员加入 {team.name}</DialogTitle>
+            <DialogTitle>邀请加入 {team.name}</DialogTitle>
             <DialogDescription className="sr-only">
               通过邮箱链接邀请新成员加入当前团队
             </DialogDescription>
@@ -431,13 +351,13 @@ export default function TeamSettingsPage() {
                   ? "邀请邮件已发送，仍可复制链接发给对方。链接仅在这里显示一次。"
                   : "复制邀请链接并发送给成员。若已配置系统邮件，对方也会收到邮件。链接仅在这里显示一次。"}
               </p>
-              <code className="block break-all rounded-lg border bg-muted/40 p-3 font-mono text-xs">{inviteUrl}</code>
+              <code className="block break-all rounded-[6px] border bg-muted/40 p-3 font-mono text-xs">{inviteUrl}</code>
               <Button variant="outline" onClick={async () => { await navigator.clipboard.writeText(inviteUrl); toast.success("邀请链接已复制"); }}><Copy className="size-3.5" />复制链接</Button>
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_140px]">
               <div className="space-y-1.5"><Label htmlFor="invite-email">邮箱</Label><Input id="invite-email" type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="name@example.com" /></div>
-              <div className="space-y-1.5"><Label>角色</Label><Select value={inviteRole} onValueChange={(value) => setInviteRole(value as "member" | "admin")} items={[{ value: "member", label: "成员" }, { value: "admin", label: "管理员" }]}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="member">成员</SelectItem><SelectItem value="admin">管理员</SelectItem></SelectContent></Select></div>
+              <div className="space-y-1.5"><Label htmlFor="invite-role">角色</Label><Select value={inviteRole} onValueChange={(value) => setInviteRole(value as "member" | "admin")} items={[{ value: "member", label: "成员" }, { value: "admin", label: "管理员" }]}><SelectTrigger id="invite-role" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="member">成员</SelectItem><SelectItem value="admin">管理员</SelectItem></SelectContent></Select></div>
             </div>
           )}
           <DialogFooter>{inviteUrl ? <Button onClick={() => setInviteOpen(false)}>完成</Button> : <Button disabled={inviteBusy} onClick={() => void createInvite()}>{inviteBusy ? <Loader2 className="animate-spin" /> : null}创建邀请</Button>}</DialogFooter>

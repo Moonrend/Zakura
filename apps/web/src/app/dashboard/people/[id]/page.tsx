@@ -10,7 +10,7 @@ import { formatWhen } from "@/lib/device-from-ua";
 import { useMe } from "@/components/me-context";
 import { ROLE_LABELS, personName, type Person } from "@/lib/people";
 import { UserAvatar } from "@/components/user-avatar";
-import { Badge } from "@/components/ui/badge";
+import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -45,7 +45,7 @@ export default function PersonPage() {
       <div className="space-y-4">
         <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
           <ArrowLeft />
-          返回团队与成员
+          返回团队
         </Button>
         <p className="text-sm text-muted-foreground">找不到这个人，可能已经离开团队。</p>
       </div>
@@ -59,10 +59,10 @@ export default function PersonPage() {
     <div className="space-y-6">
       <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
         <ArrowLeft />
-        团队与成员
+        团队
       </Button>
 
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+      <div className="flex items-start gap-4">
         <UserAvatar
           userId={person.id}
           name={person.name}
@@ -71,18 +71,8 @@ export default function PersonPage() {
           size="xl"
         />
         <div className="min-w-0 flex-1 space-y-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">{personName(person)}</h1>
-              {mine ? <Badge variant="secondary">我</Badge> : null}
-            </div>
-            {person.title ? <p className="text-sm text-muted-foreground">{person.title}</p> : null}
-          </div>
-          {person.bio ? (
-            <p className="max-w-prose text-sm leading-relaxed">{person.bio}</p>
-          ) : (
-            <p className="text-sm text-muted-foreground">{mine ? "还没写简介。到账户页补上。" : "还没写简介。"}</p>
-          )}
+          <SettingsHeader title={personName(person)} description={person.title} />
+          {person.bio ? <p className="max-w-prose text-sm leading-6 whitespace-pre-wrap">{person.bio}</p> : null}
           {mine ? (
             <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/settings/account" />}>
               编辑资料
@@ -91,11 +81,11 @@ export default function PersonPage() {
         </div>
       </div>
 
-      <dl className="grid gap-3 rounded-lg border p-4 text-sm sm:grid-cols-2">
+      <dl className="grid gap-4 border-t pt-5 text-sm sm:grid-cols-2">
         <div className="space-y-1">
           <dt className="text-xs text-muted-foreground">邮箱</dt>
           <dd className="flex items-center gap-1.5">
-            <span className="min-w-0 truncate">{person.email}</span>
+            <span className="min-w-0 wrap-anywhere">{person.email}</span>
             <Button
               size="icon-xs"
               variant="ghost"

@@ -91,7 +91,7 @@ export function EmailMfaEnrollDialog({
           <DialogTitle>启用邮箱验证码</DialogTitle>
           <DialogDescription>
             {step === "intro"
-              ? "登录时会把 6 位验证码发到你的邮箱，输入后完成第二因素。"
+              ? "登录时需输入发到邮箱的 6 位验证码。"
               : "验证码 10 分钟内有效。输入邮箱里收到的 6 位数字。"}
           </DialogDescription>
         </DialogHeader>
