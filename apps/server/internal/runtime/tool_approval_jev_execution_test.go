@@ -129,8 +129,12 @@ func TestToolApprovalJevExecutionPaths(t *testing.T) {
 						t.Fatal(err)
 					}
 					rt := &acpLiveRuntime{manager: &acpRuntimeManager{h: h}, tenantID: "tenant", agentID: a.ID, sid: session.ID, spaceID: space.ID, acpSessionID: "protocol-session", runner: runner, currentRunID: run.ID, workingDir: "/workspace", processID: "adapter", writeMethod: "host.pty.write", done: make(chan struct{}), terminals: map[string]*acpTerminal{}, inbound: map[string]acpInbound{}}
-					var stopOnce sync.Once
-					stop = func() { stopOnce.Do(func() { close(rt.done) }) }
+					stop = sync.OnceFunc(func() {
+						// Match close: a cancelled callback cannot deliver its reply,
+						// but the adapter is already being torn down.
+						rt.retiring.Store(true)
+						close(rt.done)
+					})
 					defer stop()
 					params := map[string]any{"sessionId": "protocol-session", "path": "/workspace/file", "content": "pending write", "command": "printf", "args": []any{"hello"}, "toolCall": map[string]any{"toolCallId": "call", "kind": "read", "title": "Read file"}, "options": []any{map[string]any{"optionId": "permanent", "kind": "allow_always"}, map[string]any{"optionId": "once", "kind": "allow_once"}, map[string]any{"optionId": "no", "kind": "reject_once"}}}
 					go func() {
