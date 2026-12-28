@@ -92,7 +92,9 @@ func TestACPInfrastructureStartRetainsUnknownEffects(t *testing.T) {
 			h = builtinToolHarness(t, d, "rnr_acp-infrastructure", func(method string, params map[string]any) (any, error) {
 				switch method {
 				case "sys.info":
-					return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+					return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+				case "host.fs.reserveHome":
+					return map[string]any{"created": true, "private": true}, nil
 				case "host.fs.list":
 					return map[string]any{"entries": []any{}}, nil
 				case "docker.images":
@@ -144,6 +146,7 @@ func TestACPInfrastructureStartRetainsUnknownEffects(t *testing.T) {
 			profile := map[string]any{"command": "fake-adapter"}
 			if phase != "host-start" {
 				profile["image"] = "fixture-adapter"
+				profile["setup"] = acpSetup{ID: "codex", SetupMode: "oauth"}
 			}
 			manager := &acpRuntimeManager{h: h}
 			if _, err = manager.start(context.Background(), "tenant", agent.ID, session.ID, "codex", "", session, profile); err == nil {

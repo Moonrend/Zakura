@@ -103,58 +103,60 @@ type acpInbound struct {
 }
 
 type acpLiveRuntime struct {
-	loginHome                string // registry HOME for native login checks, before shell overrides
-	shell                    *acpShell
-	idleTimer                *time.Timer
-	manager                  *acpRuntimeManager
-	tenantID, agentID, sid   string
-	profileID, acpSessionID  string
-	adapterImage             string
-	runner                   *runnerSession
-	remote                   *remoteWorkspace
-	streamOwner              string
-	processID                string
-	containerID              string
-	computerID               string
-	writeMethod, closeMethod string
-	detach                   func()
-	seq                      atomic.Uint64
-	mu                       sync.Mutex
-	pending                  map[string]chan acpRPCReply
-	inbound                  map[string]acpInbound
-	buffer                   []byte
-	done                     chan struct{}
-	closeOne                 sync.Once
-	closeErr                 error
-	state                    map[string]any
-	currentRunID             string
-	turnDone                 <-chan struct{} // cancels callbacks without destroying the transport
-	firstUpdate              func()
-	retired                  atomic.Bool // no new work, active operations may finish
-	retiring                 atomic.Bool // transport is closing, discard late frames
-	leases                   int
-	launchFingerprint        string
-	assistant                strings.Builder
-	userID                   string
-	toolStarted              map[string]time.Time
-	toolRecorded             map[string]bool
-	spaceID, workingDir      string
-	previousSessionID        string
-	preferredModel           string
-	loadSupported            bool
-	authMu                   sync.Mutex
-	approvalMu               sync.Mutex
-	approvalUpdatePending    atomic.Bool
-	terminals                map[string]*acpTerminal
-	callbackSlots            chan struct{}
-	snapshotMu               sync.Mutex
-	mcpHTTP                  bool
-	mcpSkipped               bool
-	mcpActor                 *httpx.Principal
-	mcpGrantHash             string
-	stderr                   acpStderrTail
-	zakuraRouted             bool
-	initialAccount           *bool // explicit initialize hint, never saved to session history
+	homePublished, homeAttempted atomic.Bool
+	homeBinding                  *acpHomeBinding
+	loginHome                    string // registry HOME for native login checks, before shell overrides
+	shell                        *acpShell
+	idleTimer                    *time.Timer
+	manager                      *acpRuntimeManager
+	tenantID, agentID, sid       string
+	profileID, acpSessionID      string
+	adapterImage                 string
+	runner                       *runnerSession
+	remote                       *remoteWorkspace
+	streamOwner                  string
+	processID                    string
+	containerID                  string
+	computerID                   string
+	writeMethod, closeMethod     string
+	detach                       func()
+	seq                          atomic.Uint64
+	mu                           sync.Mutex
+	pending                      map[string]chan acpRPCReply
+	inbound                      map[string]acpInbound
+	buffer                       []byte
+	done                         chan struct{}
+	closeOne                     sync.Once
+	closeErr                     error
+	state                        map[string]any
+	currentRunID                 string
+	turnDone                     <-chan struct{} // cancels callbacks without destroying the transport
+	firstUpdate                  func()
+	retired                      atomic.Bool // no new work, active operations may finish
+	retiring                     atomic.Bool // transport is closing, discard late frames
+	leases                       int
+	launchFingerprint            string
+	assistant                    strings.Builder
+	userID                       string
+	toolStarted                  map[string]time.Time
+	toolRecorded                 map[string]bool
+	spaceID, workingDir          string
+	previousSessionID            string
+	preferredModel               string
+	loadSupported                bool
+	authMu                       sync.Mutex
+	approvalMu                   sync.Mutex
+	approvalUpdatePending        atomic.Bool
+	terminals                    map[string]*acpTerminal
+	callbackSlots                chan struct{}
+	snapshotMu                   sync.Mutex
+	mcpHTTP                      bool
+	mcpSkipped                   bool
+	mcpActor                     *httpx.Principal
+	mcpGrantHash                 string
+	stderr                       acpStderrTail
+	zakuraRouted                 bool
+	initialAccount               *bool // explicit initialize hint, never saved to session history
 }
 
 func newACPRuntimeManager(h *handler) *acpRuntimeManager {
@@ -719,6 +721,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	var params map[string]any
 	var containerID string
 	var shell *acpShell
+	var binding *acpHomeBinding
 	startMethod, writeMethod, closeMethod := "host.pty.start", "host.pty.write", "host.pty.close"
 	preferred := acpSessionPreferredModel(sess)
 	if inFlight != nil && inFlight.deleted.Load() {
@@ -740,7 +743,12 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			return nil, err
 		}
 		var eligibility acpShellEligibility
-		env, err = m.h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferred, acpManagedFS{launch: true, onMutate: setRemoteEffect, shell: &eligibility})
+		force, _ := ctx.Value(acpFreshLoginKey{}).(bool)
+		binding, err = m.h.lookupACPHome(ctx, runner, exec, setup, acpHomeActor(ctx, sess), force)
+		if err != nil {
+			return nil, err
+		}
+		env, err = m.h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferred, acpManagedFS{binding: binding, launch: true, onMutate: setRemoteEffect, shell: &eligibility})
 		if err != nil {
 			return nil, err
 		}
@@ -835,6 +843,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	rt := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: profileID, runner: runner, processID: started.ID, containerID: containerID, computerID: resolvedHost, writeMethod: writeMethod, closeMethod: closeMethod, pending: map[string]chan acpRPCReply{}, inbound: map[string]acpInbound{}, done: make(chan struct{}), state: map[string]any{"runtimeId": started.ID, "sessionId": sid, "profileId": profileID, "state": "starting"}, userID: userID, toolStarted: map[string]time.Time{}, toolRecorded: map[string]bool{}}
 	rt.shell = shell
+	rt.homeBinding = binding
 	// A reaper or restart between session/new and the next prompt must not
 	// swallow the notice. Only carry our own fixed message, not origin text.
 	var saved struct {
@@ -854,7 +863,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if routeSetup, ok := profile["setup"].(acpSetup); ok {
 		rt.zakuraRouted = routeSetup.ModelProvider == "zakura"
 		if image != "" && !rt.zakuraRouted && (profileID == "codex" || profileID == "grok") && (routeSetup.SetupMode == "oauth" || routeSetup.SetupMode == "self") {
-			rt.loginHome = acpProfileHome(profileID, routeSetup)
+			rt.loginHome = binding.fs.home
 		}
 	}
 	if actor, exists := httpx.PrincipalFrom(ctx); exists {
@@ -954,6 +963,13 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if err := rt.persistSnapshot(context.WithoutCancel(ctx)); err != nil {
 		setRemoteEffect(rt.close(err) != nil)
 		return rt, err
+	}
+	if binding != nil && !binding.native && binding.candidate && rt.snapshot()["authRequired"] != true {
+		if err := m.h.confirmACPHome(ctx, binding, authToken); err != nil {
+			setRemoteEffect(rt.close(err) != nil)
+			return rt, err
+		}
+		binding.candidate = false
 	}
 	return rt, nil
 }
@@ -1105,6 +1121,11 @@ func (rt *acpLiveRuntime) beginAuthentication(ctx context.Context, methodID stri
 	if err != nil {
 		rt.endOperation()
 		return nil, err
+	}
+	if b := rt.homeBinding; b != nil && (!b.native || !b.candidate || !rt.homeAttempted.CompareAndSwap(false, true)) {
+		unblock()
+		rt.endOperation()
+		return nil, errACPManagedConflict
 	}
 	// Check after sibling shutdown, while this attempt owns the writer lease.
 	if rt.loginHome != "" {

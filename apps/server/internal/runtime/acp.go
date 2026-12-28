@@ -851,6 +851,18 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	if live.profileID != "codex" || live.adapterImage == "" {
+		var reused bool
+		live, reused, err = h.protocolLoginTarget(ctx, live, body.MethodID)
+		if err != nil {
+			writeACPAuthError(w, err, "ACP login unavailable")
+			return
+		}
+		if reused {
+			httpx.JSON(w, http.StatusOK, live.snapshot())
+			return
+		}
+	}
 	ctx = live.workspaceContext(ctx)
 	lease, err := h.acquireSpaceInfrastructure(ctx, p.TenantID, live.spaceID)
 	if err != nil {
@@ -911,6 +923,15 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		err = errors.New(acpErrorText(err.Error()))
 		_ = lease.uncertain(err)
 		httpx.JSON(w, http.StatusConflict, map[string]any{"error": "ACP authentication outcome unknown; reconcile profile authentication: " + err.Error(), "code": acpAuthCodeUnknown})
+		return
+	}
+	if err = h.publishProtocolHome(ctx, live, token); err != nil {
+		live.retired.Store(true)
+		if stopped, _ := live.closeQuiesced(err); !stopped {
+			releaseOnReturn = false
+			_ = lease.uncertain(errACPCleanupUnconfirmed)
+		}
+		writeACPAuthError(w, err, "ACP login could not be verified. Retry login.")
 		return
 	}
 	releaseOnReturn = false

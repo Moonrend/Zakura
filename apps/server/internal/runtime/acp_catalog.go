@@ -198,6 +198,10 @@ func parseACPSetup(id string, raw map[string]any, legacyProfile bool) acpSetup {
 		raw = map[string]any{}
 	}
 	setup := acpSetup{ID: strings.ToLower(strings.TrimSpace(id)), Managed: acpStringMap(raw["managed"])}
+	// Legacy manual slots do not select storage or participate in setup identity.
+	for _, name := range []string{"home_native", "home_route", "home_api"} {
+		delete(setup.Managed, name)
+	}
 	enabled, _ := raw["enabled"].(bool)
 	// Profiles saved by the first Go server had no enabled flag at all; they
 	// only existed because a user configured them.

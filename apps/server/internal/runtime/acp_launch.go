@@ -211,17 +211,20 @@ func (h *handler) requirePrivateAtomicFS(ctx context.Context, runner *runnerSess
 	return nil
 }
 
-func (h *handler) prepareACPFiles(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string) (map[string]string, error) {
-	return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, acpManagedFS{})
-}
-
 func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSession, exec *resolvedExecution, profileID string, setup acpSetup, preferredModel string, fs acpManagedFS) (map[string]string, error) {
 	defer acpPhase(ctx, "profile.files")()
-	slot := acpHomeSlot(setup)
-	if slot == "" || !acpProfileIDPattern.MatchString(profileID) || (setup.ID != "" && setup.ID != profileID) {
-		return nil, errors.New("invalid ACP profile or login directory")
+	binding := fs.binding
+	if binding == nil || binding.profile != profileID || setup.ID != profileID {
+		return nil, errors.New("invalid ACP profile or login identity")
 	}
-	home := acpProfileHome(profileID, setup)
+	// Legacy directories do not establish a user or device identity. Never
+	// probe them for tokens or use them as an implicit fallback.
+	if binding.candidate && !fs.preflight {
+		if err := binding.reserve(ctx); err != nil {
+			return nil, err
+		}
+	}
+	home := binding.fs.home
 	var models []acpGatewayModel
 	if setup.ModelProvider == "zakura" {
 		var defaultModel string
@@ -267,30 +270,16 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		}
 	}
 	remote := h.executionRemote(runner, exec)
-	identity := []string{exec.computer.TenantID, exec.spaceID, profileID}
-	if slot != "home" {
-		identity = append(identity, slot)
-	}
-	scope, _ := json.Marshal(identity)
-	fs.call, fs.space, fs.home = remote.callAny, exec.spaceID, home
-	fs.scope, fs.secret = string(scope), h.deps.Secret
-	// Verify read-only capabilities before any remote write so outdated nodes
-	// fail cleanly without retaining an uncertain infrastructure claim.
-	if err := fs.verifyCapabilities(ctx); err != nil {
-		return nil, err
-	}
-	fs.capabilitiesVerified = true
-	if fs.device && !fs.privateCreate {
-		return nil, errACPPrivateCreateRequired
-	}
-	// The managed disk must already exist; its pinned mkdir never allocates it.
-	fs.markMutating(true)
-	if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": "/"}, nil); err != nil {
-		return nil, errors.New("cannot create ACP workspace root")
-	}
-	fs.markMutating(false)
-	// The profile writer lease spans validation, projection and process start.
-	if err := fs.reconcile(ctx, setup, files); err != nil {
+	project := binding.fs
+	project.launch, project.shell, project.onMutate = fs.launch, fs.shell, fs.onMutate
+	project.preflight, project.login = fs.preflight, fs.login
+	project.requireReceipt, project.fresh = !binding.candidate, binding.candidate
+	if err := project.reconcile(ctx, setup, files); err != nil {
+		if !fs.preflight && !binding.candidate && errors.Is(err, errACPManagedConflict) {
+			// Rebuild all paths and environment under a fresh server-reserved root.
+			binding.candidate = true
+			return h.prepareACPFilesTracked(ctx, runner, exec, profileID, setup, preferredModel, fs)
+		}
 		return nil, err
 	}
 	if fs.preflight {

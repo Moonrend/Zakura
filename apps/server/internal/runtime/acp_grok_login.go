@@ -76,6 +76,11 @@ func (h *handler) runGrokLogin(ctx context.Context, key acpLoginScope, s *acpLog
 		_ = lease.uncertain(errors.New("Grok sign-in writer shutdown unconfirmed"))
 		return acpDevicePublic{Status: acpLoginUnknown, Code: acpAuthCodeUnknown}
 	}
+	if result.Status == acpLoginSuccess {
+		if err := h.publishProtocolHome(ctx, live, token); err != nil {
+			return acpLoginFailure(err)
+		}
+	}
 	return result
 }
 

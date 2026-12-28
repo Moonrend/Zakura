@@ -221,6 +221,13 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 	if live.spaceID != key.space || live.profileID == "codex" && live.adapterImage != "" {
 		return acpLoginFailure(ErrNotFound)
 	}
+	live, reused, err := h.protocolLoginTarget(ctx, live, s.method)
+	if err != nil {
+		return acpLoginFailure(err)
+	}
+	if reused {
+		return acpDevicePublic{Status: acpLoginSuccess}
+	}
 	// Reject terminal, unsupported or busy methods before taking a writer
 	// claim. The runtime validates again under exclusive operation admission.
 	if err := live.checkAuthMethod(s.method); err != nil {
@@ -290,6 +297,13 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 	err = live.authenticate(authCtx, s.method)
 	cause := context.Cause(authCtx)
 	if err == nil {
+		if err = h.publishProtocolHome(authCtx, live, token); err != nil {
+			live.retired.Store(true)
+			if stopped, _ := live.closeQuiesced(err); !stopped {
+				_ = lease.uncertain(errACPCleanupUnconfirmed)
+			}
+			return acpLoginFailure(err)
+		}
 		h.acp.retireProfileProcesses(key.tenant, key.space, live.profileID, errors.New("ACP signed in"), live)
 		return acpDevicePublic{Status: acpLoginSuccess}
 	}

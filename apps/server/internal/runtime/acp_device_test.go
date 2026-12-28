@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,19 +27,22 @@ func deviceResponse(status int, body string) *http.Response {
 }
 
 type deviceTestRig struct {
-	noCreate, racingLogin atomic.Bool
-	h                     *handler
-	space                 Space
-	tick                  atomic.Int64
-	writes                atomic.Int64
-	polls                 atomic.Int64
-	exchanges             atomic.Int64
-	private               atomic.Bool
-	failWrite             atomic.Bool
-	mu                    sync.Mutex
-	auth                  map[string]any
-	poll                  func(*http.Request) (*http.Response, error)
-	fs                    *acpHomeFixture
+	adapter                 atomic.Bool
+	launchVerified          atomic.Bool
+	blockWrite, resumeWrite chan struct{}
+	noCreate, racingLogin   atomic.Bool
+	h                       *handler
+	space                   Space
+	tick                    atomic.Int64
+	writes                  atomic.Int64
+	polls                   atomic.Int64
+	exchanges               atomic.Int64
+	private                 atomic.Bool
+	failWrite               atomic.Bool
+	mu                      sync.Mutex
+	auth                    map[string]any
+	poll                    func(*http.Request) (*http.Response, error)
+	fs                      *acpHomeFixture
 }
 
 func newDeviceTestRig(t *testing.T) *deviceTestRig {
@@ -54,11 +59,16 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 		t.Fatal(err)
 	}
 	rig.space = space
-	rig.h = builtinToolHarness(t, d, "rnr_device-codex", func(method string, params map[string]any) (any, error) {
+	handle := func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateCreateV1": !rig.noCreate.Load(), "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
-		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.mkdir", "host.fs.remove":
+			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": !rig.noCreate.Load(), "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
+		case "host.fs.mkdir":
+			if params["path"] == "/" {
+				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
+			}
+			fallthrough
+		case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.remove":
 			return rig.fs.run(method, params)
 		case "host.fs.write":
 			if _, credentialWrite := params["base64"]; credentialWrite {
@@ -67,7 +77,11 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 			return rig.fs.run(method, params)
 		case "host.fs.privateCreate":
 			rig.writes.Add(1)
-			if params["spaceId"] != space.ID || (params["path"] != "/.zakura/acp/codex/home/.codex/auth.json" && params["path"] != "/.zakura/acp/codex/home_native-1/.codex/auth.json") || params["mode"] != float64(384) || params["atomic"] != true {
+			if rig.blockWrite != nil {
+				close(rig.blockWrite)
+				<-rig.resumeWrite
+			}
+			if params["spaceId"] != space.ID || !regexp.MustCompile(`^/\.zakura/acp/codex/managed/[a-f0-9]{48}/\.codex/auth\.json$`).MatchString(params["path"].(string)) || !rig.fs.dirs[path.Dir(path.Dir(params["path"].(string)))] || params["mode"] != float64(384) || params["atomic"] != true {
 				return nil, fmt.Errorf("unsafe write target")
 			}
 			raw, _ := base64.StdEncoding.DecodeString(params["base64"].(string))
@@ -92,6 +106,16 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 		default:
 			return nil, fmt.Errorf("unexpected runner method %s", method)
 		}
+	}
+	rig.h = codemodeToolHarness(t, d, "rnr_device-codex", func(method string, params map[string]any, emit func(string, string, any)) (any, func()) {
+		if rig.adapter.Load() && strings.HasPrefix(method, "docker.") {
+			return rig.chatRPC(method, params, emit)
+		}
+		res, err := handle(method, params)
+		if err != nil {
+			return err, nil
+		}
+		return res, nil
 	})
 	if err = rig.h.saveSpaceACP(context.Background(), "tenant", space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
 		t.Fatal(err)
@@ -126,12 +150,17 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 				return nil, fmt.Errorf("invalid OAuth exchange contract")
 			}
 			jwt := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account-1"}}`)) + ".signature"
-			body, _ := json.Marshal(map[string]any{"id_token": jwt, "access_token": "access-secret", "refresh_token": "refresh-secret"})
+			body, _ := json.Marshal(map[string]any{"expires_in": 3600, "id_token": jwt, "access_token": "access-secret", "refresh_token": "refresh-secret"})
 			return deviceResponse(200, string(body)), nil
 		default:
 			return nil, fmt.Errorf("unexpected auth path %s", r.URL.Path)
 		}
 	})}
+	seedTestUser(t, rig.h, "user", "device@example.test")
+	now := runtimeTimeString(d.Clock())
+	if _, err := d.DB.Exec(`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES('membership','tenant','user','member','active',?,?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
 	return rig
 }
 func (r *deviceTestRig) advance(d time.Duration) { r.tick.Add(d.Milliseconds()) }
@@ -315,26 +344,23 @@ func TestCodexDeviceAttemptsScopeExpiryPolicyAndSecureWritePreflight(t *testing.
 	}
 }
 
-func TestCodexDeviceUnknownWriteNeverReplays(t *testing.T) {
+func TestCodexDeviceIsolatedLostReplyNeverReplays(t *testing.T) {
 	rig := newDeviceTestRig(t)
 	a := rig.start(t)
 	rig.failWrite.Store(true)
 	rig.advance(6 * time.Second)
 	a, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "unknown" {
+	if err != nil || a.Status != "error" {
 		t.Fatal(a, err)
 	}
 	rig.failWrite.Store(false)
-	rig.advance(time.Hour)
+	assertACPHomeReleased(t, rig)
 	a, err = rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "unknown" || a.Code != acpAuthCodeUnknown || rig.writes.Load() != 1 {
+	if err != nil || a.Status != "error" || a.Code != acpAuthCodeFailed || rig.writes.Load() != 1 {
 		t.Fatal("unknown replayed", a, err)
 	}
-	if _, err = rig.h.startACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex"); err == nil {
-		t.Fatal("quarantined profile accepted new device login")
-	}
-	if err = rig.h.acquireACPAuthLock(context.Background(), "tenant", rig.space.ID, "codex", "terminal-pending", "new-terminal", time.Minute); err == nil {
-		t.Fatal("quarantined profile accepted terminal login")
+	if rig.start(t).Status != "pending" {
+		t.Fatal("retry blocked")
 	}
 }
 

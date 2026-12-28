@@ -42,6 +42,7 @@ type acpLoginTicket struct {
 }
 
 type acpLoginTarget struct {
+	binding     *acpHomeBinding
 	ticket      acpLoginTicket
 	setup       acpSetup
 	runner      *runnerSession
@@ -80,10 +81,11 @@ func (h *handler) resolveACPLogin(ctx context.Context, tenant, space, profile st
 		return nil, err
 	}
 	raw, err := json.Marshal(struct {
-		Setup     acpSetup
-		Image     string
-		Workspace *protocol.Binding `json:"workspace,omitempty"`
-	}{setup, image, exec.workspace})
+		Setup       acpSetup
+		Image       string
+		Workspace   *protocol.Binding `json:"workspace,omitempty"`
+		Incarnation string
+	}{setup, image, exec.workspace, acpRunnerIncarnation(runner)})
 	if err != nil {
 		return nil, err
 	}

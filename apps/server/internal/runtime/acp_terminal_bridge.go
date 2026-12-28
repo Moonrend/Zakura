@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 func acpLoginLabels(t acpLoginTicket, name string) map[string]string {
@@ -14,7 +16,12 @@ func acpLoginLabels(t acpLoginTicket, name string) map[string]string {
 }
 
 func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, name string, pending *bool) (string, error) {
-	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "", acpManagedFS{login: true, onMutate: func(active bool) { *pending = active }})
+	b, err := h.lookupACPHome(ctx, target.runner, target.exec, target.setup, target.ticket.Principal, true)
+	if err != nil {
+		return "", err
+	}
+	target.binding = b
+	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "", acpManagedFS{binding: b, login: true, launch: true})
 	if err != nil {
 		return "", err
 	}
@@ -24,7 +31,7 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 			return "", err
 		}
 	}
-	pullCtx, cancelPull := context.WithTimeout(context.WithoutCancel(ctx), computerImagePullTimeout)
+	pullCtx, cancelPull := context.WithTimeout(ctx, computerImagePullTimeout)
 	defer cancelPull()
 	if runCtx := h.deps.RunContext(); runCtx != nil {
 		stop := context.AfterFunc(runCtx, cancelPull)
@@ -65,13 +72,40 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 	defer unblock()
 	name := "zakura-acp-login-" + acpLoginDigest([]byte(target.ticket.Nonce))[:24]
 	cleanupKnown, remoteStarted := true, false
+	exited := make(chan *int, 1)
+	// Only a known official login subcommand may attest success by exit status.
+	// Interactive CLIs also need credential evidence after shutdown.
+	command, official := acpLoginCommand(ticket.Profile)
 	defer func() {
 		if remoteStarted && (h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown) {
+			_ = bridge.write(0x1, []byte(`{"type":"error","message":"未能确认登录容器已停止，原登录未切换。请检查 Runner 连接和认证状态。"}`))
 			return
+		}
+		var code *int
+		var failure error
+		select {
+		case code = <-exited:
+			if code == nil || *code < 0 {
+				failure = errACPManagedConflict
+			} else if *code == 0 {
+				verify, stop := context.WithTimeout(ctx, acpLoginHandshake)
+				failure = h.confirmTerminalHome(verify, target, official)
+				stop()
+			}
+		default:
 		}
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.releaseACPAuthLock(releaseCtx, target.ticket.Tenant, target.ticket.Space, target.ticket.Profile, target.ticket.Nonce)
+		if err := h.releaseACPAuthLock(releaseCtx, ticket.Tenant, ticket.Space, ticket.Profile, ticket.Nonce); err != nil {
+			failure = errACPAuthLockLost
+		}
+		if failure != nil {
+			raw, _ := json.Marshal(map[string]any{"type": "error", "message": acpLoginStartMessage(failure, "未能确认登录，已保留原登录。请重试。")})
+			_ = bridge.write(0x1, raw)
+		} else if code != nil {
+			raw, _ := json.Marshal(map[string]any{"type": "exit", "code": code})
+			_ = bridge.write(0x1, raw)
+		}
 	}()
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	container, err := h.startACPLogin(setupCtx, target, name, &remoteStarted)
@@ -88,7 +122,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 		ID   string `json:"id"`
 		Mode string `json:"mode"`
 	}
-	if err = h.executionRemote(target.runner, target.exec).call(ctx, "docker.exec.start", map[string]any{"id": container, "command": []string{"bash", "--noprofile", "--norc", "-i"}, "workingDir": "/workspace", "tty": true, "cols": 80, "rows": 24}, &started); err != nil || started.ID == "" {
+	if err = h.executionRemote(target.runner, target.exec).call(ctx, "docker.exec.start", map[string]any{"id": container, "command": command, "workingDir": "/workspace", "tty": true, "cols": 80, "rows": 24}, &started); err != nil || started.ID == "" {
 		_ = bridge.write(0x1, []byte(`{"type":"error","message":"interactive TTY unavailable"}`))
 		return
 	}
@@ -108,13 +142,12 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 			_ = bridge.write(0x1, []byte(`{"type":"error","message":"terminal connection lost"}`))
 			_ = bridge.conn.Close()
 		case "exit":
-			var status struct {
-				ExitCode *int `json:"exitCode"`
+			code := acpTerminalExitCode(data)
+			select {
+			case exited <- code:
+			default:
 			}
-			_ = json.Unmarshal(data, &status)
-			raw, _ := json.Marshal(map[string]any{"type": "exit", "code": status.ExitCode})
-			_ = bridge.write(0x1, raw)
-			_ = bridge.conn.Close()
+			_ = bridge.conn.SetReadDeadline(time.Now())
 		}
 	})
 	defer unsubscribe()
@@ -146,7 +179,8 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 			}
 		}
 	}()
-	if bridge.write(0x1, []byte(`{"type":"ready","command":"bash --noprofile --norc -i"}`)) != nil {
+	ready, _ := json.Marshal(map[string]any{"type": "ready", "command": ticket.Profile, "autoBoot": command[0] == "bash"})
+	if bridge.write(0x1, ready) != nil {
 		return
 	}
 	for {
@@ -185,4 +219,56 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 			return
 		}
 	}
+}
+
+// Decoding a string into *int may allocate a zero value even on error.
+// Only an explicit numeric exit status can acknowledge the command.
+func acpTerminalExitCode(data []byte) *int {
+	var status struct {
+		ExitCode *int `json:"exitCode"`
+	}
+	if json.Unmarshal(data, &status) != nil {
+		return nil
+	}
+	return status.ExitCode
+}
+
+func acpLoginCommand(profile string) ([]string, bool) {
+	switch profile {
+	case "codex":
+		// The registry bundles the CLI as a private adapter dependency outside PATH.
+		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}, true
+	case "opencode":
+		return []string{"opencode", "auth", "login"}, true
+	case "fx":
+		return []string{"fx", "login"}, true
+	case "kiro":
+		return []string{"kiro-cli", "login"}, true
+	case "grok":
+		return []string{"grok", "login", "--device-auth"}, true
+	default:
+		return []string{"bash", "--noprofile", "--norc", "-i"}, false
+	}
+}
+
+func (h *handler) confirmTerminalHome(ctx context.Context, target *acpLoginTarget, official bool) error {
+	t, b := target.ticket, target.binding
+	if b == nil || !b.native || t.Principal != b.actor {
+		return errACPManagedConflict
+	}
+	actor, err := h.workspaceTicketActor(ctx, t)
+	if err != nil {
+		return errACPAuthLockLost
+	}
+	ctx = httpx.WithPrincipal(ctx, actor)
+	current, err := h.resolveACPLogin(ctx, t.Tenant, t.Space, t.Profile)
+	if err != nil || current.runner != target.runner || current.ticket.ConfigHash != t.ConfigHash || current.ticket.Node != t.Node || current.ticket.Computer != t.Computer {
+		return errACPAuthLockLost
+	}
+	if !official {
+		if digest, err := b.credential(ctx); err != nil || digest == "" {
+			return errACPManagedConflict
+		}
+	}
+	return h.confirmACPHome(ctx, b, t.Nonce)
 }

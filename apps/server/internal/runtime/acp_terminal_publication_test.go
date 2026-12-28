@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package runtime
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Drive the real one-use ticket, websocket bridge, SQL writer lease and
+// restart lookup. Only the Runner's filesystem and CLI are simulated.
+func TestACPLoginOfficialTerminalPublication(t *testing.T) {
+	h, d, space, state := acpLoginRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var active string
+	for _, scenario := range []string{"success", "nonzero", "missing-exit", "malformed-exit", "missing-file", "empty-token", "insecure", "disconnect", "switch", "cleanup-failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			target, err := h.resolveACPLogin(ctx, "tenant", space.ID, "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := h.issueACPLoginTicket(ctx, target, acpLoginPrincipal())
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err = h.consumeACPLoginTicket(ctx, token, space.ID, "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, client := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			_ = client.SetDeadline(time.Now().Add(4 * time.Second))
+			bridge := &workspaceBridge{conn: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))}
+			done := make(chan struct{})
+			go func() { defer close(done); defer server.Close(); h.bridgeACPLogin(ctx, bridge, target) }()
+			reader := bufio.NewReader(client)
+			ready, err := readRunnerServerText(reader)
+			if err != nil || !strings.Contains(ready, `"autoBoot":false`) {
+				t.Fatal("browser must not run a second login command", err)
+			}
+			state.mu.Lock()
+			var dir string
+			var command any
+			for _, call := range state.calls {
+				switch call.method {
+				case "docker.create":
+					dir = call.params["env"].(map[string]any)["CODEX_HOME"].(string)
+				case "docker.exec.start":
+					command = call.params["command"]
+				}
+			}
+			state.failCleanup = scenario == "cleanup-failed"
+			state.exit = map[string]any{"exitCode": 0}
+			switch scenario {
+			case "nonzero":
+				state.exit["exitCode"] = 7
+			case "missing-exit":
+				delete(state.exit, "exitCode")
+			case "malformed-exit":
+				state.exit["exitCode"] = "0"
+			}
+			state.mu.Unlock()
+			if fmt.Sprint(command) != "[/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex login --device-auth]" || dir == "" || dir == active {
+				t.Fatal("wrong command or reused active directory")
+			}
+			state.home.mu.Lock()
+			name := strings.TrimPrefix(dir, "/workspace") + "/auth.json"
+			if scenario != "missing-file" {
+				state.home.put(name, `{"auth_mode":"chatgpt","tokens":{"access_token":"fixture"}}`)
+			}
+			if scenario == "empty-token" {
+				state.home.put(name, `{"tokens":{"access_token":""}}`)
+			}
+			if scenario == "insecure" {
+				state.home.modes[name] = "-rw-r--r--"
+			}
+			state.home.mu.Unlock()
+			var result struct {
+				Type string
+				Code *int
+			}
+			if scenario == "disconnect" {
+				_ = client.Close()
+			} else {
+				writeMaskedText(t, client, `{"type":"input","data":"done"}`)
+				text, e := readRunnerServerText(reader)
+				if e != nil || json.Unmarshal([]byte(text), &result) != nil {
+					t.Fatal("terminal did not report an outcome", e)
+				}
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal("bridge not closed")
+			}
+			var locks int
+			if err = d.DB.QueryRow(`SELECT count(*) FROM acp_profile_auth_locks WHERE space_id=?`, space.ID).Scan(&locks); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "cleanup-failed" {
+				if locks != 1 {
+					t.Fatal("unconfirmed cleanup lost its fence")
+				}
+			} else if locks != 0 {
+				t.Fatal("terminal blocked retry")
+			}
+			if scenario == "success" || scenario == "switch" {
+				if result.Type != "exit" || result.Code == nil || *result.Code != 0 {
+					t.Fatal("verified sign-in did not complete", result.Type)
+				}
+				active = dir
+			} else if scenario == "nonzero" {
+				if result.Type != "exit" || result.Code == nil || *result.Code != 7 {
+					t.Fatal("nonzero status lost")
+				}
+			} else if scenario != "disconnect" && result.Type != "error" {
+				t.Fatal("unconfirmed login reported success")
+			}
+			fresh := &handler{deps: d, store: NewStore(d), hub: h.hub}
+			b, err := fresh.lookupACPHome(ctx, target.runner, target.exec, target.setup, target.ticket.Principal, false)
+			if err != nil || b.candidate {
+				t.Fatal("restart lost signed account", err)
+			}
+			env, err := fresh.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", acpManagedFS{binding: b, launch: scenario != "cleanup-failed", preflight: scenario == "cleanup-failed"})
+			if err != nil || env["CODEX_HOME"] != active {
+				t.Fatal("restart selected wrong account", err)
+			}
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			if !state.failCleanup && len(state.containers) != 0 {
+				t.Fatal("login container leaked")
+			}
+		})
+		if t.Failed() {
+			return
+		}
+	}
+}

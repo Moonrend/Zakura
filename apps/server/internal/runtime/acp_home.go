@@ -9,30 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// Keep the original HOME and receipt scope until the user explicitly selects
-// a separate directory. Slots never enter the profile lock key. Native account,
-// provider key and gateway have independent selections, even for the same slot.
-func acpHomeSlot(setup acpSetup) string {
-	field := "home_native"
-	if setup.ModelProvider == "zakura" {
-		field = "home_route"
-	} else if setup.SetupMode == "api_key" {
-		field = "home_api"
-	}
-	switch slot := setup.Managed[field]; slot {
-	case "":
-		return "home"
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		return field + "-" + slot
-	default:
-		return ""
-	}
-}
-
-func acpProfileHome(profile string, setup acpSetup) string {
-	return "/workspace/.zakura/acp/" + profile + "/" + acpHomeSlot(setup)
-}
-
 var errACPHomeRead = errors.New("ACP HOME could not be verified")
 
 type acpHomeIssue struct {
@@ -43,7 +19,7 @@ type acpHomeIssue struct {
 func (e *acpHomeIssue) Unwrap() error { return e.cause }
 func (e *acpHomeIssue) Error() string {
 	label := "ACP HOME conflict"
-	action := "请在 ACP 代理设置中选择未使用的登录目录后重试。切回原目录可使用已有登录。"
+	action := "已保留原登录。请重试登录；若仍失败，请检查 Runner 的文件权限。"
 	if e.cause == errACPHomeRead {
 		label = "ACP HOME read failed"
 		action = "请检查 Runner 连接和文件权限后重试。"

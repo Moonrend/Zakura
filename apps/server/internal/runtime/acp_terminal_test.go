@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,9 +25,12 @@ type acpLoginRecordedCall struct {
 	params map[string]any
 }
 type acpLoginTestState struct {
-	mu         sync.Mutex
-	calls      []acpLoginRecordedCall
-	containers []acpSidecarContainer
+	mu          sync.Mutex
+	calls       []acpLoginRecordedCall
+	containers  []acpSidecarContainer
+	home        *acpHomeFixture
+	exit        map[string]any
+	failCleanup bool
 }
 
 func acpLoginRig(t *testing.T) (*handler, *appdeps.Dependencies, Space, *acpLoginTestState) {
@@ -39,16 +43,21 @@ func acpLoginRig(t *testing.T) (*handler, *appdeps.Dependencies, Space, *acpLogi
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := &acpLoginTestState{}
+	home := newACPHomeFixture()
+	state := &acpLoginTestState{home: home}
 	h := codemodeToolHarness(t, d, "rnr_acp_login", func(method string, params map[string]any, emit func(string, string, any)) (any, func()) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.calls = append(state.calls, acpLoginRecordedCall{method: method, params: params})
 		switch method {
 		case "sys.info":
-			return map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}, "hostInfo": map[string]any{}}, nil
-		case "host.fs.list":
-			return map[string]any{"entries": []any{}}, nil
+			return map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}, "hostInfo": map[string]any{}}, nil
+		case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+			res, err := home.run(method, params)
+			if err != nil {
+				return err, nil
+			}
+			return res, nil
 		case "host.fs.mkdir":
 			return map[string]any{"abs": "/srv/zakura/spaces/space/workspace"}, nil
 		case "docker.create":
@@ -58,6 +67,14 @@ func acpLoginRig(t *testing.T) (*handler, *appdeps.Dependencies, Space, *acpLogi
 			}
 			state.containers = []acpSidecarContainer{{DockerID: "login-container", Labels: labels, Status: "running"}}
 			return state.containers[0], nil
+		case "docker.stop":
+			if params["id"] != "login-container" || params["remove"] != true {
+				return fmt.Errorf("wrong cleanup target"), nil
+			}
+			if !state.failCleanup {
+				state.containers = nil
+			}
+			return map[string]any{"ok": true}, nil
 		case "docker.list":
 			// A lying broad list must never cause unrelated-container cleanup.
 			all := append([]acpSidecarContainer{}, state.containers...)
@@ -66,6 +83,10 @@ func acpLoginRig(t *testing.T) (*handler, *appdeps.Dependencies, Space, *acpLogi
 		case "docker.exec.start":
 			return map[string]any{"id": "login-process", "mode": "pty"}, nil
 		case "docker.exec.write":
+			if state.exit != nil {
+				result := state.exit
+				return map[string]any{"ok": true}, func() { emit("login-process", "exit", result) }
+			}
 			return map[string]any{"ok": true}, func() { emit("login-process", "stdout", map[string]string{"echo": "output"}) }
 		default:
 			return map[string]any{"ok": true}, nil
@@ -280,7 +301,7 @@ func TestACPLoginBridgeTTYMountsInputResizeClose(t *testing.T) {
 				t.Fatalf("mounts=%#v", volumes)
 			}
 			env := p["env"].(map[string]any)
-			if env["HOME"] != "/workspace/.zakura/acp/codex/home" || env["XDG_CONFIG_HOME"] != "/workspace/.zakura/acp/codex/home/.config" {
+			if !strings.HasPrefix(fmt.Sprint(env["HOME"]), "/workspace/.zakura/acp/codex/managed/") || env["XDG_CONFIG_HOME"] != fmt.Sprint(env["HOME"])+"/.config" {
 				t.Fatalf("wrong HOME=%#v", env)
 			}
 			if _, exists := p["privileged"]; exists {

@@ -25,7 +25,7 @@ func acpProfileFingerprint(profile map[string]any) string {
 	}
 	value := func(name string) string { return strings.TrimSpace(setup.Managed[name]) }
 	inputs := []any{
-		setup.ID, acpHomeSlot(setup), setup.SetupMode, setup.ModelProvider, value(base), acpManagedDigest([]byte(value(key))),
+		setup.ID, setup.SetupMode, setup.ModelProvider, value(base), acpManagedDigest([]byte(value(key))),
 		value("provider"), value("model"), setup.PinnedVersion, profile["image"], profile["command"],
 		profile["args"], profile["env"], profile["forceHttpMcp"],
 	}

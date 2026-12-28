@@ -26,20 +26,22 @@ type acpManagedRecord struct {
 }
 
 type acpManagedFS struct {
-	launch                      bool // full process launch, not a login or a receipt-only reconciliation
-	shell                       *acpShellEligibility
-	call                        func(context.Context, string, any, any) error
-	space, home, scope, profile string
-	preflight                   bool // validate without changing the receipt or files
-	login                       bool // a new sign-in must not replace an existing account
-	device                      bool
-	privateCreate               bool
-	secret                      []byte
-	onMutate                    func(bool)
-	capabilitiesVerified        bool
-	managedRead                 bool
-	shellV1                     bool
-	insecureMode                *bool
+	privateHome, requireReceipt, fresh bool
+	binding                            *acpHomeBinding
+	launch                             bool // full process launch, not a login or a receipt-only reconciliation
+	shell                              *acpShellEligibility
+	call                               func(context.Context, string, any, any) error
+	space, home, scope, profile        string
+	preflight                          bool // validate without changing the receipt or files
+	login                              bool // a new sign-in must not replace an existing account
+
+	privateCreate        bool
+	secret               []byte
+	onMutate             func(bool)
+	capabilitiesVerified bool
+	managedRead          bool
+	shellV1              bool
+	insecureMode         *bool
 }
 
 func (f acpManagedFS) markMutating(active bool) {
@@ -55,6 +57,7 @@ func (f *acpManagedFS) verifyCapabilities(ctx context.Context) error {
 	if err := f.call(ctx, "sys.info", map[string]any{"acpCapabilities": true}, &info); err != nil {
 		return errors.New("cannot verify ACP filesystem safety capabilities")
 	}
+	f.privateHome = info.Capabilities["privateHomeV1"] == true
 	f.privateCreate = info.Capabilities["privateCreateV1"] == true
 	f.managedRead = info.Capabilities["managedReadV1"] == true
 	f.shellV1 = info.Capabilities["acpShellV1"] == true
@@ -73,7 +76,7 @@ func (f acpManagedFS) params(target string) map[string]any {
 	return map[string]any{"spaceId": f.space, "path": strings.TrimPrefix(target, "/workspace")}
 }
 
-var errACPManagedConflict = errors.New("ACP HOME conflict. Select an unused login directory in ACP settings and retry.")
+var errACPManagedConflict = errors.New("ACP HOME conflict. 已保留原登录，请重试登录。")
 var errACPOAuthEnvConflict = errors.New("ACP native OAuth conflicts with an explicit API-key/provider environment override; remove the override in profile settings")
 
 // Only known local conflicts may cross the terminal boundary. Runner errors can
@@ -253,6 +256,9 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	if err != nil {
 		return err
 	}
+	if f.requireReceipt && (!exists || insecureMode) || f.fresh && exists {
+		return f.conflict(acpManagedManifest, "无法验证认证目录归属")
+	}
 	if exists {
 		if json.Unmarshal(raw, &record) != nil || record.Version != 1 || record.Files == nil || len(record.Files) > 64 || !hmac.Equal([]byte(record.MAC), []byte(f.sign(record))) {
 			return f.conflict(acpManagedManifest, "清单签名或格式无效")
@@ -314,6 +320,9 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		if !present {
 			continue
 		}
+		if f.fresh || f.requireReceipt && insecureMode {
+			return f.conflict(name, "目录内容或权限发生变化")
+		}
 		digest := acpManagedDigest(data)
 		observed[name] = digest
 		if setup.ID == "grok" && name == ".grok/auth.json" {
@@ -337,7 +346,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		// A CLI can turn our empty native config into user settings. Relinquish
 		// only a signed blank projection, never a modified key or provider file.
 		blank := len(hashes) == 1 && hashes[0] == acpManagedDigest([]byte("\n"))
-		if native && (!managed || blank) && (!replacing || strings.TrimSpace(string(content)) == "") && acpUnmanagedOAuthSafe(setup.ID, name, data) {
+		if native && (!f.requireReceipt || strings.HasSuffix(name, "/auth.json")) && (!managed || blank) && (!replacing || strings.TrimSpace(string(content)) == "") && acpUnmanagedOAuthSafe(setup.ID, name, data) {
 			delete(desired, name)
 			delete(record.Files, name)
 			relinquished = managed || relinquished
@@ -345,10 +354,15 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		}
 		// Grok 1.0.24 appends this marker on first run. Permit an exact,
 		// signed projection plus the marker for the same route only, read-only.
-		if managed && setup.ID == "grok" && name == ".grok/config.toml" && replacing && len(record.Files) == 1 && len(desired) == 1 && len(hashes) == 1 && hashes[0] == acpManagedDigest(content) && string(data) == string(content)+"\n[marketplace]\ndefault_skills_installs_purged = true\n" {
-			// Keep the original receipt and finish checking for a shadowing login.
-			markerOnly = true
-			continue
+		if managed && setup.ID == "grok" && name == ".grok/config.toml" && len(record.Files) == 1 && len(hashes) == 1 {
+			// Publication has no new projection. Verify the exact bytes before
+			// the known suffix against the original signed file, not the CLI.
+			original, marked := strings.CutSuffix(string(data), "\n[marketplace]\ndefault_skills_installs_purged = true\n")
+			verifyOnly := f.preflight && f.requireReceipt && len(desired) == 0
+			if marked && hashes[0] == acpManagedDigest([]byte(original)) && (verifyOnly || replacing && len(desired) == 1 && original == string(content)) {
+				markerOnly = true
+				continue
+			}
 		}
 		if managed {
 			return f.conflict(name, "文件已改动，与签名清单不符")
@@ -405,7 +419,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			intent.Files[name] = []string{digest}
 		}
 	}
-	if len(intent.Files) == 0 && !exists {
+	if len(intent.Files) == 0 && !exists && !f.fresh {
 		return nil
 	}
 	if !unchanged {
@@ -460,8 +474,10 @@ func acpUnmanagedOAuthSafe(profile, name string, data []byte) bool {
 			return false
 		}
 		key := strings.TrimSpace(string(auth["OPENAI_API_KEY"]))
-		var tokens map[string]json.RawMessage
-		return (key == "" || key == "null" || key == `""`) && json.Unmarshal(auth["tokens"], &tokens) == nil && len(tokens) > 0
+		var tokens struct {
+			Access string `json:"access_token"`
+		}
+		return (key == "" || key == "null" || key == `""`) && json.Unmarshal(auth["tokens"], &tokens) == nil && strings.TrimSpace(tokens.Access) != ""
 	}
 	return false
 }

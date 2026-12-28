@@ -33,9 +33,11 @@ func TestACPLaunchReprojectsGrokWithoutCachedAccount(t *testing.T) {
 	if err := fs.reconcile(context.Background(), setup, files); !errors.Is(err, errACPManagedConflict) || !strings.Contains(err.Error(), ".grok/auth.json") || fixture.writes+fixture.removes != 0 {
 		t.Fatal("shadowing login did not stop key launch")
 	}
-	setup.Managed["home_route"] = "1"
-	fs.home = acpProfileHome("grok", setup)
-	fs.scope += "/home_route-1"
+	b := acpHomeBinding{profile: "grok", fs: fs}
+	if err := b.reserve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fs = b.fs
 	original := config
 	config = strings.TrimPrefix(fs.home, "/workspace") + "/.grok/config.toml"
 	project()

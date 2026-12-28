@@ -67,26 +67,14 @@ func (h *handler) completeACPTerminalAuth(ctx context.Context, attempt *acpTermi
 	if exitCode == nil || *exitCode != 0 {
 		return nil
 	}
-	ticket := attempt.ticket
-	if h.validateACPTerminalAuthPrincipal(ctx, ticket.Principal, ticket.Tenant, ticket.Space, ticket.Agent) != nil {
-		return errors.New("terminal authorization expired")
+	if err := h.checkTerminalLogin(ctx, attempt); err != nil {
+		return err
 	}
-	current, err := h.resolveACPTerminalAuth(ctx, ticket.Tenant, ticket.Agent, ticket.Session, ticket.Method)
-	if err != nil || current.runtime != attempt.runtime || current.ticket.ConfigHash != ticket.ConfigHash {
-		return errors.New("ACP runtime changed during terminal authentication")
-	}
-	actor := attempt.actor
-	identity := "user:" + actor.UserID
-	if actor.APIKey {
-		identity = "key:" + actor.APIKeyID
-	}
-	if actor.TenantID != ticket.Tenant || identity != ticket.Principal || actor.OAuth && !actor.OAuthExpiresAt.After(h.store.now()) {
-		return errors.New("terminal original authorization expired; reconnect with current authorization")
-	}
+	ticket, actor := attempt.ticket, attempt.actor
 	// Reconnect this conversation with its original actor. Sibling processes
 	// still carry the credentials they read before the terminal login.
 	h.acp.retireProfileProcesses(ticket.Tenant, ticket.Space, ticket.Profile, errors.New("ACP terminal login completed"), attempt.runtime)
-	_, err = h.reconnectACP(httpx.WithPrincipal(ctx, actor), actor, ticket.Agent, ticket.Session)
+	_, err := h.reconnectACP(httpx.WithPrincipal(ctx, actor), actor, ticket.Agent, ticket.Session)
 	return err
 }
 
@@ -95,11 +83,10 @@ func acpTerminalAuthEnvironment(attempt *acpTerminalAuthAttempt) map[string]stri
 	for k, v := range attempt.descriptor.Env {
 		env[k] = v
 	}
-	var setup acpSetup
-	if attempt.target != nil {
-		setup = attempt.target.setup
+	if attempt.target == nil || attempt.target.binding == nil {
+		return nil
 	}
-	home := acpProfileHome(attempt.ticket.Profile, setup)
+	home := attempt.target.binding.fs.home
 	// Descriptor overlays may select a login mode, never a different credential
 	// identity. Keep the same storage roots as prepareACPFiles and ACP runtime.
 	for name, value := range acpProfileStorageEnv(attempt.ticket.Profile, home) {
@@ -122,6 +109,9 @@ func finishACPTerminalAuthBridge(remoteStarted, createKnown bool, code *int, cle
 		}
 	}
 	if err := release(); err != nil {
+		if errors.Is(err, errACPManagedConflict) {
+			return errACPManagedConflict
+		}
 		return errors.New("ACP authentication lock release failed; reconnect was not attempted")
 	}
 	if remoteStarted && code != nil && *code == 0 {
@@ -148,7 +138,23 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 		}()
 		err := finishACPTerminalAuthBridge(remoteStarted, createKnown, observedExit,
 			func() error { return h.finalizeACPLoginContainer(attempt.target, name) },
-			func() error { return h.releaseUnstartedACPTerminalAuth(attempt) },
+			func() error {
+				if receivedExit && (observedExit == nil || *observedExit < 0) {
+					if err := h.releaseUnstartedACPTerminalAuth(attempt); err != nil {
+						return err
+					}
+					return errACPManagedConflict
+				}
+				if remoteStarted && observedExit != nil && *observedExit == 0 {
+					if h.checkTerminalLogin(ctx, attempt) != nil || attempt.target.binding == nil || h.confirmACPHome(ctx, attempt.target.binding, attempt.ticket.Nonce) != nil {
+						if err := h.releaseUnstartedACPTerminalAuth(attempt); err != nil {
+							return err
+						}
+						return errACPManagedConflict
+					}
+				}
+				return h.releaseUnstartedACPTerminalAuth(attempt)
+			},
 			func() error {
 				// Login cleanup and its lease release are already confirmed. The
 				// shared reconnect path acquires authMu itself before process close.
@@ -222,12 +228,9 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 			}
 		}
 		if channel == "exit" {
-			var status struct {
-				ExitCode *int `json:"exitCode"`
-			}
-			_ = json.Unmarshal(data, &status)
+			code := acpTerminalExitCode(data)
 			select {
-			case exited <- status.ExitCode:
+			case exited <- code:
 			default:
 			}
 			// Wake only the read side. Keep writes usable so final cleanup/reconnect
@@ -298,4 +301,27 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 		receivedExit = true
 	default:
 	}
+}
+
+func (h *handler) checkTerminalLogin(ctx context.Context, attempt *acpTerminalAuthAttempt) error {
+	ticket := attempt.ticket
+	if h.validateACPTerminalAuthPrincipal(ctx, ticket.Principal, ticket.Tenant, ticket.Space, ticket.Agent) != nil {
+		return errors.New("terminal authorization expired")
+	}
+	current, err := h.resolveACPTerminalAuth(ctx, ticket.Tenant, ticket.Agent, ticket.Session, ticket.Method)
+	if err != nil || current.runtime != attempt.runtime || current.ticket.ConfigHash != ticket.ConfigHash {
+		return errors.New("ACP runtime changed during terminal authentication")
+	}
+	actor := attempt.actor
+	identity := "user:" + actor.UserID
+	if actor.APIKey {
+		identity = "key:" + actor.APIKeyID
+	}
+	if actor.TenantID != ticket.Tenant || identity != ticket.Principal || actor.OAuth && !actor.OAuthExpiresAt.After(h.store.now()) {
+		return errors.New("terminal original authorization expired; reconnect with current authorization")
+	}
+	if b := attempt.target.binding; b != nil && b.actor != identity {
+		return errACPAuthLockLost
+	}
+	return nil
 }

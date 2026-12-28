@@ -49,64 +49,41 @@ func TestACPHomeCLIRefresh(t *testing.T) {
 
 func TestACPHomeLegacyConflictReleasesDevice(t *testing.T) {
 	r := newDeviceTestRig(t)
-	ctx := context.Background()
-	const path = "/.zakura/acp/codex/home/.codex/config.toml"
+	old := "/.zakura/acp/codex/home/.codex/"
+	r.fs.put(old+"auth.json", "unknown")
 	a := r.start(t)
-	r.fs.put(path, `model_provider = "private-fixture"`)
-	r.advance(6 * time.Second)
-	a, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "error" || !strings.Contains(a.Error, ".codex/config.toml") || strings.Contains(a.Error, "private-fixture") || r.writes.Load() != 0 {
-		t.Errorf("unexpected conflict status %s %v", a.Status, err)
+	r.fs.put(old+"config.toml", "custom")
+	r.complete(t, a)
+	if r.fs.files[old+"auth.json"] != "unknown" || r.fs.files[old+"config.toml"] != "custom" || r.fs.removes != 0 {
+		t.Fatal("legacy directory changed")
 	}
-	_, err = r.h.startACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex")
-	if !errors.Is(err, errACPManagedConflict) {
-		t.Fatal("known conflict stranded the device lock")
-	}
-	assertACPHomeReleased(t, r)
 }
-
 func TestACPHomeRecoverySeparation(t *testing.T) {
 	r := newDeviceTestRig(t)
-	ctx := context.Background()
-	target, err := r.h.codexDeviceTarget(ctx, "tenant", r.space.ID, "codex")
-	if err != nil {
-		t.Fatal(err)
+	r.complete(t, r.start(t))
+	first := r.home(t, "user:user", nil)
+	if first.candidate || !r.home(t, "user:other", nil).candidate || !r.home(t, "key:user", nil).candidate {
+		t.Fatal("principal scope")
 	}
-	setup := target.setup
-	setup.SetupMode = "api_key"
-	setup.Managed = map[string]string{"api_key": "test-only", "home_api": "1"}
-	prepare := func() (map[string]string, error) {
-		return r.h.prepareACPFilesTracked(ctx, target.runner, target.exec, setup.ID, setup, "", acpManagedFS{launch: true})
+	for _, change := range []func(*acpDeviceTarget){func(a *acpDeviceTarget) { a.exec.nodeID = "other" }, func(a *acpDeviceTarget) { a.setup.ID = "grok" }, func(a *acpDeviceTarget) { a.setup.SetupMode = "api_key" }, func(a *acpDeviceTarget) { a.setup.ModelProvider = "zakura" }} {
+		if b := r.home(t, "user:user", change); !b.candidate || b.record.ScopeHash == first.record.ScopeHash {
+			t.Fatal("cross-scope reuse")
+		}
 	}
-	original := "/.zakura/acp/codex/home/.codex/auth.json"
-	r.fs.put(original, `{"tokens":{"access_token":"fixture"}}`)
-	env, err := prepare()
-	if err != nil || env["CODEX_HOME"] != "/workspace/.zakura/acp/codex/home_api-1/.codex" {
-		t.Fatal("wrong isolated key home", err)
+	if r.home(t, "user:user", nil).candidate {
+		t.Fatal("returning to native lost login")
 	}
-	first := acpProfileFingerprint(map[string]any{"setup": setup})
-	src := "/.zakura/acp/codex/home_api-1/" + acpManagedManifest
-	setup.Managed["home_api"] = "2"
-	if first == acpProfileFingerprint(map[string]any{"setup": setup}) {
-		t.Fatal("stale launch fingerprint")
+	root := strings.TrimPrefix(first.fs.home, "/workspace")
+	receipt := r.fs.files[root+"/"+acpManagedManifest]
+	r.fs.put(root+"/.codex/config.toml", "untrusted")
+	r.complete(t, r.start(t))
+	next := r.home(t, "user:user", nil)
+	if next.fs.home == first.fs.home || r.fs.files[root+"/.codex/config.toml"] != "untrusted" {
+		t.Fatal("custom config overwritten")
 	}
-	r.fs.put("/.zakura/acp/codex/home_api-2/"+acpManagedManifest, r.fs.files[src])
-	if _, err = prepare(); !errors.Is(err, errACPManagedConflict) || !strings.Contains(err.Error(), acpManagedManifest) {
-		t.Fatal("receipt accepted across slots")
-	}
-	setup.ID = "grok"
-	r.fs.put("/.zakura/acp/grok/home_api-2/"+acpManagedManifest, r.fs.files[src])
-	if _, err = prepare(); !errors.Is(err, errACPManagedConflict) {
-		t.Fatal("receipt accepted across profiles")
-	}
-	setup.Managed["home_api"] = "../home"
-	if _, err = prepare(); err == nil {
-		t.Fatal("path injected into slot")
-	}
-	setup = target.setup
-	env, err = prepare()
-	if err != nil || env["CODEX_HOME"] != "/workspace/.zakura/acp/codex/home/.codex" || r.fs.files[original] != `{"tokens":{"access_token":"fixture"}}` {
-		t.Fatal("native account not preserved")
+	r.fs.put(strings.TrimPrefix(next.fs.home, "/workspace")+"/"+acpManagedManifest, receipt)
+	if r.start(t).Status != "pending" {
+		t.Fatal("receipt replay")
 	}
 }
 
@@ -139,13 +116,13 @@ func TestACPHomeTerminalAndProtocolPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target.setup.Managed = map[string]string{"home_native": "1"}
-	home := acpProfileHome("codex", target.setup)
-	r.fs.put(strings.TrimPrefix(home, "/workspace")+"/.codex/auth.json", `{"tokens":{"access_token":"fixture"}}`)
+	target.ticket.Principal = "user:user"
 	pending := false
-	if _, err := r.h.startACPLogin(ctx, target, "fixture", &pending); !errors.Is(err, errACPManagedConflict) || pending {
-		t.Fatal("terminal preflight retained an uncertain writer", err)
+	if _, err := r.h.startACPLogin(ctx, target, "fixture", &pending); err == nil || pending || target.binding == nil {
+		t.Fatal("unexpected image admission", err)
 	}
+	home := target.binding.fs.home
+	r.fs.put(strings.TrimPrefix(home, "/workspace")+"/.codex/auth.json", `{"tokens":{"access_token":"fixture"}}`)
 	attempt := &acpTerminalAuthAttempt{target: target, ticket: acpTerminalAuthTicket{acpLoginTicket: target.ticket}}
 	if acpTerminalAuthEnvironment(attempt)["CODEX_HOME"] != home+"/.codex" {
 		t.Fatal("terminal descriptor changed directory")
@@ -195,6 +172,8 @@ func TestACPHomeManualBridgeReleasesOnConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	target.ticket.Principal = "user:user"
+	r.noCreate.Store(true)
 	target.ticket.Nonce = "manual-fixture"
 	if err := r.h.acquireACPAuthLock(ctx, "tenant", r.space.ID, "codex", "terminal-pending", target.ticket.Nonce, time.Minute, target.exec); err != nil {
 		t.Fatal(err)
@@ -208,7 +187,7 @@ func TestACPHomeManualBridgeReleasesOnConflict(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); r.h.bridgeACPLogin(ctx, bridge, target) }()
 	text, err := readRunnerServerText(bufio.NewReader(client))
-	if err != nil || !strings.Contains(text, ".codex/config.toml") || strings.Contains(text, "private-fixture") {
+	if err != nil || !strings.Contains(text, "Runner") || strings.Contains(text, "private-fixture") {
 		t.Fatal("unsafe terminal conflict", err)
 	}
 	select {
@@ -232,7 +211,7 @@ func TestACPHomeExclusiveCreateRequiredAndRacingLogin(t *testing.T) {
 	r.racingLogin.Store(true)
 	r.advance(6 * time.Second)
 	a, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "error" || !strings.Contains(a.Error, ".codex/auth.json") || r.fs.files["/.zakura/acp/codex/home/.codex/auth.json"] != "concurrent-login" {
+	if err != nil || a.Status != "error" || !strings.Contains(a.Error, ".codex/auth.json") || !strings.Contains(fmt.Sprint(r.fs.files), "concurrent-login") {
 		t.Fatal("concurrent account not preserved", err)
 	}
 	assertACPHomeReleased(t, r)

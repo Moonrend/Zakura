@@ -79,7 +79,9 @@ func TestACPRegistryLaunchUsesContainerAndPersistentSpaceHome(t *testing.T) {
 	startMigrationRunner(t, server.URL, runnerToken, func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+		case "host.fs.reserveHome":
+			return map[string]any{"created": true, "private": true}, nil
 		case "host.fs.list":
 			return map[string]any{"entries": []any{}}, nil
 		case "host.fs.mkdir":
@@ -131,8 +133,8 @@ func TestACPRegistryLaunchUsesContainerAndPersistentSpaceHome(t *testing.T) {
 			t.Fatalf("unsafe or wrong launch: %#v", spec)
 		}
 		env := spec["env"].(map[string]any)
-		if env["HOME"] != "/workspace/.zakura/acp/opencode/home" || env["OPENCODE_CONFIG"] != "/workspace/.zakura/acp/opencode/home/.config/opencode/zakura.json" || env["OPENCODE_CONFIG_CONTENT"] != nil {
-			t.Fatalf("missing launch config: %#v", env)
+		if !strings.HasPrefix(fmt.Sprint(env["HOME"]), "/workspace/.zakura/acp/opencode/managed/") || env["OPENCODE_CONFIG"] != fmt.Sprint(env["HOME"])+"/.config/opencode/zakura.json" || env["OPENCODE_CONFIG_CONTENT"] != nil {
+			t.Fatal("missing launch config")
 		}
 		labels := spec["labels"].(map[string]any)
 		if labels["zakura.computer"] != computers.ServerComputerID(s.ID) {

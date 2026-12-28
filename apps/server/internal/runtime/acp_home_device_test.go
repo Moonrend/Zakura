@@ -3,71 +3,149 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestACPDeviceSwitchClearsManagedKeyThenPreservesOAuthOnRestart(t *testing.T) {
-	rig := newDeviceTestRig(t)
-	home := "/workspace/.zakura/acp/codex/home"
-	scope, _ := json.Marshal([]string{"tenant", rig.space.ID, "codex"})
-	fs := acpManagedFS{call: rig.fs.call, space: rig.space.ID, home: home, scope: string(scope), secret: rig.h.deps.Secret}
-	setup := acpSetup{ID: "codex", SetupMode: "api_key", ModelProvider: "native", Managed: map[string]string{"api_key": "old-key", "base_url": "https://example.invalid", "model": "fixture"}}
-	files, _ := acpRuntimeFiles(home, setup, nil, "")
-	if err := fs.reconcile(context.Background(), setup, files); err != nil {
-		t.Fatal(err)
-	}
-	root := strings.TrimPrefix(home, "/workspace")
-	rig.fs.put(root+"/sentinel.pem", "user-certificate")
-	a := rig.start(t)
-	rig.advance(6 * time.Second)
-	a, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "success" {
-		t.Fatalf("device mode switch: %+v %v", a, err)
-	}
-	if _, exists := rig.fs.files[root+"/.codex/config.toml"]; exists {
-		t.Fatal("managed provider config survived device login")
-	}
-	oauth := rig.fs.files[root+"/.codex/auth.json"]
-	if !strings.Contains(oauth, "access-secret") || rig.fs.files[root+"/sentinel.pem"] != "user-certificate" {
-		t.Fatal("OAuth not saved or sentinel lost")
-	}
-	target, err := rig.h.codexDeviceTarget(context.Background(), "tenant", rig.space.ID, "codex")
+func (r *deviceTestRig) home(t *testing.T, actor string, change func(*acpDeviceTarget)) *acpHomeBinding {
+	t.Helper()
+	ctx := context.Background()
+	target, err := r.h.codexDeviceTarget(ctx, "tenant", r.space.ID, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.h.prepareACPFiles(context.Background(), target.runner, target.exec, "codex", target.setup, ""); err != nil {
-		t.Fatalf("saved OAuth cannot start: %v", err)
+	if change != nil {
+		change(&target)
 	}
-	if rig.fs.files[root+"/.codex/auth.json"] != oauth {
-		t.Fatal("restart changed OAuth credentials")
+	b, err := r.h.lookupACPHome(ctx, target.runner, target.exec, target.setup, actor, false)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return b
+}
+func (r *deviceTestRig) complete(t *testing.T, a acpDevicePublic) {
+	t.Helper()
+	r.advance(6 * time.Second)
+	res, err := r.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", r.space.ID, "codex", a.AttemptID)
+	if err != nil || res.Status != "success" {
+		t.Fatal("grant failed", res.Status, res.Error, err)
+	}
+	assertACPHomeReleased(t, r)
+}
+func TestACPHomeNativeKeyRoundTrip(t *testing.T) {
+	r := newDeviceTestRig(t)
+	ctx := context.Background()
+	r.complete(t, r.start(t))
+	target, err := r.h.codexDeviceTarget(ctx, "tenant", r.space.ID, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(target *acpDeviceTarget) {
+		target.setup.SetupMode = "api_key"
+		target.setup.Managed = map[string]string{"api_key": "fixture", "model": "fixture"}
+	}
+	native := r.home(t, "user:user", nil)
+	credential := strings.TrimPrefix(native.fs.home, "/workspace") + "/.codex/auth.json"
+	before := r.fs.files[credential]
+	if err := r.h.acquireACPTransientAuthLock(ctx, "tenant", r.space.ID, "codex", "protocol", "mode-switch", time.Minute, target.exec); err != nil {
+		t.Fatal(err)
+	}
+	b := r.home(t, "user:user", key)
+	env, err := r.h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", b.setup, "", acpManagedFS{binding: b, launch: true})
+	if err != nil || env["CODEX_HOME"] == native.fs.home+"/.codex" || env["CODEX_HOME"] != b.fs.home+"/.codex" {
+		t.Fatal("key projection crossed native login", err)
+	}
+	if err := r.h.confirmACPHome(ctx, b, "mode-switch"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.h.releaseACPAuthLock(ctx, "tenant", r.space.ID, "codex", "mode-switch"); err != nil {
+		t.Fatal(err)
+	}
+	if r.start(t).Status != "success" || before == "" || r.fs.files[credential] != before || r.home(t, "user:user", nil).fs.home != native.fs.home {
+		t.Fatal("returning to OAuth changed the original login")
+	}
+	if again := r.home(t, "user:user", key); again.candidate || again.fs.home != b.fs.home {
+		t.Fatal("returning to key mode lost the key projection")
+	}
+	assertACPHomeReleased(t, r)
 }
 
-func TestACPDeviceDoesNotOverwriteExistingUnownedOAuth(t *testing.T) {
-	rig := newDeviceTestRig(t)
-	root := "/.zakura/acp/codex/home"
-	oauth := `{"auth_mode":"chatgpt","tokens":{"access_token":"existing-user-oauth"}}`
-	rig.fs.put(root+"/.codex/auth.json", oauth)
+func TestACPDeviceRevokedBeforePublication(t *testing.T) {
+	r := newDeviceTestRig(t)
 	ctx := context.Background()
-	for range 2 {
-		_, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
-		if !errors.Is(err, errACPManagedConflict) || !strings.Contains(err.Error(), ".codex/auth.json") || strings.Contains(err.Error(), "existing-user-oauth") {
-			t.Fatal("preflight did not safely reject repeat login")
+	r.complete(t, r.start(t))
+	before := r.home(t, "user:user", nil)
+	a, err := r.h.startDeviceLogin(ctx, "user", "tenant", r.space.ID, "codex", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.h.deps.DB.Exec(`DELETE FROM tenant_memberships WHERE user_id='user'`); err != nil {
+		t.Fatal(err)
+	}
+	r.advance(6 * time.Second)
+	res, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
+	if err != nil || res.Status == "success" || r.home(t, "user:user", nil).fs.home != before.fs.home {
+		t.Fatal("revoked attempt replaced original account", err)
+	}
+	assertACPHomeReleased(t, r)
+}
+
+func TestACPDeviceReuseRestartAndRollback(t *testing.T) {
+	r := newDeviceTestRig(t)
+	ctx := context.Background()
+	r.complete(t, r.start(t))
+	b := r.home(t, "user:user", nil)
+	if b.candidate {
+		t.Fatal("login not found")
+	}
+	fresh := &handler{deps: r.h.deps, store: r.h.store, hub: r.h.hub, acp: r.h.acp}
+	r.h = fresh
+	if r.start(t).Status != "success" || r.exchanges.Load() != 1 || r.writes.Load() != 1 {
+		t.Fatal("unnecessary challenge after restart")
+	}
+	assertACPHomeReleased(t, r)
+	force := func() acpDevicePublic {
+		a, err := r.h.startDeviceLogin(ctx, "user", "tenant", r.space.ID, "codex", true)
+		if err != nil || a.Status != "pending" {
+			t.Fatal("reauthorization", err)
+		}
+		return a
+	}
+	for _, reason := range []string{"cancel", "lost", "timeout"} {
+		a := force()
+		switch reason {
+		case "cancel":
+			if err := r.h.cancelACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			r.failWrite.Store(reason == "lost")
+			if reason == "timeout" {
+				r.advance(codexDeviceTTL)
+			}
+			r.advance(6 * time.Second)
+			res, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
+			if err != nil || res.Status == "success" {
+				t.Fatal(reason, err)
+			}
+			r.failWrite.Store(false)
+		}
+		assertACPHomeReleased(t, r)
+		if current := r.home(t, "user:user", nil); current.candidate || current.fs.home != b.fs.home || r.start(t).Status != "success" {
+			t.Fatal("previous login lost", reason)
 		}
 	}
-	if rig.writes.Load() != 0 || rig.exchanges.Load() != 0 || rig.fs.files[root+"/.codex/auth.json"] != oauth {
-		t.Fatal("existing OAuth replaced or new grant redeemed")
+	r.complete(t, force())
+	if r.home(t, "user:user", nil).fs.home == b.fs.home {
+		t.Fatal("reauthentication reused old directory")
 	}
 }
 
 func TestACPDeviceReauthUsesSeparateHomeAndSettlesCompletedPendingAttempt(t *testing.T) {
 	rig := newDeviceTestRig(t)
 	ctx := context.Background()
-	root := "/.zakura/acp/codex/home"
+
 	// 1. Initial Codex device login succeeds and writes auth.json.
 	first := rig.start(t)
 	cur, err := rig.h.currentACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
@@ -88,20 +166,11 @@ func TestACPDeviceReauthUsesSeparateHomeAndSettlesCompletedPendingAttempt(t *tes
 		t.Fatalf("completed attempt should not remain active: %+v %v", cur, err)
 	}
 
+	root := strings.TrimPrefix(rig.home(t, "user:user", nil).fs.home, "/workspace")
 	// Simulate codex-acp refreshing tokens in place during normal usage.
 	rig.fs.put(root+"/.codex/auth.json", `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"refreshed-by-codex","refresh_token":"refresh-2"},"last_refresh":"2026-12-18T00:00:00Z"}`)
 
 	refreshed := rig.fs.files[root+"/.codex/auth.json"]
-	if _, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex"); !errors.Is(err, errACPManagedConflict) {
-		t.Fatal("a prior success must not permit overwriting refreshed tokens")
-	}
-	selectHome := func(slot string) {
-		t.Helper()
-		if err := rig.h.saveSpaceACP(ctx, "tenant", rig.space.ID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native", "managed": map[string]string{"home_native": slot}}}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	selectHome("1")
 	// 2. Second Codex device login starts, user authorizes on OpenAI, and navigates directly to Chat
 	// (calling acquireACPTransientAuthLock without waiting for Settings sheet polling).
 	second := rig.start(t)
@@ -120,16 +189,8 @@ func TestACPDeviceReauthUsesSeparateHomeAndSettlesCompletedPendingAttempt(t *tes
 	if err != nil || stored.Status != "succeeded" {
 		t.Fatal("isolated sign-in did not settle")
 	}
-	if !strings.Contains(rig.fs.files[root+"_native-1/.codex/auth.json"], "access-secret") {
-		t.Fatal("new login missing")
-	}
-	selectHome("")
-	target, err := rig.h.codexDeviceTarget(ctx, "tenant", rig.space.ID, "codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := rig.h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", acpManagedFS{launch: true})
-	if err != nil || env["CODEX_HOME"] != "/workspace"+root+"/.codex" || rig.fs.files[root+"/.codex/auth.json"] != refreshed {
-		t.Fatal("original login no longer selectable", err)
+	b := rig.home(t, "user:user", nil)
+	if b.candidate || b.fs.home == "/workspace"+root || rig.fs.files[root+"/.codex/auth.json"] != refreshed {
+		t.Fatal("refreshed account replaced")
 	}
 }

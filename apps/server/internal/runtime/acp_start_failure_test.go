@@ -134,13 +134,14 @@ func TestACPImagePullFailurePreservesRetryableStatus(t *testing.T) {
 func TestACPAttachFailureReleasesClaimsAfterContainerRemoval(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
+	home := newACPHomeFixture()
 	removed := false
 	h := builtinToolHarness(t, d, "rnr_acp-attach-failure", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
-		case "host.fs.list":
-			return map[string]any{"entries": []any{}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+		case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+			return home.run(method, params)
 		case "host.fs.mkdir":
 			return map[string]any{"abs": "/srv/zakura/workspace"}, nil
 		case "docker.images":
@@ -176,7 +177,7 @@ func TestACPAttachFailureReleasesClaimsAfterContainerRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := &acpRuntimeManager{h: h}
-	_, err = manager.start(context.Background(), "tenant", agent.ID, session.ID, "codex", "", session, map[string]any{"command": "adapter", "image": "fixture-adapter"})
+	_, err = manager.start(context.Background(), "tenant", agent.ID, session.ID, "codex", "", session, map[string]any{"command": "adapter", "image": "fixture-adapter", "setup": acpSetup{ID: "codex", SetupMode: "oauth"}})
 	var stopped acpStartStoppedError
 	if !errors.As(err, &stopped) || !removed {
 		t.Fatalf("confirmed container cleanup was lost: removed=%v err=%v", removed, err)
@@ -207,7 +208,7 @@ func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
 	h := builtinToolHarness(t, d, "rnr_acp-pull-cache", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
 		case "docker.images":
 			if cached {
 				return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
@@ -222,7 +223,7 @@ func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
 				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
 			}
 			fallthrough
-		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+		case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
 			return home.run(method, params)
 		case "docker.create":
 			return map[string]any{"dockerId": "cached-adapter"}, nil
@@ -342,7 +343,7 @@ func TestACPStartWaitsForTransientLeaseAndFailsFastOnUncertainLease(t *testing.T
 	h := builtinToolHarness(t, d, "rnr_acp-transient-lease", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
 		case "docker.images":
 			return []map[string]any{{"image": image, "id": "sha256:local-ready"}}, nil
 		case "host.fs.mkdir":
@@ -350,7 +351,7 @@ func TestACPStartWaitsForTransientLeaseAndFailsFastOnUncertainLease(t *testing.T
 				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
 			}
 			fallthrough
-		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
+		case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
 			return home.run(method, params)
 		case "docker.create":
 			return map[string]any{"dockerId": "adapter-ok"}, nil

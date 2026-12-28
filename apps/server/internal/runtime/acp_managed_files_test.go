@@ -56,7 +56,18 @@ func (f *acpHomeFixture) run(method string, params map[string]any) (any, error) 
 		if _, hasWorkspace := params["workspace"]; hasWorkspace {
 			return nil, errors.New("sys.info does not yet support pinned workspace execution")
 		}
-		return map[string]any{"capabilities": map[string]any{"privateAtomicFS": true, "filesystemNoFollowStat": f.capability, "version": "v2"}}, nil
+		return map[string]any{"capabilities": map[string]any{"privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": f.capability, "version": "v2"}}, nil
+	case "host.fs.reserveHome", "host.fs.checkHome":
+		create := method == "host.fs.reserveHome"
+		if create {
+			if f.dirs[target] || f.files[target] != "" {
+				return nil, errors.New("already exists")
+			}
+			for dir := target; dir != "/"; dir = path.Dir(dir) {
+				f.dirs[dir] = true
+			}
+		}
+		return map[string]any{"private": f.dirs[target] && (f.modes[target] == "" || f.modes[target] == "drwx------"), "created": create}, nil
 	case "host.fs.list":
 		if !f.dirs[target] {
 			return nil, errors.New("directory absent")
@@ -343,6 +354,7 @@ func TestACPProfileStorageIdentityAndOAuthEnvironment(t *testing.T) {
 			t.Fatalf("%s storage=%v", tc.profile, env)
 		}
 		attempt := &acpTerminalAuthAttempt{ticket: acpTerminalAuthTicket{acpLoginTicket: acpLoginTicket{Profile: tc.profile}}, descriptor: acpTerminalAuthDescriptor{Env: map[string]string{tc.key: "/outside", "HOME": "/tmp", "LOGIN_MODE": "interactive"}}}
+		attempt.target = &acpLoginTarget{binding: &acpHomeBinding{fs: acpManagedFS{home: home}}}
 		terminal := acpTerminalAuthEnvironment(attempt)
 		if terminal[tc.key] != env[tc.key] || terminal["HOME"] != home || terminal["LOGIN_MODE"] != "interactive" || attempt.descriptor.Env[tc.key] != "/outside" {
 			t.Fatal("descriptor redirected identity or was mutated")

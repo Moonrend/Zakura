@@ -204,6 +204,15 @@ var ordered = []migration{
 ALTER TABLE runtime_nodes ADD COLUMN install_expires BIGINT NOT NULL DEFAULT 0;
 -- statement-breakpoint
 ALTER TABLE runtime_nodes ADD COLUMN device_certificate TEXT NOT NULL DEFAULT '';`, ""},
+	{47, "acp_active_homes", `CREATE TABLE acp_active_homes (
+ scope_hash TEXT PRIMARY KEY,
+ directory_id TEXT NOT NULL,
+ credential_digest TEXT NOT NULL,
+ expires_at BIGINT NOT NULL,
+ signature TEXT NOT NULL
+ );
+-- statement-breakpoint
+ALTER TABLE acp_device_auth_attempts ADD COLUMN isolated_save INTEGER NOT NULL DEFAULT 0;`, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

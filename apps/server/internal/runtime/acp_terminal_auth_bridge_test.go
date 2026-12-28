@@ -39,6 +39,8 @@ func TestACPTerminalAuthBridgeFinalizationOrder(t *testing.T) {
 
 func TestACPTerminalAuthDescriptorCannotRedirectProfileHome(t *testing.T) {
 	attempt := &acpTerminalAuthAttempt{ticket: acpTerminalAuthTicket{acpLoginTicket: acpLoginTicket{Profile: "codex"}}, descriptor: acpTerminalAuthDescriptor{Env: map[string]string{"HOME": "/tmp/other", "XDG_CONFIG_HOME": "/etc", "XDG_DATA_HOME": "/outside", "LOGIN_MODE": "interactive"}}}
+	home := "/workspace/.zakura/acp/codex/home"
+	attempt.target = &acpLoginTarget{binding: &acpHomeBinding{fs: acpManagedFS{home: home}}}
 	env := acpTerminalAuthEnvironment(attempt)
 	if env["HOME"] != "/workspace/.zakura/acp/codex/home" || env["XDG_CONFIG_HOME"] != "/workspace/.zakura/acp/codex/home/.config" || env["XDG_DATA_HOME"] != "/workspace/.zakura/acp/codex/home/.local/share" || env["LOGIN_MODE"] != "interactive" {
 		t.Fatalf("credential storage redirected: %#v", env)

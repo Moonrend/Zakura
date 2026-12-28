@@ -82,8 +82,11 @@ data: {"type":"response.completed","response":{"id":"resp1","object":"response",
 	setup := routedSetup("grok")
 	setup.Managed["zakura_api_key"] = key
 	setup.Managed["zakura_base_url"] = strings.Replace(gw.URL, "127.0.0.1", "host.docker.internal", 1) + "/v1"
-	setup.Managed["home_route"] = "1"
-	home := acpProfileHome("grok", setup)
+	b := acpHomeBinding{profile: "grok", fs: acpManagedFS{call: newACPHomeFixture().call}}
+	if err := b.reserve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	home := b.fs.home
 	env := resolveACPLaunch(acpProfileForSetup(setup), setup).Env
 	files, fileEnv := acpRuntimeFiles(home, setup, []acpGatewayModel{{ID: model}}, "")
 	for k, v := range fileEnv {
@@ -132,6 +135,11 @@ data: {"type":"response.completed","response":{"id":"resp1","object":"response",
 		}
 		name := strings.TrimPrefix(home, "/workspace") + "/.grok/config.toml"
 		fixture.put(name, string(config))
+		fs.requireReceipt, fs.preflight = true, true
+		if err := fs.reconcile(context.Background(), setup, nil); err != nil {
+			t.Error("publication after real CLI edit failed", err)
+		}
+		fs.preflight = false
 		if err := fs.reconcile(context.Background(), setup, files); err != nil || fixture.files[name] != string(config) {
 			t.Error("same route retry after real CLI edit failed", err)
 		}
