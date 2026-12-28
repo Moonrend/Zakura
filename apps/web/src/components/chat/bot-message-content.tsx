@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ChevronDown, ChevronsDownUp } from "lucide-react";
@@ -216,56 +215,16 @@ function findCollapsibleMessageElement(
   );
 }
 
-function getReadingBounds(
-  viewport: HTMLElement,
-  headerEl?: HTMLElement | null,
-  bottomDockEl?: HTMLElement | null,
-): { visibleTop: number; visibleBottom: number } {
-  const vpRect = viewport.getBoundingClientRect();
-  let visibleTop = vpRect.top;
-  if (headerEl) {
-    const pos = window.getComputedStyle(headerEl).position;
-    if (pos === "absolute" || pos === "fixed") {
-      const hRect = headerEl.getBoundingClientRect();
-      if (hRect.bottom > vpRect.top && hRect.top < vpRect.bottom) {
-        visibleTop = Math.max(visibleTop, hRect.bottom);
-      }
-    }
-  }
-
-  let visibleBottom = vpRect.bottom;
-  if (bottomDockEl) {
-    const pos = window.getComputedStyle(bottomDockEl).position;
-    if (pos === "absolute" || pos === "fixed") {
-      const dRect = bottomDockEl.getBoundingClientRect();
-      if (dRect.top < vpRect.bottom && dRect.bottom > vpRect.top) {
-        visibleBottom = Math.min(visibleBottom, dRect.top);
-      }
-    }
-  }
-
-  return { visibleTop, visibleBottom };
-}
-
+// Only the Agent timeline folds embedded Bot messages. BotThread renders BotRichText directly.
 export function useBotLongMessageCollapse({
   sessionKey,
-  viewportRef,
-  viewportEl,
-  headerRef,
-  bottomDockRef,
+  viewportEl: viewport,
   onScrollAnchored,
 }: {
   sessionKey: string;
-  viewportRef?: RefObject<HTMLElement | null>;
   viewportEl?: HTMLElement | null;
-  headerRef?: RefObject<HTMLElement | null>;
-  bottomDockRef?: RefObject<HTMLElement | null>;
   onScrollAnchored?: (viewport: HTMLElement) => void;
 }) {
-  const resolveViewport = useCallback(
-    () => viewportEl ?? viewportRef?.current ?? null,
-    [viewportEl, viewportRef],
-  );
   const [expandedMap, setExpandedMap] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
@@ -275,8 +234,6 @@ export function useBotLongMessageCollapse({
 
   const expandOrderRef = useRef(0);
   const collapsibleIdsRef = useRef<Set<string>>(new Set());
-  const skipAutoFollowRef = useRef(false);
-  const skipResetRafRef = useRef<number | null>(null);
   const pendingAnchorRef = useRef<{
     type: "expand" | "collapse";
     messageId: string;
@@ -290,40 +247,15 @@ export function useBotLongMessageCollapse({
     setExpandedMap(new Map());
     setActiveExpandedMessageId(null);
     pendingAnchorRef.current = null;
-    skipAutoFollowRef.current = false;
     collapsibleIdsRef.current.clear();
   }, [sessionKey]);
 
-  useEffect(() => {
-    return () => {
-      if (skipResetRafRef.current !== null) {
-        window.cancelAnimationFrame(skipResetRafRef.current);
-      }
-    };
-  }, []);
-
-  const holdSkipAutoFollowForFrame = useCallback(() => {
-    skipAutoFollowRef.current = true;
-    if (skipResetRafRef.current !== null) {
-      window.cancelAnimationFrame(skipResetRafRef.current);
-    }
-    skipResetRafRef.current = window.requestAnimationFrame(() => {
-      skipAutoFollowRef.current = false;
-      skipResetRafRef.current = null;
-    });
-  }, []);
-
   const recomputeActiveExpandedMessage = useCallback(() => {
-    const viewport = resolveViewport();
     if (!viewport || expandedMap.size === 0) {
       setActiveExpandedMessageId((prev) => (prev === null ? prev : null));
       return;
     }
-    const { visibleTop, visibleBottom } = getReadingBounds(
-      viewport,
-      headerRef?.current,
-      bottomDockRef?.current,
-    );
+    const { top: visibleTop, bottom: visibleBottom } = viewport.getBoundingClientRect();
     const candidates: VisibleExpandedCandidate[] = [];
     for (const [messageId, expandedOrder] of expandedMap.entries()) {
       if (!collapsibleIdsRef.current.has(messageId)) continue;
@@ -346,7 +278,7 @@ export function useBotLongMessageCollapse({
     setActiveExpandedMessageId((prev) =>
       prev === nextActive ? prev : nextActive,
     );
-  }, [bottomDockRef, expandedMap, headerRef, resolveViewport]);
+  }, [expandedMap, viewport]);
 
   const registerCollapsible = useCallback(
     (messageId: string, collapsible: boolean) => {
@@ -369,7 +301,6 @@ export function useBotLongMessageCollapse({
 
   const expandMessage = useCallback(
     (messageId: string) => {
-      const viewport = resolveViewport();
       if (viewport) {
         const rowEl = findCollapsibleMessageElement(viewport, messageId);
         if (rowEl) {
@@ -378,7 +309,6 @@ export function useBotLongMessageCollapse({
             messageId,
             beforeRowTop: rowEl.getBoundingClientRect().top,
           };
-          holdSkipAutoFollowForFrame();
         }
       }
       setExpandedMap((prev) => {
@@ -389,12 +319,11 @@ export function useBotLongMessageCollapse({
         return next;
       });
     },
-    [holdSkipAutoFollowForFrame, resolveViewport],
+    [viewport],
   );
 
   const collapseMessage = useCallback(
     (messageId: string) => {
-      const viewport = resolveViewport();
       if (viewport) {
         const rowEl = findCollapsibleMessageElement(viewport, messageId);
         if (rowEl) {
@@ -403,7 +332,6 @@ export function useBotLongMessageCollapse({
             messageId,
             beforeRowTop: rowEl.getBoundingClientRect().top,
           };
-          holdSkipAutoFollowForFrame();
         }
       }
       setExpandedMap((prev) => {
@@ -413,7 +341,7 @@ export function useBotLongMessageCollapse({
         return next;
       });
     },
-    [holdSkipAutoFollowForFrame, resolveViewport],
+    [viewport],
   );
 
   const collapseActiveMessage = useCallback(() => {
@@ -425,18 +353,11 @@ export function useBotLongMessageCollapse({
   useLayoutEffect(() => {
     const anchor = pendingAnchorRef.current;
     pendingAnchorRef.current = null;
-    const viewport = resolveViewport();
 
     if (anchor && viewport) {
       const rowEl = findCollapsibleMessageElement(viewport, anchor.messageId);
       if (rowEl) {
         const afterRowRect = rowEl.getBoundingClientRect();
-        const { visibleTop } = getReadingBounds(
-          viewport,
-          headerRef?.current,
-          bottomDockRef?.current,
-        );
-
         if (anchor.type === "collapse") {
           const nextScrollTop = computeScrollTopAfterCollapse({
             scrollTop: viewport.scrollTop,
@@ -444,7 +365,7 @@ export function useBotLongMessageCollapse({
             clientHeight: viewport.clientHeight,
             beforeRowTop: anchor.beforeRowTop,
             afterRowTop: afterRowRect.top,
-            visibleReadingTop: visibleTop + 10,
+            visibleReadingTop: viewport.getBoundingClientRect().top + 10,
           });
           viewport.scrollTop = nextScrollTop;
         } else {
@@ -465,12 +386,11 @@ export function useBotLongMessageCollapse({
     }
 
     recomputeActiveExpandedMessage();
-  }, [bottomDockRef, expandedMap, headerRef, recomputeActiveExpandedMessage, resolveViewport]);
+  }, [expandedMap, recomputeActiveExpandedMessage, viewport]);
 
   // Track active visible expanded message during user scrolling and viewport resizing.
   useEffect(() => {
     if (expandedMap.size === 0) return;
-    const viewport = resolveViewport();
     if (!viewport) return;
 
     let rafId: number | null = null;
@@ -491,7 +411,7 @@ export function useBotLongMessageCollapse({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [expandedMap.size, recomputeActiveExpandedMessage, resolveViewport]);
+  }, [expandedMap.size, recomputeActiveExpandedMessage, viewport]);
 
   const isExpanded = useCallback(
     (messageId: string) => expandedMap.has(messageId),
@@ -501,12 +421,9 @@ export function useBotLongMessageCollapse({
   return {
     isExpanded,
     activeExpandedMessageId,
-    skipAutoFollowRef,
     registerCollapsible,
     expandMessage,
-    collapseMessage,
     collapseActiveMessage,
-    recomputeActiveExpandedMessage,
   };
 }
 

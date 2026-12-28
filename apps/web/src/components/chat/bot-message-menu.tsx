@@ -1,8 +1,10 @@
 "use client";
 import { ContextMenu } from "@base-ui/react/context-menu";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { BotRichText } from "./bot-message-content";
 
 export type BotMessageReaction = {
   userId: string;
@@ -13,23 +15,21 @@ export type BotMessageReaction = {
 
 export function BotMessageMenu({
   text,
-  mine,
+  author,
   path,
   viewer,
   reply,
   liveReactions,
-  disableActiveScale = false,
-  children,
 }: {
   text: string;
-  mine: boolean;
+  author: "self" | "user" | "bot";
   path: string;
   viewer?: string;
   reply: () => void;
   liveReactions?: BotMessageReaction[];
-  disableActiveScale?: boolean;
-  children?: ReactNode;
 }) {
+  const mine = author === "self";
+  const isBot = author === "bot";
   const [fetchedReactions, setFetchedReactions] = useState<BotMessageReaction[] | null>(null);
   const mouseHold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const didLongPressRef = useRef(false);
@@ -119,9 +119,15 @@ export function BotMessageMenu({
               event.stopPropagation();
             }
           }}
-          className={`relative block max-w-full select-none ${disableActiveScale ? "" : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]"} whitespace-pre-wrap break-normal [overflow-wrap:break-word] [line-break:auto] bot-message ${mine ? "rounded-2xl bg-muted px-3.5 py-2" : ""}`}
+          className={cn(
+            "bot-message relative block max-w-full select-none whitespace-pre-wrap break-normal [line-break:auto]",
+            isBot
+              ? "bot-reply w-fit"
+              : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]",
+            mine && "rounded-2xl bg-muted px-3.5 py-2",
+          )}
         >
-          {children ?? text}
+          {isBot ? <BotRichText text={text} /> : text}
         </ContextMenu.Trigger>
         <ContextMenu.Portal>
           <ContextMenu.Positioner className="z-50">

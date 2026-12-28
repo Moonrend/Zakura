@@ -37,6 +37,42 @@ test("Bot chat prompts for a message without exposing internal project context",
   assert.doesNotMatch(html, /内部工作区甲|internal-only|项目|默认主会话|<select\b/);
 });
 
+test("Bot replies stay fully readable across live and historical direct and group chats", () => {
+  const content = [
+    "**开头** [文档](/docs)", ...Array(15).fill("长段落"),
+    "```ts", `  const message = '${"a".repeat(300)}';`, "```", "最后一行",
+  ].join("\n");
+  const base = { sessionId: "direct", runId: "r", createdAt: "2026-12-01T09:00:00Z" };
+  for (const group of [false, true]) {
+    for (const running of [true, false]) {
+      const html = renderToStaticMarkup(createElement(BotThread, {
+        ...conversation, group, viewer: "me", active: running && !group ? "r" : null,
+        initialActiveMembers: running && group ? [{ id: "bot", name: "小禾", runId: "r", mood: "thinking" }] : [],
+        events: [
+          { ...base, id: "self", seq: 1, type: "user_message", payload: { userId: "me", content: "**原文**" } },
+          { ...base, id: "peer", seq: 2, type: "user_message", payload: { userId: "peer", content: "**同伴**" } },
+          { ...base, id: "short", seq: 3, type: "bot_message", payload: { toolCallId: "a", content: "好的" } },
+          { ...base, id: "long", seq: 4, type: "bot_message", payload: {
+            senderAgentId: "bot", content, ...(group ? { toolCallId: "b" } : { sourceMessageId: "b", messageId: "final:b" }),
+          } },
+        ],
+      }));
+      const triggers = html.match(/class="bot-message [^"]+"/g) ?? [];
+      assert.equal(triggers.length, 4);
+      assert.match(triggers[0]!, /rounded-2xl bg-muted/);
+      assert.doesNotMatch(triggers.slice(0, 2).join(""), /bot-reply/);
+      assert.match(html, /\*\*原文\*\*.*\*\*同伴\*\*/s);
+      for (const trigger of triggers.slice(2)) {
+        assert.match(trigger, /bot-reply/);
+        assert.doesNotMatch(trigger, /active:scale/);
+      }
+      assert.match(html, /<strong[^>]*>开头<\/strong> <a href="\/docs"/);
+      assert.match(html, /```ts\n  const message = .*\n```\n最后一行/);
+      assert.doesNotMatch(html, /data-bot-collapsible-id|已折叠|点击查看全部|折叠消息|mask-image/);
+    }
+  }
+});
+
 test("Bot reply failure follows the latest attempt on its own message across re-entry", () => {
   type Event = ComponentProps<typeof BotThread>["events"][number];
   const event = (seq: number, type: Event["type"], runId: string, payload: Event["payload"]): Event => ({

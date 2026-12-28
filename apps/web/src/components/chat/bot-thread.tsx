@@ -23,11 +23,6 @@ import { ToolApprovalTray } from "./tool-approval-card";
 import { toast } from "sonner";
 import { BotFile } from "./bot-file";
 import { BotMainControls, type BotMain } from "./bot-main-controls";
-import {
-  BotCollapsibleText,
-  BotFloatingCollapseButton,
-  useBotLongMessageCollapse,
-} from "./bot-message-content";
 import { BotMessageMenu, type BotMessageReaction } from "./bot-message-menu";
 import type {
   SpaceBotActiveMember,
@@ -165,7 +160,6 @@ export function BotThread({
   const isMobile = useIsMobile();
   const list = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLElement>(null);
   const mountedAt = useRef(Date.now());
   const following = useRef(true);
   const dock = useRef<HTMLDivElement>(null);
@@ -462,19 +456,6 @@ export function BotThread({
     scrollTop: 0,
   });
 
-  const botCollapse = useBotLongMessageCollapse({
-    sessionKey,
-    viewportRef: list,
-    headerRef,
-    bottomDockRef: dock,
-    onScrollAnchored: (viewport) => {
-      following.current =
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
-      scrollSnapshotRef.current.scrollTop = viewport.scrollTop;
-      scrollSnapshotRef.current.scrollHeight = viewport.scrollHeight;
-    },
-  });
-
   const requestOlderHistory = useCallback(() => {
     if (!hasMore || loadingOlder || !onLoadOlder) return;
     const viewport = list.current;
@@ -764,11 +745,7 @@ export function BotThread({
     const viewport = list.current;
     if (!viewport || !content.current) return;
     const observer = new ResizeObserver(() => {
-      if (
-        !botCollapse.skipAutoFollowRef.current &&
-        following.current &&
-        !loadingOlder
-      ) {
+      if (following.current && !loadingOlder) {
         viewport.scrollTop = viewport.scrollHeight;
       }
       scrollSnapshotRef.current.scrollHeight = viewport.scrollHeight;
@@ -776,7 +753,7 @@ export function BotThread({
     });
     observer.observe(content.current);
     return () => observer.disconnect();
-  }, [botCollapse.skipAutoFollowRef, loadingOlder, sessionKey]);
+  }, [loadingOlder, sessionKey]);
 
   useLayoutEffect(() => {
     const bar = dock.current;
@@ -785,11 +762,7 @@ export function BotThread({
     if (!bar || !body) return;
     const sync = () => {
       body.style.paddingBottom = `${Math.ceil(bar.getBoundingClientRect().height) + 12}px`;
-      if (
-        !botCollapse.skipAutoFollowRef.current &&
-        following.current &&
-        list.current
-      ) {
+      if (following.current && list.current) {
         list.current.scrollTop = list.current.scrollHeight;
       }
     };
@@ -800,7 +773,7 @@ export function BotThread({
     return () => {
       observer.disconnect();
     };
-  }, [botCollapse.skipAutoFollowRef, sessionKey, keyboardOpen]);
+  }, [sessionKey, keyboardOpen]);
 
   const canSend = !pending && Boolean(value.trim() || attachments.length);
 
@@ -841,7 +814,6 @@ export function BotThread({
       }}
     >
       <header
-        ref={headerRef}
         className="bot-header relative z-10 flex items-center gap-2 border-b px-3 md:px-4"
       >
         <Button
@@ -1363,7 +1335,6 @@ export function BotThread({
                   </time>
                 )}
                 <div
-                  data-bot-collapsible-id={!m.isUserMsg ? m.messageId : undefined}
                   className={`flex items-start gap-2 ${m.mine ? "justify-end" : "justify-start"} ${grouped ? "mt-1.5" : "mt-5"}`}
                 >
                   {group && !m.mine ? (
@@ -1458,12 +1429,9 @@ export function BotThread({
                           `📎 ${m.files.map((f) => f.name ?? "File").join(", ")}`
                       ) && (
                         <BotMessageMenu
-                          mine={m.mine}
+                          author={m.mine ? "self" : m.isUserMsg ? "user" : "bot"}
                           text={m.text}
                           viewer={viewer}
-                          disableActiveScale={
-                            !m.isUserMsg && botCollapse.isExpanded(m.messageId)
-                          }
                           liveReactions={reactionsByMessageId.get(m.messageId)}
                           path={`/api/zakurabot/agents/${encodeURIComponent(agentId)}/messages/${encodeURIComponent(m.messageId)}/reactions`}
                           reply={() => {
@@ -1484,20 +1452,7 @@ export function BotThread({
                             );
                             editor.current?.focus();
                           }}
-                        >
-                          {!m.isUserMsg ? (
-                            <BotCollapsibleText
-                              messageId={m.messageId}
-                              text={m.text}
-                              expanded={botCollapse.isExpanded(m.messageId)}
-                              defaultLineHeightPx={isMobile ? 23 : 20}
-                              onExpand={botCollapse.expandMessage}
-                              onCollapsibleChange={
-                                botCollapse.registerCollapsible
-                              }
-                            />
-                          ) : undefined}
-                        </BotMessageMenu>
+                        />
                       )}
                     {m.files.map((file, index) => (
                       <BotFile
@@ -1578,12 +1533,6 @@ export function BotThread({
             : "pb-[max(.75rem,var(--vv-safe-bottom,env(safe-area-inset-bottom)))]",
         )}
       >
-        <div className="pointer-events-none absolute inset-x-0 bottom-full mb-2 flex justify-center">
-          <BotFloatingCollapseButton
-            visible={botCollapse.activeExpandedMessageId !== null}
-            onClick={botCollapse.collapseActiveMessage}
-          />
-        </div>
         {!group && <ToolApprovalTray items={approvals} onResolve={async input => {
           try {
             await resolveToolApproval(agentId, approvalSession(events, events[0]?.sessionId ?? "", input.requestId), input);
