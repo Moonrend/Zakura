@@ -2,9 +2,8 @@
 
 import { useId, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Check, Pencil, Pipette, Play, RotateCcw, X } from "lucide-react";
+import { Check, Pencil, Pipette, RotateCcw, X } from "lucide-react";
 import { AgentCharacter } from "@/components/chat/agent-character";
-import { labels, type Mood } from "@/components/chat/agent-character/state";
 import { BotAvatar } from "@/components/chat/bot-avatar";
 import {
   BOT_COLOR_PRESETS,
@@ -15,8 +14,6 @@ import {
 } from "@/lib/bot-appearance";
 import { cn } from "@/lib/utils";
 import styles from "./agent-edit-sheet.module.css";
-
-const moods: Mood[] = ["idle", "listening", "thinking", "working"];
 
 export type BotAppearance = {
   avatarColor: string | null;
@@ -36,7 +33,6 @@ export function BotAppearancePicker({
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<BotAppearance | null>(null);
-  const [preview, setPreview] = useState(0);
   const { avatarColor, avatarShape, avatarUrl } = draft ?? value;
   const shape = normalizeBotShape(avatarShape);
   const color = resolveBotColor(name, avatarColor);
@@ -44,7 +40,6 @@ export function BotAppearancePicker({
     ? BOT_COLOR_PRESETS.find((item) => item.value === color.toLowerCase())
     : null;
   const custom = Boolean(avatarColor && !preset);
-  const mood = draft ? moods[preview] : "idle";
   const colors = [
     { id: "auto", label: "随名称配色", value: resolveBotColor(name, null) },
     ...BOT_COLOR_PRESETS,
@@ -58,10 +53,7 @@ export function BotAppearancePicker({
     <Popover.Root
       modal
       open={draft !== null}
-      onOpenChange={(open) => {
-        setPreview(0);
-        setDraft(open ? value : null);
-      }}
+      onOpenChange={(open) => setDraft(open ? value : null)}
     >
       <Popover.Trigger
         ref={trigger}
@@ -78,7 +70,8 @@ export function BotAppearancePicker({
             name={name}
             color={avatarColor}
             shape={shape}
-            mood={mood}
+            mood="idle"
+            staticFrame
             className="size-20"
             svgClassName="size-20"
           />
@@ -97,7 +90,7 @@ export function BotAppearancePicker({
               "max-h-(--available-height) w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[6px] border bg-popover p-4 text-sm outline-none",
             )}
           >
-            <div className="mb-2 flex items-center justify-between">
+            <div className="-mt-2 -mr-2 flex items-center justify-between">
               {avatarUrl ? (
                 <button
                   type="button"
@@ -107,17 +100,9 @@ export function BotAppearancePicker({
                   移除图片，使用角色
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className={styles.action}
-                  onClick={() => setPreview((preview + 1) % moods.length)}
-                >
-                  <Play className="size-3.5" />
-                  预览动作
-                  <span className="text-muted-foreground" aria-live="polite">
-                    {labels[mood]}
-                  </span>
-                </button>
+                <span id={`${id}-shape-label`} className={styles.caption}>
+                  形状
+                </span>
               )}
               <Popover.Close aria-label="取消编辑头像" className={styles.action}>
                 <X className="size-4" />
@@ -125,8 +110,7 @@ export function BotAppearancePicker({
             </div>
             {!avatarUrl && (
               <>
-                <fieldset>
-                  <legend className={styles.caption}>形状</legend>
+                <fieldset aria-labelledby={`${id}-shape-label`}>
                   <div className="mt-1 grid grid-cols-6 gap-y-1">
                     {BOT_SHAPE_PRESETS.map((option) => (
                       <label
