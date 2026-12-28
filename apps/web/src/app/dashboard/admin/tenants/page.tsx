@@ -5,7 +5,6 @@ import Link from "next/link";
 import { toast } from "sonner";
 import {
   Ban,
-  Building2,
   CircleCheck,
   Loader2,
   MoreHorizontal,
@@ -19,7 +18,6 @@ import { formatAbsolute, formatRelative } from "@/lib/format";
 import { usePagedList } from "@/hooks/use-paged-list";
 import { SettingsHeader, TableActions } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DataTablePagination,
@@ -79,7 +77,9 @@ const ONBOARDING_OPTIONS = [
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminTenantsPage() {
   const { confirm } = useConfirmDialog();
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "suspended" ? "suspended" : "all",
+  );
   const [onboarding, setOnboarding] = useState("all");
   const filters = useMemo(() => ({ status, onboarding }), [status, onboarding]);
 
@@ -134,7 +134,6 @@ export default function AdminTenantsPage() {
     <div className="settings-page">
       <SettingsHeader
         title="团队"
-        description="平台全部团队"
         actions={
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus />
@@ -202,12 +201,12 @@ export default function AdminTenantsPage() {
       </ListToolbar>
 
       {list.error ? (
-        <p className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
+        <p className="text-sm text-destructive">
           {list.error}
         </p>
       ) : null}
 
-      <Table>
+      <Table data-records data-actions>
         <TableHeader>
           <TableRow>
             <SortableTableHead
@@ -227,7 +226,7 @@ export default function AdminTenantsPage() {
             >
               创建时间
             </SortableTableHead>
-            <TableHead className="w-12" />
+            <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -239,7 +238,7 @@ export default function AdminTenantsPage() {
             />
           ) : (
             list.items.map((t) => (
-              <TableRow key={t.id} className={t.suspended ? "bg-destructive/5" : undefined}>
+              <TableRow key={t.id}>
                 <TableCell>
                   <Link
                     href={`/dashboard/admin/tenants/${t.id}`}
@@ -247,25 +246,25 @@ export default function AdminTenantsPage() {
                   >
                     {t.name}
                   </Link>
-                  <div className="font-mono text-[11px] text-muted-foreground">{t.slug}</div>
+                  <div className="font-mono text-[13px] text-muted-foreground">{t.slug}</div>
                 </TableCell>
-                <TableCell>
+                <TableCell data-label="状态">
                   <div className="flex flex-wrap items-center gap-1">
                     {t.suspended ? (
-                      <Badge variant="destructive" title={t.suspendedReason ?? undefined}>
+                      <span className="text-destructive" title={t.suspendedReason ?? undefined}>
                         已封禁
-                      </Badge>
+                      </span>
                     ) : (
-                      <Badge variant="success">正常</Badge>
+                      <span className="text-[13px] text-muted-foreground">正常</span>
                     )}
-                    {t.isDefault ? <Badge variant="secondary">默认</Badge> : null}
+                    {t.isDefault ? <span className="text-[13px]">默认</span> : null}
                   </div>
                 </TableCell>
-                <TableCell className="tabular-nums">{t.memberCount}</TableCell>
-                <TableCell className="text-xs text-muted-foreground">
+                <TableCell data-label="成员" className="tabular-nums">{t.memberCount}</TableCell>
+                <TableCell data-label="引导" className="text-xs text-muted-foreground">
                   {t.onboardingCompleted ? "完成" : "未完成"}
                 </TableCell>
-                <TableCell
+                <TableCell data-label="创建时间"
                   className="text-xs text-muted-foreground"
                   title={formatAbsolute(t.createdAt)}
                 >
@@ -279,18 +278,12 @@ export default function AdminTenantsPage() {
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           render={
-                            <Button size="icon-sm" variant="ghost" aria-label="团队操作" />
+                            <Button size="icon-sm" variant="ghost" aria-label={`${t.name} 的团队操作`} />
                           }
                         >
                           <MoreHorizontal />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-40">
-                          <DropdownMenuItem
-                            render={<Link href={`/dashboard/admin/tenants/${t.id}`} />}
-                          >
-                            <Building2 />
-                            查看详情
-                          </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => setRenameTarget(t)}>
                             <Pencil />
                             重命名
@@ -330,14 +323,16 @@ export default function AdminTenantsPage() {
         </TableBody>
       </Table>
 
-      <DataTablePagination
-        page={list.page}
-        pageSize={list.pageSize}
-        total={list.total}
-        loading={list.loading}
-        onPageChange={list.setPage}
-        onPageSizeChange={list.setPageSize}
-      />
+      {list.total > list.pageSize || list.page > 1 ? (
+        <DataTablePagination
+          page={list.page}
+          pageSize={list.pageSize}
+          total={list.total}
+          loading={list.loading}
+          onPageChange={list.setPage}
+          onPageSizeChange={list.setPageSize}
+        />
+      ) : null}
 
       <SuspendDialog
         open={!!suspendTarget}

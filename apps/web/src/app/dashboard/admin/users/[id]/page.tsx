@@ -16,7 +16,6 @@ import { formatAbsolute, formatRelative } from "@/lib/format";
 import { SettingsHeader, SettingsSection, SettingsRow } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -113,7 +112,7 @@ export default function AdminUserDetailPage() {
 
       <SettingsHeader
         title={user.name || user.email}
-        description={user.email}
+        description={user.name ? user.email : undefined}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditOpen(true)}>
@@ -166,7 +165,7 @@ export default function AdminUserDetailPage() {
       />
 
       {user.suspended ? (
-        <div className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
+        <div className="space-y-1 border-y py-3 text-sm">
           <div className="font-medium text-destructive">
             该账号已于 {formatAbsolute(user.suspendedAt)} 被封禁
           </div>
@@ -177,10 +176,10 @@ export default function AdminUserDetailPage() {
         </div>
       ) : null}
 
-      <SettingsSection title="账号">
+      <SettingsSection>
         <div className="divide-y">
           <SettingsRow label="平台管理员">
-            <Switch
+            <Switch aria-label="平台管理员"
               checked={user.isPlatformAdmin}
               disabled={busy || user.suspended}
               onCheckedChange={(v) => void patch({ isPlatformAdmin: v })}
@@ -203,7 +202,7 @@ export default function AdminUserDetailPage() {
       </SettingsSection>
 
       <SettingsSection title={`所属团队（${data.memberships.length}）`}>
-        <Table>
+        <Table data-records>
           <TableHeader>
             <TableRow>
               <TableHead>团队</TableHead>
@@ -222,20 +221,18 @@ export default function AdminUserDetailPage() {
                   >
                     {m.name}
                   </Link>
-                  <div className="font-mono text-[11px] text-muted-foreground">{m.slug}</div>
+                  <div className="font-mono text-[13px] text-muted-foreground">{m.slug}</div>
                   {m.tenantSuspended ? (
-                    <Badge variant="destructive" className="mt-1">
+                    <span className="mt-1 block text-destructive">
                       团队已封禁
-                    </Badge>
+                    </span>
                   ) : null}
                 </TableCell>
-                <TableCell className="text-xs">{ROLE_LABEL[m.role] ?? m.role}</TableCell>
-                <TableCell>
-                  <Badge variant={m.status === "active" ? "success" : "secondary"}>
-                    {m.status === "active" ? "正常" : m.status}
-                  </Badge>
+                <TableCell data-label="角色" className="text-xs">{ROLE_LABEL[m.role] ?? m.role}</TableCell>
+                <TableCell data-label="成员状态">
+                  <span className="text-[13px]">{m.status === "active" ? "正常" : m.status}</span>
                 </TableCell>
-                <TableCell
+                <TableCell data-label="加入时间"
                   className="text-xs text-muted-foreground"
                   title={formatAbsolute(m.joinedAt)}
                 >
@@ -258,7 +255,7 @@ export default function AdminUserDetailPage() {
 
       {data.runners.length ? (
         <SettingsSection title={`创建的 Runner（${data.runners.length}）`}>
-          <Table>
+          <Table data-records>
             <TableHeader>
               <TableRow>
                 <TableHead>名称</TableHead>
@@ -270,10 +267,10 @@ export default function AdminUserDetailPage() {
               {data.runners.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.name}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{r.status}</Badge>
+                  <TableCell data-label="状态">
+                    <span className="text-[13px]">{r.status}</span>
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
+                  <TableCell data-label="共享" className="text-xs text-muted-foreground">
                     {r.isShared ? "是" : "否"}
                   </TableCell>
                 </TableRow>

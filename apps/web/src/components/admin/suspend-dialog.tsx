@@ -53,9 +53,9 @@ export function SuspendDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>封禁{label}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="wrap-anywhere">
             {subject} 将立即失去访问权限，已登录的会话在下一次请求时被拒绝。
-            {scope === "tenant" ? "该团队下所有成员都会被挡住。" : ""}
+            {scope === "tenant" ? "所有成员都将无法访问该团队。" : ""}
           </DialogDescription>
         </DialogHeader>
 
@@ -65,10 +65,9 @@ export function SuspendDialog({
             id="suspend-reason"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="例如：违反使用条款"
             rows={3}
           />
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {PRESETS.map((preset) => (
               <Button
                 key={preset}

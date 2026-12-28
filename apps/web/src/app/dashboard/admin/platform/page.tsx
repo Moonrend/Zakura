@@ -10,10 +10,7 @@ import { PlatformConnectorProvisionPanel } from "@/components/connections/platfo
 export default function AdminPlatformPage() {
   return (
     <div className="settings-page">
-      <SettingsHeader
-        title="平台服务"
-        description="平台级基础设施配置"
-      />
+      <SettingsHeader title="平台服务" />
       <PlatformHeadscalePanel />
       <PlatformTransactionalEmailPanel />
       <PlatformSkillTokenPanel />

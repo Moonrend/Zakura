@@ -101,6 +101,8 @@ export default function AdminAuthPage() {
   const [passwordLoginEnabled, setPasswordLoginEnabled] = useState(true);
   const [anyOauthReady, setAnyOauthReady] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
@@ -129,12 +131,15 @@ export default function AdminAuthPage() {
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setFailed(false);
     void (async () => {
       try {
         const res = await api<ProvidersResponse>("/api/admin/oauth/providers");
         if (!cancelled) applyList(res, null);
       } catch (err) {
         if (!cancelled) {
+          setFailed(true);
           toast.error(err instanceof Error ? err.message : String(err));
         }
       } finally {
@@ -144,8 +149,7 @@ export default function AdminAuthPage() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount only
-  }, []);
+  }, [attempt]);
 
   function openProvider(id: string) {
     const cfg = providers.find((p) => p.id === id);
@@ -217,7 +221,7 @@ export default function AdminAuthPage() {
 
   const highlightOptions = useMemo(() => {
     const opts: Array<{ value: string; label: string }> = [
-      { value: "auto", label: "自动（默认）" },
+      { value: "auto", label: "自动" },
     ];
     if (passwordLoginEnabled) {
       opts.push({ value: "password", label: "邮箱密码" });
@@ -243,24 +247,21 @@ export default function AdminAuthPage() {
   if (loading) {
     return <PageLoading />;
   }
+  if (failed) return <Button variant="outline" onClick={() => setAttempt(attempt + 1)}>重新加载登录策略</Button>;
 
   return (
     <div className="settings-page">
-      <SettingsHeader
-        title="登录与认证"
-        description="配置 OAuth 登录；相同邮箱自动合并账号"
-      />
-
-      <SettingsSection title="登录策略">
+      <SettingsHeader title="登录与认证" />
+      <SettingsSection>
         <div className="divide-y divide-border/60">
-          <SettingsRow label="禁止邮箱密码登录（仅 OAuth）">
-            <Switch
+          <SettingsRow label="仅允许 OAuth 登录" description={!anyOauthReady ? "请先启用至少一种 OAuth 登录方式。" : undefined}>
+            <Switch aria-label="仅允许 OAuth 登录"
               checked={disablePasswordLogin}
               disabled={savingPolicy || (!anyOauthReady && !disablePasswordLogin)}
               onCheckedChange={(v) => void savePolicy({ disablePasswordLogin: v })}
             />
           </SettingsRow>
-          <SettingsRow label="高亮登录方式">
+          <SettingsRow label="首选登录方式">
             <Select
               value={highlightedMethod}
               items={highlightOptions}
@@ -271,7 +272,7 @@ export default function AdminAuthPage() {
                 }
               }}
             >
-              <SelectTrigger aria-label="高亮登录方式" className="min-w-44">
+              <SelectTrigger aria-label="首选登录方式" className="min-w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -284,14 +285,11 @@ export default function AdminAuthPage() {
             </Select>
           </SettingsRow>
         </div>
-        <p className="text-xs text-muted-foreground">
-          高亮项在登录页使用主按钮样式并排在首位。
-        </p>
       </SettingsSection>
 
       <SettingsSection
         title="身份提供商"
-        description="点击提供商配置协议端点、应用凭据与同步策略"
+        description="使用相同邮箱登录时，账号会自动合并。"
       >
         <div className="-mx-2 divide-y divide-border/60">
           {providers.map((p) => {
@@ -300,22 +298,14 @@ export default function AdminAuthPage() {
               : p.enabled
                 ? "待补全凭据"
                 : "未启用";
-            const credText =
-              p.clientId && p.hasClientSecret ? "凭据已配置" : "凭据未配置";
-
             return (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => openProvider(p.id)}
-                className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex w-full items-center justify-between gap-3 rounded-[6px] px-2 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-sm font-medium">{p.name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    内置 / 自定义协议（{protocolLabel(p)}） · {credText}
-                  </div>
-                </div>
+                <span className="min-w-0 text-sm font-medium">{p.name}</span>
                 <div className="flex shrink-0 items-center gap-2">
                   <span
                     className={
@@ -353,10 +343,9 @@ export default function AdminAuthPage() {
           {selected ? (
             <div className="space-y-5">
               <div className="space-y-2">
-                <h3 className="text-sm font-medium">同步策略</h3>
-                <div className="divide-y divide-border/60 rounded-xl bg-surface-2 px-3.5 py-1">
+                <div className="divide-y">
                   <SettingsRow label={`启用 ${selected.name} 登录`}>
-                    <Switch
+                    <Switch aria-label={`启用 ${selected.name} 登录`}
                       checked={draft.enabled}
                       onCheckedChange={(v) =>
                         setDraft((d) => ({ ...d, enabled: v }))
@@ -364,7 +353,7 @@ export default function AdminAuthPage() {
                     />
                   </SettingsRow>
                   <SettingsRow label="首次登录自动创建团队">
-                    <Switch
+                    <Switch aria-label="首次登录自动创建团队"
                       checked={draft.allowRegistration}
                       onCheckedChange={(v) =>
                         setDraft((d) => ({ ...d, allowRegistration: v }))
@@ -376,7 +365,7 @@ export default function AdminAuthPage() {
 
               <div className="space-y-3 border-t border-border/60 pt-4">
                 <h3 className="text-sm font-medium">凭据</h3>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="oauth-client-id">Client ID</Label>
                   <Input
                     id="oauth-client-id"
@@ -388,7 +377,7 @@ export default function AdminAuthPage() {
                     spellCheck={false}
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="oauth-client-secret">
                     Client Secret
                     {selected.hasClientSecret ? (
@@ -410,8 +399,8 @@ export default function AdminAuthPage() {
                     }
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="oauth-redirect">Redirect URI（只读）</Label>
+                <div className="space-y-2">
+                  <Label htmlFor="oauth-redirect">回调地址</Label>
                   <Input
                     id="oauth-redirect"
                     readOnly
@@ -423,13 +412,8 @@ export default function AdminAuthPage() {
               </div>
 
               <div className="space-y-3 border-t border-border/60 pt-4">
-                <div className="space-y-0.5">
-                  <h3 className="text-sm font-medium">内置 / 自定义协议</h3>
-                  <p className="text-xs text-muted-foreground">
-                    默认使用内置 {protocolLabel(selected)} 端点，也可按自建网关修改。
-                  </p>
-                </div>
-                <div className="space-y-1.5">
+                <h3 className="text-sm font-medium">{protocolLabel(selected)} 端点</h3>
+                <div className="space-y-2">
                   <Label htmlFor="oauth-scope">Scope</Label>
                   <Input
                     id="oauth-scope"
@@ -439,7 +423,7 @@ export default function AdminAuthPage() {
                     }
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="oauth-authorize">Authorize URL</Label>
                   <Input
                     id="oauth-authorize"
@@ -450,7 +434,7 @@ export default function AdminAuthPage() {
                     className="font-mono text-xs"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="oauth-token">Token URL</Label>
                   <Input
                     id="oauth-token"
@@ -461,7 +445,7 @@ export default function AdminAuthPage() {
                     className="font-mono text-xs"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="oauth-userinfo">Userinfo URL</Label>
                   <Input
                     id="oauth-userinfo"

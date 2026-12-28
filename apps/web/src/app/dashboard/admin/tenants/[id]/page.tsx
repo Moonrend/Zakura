@@ -15,7 +15,6 @@ import {
 import { formatAbsolute, formatRelative } from "@/lib/format";
 import { SettingsHeader, SettingsSection, TableActions } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -143,7 +142,7 @@ export default function AdminTenantDetailPage() {
 
       <SettingsHeader
         title={tenant.name}
-        description={tenant.slug}
+        description={[tenant.slug, !tenant.onboardingCompleted && "未完成引导"].filter(Boolean).join(" · ")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -195,7 +194,7 @@ export default function AdminTenantDetailPage() {
       />
 
       {tenant.suspended ? (
-        <div className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
+        <div className="space-y-1 border-y py-3 text-sm">
           <div className="font-medium text-destructive">
             该团队已于 {formatAbsolute(tenant.suspendedAt)} 被封禁
           </div>
@@ -206,23 +205,6 @@ export default function AdminTenantDetailPage() {
         </div>
       ) : null}
 
-      <SettingsSection title="基本信息">
-        <div className="grid gap-3 text-sm sm:grid-cols-3">
-          <div>
-            <div className="text-xs text-muted-foreground">标识</div>
-            <div className="font-mono text-xs">{tenant.slug}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">引导</div>
-            <div>{tenant.onboardingCompleted ? "已完成" : "未完成"}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">创建时间</div>
-            <div title={formatAbsolute(tenant.createdAt)}>{formatRelative(tenant.createdAt)}</div>
-          </div>
-        </div>
-      </SettingsSection>
-
       <SettingsSection
         title={`成员（${data.members.length}）`}
         action={
@@ -232,7 +214,7 @@ export default function AdminTenantDetailPage() {
           </Button>
         }
       >
-        <Table>
+        <Table data-records data-actions>
           <TableHeader>
             <TableRow>
               <TableHead>用户</TableHead>
@@ -252,9 +234,9 @@ export default function AdminTenantDetailPage() {
                   >
                     {m.user.name || m.user.email}
                   </Link>
-                  <div className="text-[11px] text-muted-foreground">{m.user.email}</div>
+                  {m.user.name && <div className="text-[13px] text-muted-foreground">{m.user.email}</div>}
                 </TableCell>
-                <TableCell>
+                <TableCell data-label="角色">
                   <Select
                     value={m.role}
                     items={ROLE_OPTIONS}
@@ -267,7 +249,7 @@ export default function AdminTenantDetailPage() {
                   >
                     <SelectTrigger
                       size="sm"
-                      aria-label="成员角色"
+                      aria-label={`${m.user.email} 的成员角色`}
                       className="min-w-24 text-xs"
                     >
                       <SelectValue />
@@ -281,16 +263,14 @@ export default function AdminTenantDetailPage() {
                     </SelectContent>
                   </Select>
                 </TableCell>
-                <TableCell>
+                <TableCell data-label="状态">
                   {m.user.suspended ? (
-                    <Badge variant="destructive">已封禁</Badge>
+                    <span className="text-destructive">已封禁</span>
                   ) : (
-                    <Badge variant={m.status === "active" ? "success" : "secondary"}>
-                      {m.status === "active" ? "正常" : m.status}
-                    </Badge>
+                    <span className="text-[13px]">{m.status === "active" ? "正常" : m.status}</span>
                   )}
                 </TableCell>
-                <TableCell
+                <TableCell data-label="加入时间"
                   className="text-xs text-muted-foreground"
                   title={formatAbsolute(m.joinedAt)}
                 >
@@ -301,7 +281,7 @@ export default function AdminTenantDetailPage() {
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="移出团队"
+                      aria-label={`将 ${m.user.email} 移出团队`}
                       disabled={busy}
                       onClick={() => void removeMember(m.membershipId, m.user.email)}
                     >
@@ -324,7 +304,7 @@ export default function AdminTenantDetailPage() {
 
       {data.runners.length ? (
         <SettingsSection title={`Runner（${data.runners.length}）`}>
-          <Table>
+          <Table data-records>
             <TableHeader>
               <TableRow>
                 <TableHead>名称</TableHead>
@@ -336,10 +316,10 @@ export default function AdminTenantDetailPage() {
               {data.runners.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.name}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{r.status}</Badge>
+                  <TableCell data-label="状态">
+                    <span className="text-[13px]">{r.status}</span>
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
+                  <TableCell data-label="共享" className="text-xs text-muted-foreground">
                     {r.isShared ? "是" : "否"}
                   </TableCell>
                 </TableRow>

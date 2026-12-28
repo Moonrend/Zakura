@@ -12,7 +12,6 @@ import {
   RotateCcw,
   Settings2,
   Trash2,
-  UserRound,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
@@ -25,7 +24,6 @@ import { formatAbsolute, formatRelative } from "@/lib/format";
 import { usePagedList } from "@/hooks/use-paged-list";
 import { SettingsHeader, TableActions } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DataTablePagination,
@@ -121,7 +119,7 @@ function FilterSelect({
 export default function AdminUsersPage() {
   const { confirm } = useConfirmDialog();
 
-  // 概览页的「封禁中」卡片会带 ?status=suspended 过来。
+  // 从概览页的「已封禁」链接进入时预选筛选项。
   // 用惰性初始值读一次即可，避免 useSearchParams 强制要求 Suspense 边界。
   const [status, setStatus] = useState(() => {
     if (typeof window === "undefined") return "all";
@@ -227,7 +225,6 @@ export default function AdminUsersPage() {
     <div className="settings-page">
       <SettingsHeader
         title="用户"
-        description="平台全部登录账号"
         actions={
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus />
@@ -267,12 +264,12 @@ export default function AdminUsersPage() {
       </ListToolbar>
 
       {list.error ? (
-        <p className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
+        <p className="text-sm text-destructive">
           {list.error}
         </p>
       ) : null}
 
-      <Table>
+      <Table data-records data-actions>
         <TableHeader>
           <TableRow>
             <SortableTableHead
@@ -292,7 +289,7 @@ export default function AdminUsersPage() {
             >
               注册时间
             </SortableTableHead>
-            <TableHead className="w-12" />
+            <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -306,7 +303,7 @@ export default function AdminUsersPage() {
             list.items.map((u) => {
               const busy = busyId === u.id;
               return (
-                <TableRow key={u.id} className={u.suspended ? "bg-destructive/5" : undefined}>
+                <TableRow key={u.id}>
                   <TableCell>
                     <Link
                       href={`/dashboard/admin/users/${u.id}`}
@@ -314,26 +311,16 @@ export default function AdminUsersPage() {
                     >
                       {u.name || u.email}
                     </Link>
-                    <div className="text-[11px] text-muted-foreground">{u.email}</div>
+                    {u.name && <div className="text-[13px] text-muted-foreground">{u.email}</div>}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="状态">
                     {u.suspended ? (
-                      <Badge
-                        variant="destructive"
-                        title={u.suspendedReason ?? undefined}
-                      >
-                        已封禁
-                      </Badge>
-                    ) : (
-                      <Badge variant="success">正常</Badge>
-                    )}
-                    {!u.hasPassword ? (
-                      <span className="ml-1 text-[11px] text-muted-foreground">OAuth</span>
-                    ) : null}
+                      <span className="text-destructive" title={u.suspendedReason ?? undefined}>已封禁</span>
+                    ) : <span className="text-[13px] text-muted-foreground">正常</span>}
                   </TableCell>
-                  <TableCell className="max-w-56 text-xs text-muted-foreground">
+                  <TableCell data-label="团队" className="max-w-56 text-xs text-muted-foreground">
                     {u.tenants.length ? (
-                      <span className="line-clamp-2">
+                      <span className="wrap-anywhere">
                         {u.tenants
                           .map((t) => `${t.name}(${ROLE_LABEL[t.role] ?? t.role})`)
                           .join("、")}
@@ -342,8 +329,9 @@ export default function AdminUsersPage() {
                       "—"
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label="平台管理员">
                     <Switch
+                      aria-label={`${u.email} 的平台管理员权限`}
                       checked={u.isPlatformAdmin}
                       disabled={busy || u.suspended}
                       onCheckedChange={(v) =>
@@ -351,7 +339,7 @@ export default function AdminUsersPage() {
                       }
                     />
                   </TableCell>
-                  <TableCell
+                  <TableCell data-label="注册时间"
                     className="text-xs text-muted-foreground"
                     title={formatAbsolute(u.createdAt)}
                   >
@@ -365,20 +353,12 @@ export default function AdminUsersPage() {
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             render={
-                              <Button size="icon-sm" variant="ghost" aria-label="用户操作" />
+                              <Button size="icon-sm" variant="ghost" aria-label={`${u.email} 的用户操作`} />
                             }
                           >
                             <MoreHorizontal />
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem
-                              render={
-                                <Link href={`/dashboard/admin/users/${u.id}`} />
-                              }
-                            >
-                              <UserRound />
-                              查看详情
-                            </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => setEditTarget(u)}>
                               <Settings2 />
                               编辑资料
@@ -421,14 +401,16 @@ export default function AdminUsersPage() {
         </TableBody>
       </Table>
 
-      <DataTablePagination
-        page={list.page}
-        pageSize={list.pageSize}
-        total={list.total}
-        loading={list.loading}
-        onPageChange={list.setPage}
-        onPageSizeChange={list.setPageSize}
-      />
+      {list.total > list.pageSize || list.page > 1 ? (
+        <DataTablePagination
+          page={list.page}
+          pageSize={list.pageSize}
+          total={list.total}
+          loading={list.loading}
+          onPageChange={list.setPage}
+          onPageSizeChange={list.setPageSize}
+        />
+      ) : null}
 
       <SuspendDialog
         open={!!suspendTarget}

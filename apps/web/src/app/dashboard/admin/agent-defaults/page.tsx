@@ -47,10 +47,12 @@ export default function AdminAgentDefaultsPage() {
   const [managedServices, setManagedServices] = useState<ManagedService[]>([]);
   const [catalog, setCatalog] = useState<WebCatalog | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
     void (async () => {
       try {
         const [d, managed, cat] = await Promise.all([
@@ -71,7 +73,7 @@ export default function AdminAgentDefaultsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   async function save() {
     if (!defaults) return;
@@ -201,9 +203,8 @@ export default function AdminAgentDefaultsPage() {
     return opts;
   }, [managedServices]);
 
-  if (loading || !defaults) {
-    return <PageLoading />;
-  }
+  if (loading) return <PageLoading />;
+  if (!defaults) return <Button variant="outline" onClick={() => setAttempt(attempt + 1)}>重新加载默认配置</Button>;
 
   const activeAutoSearch = autoServiceFor("search-engine");
   const activeAutoFetch = autoServiceFor("fetch-backend");
@@ -212,13 +213,17 @@ export default function AdminAgentDefaultsPage() {
     <div className="settings-page">
       <SettingsHeader
         title="默认网页服务"
-        description="配置租户默认网页检索行为与「Zakura 自动」托管服务绑定"
+        actions={
+          <Button onClick={() => void save()} disabled={saving}>
+            {saving ? "保存中…" : "保存"}
+          </Button>
+        }
       />
 
-      <SettingsSection title="默认开关">
+      <SettingsSection>
         <div className="divide-y divide-border/60">
           <SettingsRow label="默认启用网页搜索">
-            <Switch
+            <Switch aria-label="默认启用网页搜索"
               checked={defaults.webSearchEnabled}
               onCheckedChange={(v) =>
                 setDefaults((d) => d && { ...d, webSearchEnabled: v })
@@ -226,7 +231,7 @@ export default function AdminAgentDefaultsPage() {
             />
           </SettingsRow>
           <SettingsRow label="默认启用网页抓取">
-            <Switch
+            <Switch aria-label="默认启用网页抓取"
               checked={defaults.webFetchEnabled}
               onCheckedChange={(v) =>
                 setDefaults((d) => d && { ...d, webFetchEnabled: v })
@@ -236,7 +241,7 @@ export default function AdminAgentDefaultsPage() {
         </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="platform-default-search">默认搜索引擎</Label>
             <Select
               value={defaults.searchEngine || FOLLOW_WEB_VALUE}
@@ -264,7 +269,7 @@ export default function AdminAgentDefaultsPage() {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="platform-default-fetch">默认抓取后端</Label>
             <Select
               value={defaults.fetchBackend || FOLLOW_WEB_VALUE}
@@ -296,13 +301,13 @@ export default function AdminAgentDefaultsPage() {
       </SettingsSection>
 
       <SettingsSection
-        title="平台默认自托管服务（Zakura 自动）"
-        description="选中的服务作为租户网页配置中的「Zakura 自动」选项。"
+        title="Zakura 自动"
+        description="团队选择「Zakura 自动」时使用以下服务。"
       >
         {managedServices.length ? (
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="platform-auto-search">默认搜索（平台托管）</Label>
+            <div className="space-y-2">
+              <Label htmlFor="platform-auto-search">搜索服务</Label>
               <Select
                 value={activeAutoSearch || NONE_SERVICE_VALUE}
                 items={autoSearchOptions}
@@ -325,8 +330,8 @@ export default function AdminAgentDefaultsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="platform-auto-fetch">默认抓取（平台托管）</Label>
+            <div className="space-y-2">
+              <Label htmlFor="platform-auto-fetch">抓取服务</Label>
               <Select
                 value={activeAutoFetch || NONE_SERVICE_VALUE}
                 items={autoFetchOptions}
@@ -352,16 +357,10 @@ export default function AdminAgentDefaultsPage() {
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            尚未启用任何平台自托管服务。请先在「自托管服务」中部署或接入，再在此设为平台默认。
+            请先在「自托管服务」中部署或接入服务。
           </p>
         )}
       </SettingsSection>
-
-      <div>
-        <Button onClick={() => void save()} disabled={saving}>
-          {saving ? "保存中…" : "保存默认配置"}
-        </Button>
-      </div>
     </div>
   );
 }
