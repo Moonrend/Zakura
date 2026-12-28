@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path"
 	"regexp"
 	"strings"
@@ -438,6 +439,51 @@ func TestCodexDeviceInterruptedPersistingQuarantinesWithoutReplay(t *testing.T) 
 	stored, err := rig.h.acpDeviceLoad(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
 	if err != nil || stored.EncryptedPayload != "" {
 		t.Fatal("interrupted write retained secret", err)
+	}
+}
+
+func TestCodexDeviceRegionDenialReleasesProfileForNativeLogin(t *testing.T) {
+	for _, stage := range []string{"/api/accounts/deviceauth/usercode", "/api/accounts/deviceauth/token", "/oauth/token"} {
+		t.Run(stage, func(t *testing.T) {
+			rig := newDeviceTestRig(t)
+			ctx := context.Background()
+			original := rig.h.deps.HTTPClient.Transport
+			rig.h.deps.HTTPClient.Transport = deviceRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == stage {
+					return deviceResponse(403, `{"error":{"code":"unsupported_country_region_territory","message":"private diagnostic"}}`), nil
+				}
+				return original.RoundTrip(r)
+			})
+			a, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
+			if stage == "/api/accounts/deviceauth/usercode" {
+				w := httptest.NewRecorder()
+				rig.h.codexDeviceError(w, err)
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), codexServerRegionCode) || strings.Contains(w.Body.String(), "private") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.advance(6 * time.Second)
+				a, err = rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", a.AttemptID)
+				if err != nil || a.Status != acpLoginError || a.Code != codexServerRegionCode || a.UserCode != "" {
+					t.Fatal(a, err)
+				}
+			}
+			var stored acpDeviceAttempt
+			if err := rig.h.deps.Gorm.Table(acpDeviceTable).Take(&stored).Error; err != nil || stored.Status != "failed" || stored.EncryptedPayload != "" || stored.Error != errCodexServerRegion.Error() || rig.writes.Load() != 0 {
+				t.Fatal("denial left device state", err)
+			}
+			target, err := rig.h.resolveACPLogin(ctx, "tenant", rig.space.ID, "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := httpx.Principal{TenantID: "tenant", UserID: "user", OAuth: true, OAuthScope: "api", OAuthExpiresAt: rig.h.store.now().Add(time.Hour)}
+			if _, err = rig.h.issueACPLoginTicket(ctx, target, actor); err != nil {
+				t.Fatal("native ticket after device denial", err)
+			}
+		})
 	}
 }
 

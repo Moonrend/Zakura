@@ -4,7 +4,7 @@
  * cases with `code`; older servers only send the English message, so the
  * message is matched as a fallback.
  */
-export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "other";
+export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "server_region" | "other";
 
 export type AcpAuthFailure = { kind: AcpAuthFailureKind; message: string; retryable: boolean };
 
@@ -30,6 +30,9 @@ function errorParts(error: unknown): { status?: number; code?: string; message: 
 export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
   const { status, code, message, name } = errorParts(error);
   const lower = message.toLowerCase();
+  if (code === "codex_server_region_unsupported") {
+    return { kind: "server_region", retryable: false, message: "OpenAI 不支持服务器所在地区的设备登录，请在运行节点上登录。" };
+  }
   if (code === "auth_home_conflict" || (code === "auth_failed" && message.startsWith("ACP HOME "))) {
     return { kind: "failed", retryable: true, message };
   }

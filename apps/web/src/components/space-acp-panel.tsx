@@ -65,6 +65,7 @@ import {
 } from "@/lib/acp";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
 import { expiredLogin, loginFailure, loginNeedsAccountCheck, loginPollDelay } from "@/lib/acp-login";
+import { codexVerificationUrl, loginCodexOnNode } from "@/lib/codex-node-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
@@ -1324,7 +1325,8 @@ export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & {
 function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileId = "codex", autoStart }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"load" | "start" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"load" | "start" | "node" | "cancel" | null>(null);
+  const [nodeCode, setNodeCode] = useState("");
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -1403,7 +1405,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
     };
   }, [snap, error, busy, target, profileId]);
 
-  const start = async (reauthorize = false) => {
+  const start = async (reauthorize = false, native = false) => {
     if (busy || request.current) return;
     const current = ++generation.current;
     const controller = new AbortController();
@@ -1411,9 +1413,21 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
     setBusy("start");
     setError(null);
     try {
-      const next = await startAcpDeviceLogin(target(), profileId, controller.signal, reauthorize);
+      if (!native) {
+        try {
+          const next = await startAcpDeviceLogin(target(), profileId, controller.signal, reauthorize);
+          if (mounted.current && !controller.signal.aborted && generation.current === current) setSnap(next);
+          return;
+        } catch (err) {
+          if (classifyAcpAuthError(err).kind !== "server_region") throw err;
+        }
+      }
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-      setSnap(next);
+      setSnap(null);
+      setBusy("node");
+      await loginCodexOnNode(target(), profileId, controller.signal, setNodeCode);
+      if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
+      setSnap({ attemptId: `node-${current}`, status: "success", interval: 0, expiresAt: "" });
     } catch (err) {
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
         const existing = await fetchAcpDeviceLogin(target(), profileId, controller.signal).catch(() => null);
@@ -1427,7 +1441,10 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
       }
     } finally {
       if (request.current === controller) request.current = null;
-      if (mounted.current && generation.current === current) setBusy(null);
+      if (mounted.current && generation.current === current) {
+        setNodeCode("");
+        setBusy(null);
+      }
     }
   };
 
@@ -1471,9 +1488,12 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
   const pending = snap?.status === "pending";
   const quarantined = snap?.code === "auth_outcome_unknown";
   const expiry = snap ? Date.parse(snap.expiresAt) : NaN;
-  const verificationUri = snap?.verificationUri === "https://auth.openai.com/codex/device"
+  const onNode = busy === "node";
+  const userCode = onNode ? nodeCode : pending ? snap.userCode : undefined;
+  const verificationUri = onNode ? codexVerificationUrl : snap?.verificationUri === codexVerificationUrl
     ? snap.verificationUri : null;
-  const statusText = !snap ? null
+  const statusText = onNode ? (nodeCode ? "等待运行节点确认登录，请保持此页面打开。" : "正在运行节点上获取 Codex 设备码…")
+    : !snap ? null
     : pending ? `等待确认${Number.isFinite(expiry) ? `（代码有效至 ${new Date(expiry).toLocaleTimeString()}）` : "…"}`
     : snap.status === "success" ? "已确认登录，可以开始对话。"
     : snap.code === "auth_failed" ? describeAcpDeviceAttemptError(snap.error)
@@ -1481,24 +1501,28 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
 
   return (
     <div className="space-y-2 px-1">
-      {pending && snap.userCode ? (
+      {userCode ? (
         <p className="text-xs text-muted-foreground">
           {verificationUri ? <>
             打开{" "}<a href={verificationUri} target="_blank" rel="noreferrer" className="underline">{verificationUri}</a>，
           </> : null}
-          输入代码 <span className="font-mono text-foreground">{snap.userCode}</span>
+          输入代码 <span className="select-all font-mono text-foreground">{userCode}</span>
         </p>
       ) : null}
       {statusText ? <p className="text-xs text-muted-foreground" role="status">{statusText}</p> : null}
       {error ? <p className="text-xs text-muted-foreground" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        {pending ? <>
+        {onNode ? <Button type="button" variant="ghost" size="sm" onClick={() => request.current?.abort()}>取消登录</Button>
+        : pending ? <>
           {error ? <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => setError(null)}>重试查询</Button> : null}
           <Button type="button" variant="ghost" size="sm" disabled={!!busy} onClick={() => void cancel()}>
             {busy === "cancel" ? "正在取消…" : "取消登录"}
           </Button>
         </> : !quarantined ? (
           <>
+          {snap?.code === "codex_server_region_unsupported" || error === "Codex device authentication operation failed" ? (
+            <Button type="button" variant="outline" size="sm" disabled={!!busy || disabled} onClick={() => void start(true, true)}>在运行节点登录</Button>
+          ) : null}
           <Button type="button" variant="outline" size="sm" disabled={!!busy || disabled} onClick={() => void start()}>
             {busy === "start" ? "正在获取设备码…" : busy === "load" ? "正在检查登录状态…" : "登录"}
           </Button>

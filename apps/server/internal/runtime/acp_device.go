@@ -29,6 +29,9 @@ const codexDeviceTTL = 15 * time.Minute
 const acpDeviceTable = "acp_device_auth_attempts"
 
 var errACPDeviceConflict = errors.New("ACP authentication attempt is busy or changed; retry")
+var errCodexServerRegion = errors.New("OpenAI does not support device login from this server's region")
+
+const codexServerRegionCode = "codex_server_region_unsupported"
 
 type acpDeviceAttempt struct {
 	IsolatedSave        int    `gorm:"column:isolated_save"`
@@ -87,6 +90,9 @@ func (a acpDeviceAttempt) public() acpDevicePublic {
 		out.Status, out.Code = acpLoginError, "auth_cancelled"
 	case "failed":
 		out.Status, out.Code = acpLoginError, acpAuthCodeFailed
+		if a.Error == errCodexServerRegion.Error() {
+			out.Code = codexServerRegionCode
+		}
 	case "expired":
 		out.Status, out.Code = acpLoginUnknown, acpAuthCodeTimeout
 	case "unknown":
@@ -168,6 +174,18 @@ func (h *handler) codexDeviceHTTP(ctx context.Context, path string, body []byte,
 		return 0, errors.New("Codex authentication service is unavailable")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		// A normal pending grant also returns 403. Only recognize the explicit
+		// issuer error, and never persist or relay arbitrary response content.
+		var denial struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&denial) == nil && denial.Error.Code == "unsupported_country_region_territory" {
+			return resp.StatusCode, errCodexServerRegion
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, nil
 	}
@@ -310,6 +328,13 @@ func (h *handler) startDeviceLogin(ctx context.Context, principal, tenant, space
 	}
 	body, _ := json.Marshal(map[string]any{"client_id": codexDeviceClientID})
 	status, err := h.codexDeviceHTTP(ctx, "/api/accounts/deviceauth/usercode", body, false, &response)
+	if errors.Is(err, errCodexServerRegion) {
+		// A native login can only start after this attempt releases its lock.
+		if finishErr := h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", err.Error()); finishErr != nil {
+			return empty, finishErr
+		}
+		return empty, err
+	}
 	if response.UserCode == "" {
 		response.UserCode = response.Usercode
 	}
@@ -420,6 +445,10 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		CodeChallenge     string `json:"code_challenge"`
 	}
 	status, requestErr := h.codexDeviceHTTP(ctx, "/api/accounts/deviceauth/token", body, false, &response)
+	if errors.Is(requestErr, errCodexServerRegion) {
+		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", requestErr.Error())
+		return a.public(), nil
+	}
 	if status == 403 || status == 404 {
 		if err = h.acpDeviceCAS(ctx, &a, map[string]any{"status": "pending", "next_poll_at": runtimeTimeString(h.store.now().Add(time.Duration(a.IntervalSeconds) * time.Second))}); err != nil {
 			return acpDevicePublic{}, err
@@ -444,6 +473,10 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		RefreshToken string `json:"refresh_token"`
 	}
 	status, requestErr = h.codexDeviceHTTP(ctx, "/oauth/token", []byte(form.Encode()), true, &tokens)
+	if errors.Is(requestErr, errCodexServerRegion) {
+		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", requestErr.Error())
+		return a.public(), nil
+	}
 	if requestErr != nil || status < 200 || status >= 300 || tokens.IDToken == "" || tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Codex token exchange failed")
 		return a.public(), nil
@@ -550,6 +583,10 @@ func (h *handler) codexDeviceRequest(r *http.Request) (Space, string, string, er
 	return space, chi.URLParam(r, "profileId"), p.UserID, nil
 }
 func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCodexServerRegion) {
+		httpx.JSON(w, http.StatusConflict, map[string]string{"code": codexServerRegionCode, "error": errCodexServerRegion.Error()})
+		return
+	}
 	if errors.Is(err, ErrNotFound) {
 		httpx.Error(w, 404, "Not found")
 		return
