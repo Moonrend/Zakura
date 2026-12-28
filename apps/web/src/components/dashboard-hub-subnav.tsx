@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { LayoutGroup, motion } from "framer-motion";
+import { ChevronDown } from "lucide-react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { ImageUpdateIndicator } from "@/components/image-update-status";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 export type HubTab = {
@@ -125,7 +126,7 @@ export function resolveDashboardHub(
       {
         id: "team",
         href: "/dashboard/settings/team",
-        label: "团队与成员",
+        label: "团队",
         matches: (p) =>
           matchesPrefix(p, "/dashboard/settings/team") ||
           matchesPrefix(p, "/dashboard/settings/teams") ||
@@ -189,59 +190,45 @@ export function resolveDashboardHub(
   return null;
 }
 
-const PILL_SPRING = {
-  type: "spring" as const,
-  stiffness: 520,
-  damping: 38,
-  mass: 0.7,
-};
-
 export function DashboardHubSubnav({ hub }: { hub: DashboardHub }) {
+  const mobile = useIsMobile();
+  const label = (tab: HubTab) => (
+    <>{tab.label}{tab.showImageUpdates ? <ImageUpdateIndicator /> : null}</>
+  );
   return (
-    <LayoutGroup id={`dashboard-hub:${hub.id}`}>
-      <nav
-        aria-label={hub.label}
-        className="scrollbar-subtle scrollbar-x-compact mb-5 overflow-x-auto border-b border-border/80 pb-2"
-      >
-        <FluidList
-          axis="x"
-          gapClick={false}
-          className="inline-flex min-w-max items-center gap-1"
+    <nav aria-label={hub.label} className="flex min-w-0 flex-wrap items-center gap-x-4 lg:gap-x-6">
+      {mobile ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger className="flex min-h-10 items-center gap-1 text-sm">
+            {hub.label.replace(/导航$/, "")}<ChevronDown className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-48 rounded-[6px]">
+            {hub.tabs.map((tab, i) => (
+              <DropdownMenuItem
+                key={tab.id}
+                render={<Link href={tab.href} aria-current={i === hub.activeIndex ? "page" : undefined} />}
+                className="min-h-10 px-3 aria-current:bg-muted"
+              >
+                {label(tab)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : hub.tabs.map((tab, i) => (
+        <Link
+          key={tab.id}
+          href={tab.href}
+          aria-current={i === hub.activeIndex ? "page" : undefined}
+          className={cn(
+            "inline-flex min-h-12 items-center gap-1 border-b text-sm whitespace-nowrap",
+            i === hub.activeIndex
+              ? "border-foreground text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
         >
-          {hub.tabs.map((tab, idx) => {
-            const active = idx === hub.activeIndex;
-            return (
-              <FluidItem key={tab.id} className="shrink-0">
-                <Link
-                  href={tab.href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "weight-hover relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm whitespace-nowrap transition-colors duration-150 ease-fluid",
-                    active
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {active ? (
-                    <motion.span
-                      layoutId={`hub-active-pill:${hub.id}`}
-                      transition={PILL_SPRING}
-                      aria-hidden
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-selected/60"
-                    />
-                  ) : null}
-                  <span className="relative z-[1]">{tab.label}</span>
-                  {tab.showImageUpdates ? (
-                    <span className="relative z-[1] inline-flex">
-                      <ImageUpdateIndicator />
-                    </span>
-                  ) : null}
-                </Link>
-              </FluidItem>
-            );
-          })}
-        </FluidList>
-      </nav>
-    </LayoutGroup>
+          {label(tab)}
+        </Link>
+      ))}
+    </nav>
   );
 }

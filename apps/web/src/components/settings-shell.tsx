@@ -1,12 +1,9 @@
 "use client";
 
-import { useId } from "react";
 import Link from "next/link";
-import { LayoutGroup, motion } from "framer-motion";
 import { Check, Loader2, AlertCircle, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SaveStatus } from "@/hooks/use-auto-save";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 
 export function SettingsLinks({ title, base, items }: {
   title: string;
@@ -34,14 +31,7 @@ export function PageShell({
   return <div className={cn("page-shell", className)}>{children}</div>;
 }
 
-/**
- * 页面顶栏：标题 + 右侧操作。
- *
- * 标题用 text-xl/2xl 而不是原来的 text-lg。原先几乎所有字号都挤在 14–18px 之间，
- * h1 只比正文大一点点、小标签又只小一点点，层级全靠灰度区分 —— 结果每块内容都在
- * 同一个音量上喊，页面显得又吵又不稳。跟正文拉开一档真实的字号差，
- * 眼睛才能一眼找到「这一页是关于什么的」。
- */
+/** 主标题只放页面名称或当前对象。操作放 actions，说明只用于判断或操作。 */
 export function SettingsHeader({
   title,
   description,
@@ -56,12 +46,12 @@ export function SettingsHeader({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-start justify-between gap-x-3 gap-y-2",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-3",
         className,
       )}
     >
-      <div className="min-w-0 space-y-1">
-        <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">
+      <div className="min-w-0 space-y-1 wrap-anywhere">
+        <h1 className="font-heading text-[28px] leading-9 font-normal tracking-[-0.02em] md:text-[34px] md:leading-11">
           {title}
         </h1>
         {description ? (
@@ -69,7 +59,7 @@ export function SettingsHeader({
         ) : null}
       </div>
       {actions ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">{actions}</div>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>
       ) : null}
     </div>
   );
@@ -116,7 +106,7 @@ export function SettingsSaveIndicator({
     return (
       <span
         className={cn(
-          "inline-flex animate-pop items-center gap-1 text-xs text-muted-foreground",
+          "inline-flex items-center gap-1 text-xs text-muted-foreground",
           className,
         )}
       >
@@ -128,18 +118,18 @@ export function SettingsSaveIndicator({
   return (
     <span
       className={cn(
-        "inline-flex max-w-[14rem] items-center gap-1 text-xs text-destructive",
+        "inline-flex max-w-full items-center gap-1 text-xs text-destructive",
         className,
       )}
       title={error ?? undefined}
     >
       <AlertCircle className="size-3 shrink-0" />
-      <span className="truncate">{error || "保存失败"}</span>
+      <span className="wrap-anywhere">{error || "保存失败"}</span>
     </span>
   );
 }
 
-/** 单层设置区块：M3 Large 同心圆角容器，内嵌表格自动降为次级容器色避免卡片套卡片 */
+/** 同级区块以细线分隔。表单与操作区保留独立布局。 */
 export function SettingsSection({
   id,
   title,
@@ -159,21 +149,21 @@ export function SettingsSection({
     <section
       id={id}
       className={cn(
-        "settings-section scroll-mt-20 space-y-3.5 rounded-2xl bg-card p-5 shadow-surface-2 transition-[box-shadow,background-color] duration-150 ease-fluid",
+        "settings-section min-w-0 scroll-mt-20 space-y-4 not-first:border-t not-first:pt-5",
         className,
       )}
     >
       {title || description || action ? (
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
-          <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1 wrap-anywhere">
             {title ? (
-              <div className="text-[15px] font-medium tracking-tight text-foreground">{title}</div>
+              <h2 className="text-base font-medium text-foreground">{title}</h2>
             ) : null}
             {description ? (
-              <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+              <p className="text-[13px] leading-5 text-muted-foreground">{description}</p>
             ) : null}
           </div>
-          {action ? <div className="shrink-0">{action}</div> : null}
+          {action ? <div className="min-w-0 max-w-full">{action}</div> : null}
         </div>
       ) : null}
       {children}
@@ -203,25 +193,25 @@ export function SettingsRow({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5 first:pt-0 last:pb-0",
-        stacked && "grid grid-cols-1 gap-y-1.5",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0",
+        stacked && "grid grid-cols-1 gap-y-2",
         className,
       )}
     >
-      <div className="min-w-0 flex-1 basis-32 space-y-0.5">
+      <div className="min-w-0 flex-1 basis-32 space-y-1 wrap-anywhere">
         <label
           htmlFor={htmlFor}
-          className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+          className="text-sm font-medium leading-5 peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
         >
           {label}
         </label>
         {description ? (
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-[13px] leading-5 text-muted-foreground">
             {description}
           </p>
         ) : null}
       </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">{children}</div>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }
@@ -238,59 +228,24 @@ export function SettingsCategoryNav({
   onSelect?: (id: string) => void;
   className?: string;
 }) {
-  const navId = useId();
   return (
-    <LayoutGroup id={navId}>
-      <FluidList
-        className={cn(
-          "scrollbar-subtle scrollbar-x-compact scrollbar-edge-pad -mx-1 flex gap-1 overflow-x-auto px-1 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0",
-          className,
-        )}
-        aria-label="设置分类"
-      >
-        {items.map((item) => {
-          const active = activeId === item.id;
-          return (
-            <FluidItem key={item.id} className="shrink-0 md:w-full">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelect?.(item.id);
-                  const el = document.getElementById(`settings-${item.id}`);
-                  el?.scrollIntoView({ behavior: "smooth", block: "start" });
-                }}
-                className={cn(
-                  "weight-hover relative w-full shrink-0 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-150 ease-fluid",
-                  active
-                    ? "font-medium text-accent-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {active ? (
-                  <motion.span
-                    layoutId="settings-category-active-bg"
-                    transition={{
-                      type: "spring",
-                      stiffness: 500,
-                      damping: 38,
-                      mass: 0.7,
-                    }}
-                    aria-hidden
-                    className="pointer-events-none absolute inset-0 rounded-lg bg-selected/50"
-                  />
-                ) : null}
-                <div className="relative z-[1]">{item.label}</div>
-                {item.description ? (
-                  <div className="relative z-[1] mt-0.5 hidden text-[11px] font-normal opacity-80 md:block">
-                    {item.description}
-                  </div>
-                ) : null}
-              </button>
-            </FluidItem>
-          );
-        })}
-      </FluidList>
-    </LayoutGroup>
+    <nav aria-label="设置分类" className={cn("flex flex-wrap gap-1 md:flex-col", className)}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-current={activeId === item.id ? "location" : undefined}
+          onClick={() => {
+            onSelect?.(item.id);
+            document.getElementById(`settings-${item.id}`)?.scrollIntoView({ block: "start" });
+          }}
+          className="rounded-[6px] px-3 py-2 text-left text-sm text-muted-foreground hover:text-foreground aria-current:bg-muted aria-current:text-foreground"
+        >
+          {item.label}
+          {item.description ? <span className="mt-1 block text-xs">{item.description}</span> : null}
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -303,7 +258,7 @@ export function TableActions({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-center justify-end gap-0.5 [&>button]:press [&>a]:press", className)}>
+    <div className={cn("flex items-center justify-end gap-1", className)}>
       {children}
     </div>
   );

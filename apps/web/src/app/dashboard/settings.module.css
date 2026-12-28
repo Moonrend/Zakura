@@ -1,0 +1,65 @@
+.page {
+  overflow-wrap: anywhere;
+  container: settings / inline-size;
+}
+
+.page :is([data-slot="button"], [data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
+  border-radius: 6px;
+  min-height: 36px;
+  max-width: 100%;
+}
+
+.page [data-slot="table-container"] {
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.page th, .page td {
+  padding-inline: 8px;
+  padding-block: 12px;
+}
+
+.page thead { background: transparent; }
+.page th:first-child, .page td:first-child { padding-left: 0; }
+.page th:last-child, .page td:last-child { padding-right: 0; }
+
+/* Only opt-in records reflow. Keep the column associations and sort controls. */
+@container settings (width < 42rem) {
+  .page table[data-records] :is(tbody, thead) { display: block; }
+  .page table[data-records] { display: block; }
+  .page table[data-records] thead tr { display: flex; gap: 16px; }
+  .page table[data-records] th { padding: 0; }
+  .page table[data-records] th:not(:has(button)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .page table[data-records] tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding-block: 16px;
+  }
+  .page table[data-records] td {
+    grid-column: 1 / -1;
+    max-width: none;
+    padding: 0;
+    white-space: normal;
+  }
+  .page table[data-records] td[data-label] {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .page table[data-records] td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-size: 13px;
+    flex: 0 0 5em;
+  }
+  .page table[data-actions] td:first-child:not([colspan]) { grid-column: 1; }
+  .page table[data-actions] td:last-child:not([colspan]) { grid-area: 1 / 2; }
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useState } from "react";
-import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { LayoutGroup } from "framer-motion";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -370,7 +370,7 @@ function TenantHeader({
       />
       {multiTenant ? (
         <DropdownMenu>
-          <DropdownMenuTrigger className="mt-0.5 flex w-full min-w-0 items-center gap-1 truncate text-left text-[11px] text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:hidden">
+          <DropdownMenuTrigger className="mt-0.5 flex w-full min-w-0 items-center gap-1 truncate text-left text-xs text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:hidden">
             <span className="truncate">{tenant || "—"}</span>
             <ChevronRight className="size-3 shrink-0 rotate-90 opacity-60" />
           </DropdownMenuTrigger>
@@ -396,7 +396,7 @@ function TenantHeader({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
-        <div className="truncate text-[11px] text-muted-foreground group-data-[collapsible=icon]:hidden">
+        <div className="truncate text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
           {tenant || "—"}
         </div>
       )}
@@ -558,43 +558,18 @@ function SpaceConfigSidebar({
   );
 }
 
-/** 超管后台独立侧边栏：顶栏返回 + 分组导航 */
+/** 超管后台独立侧边栏 */
 function AdminSidebar({ pathname }: { pathname: string }) {
   const { isMobile, setOpenMobile } = useSidebar();
 
-  const groups: Array<{ label: string; items: SubNavItem[] }> = [
-    {
-      label: "总览",
-      items: [
-        {
-          href: "/dashboard/admin",
-          label: "概览",
-          icon: LayoutDashboard,
-          isActive: (path) => path === "/dashboard/admin",
-        },
-      ],
-    },
-    {
-      label: "账号",
-      items: [
-        { href: "/dashboard/admin/users", label: "用户", icon: Users },
-        { href: "/dashboard/admin/tenants", label: "团队", icon: Building2 },
-      ],
-    },
-    {
-      label: "资源",
-      items: [
-        { href: "/dashboard/admin/runners", label: "共享 Runner", icon: HardDrive },
-        { href: "/dashboard/admin/platform", label: "平台服务", icon: Container },
-      ],
-    },
-    {
-      label: "配置",
-      items: [
-        { href: "/dashboard/admin/agent-defaults", label: "默认网页服务", icon: Globe },
-        { href: "/dashboard/admin/auth", label: "登录与认证", icon: KeyRound },
-      ],
-    },
+  const items: SubNavItem[] = [
+    { href: "/dashboard/admin", label: "概览", icon: LayoutDashboard, isActive: (path) => path === "/dashboard/admin" },
+    { href: "/dashboard/admin/users", label: "用户", icon: Users },
+    { href: "/dashboard/admin/tenants", label: "团队", icon: Building2 },
+    { href: "/dashboard/admin/runners", label: "共享 Runner", icon: HardDrive },
+    { href: "/dashboard/admin/platform", label: "平台服务", icon: Container },
+    { href: "/dashboard/admin/agent-defaults", label: "默认网页服务", icon: Globe },
+    { href: "/dashboard/admin/auth", label: "登录与认证", icon: KeyRound },
   ];
 
   function closeMobile() {
@@ -617,46 +592,33 @@ function AdminSidebar({ pathname }: { pathname: string }) {
         </SidebarMenu>
 
         <div className="min-w-0 px-1 group-data-[collapsible=icon]:hidden">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            超级管理员
-          </div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm font-medium">
-            <ShieldCheck className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">平台后台</span>
-          </div>
+          <span className="text-sm font-medium">平台后台</span>
         </div>
       </SidebarHeader>
-
       <SidebarContent>
-        {groups.map((group) => (
-          <SidebarGroup key={group.label}>
-            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = item.isActive
-                    ? item.isActive(pathname)
-                    : defaultActive(pathname, item.href);
-                  return (
-                    <SidebarMenuItem key={item.href}>
-                      <SidebarMenuButton
-                        isActive={active}
-                        tooltip={item.label}
-                        render={<Link href={item.href} onClick={closeMobile} />}
-                      >
-                        <Icon />
-                        <span>{item.label}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ))}
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const active = item.isActive?.(pathname) ?? defaultActive(pathname, item.href);
+                return (
+                  <SidebarMenuItem key={item.href}>
+                    <SidebarMenuButton
+                      isActive={active}
+                      tooltip={item.label}
+                      render={<Link href={item.href} aria-current={active ? "page" : undefined} onClick={closeMobile} />}
+                    >
+                      <Icon />
+                      <span>{item.label}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
       </SidebarContent>
-
       <SidebarUserFooter />
     </>
   );
@@ -770,7 +732,6 @@ function PlatformSidebar({
 
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>平台</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {platformNav.map((entry) => (
@@ -804,35 +765,25 @@ export function AppSidebar({
   const inAdmin =
     multiTenant && isPlatformAdmin && pathname.startsWith("/dashboard/admin");
   const modeKey = spaceId ? `space:${spaceId}` : inAdmin ? "admin" : "platform";
-  const isSubLevel = Boolean(spaceId || inAdmin);
 
   return (
-    <Sidebar collapsible="icon" variant="inset">
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={modeKey}
-          initial={{ opacity: 0, x: isSubLevel ? 14 : -14 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: isSubLevel ? 14 : -14 }}
-          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
-          className="flex h-full min-h-0 flex-1 flex-col"
-        >
-          <LayoutGroup id={`app-sidebar:${modeKey}`}>
-            {spaceId ? (
-              <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
-            ) : inAdmin ? (
-              <AdminSidebar pathname={pathname} />
-            ) : (
-              <PlatformSidebar
-                tenant={tenant}
-                multiTenant={multiTenant}
-                isPlatformAdmin={isPlatformAdmin}
-                pathname={pathname}
-              />
-            )}
-          </LayoutGroup>
-        </motion.div>
-      </AnimatePresence>
+    <Sidebar collapsible="icon" variant="sidebar">
+      <div className="flex h-full min-h-0 flex-1 flex-col" key={modeKey}>
+        <LayoutGroup id={`app-sidebar:${modeKey}`}>
+          {spaceId ? (
+            <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
+          ) : inAdmin ? (
+            <AdminSidebar pathname={pathname} />
+          ) : (
+            <PlatformSidebar
+              tenant={tenant}
+              multiTenant={multiTenant}
+              isPlatformAdmin={isPlatformAdmin}
+              pathname={pathname}
+            />
+          )}
+        </LayoutGroup>
+      </div>
     </Sidebar>
   );
 }

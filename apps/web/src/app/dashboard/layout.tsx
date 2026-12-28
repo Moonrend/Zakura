@@ -1,5 +1,6 @@
 "use client";
 
+import styles from "./settings.module.css";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { api, setSession } from "@/lib/api";
@@ -43,7 +44,6 @@ export default function DashboardLayout({
   const [ready, setReady] = useState(false);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [onboardingCompleted, setOnboardingCompleted] = useState(true);
-  const prevHubStateRef = useRef<{ id: string; activeIndex: number } | null>(null);
 
   // 仅挂载时鉴权一次，通过 MeProvider 下发给子页，避免重复打 /api/me
   useEffect(() => {
@@ -103,25 +103,8 @@ export default function DashboardLayout({
       })
     : null;
 
-  let contentAnimClass = "animate-in-page";
-  const prevHub = prevHubStateRef.current;
-  if (
-    hub &&
-    prevHub &&
-    prevHub.id === hub.id &&
-    prevHub.activeIndex !== hub.activeIndex
-  ) {
-    contentAnimClass =
-      hub.activeIndex > prevHub.activeIndex
-        ? "animate-tab-from-right"
-        : "animate-tab-from-left";
-  }
-
-  useEffect(() => {
-    prevHubStateRef.current = hub
-      ? { id: hub.id, activeIndex: hub.activeIndex }
-      : null;
-  }, [hub?.id, hub?.activeIndex]);
+  const settingsView = /^\/dashboard\/(settings|people|keys|platform-services|admin)(?:\/|$)/.test(pathname)
+    && !pathname.startsWith("/dashboard/admin/runners");
 
   if (!ready || !me) {
     return <PageLoading />;
@@ -131,7 +114,7 @@ export default function DashboardLayout({
     <MeProvider value={me}>
       {/* 镜像更新状态由侧边栏「升级中心」的计数体现，不再用浮层提示条。 */}
       <ImageUpdateProvider>
-        <SidebarProvider>
+        <SidebarProvider className="h-dvh min-h-0">
           <Suspense fallback={null}>
             <NavigationProgress />
           </Suspense>
@@ -141,20 +124,18 @@ export default function DashboardLayout({
             isPlatformAdmin={!!me.isPlatformAdmin}
           />
           <SidebarInset>
-            <header className="z-20 shrink-0 bg-background shadow-surface-1">
-              <div className="mx-auto flex h-12 w-full max-w-[var(--content-max)] items-center gap-2 px-4 md:px-6">
-                <SidebarTrigger className="-ml-0.5" />
-                <div className="min-w-0 truncate text-xs text-muted-foreground">
-                  {me.tenant.name}
-                </div>
+            <header className="shrink-0 border-b">
+              <div className="mx-auto flex min-h-12 max-w-[var(--content-max)] items-center gap-3 px-4 md:gap-5 md:px-6">
+                <SidebarTrigger aria-label="切换侧栏" className="-ml-2 size-9 rounded-[6px]" />
+                {hub ? <DashboardHubSubnav hub={hub} /> : null}
+                <span className="ml-auto min-w-0 truncate text-sm text-muted-foreground md:group-has-[[data-state=expanded]]/sidebar-wrapper:hidden">
+                  {pathname.startsWith("/dashboard/admin") ? "平台后台" : me.tenant.name}
+                </span>
               </div>
             </header>
-            <div className="scrollbar-subtle scrollbar-gutter-stable min-h-0 flex-1 overflow-auto">
-              <div className="mx-auto w-full max-w-[var(--content-max)] px-4 py-5 md:px-6 md:py-6">
-                {hub ? <DashboardHubSubnav hub={hub} /> : null}
-                <div key={pathname} className={contentAnimClass}>
-                  {children}
-                </div>
+            <div key={pathname} className="scrollbar-subtle min-h-0 flex-1 overflow-auto">
+              <div className="mx-auto max-w-[var(--content-max)] px-4 pt-6 pb-8 md:px-6 md:pt-8 md:pb-12">
+                {settingsView ? <div className={styles.page}>{children}</div> : children}
               </div>
             </div>
           </SidebarInset>
