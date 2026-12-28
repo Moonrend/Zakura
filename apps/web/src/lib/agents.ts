@@ -26,7 +26,6 @@ export type AgentListItem = {
   runtimeNodeId?: string | null;
   workspaceKind?: "host" | "container";
   workspaceStatus?: string;
-  lastError?: string | null;
   needsContainer?: boolean;
   /** "shell" (lite image) | "display" (full image) */
   stackMode?: "none" | "shell" | "display";

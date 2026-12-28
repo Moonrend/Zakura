@@ -1,5 +1,7 @@
 "use client";
 
+import { discardLegacyAgentErrors } from "./agent-response";
+
 declare global {
   interface Window {
     __ZAKURA_CONFIG__?: {
@@ -165,6 +167,7 @@ async function executeRequest<T>(path: string, init?: ApiInit): Promise<T> {
       data,
     );
   }
+  discardLegacyAgentErrors(path, data);
   return data as T;
 }
 

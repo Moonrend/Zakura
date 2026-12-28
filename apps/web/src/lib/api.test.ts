@@ -162,6 +162,57 @@ test("a timed out request releases in-flight deduplication and never replays a P
   assert.equal(retry.mock.callCount(), 1);
 });
 
+test("old Agent responses lose invocation errors before GET deduplication and caching", async t => {
+  invalidateApiCache();
+  t.after(() => invalidateApiCache());
+  const clean = {
+    id: "a", workspaceStatus: "running",
+    config: { cloud: { model: "m" }, plugin: { lastError: "plugin" } },
+    tools: [{ last_error: "tool" }],
+  };
+  const old = {
+    ...clean, lastError: "old-run", last_error: "old-run",
+    config: { ...clean.config, last_error: "old-root", cloud: { model: "m", lastError: "old-cloud" } },
+  };
+  let response: unknown = [old];
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(response));
+  const path = "/api/agents?spaceId=s";
+  assert.deepEqual(await Promise.all([api(path), api(path)]), [[clean], [clean]]);
+  assert.deepEqual(await api(path), [clean]);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(await api("/api/agents?ref=bot"), [clean]);
+  response = old;
+  assert.deepEqual(await api("/api/agents/a"), clean);
+  for (const path of ["/api/agents", "/api/agents/a/duplicate", "/api/agents/a/start", "/api/agents/a/stop"]) {
+    assert.deepEqual(await api(path, { method: "POST" }), clean);
+  }
+  response = { cloud: old.config.cloud };
+  assert.deepEqual(await api("/api/agents/a/cloud/config"), { cloud: { model: "m" } });
+  response = { bots: [old] };
+  assert.deepEqual(await api("/api/zakurabot/bots?spaceId=s"), { bots: [clean] });
+  response = { agent: old };
+  assert.deepEqual(await api("/api/zakurabot/agents/a"), { agent: clean });
+  response = { lastError: "worker", error: "task failed" };
+  assert.deepEqual(await api("/api/zakurabot/agents/a/work?sessionId=s"), response);
+  assert.deepEqual(await api("/api/agents/a/cloud/sessions/s"), response);
+  assert.deepEqual(await api("/api/spaces/s"), response);
+});
+
+test("old progress retains only current workspace failures", async t => {
+  for (const [phase, error, expected] of [
+    ["ready", "old-run", null], ["starting", "old-run", null], ["idle", "old-run", null],
+    ["error", "old-run", "工作区不可用"], ["error", "Workspace unavailable", "Workspace unavailable"],
+  ] as const) {
+    const progress = { phase, done: phase === "ready", error };
+    const agent = { id: "a", lastError: "old-run" };
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ agent, progress }));
+    assert.deepEqual(await api("/api/agents/a/progress", { cacheTtlMs: false }), {
+      agent: { id: "a" }, progress: { ...progress, error: expected },
+    });
+    fetch.mock.restore();
+  }
+});
+
 test("interrupted JSON after successful headers is not cached as an empty response", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response('{"events":['));
   await assert.rejects(api("/api/test/broken-body", { timeoutMs: 100 }), /响应不完整/);
