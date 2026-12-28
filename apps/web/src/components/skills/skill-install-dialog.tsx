@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
-  Check,
+  Eye,
   ExternalLink,
   FileText,
   Loader2,
@@ -18,6 +18,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -180,22 +182,16 @@ export function SkillInstallDialog({
     }
   }
 
-  function toggleSkill(name: string) {
-    setSelectedSkills((prev) =>
-      prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
-    );
-  }
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
           "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl",
           "h-[100dvh] max-h-[100dvh] max-w-full rounded-none",
-          "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-[6px]",
+          "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-2xl",
         )}
       >
-        <DialogHeader className="shrink-0 gap-1 border-b border-border px-4 py-3 pr-12 sm:px-5">
+        <DialogHeader className="shrink-0 gap-1 px-4 py-3 pr-12 sm:px-5">
           <DialogTitle className="flex items-center gap-2 text-base">
             <span className="truncate">{active?.name ?? "安装技能"}</span>
             {active?.installed ? (
@@ -225,76 +221,60 @@ export function SkillInstallDialog({
         ) : resolved && active ? (
           <>
             {multi ? (
-              <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 sm:px-5">
-                <div className="mb-1.5 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>
-                    来源含 {resolved.skills.length} 个技能，已选{" "}
-                    {selectedSkills.length} 个
-                  </span>
-                  <button
+              <Card size="sm" className="mx-4 shrink-0 gap-2 bg-muted/60 px-3 shadow-none sm:mx-5">
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span aria-live="polite">已选 {selectedSkills.length} / {resolved.skills.length} 个技能</span>
+                  <Button
                     type="button"
-                    className="ml-auto hover:text-foreground hover:underline"
-                    onClick={() =>
-                      setSelectedSkills(
-                        selectedSkills.length === resolved.skills.length
-                          ? []
-                          : resolved.skills.map((s) => s.name),
-                      )
-                    }
+                    size="sm"
+                    variant="ghost"
+                    disabled={installing}
+                    onClick={() => setSelectedSkills(
+                      selectedSkills.length === resolved.skills.length ? [] : resolved.skills.map((s) => s.name),
+                    )}
                   >
-                    {selectedSkills.length === resolved.skills.length
-                      ? "全不选"
-                      : "全选"}
-                  </button>
+                    {selectedSkills.length === resolved.skills.length ? "全不选" : "全选"}
+                  </Button>
                 </div>
-                <ScrollArea className="max-h-24">
-                  <div className="flex flex-wrap gap-1.5">
-                    {resolved.skills.map((skill) => {
-                      const picked = selectedSkills.includes(skill.name);
-                      return (
-                        <span
-                          key={skill.name}
-                          className={cn(
-                            "inline-flex items-center overflow-hidden rounded-full border text-xs transition-colors",
-                            active.name === skill.name
-                              ? "border-foreground/40"
-                              : "border-border",
-                            picked
-                              ? "bg-muted text-foreground"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          <button
-                            type="button"
-                            title={picked ? "取消选择" : "选择安装"}
-                            onClick={() => toggleSkill(skill.name)}
-                            className="flex size-5 items-center justify-center border-r border-inherit hover:bg-muted/60"
-                          >
-                            {picked ? (
-                              <Check className="size-3" />
-                            ) : (
-                              <span className="size-2 rounded-full border border-current opacity-40" />
+                <div role="group" aria-label="选择要安装的技能" className="grid max-h-[min(28dvh,12rem)] gap-1 overflow-y-auto sm:grid-cols-2">
+                  {resolved.skills.map((skill) => {
+                    const previewing = active.name === skill.name;
+                    return (
+                      <div key={skill.name} className={cn(
+                        "flex min-w-0 items-center rounded-lg transition-colors hover:bg-hover",
+                        previewing && "bg-popover shadow-surface-1",
+                      )}>
+                        <div className="flex size-11 shrink-0 items-center justify-center">
+                          <Checkbox
+                            aria-label={`选择安装 ${skill.name}`}
+                            checked={selectedSkills.includes(skill.name)}
+                            disabled={installing}
+                            onCheckedChange={(checked) => setSelectedSkills((prev) =>
+                              checked ? [...prev, skill.name] : prev.filter((name) => name !== skill.name),
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setActiveSkill(skill.name)}
-                            className="max-w-48 truncate px-2 py-0.5 hover:bg-muted/60"
-                            title={skill.description}
-                          >
-                            {skill.name}
-                          </button>
-                        </span>
-                      );
-                    })}
-                  </div>
-                </ScrollArea>
-              </div>
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`预览 ${skill.name}`}
+                          aria-current={previewing ? "true" : undefined}
+                          onClick={() => setActiveSkill(skill.name)}
+                          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg pr-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
+                          title={skill.description}
+                        >
+                          <span className="truncate">{skill.name}</span>
+                          <Eye aria-hidden className={cn("size-4 shrink-0", !previewing && "text-muted-foreground")} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
             ) : null}
 
             <ScrollArea className="min-h-0 flex-auto">
-              <div className="px-4 py-4 sm:px-6">
-                <div className="mb-4 space-y-2 border-b pb-3">
+              <div key={active.name} className="px-4 py-4 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 sm:px-6">
+                <div className="mb-5 space-y-2">
                   <p className="text-sm leading-5">{active.description}</p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
@@ -325,7 +305,7 @@ export function SkillInstallDialog({
                 <SkillMarkdown content={active.body} />
 
                 {bundled.length ? (
-                  <div className="mt-6 border-t border-border pt-3">
+                  <div className="mt-6 rounded-xl bg-muted/50 p-3">
                     <p className="mb-1.5 text-xs text-muted-foreground">
                       捆绑文件（{bundled.length}）
                     </p>
@@ -346,9 +326,9 @@ export function SkillInstallDialog({
           </>
         ) : null}
 
-        <div className="shrink-0 border-t border-border bg-muted/40">
+        <div className="shrink-0 bg-muted/40">
           {resolved?.warnings.length ? (
-            <p className="flex items-start gap-1.5 border-b border-border px-4 py-2 text-xs text-warning-foreground sm:px-5">
+            <p className="flex items-start gap-1.5 px-4 py-2 text-xs text-warning-foreground sm:px-5">
               <AlertTriangle className="mt-0.5 size-3 shrink-0" />
               <span>{safeConnectionText(resolved.warnings[0])}</span>
             </p>

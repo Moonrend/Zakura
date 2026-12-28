@@ -11,6 +11,7 @@ import {
   SettingsSaveIndicator,
 } from "@/components/settings-shell";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -624,13 +625,13 @@ export function GlobalWebPanel({
       )}
 
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
-        <DialogContent className="rounded-[6px] overflow-y-auto shadow-none sm:max-w-sm">
+        <DialogContent className="overflow-y-auto sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>
               添加{pickerKind === "search" ? "搜索" : "抓取"}提供商
             </DialogTitle>
           </DialogHeader>
-          <div className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
+          <div className="max-h-[60vh] space-y-1 overflow-y-auto">
             {pickerCatalog.length === 0 && <p className="py-3 text-sm text-muted-foreground">暂无可添加的服务</p>}
             {pickerCatalog.map((item) => {
               if (item.type === "zakura-auto") {
@@ -641,7 +642,7 @@ export function GlobalWebPanel({
                     key={`zakura-auto:${item.platform.key}`}
                     type="button"
                     onClick={() => onPickItem(item)}
-                    className="flex w-full items-center justify-between gap-3 px-2 py-2.5 text-left transition-colors hover:bg-hover"
+                    className="flex w-full items-center justify-between rounded-xl gap-3 px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
                   >
                     <span className="min-w-0">
                       <span className="inline-flex items-center gap-1.5 text-sm font-medium">
@@ -662,7 +663,7 @@ export function GlobalWebPanel({
                   key={item.meta.id}
                   type="button"
                   onClick={() => onPickItem(item)}
-                  className="flex w-full items-center justify-between gap-2 px-2 py-2.5 text-left transition-colors hover:bg-hover"
+                  className="flex w-full items-center justify-between rounded-xl gap-2 px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
                 >
                   <span className="min-w-0">
                     <span className="block text-sm font-medium">{item.meta.name}</span>
@@ -685,7 +686,7 @@ export function GlobalWebPanel({
           if (!o) closeEditor();
         }}
       >
-        <DialogContent className="rounded-[6px] overflow-y-auto shadow-none sm:max-w-md">
+        <DialogContent className="overflow-y-auto sm:max-w-md">
           {editRow ? (
             <>
               <DialogHeader>
@@ -881,7 +882,7 @@ function ServiceSection({
   }, [rows]);
 
   return (
-    <section className="space-y-3">
+    <Card className="gap-4 px-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-base font-medium">{title}</h2>
         <Button size="sm" variant="outline" aria-label={`添加${title}服务`} onClick={onAdd}>
@@ -923,7 +924,7 @@ function ServiceSection({
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">尚未添加{title}服务</p>
       ) : (
-        <ul className="divide-y border-y">
+        <ul className="space-y-1">
           {rows.map((row) => {
             const label = row.slot.label?.trim();
             const name = label && label !== row.serviceName ? `${row.serviceName} · ${label}` : row.serviceName;
@@ -931,7 +932,7 @@ function ServiceSection({
             const needsUrl = !row.slot.usePlatform && row.meta.requiresBaseUrl && !row.slot.baseUrl?.trim();
             const detail = [needsKey && "请填写 API Key", needsUrl && "请填写服务地址", (counts.get(row.serviceId) ?? 0) > 1 && "轮询"].filter(Boolean).join(" · ");
             return (
-              <li key={`${row.serviceId}:${row.slot.id}`} className="flex items-center gap-3 py-2">
+              <li key={`${row.serviceId}:${row.slot.id}`} className="-mx-2 flex items-center gap-3 rounded-xl p-2 transition-colors hover:bg-hover">
                 <button type="button" onClick={() => onEdit(row)} className="min-w-0 flex-1 py-1 text-left text-sm hover:underline">
                   {name}
                   {detail && <span className="mt-1 block text-[13px] text-muted-foreground">{detail}</span>}
@@ -946,6 +947,6 @@ function ServiceSection({
           })}
         </ul>
       )}
-    </section>
+    </Card>
   );
 }

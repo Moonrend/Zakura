@@ -27,6 +27,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { PluginIconTile } from "@/components/plugins/plugin-row-card";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -918,22 +920,25 @@ export function McpManageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex min-w-0 flex-col gap-0 overflow-y-auto rounded-[6px] p-0 shadow-none sm:max-w-2xl [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px] [&_[data-slot=select-trigger]]:rounded-[6px] [&_[data-slot=input]]:rounded-[6px] [&_textarea]:rounded-[6px]">
+      <DialogContent className="flex min-w-0 flex-col gap-0 overflow-y-auto p-0 sm:max-w-2xl [overflow-wrap:anywhere]">
         <DialogHeader className="max-h-[30dvh] shrink-0 flex-row flex-wrap items-center justify-between gap-3 overflow-y-auto px-4 pt-4 pr-12 sm:px-6 sm:pt-6 sm:pr-14">
-          <DialogTitle className="min-w-0 text-xl leading-tight font-normal">{inst.name}</DialogTitle>
+          <DialogTitle className="flex min-w-0 items-center gap-3 text-xl leading-tight font-normal">
+            <PluginIconTile category="mcp" title={inst.name} homepage={curated?.docsUrl ?? curated?.mcpUrl} />
+            {inst.name}
+          </DialogTitle>
           <label className="flex items-center gap-2">
             {enableLabel}
             <Switch aria-label={enableLabel} checked={effectiveEnabled} disabled={busy !== null || loadingDetail}
               onCheckedChange={(next) => void handleMasterToggle(next)} />
           </label>
         </DialogHeader>
-        <div className="mx-4 mt-3 flex shrink-0 flex-wrap items-center gap-x-5 border-b sm:mx-6">
+        <div className="mx-4 mt-3 flex shrink-0 flex-wrap items-center gap-1 rounded-xl bg-muted/60 p-1 sm:mx-6">
           {tabs.map((item) => (
             <button key={item.id} type="button" aria-pressed={tab === item.id}
               onClick={() => setTab(item.id)}
-              className={cn("-mb-px border-b py-2", tab === item.id
-                ? "border-foreground text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground")}>
+              className={cn("rounded-lg px-3 py-2 transition-colors ease-fluid active:bg-active focus-visible:ring-2 focus-visible:ring-ring", tab === item.id
+                ? "bg-popover font-medium text-foreground shadow-surface-1"
+                : "text-muted-foreground hover:bg-hover hover:text-foreground")}>
               {item.label}
             </button>
           ))}
@@ -942,7 +947,7 @@ export function McpManageDialog({
               onClick={() => void loadDetail(false, false)}>{loadingDetail ? "刷新中…" : "刷新"}</Button>
           ) : null}
         </div>
-        <div key={tab} className="min-h-20 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+        <div key={tab} className="min-h-20 space-y-4 overflow-y-auto motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 px-4 py-4 sm:px-6">
           {loadError ? (
             <div role="alert" className="flex flex-wrap items-center gap-2">
               <span className="min-w-0">{loadError}</span>
@@ -1068,7 +1073,7 @@ export function McpManageDialog({
                         ) : null}
                       </>
                     )}
-                    <div className="grid items-end gap-3 border-t pt-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="grid items-end gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
                       <label className="block min-w-0 space-y-1">服务简介
                         <Input value={descriptionDraft} onChange={(e) => setDescriptionDraft(e.target.value)} />
                       </label>
@@ -1092,7 +1097,7 @@ export function McpManageDialog({
                   {loadingDetail ? "正在加载工具…" : runtimeActive ? "暂无可用工具" : "启用服务后可查看工具。"}
                 </p>
               ) : (
-                <ul className="divide-y">
+                <ul className="space-y-1">
                   {tools.map((tool) => {
                     const localName = tool.localName ?? tool.qualifiedName;
                     return (
@@ -1119,9 +1124,9 @@ export function McpManageDialog({
           ) : (
             <>
               {resources.length ? (
-                <section>
+                <Card size="sm" className="gap-1 bg-muted/50 px-4 shadow-none">
                   <h3 className="text-base font-medium">资源</h3>
-                  <ul className="divide-y">
+                  <ul className="space-y-1">
                     {resources.map((resource) => (
                       <li key={resource.uri} className="py-3">
                         <p>{resource.title || resource.name}</p>
@@ -1130,12 +1135,12 @@ export function McpManageDialog({
                       </li>
                     ))}
                   </ul>
-                </section>
+                </Card>
               ) : null}
               {prompts.length ? (
-                <section>
+                <Card size="sm" className="gap-1 bg-muted/50 px-4 shadow-none">
                   <h3 className="text-base font-medium">提示词</h3>
-                  <ul className="divide-y">
+                  <ul className="space-y-1">
                     {prompts.map((prompt) => (
                       <li key={prompt.name} className="py-3">
                         <p>{prompt.name}</p>
@@ -1143,14 +1148,14 @@ export function McpManageDialog({
                       </li>
                     ))}
                   </ul>
-                </section>
+                </Card>
               ) : null}
               {!resources.length && !prompts.length ? <p>暂无资源</p> : null}
             </>
           )}
         </div>
         {tab === "settings" && (ownedByCurrentScope || installScope === "tenant" || (installScope === "space" && resolvedOwnerSpaceId && onSwitchToSpace)) ? (
-          <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end border-t px-4 py-3 sm:px-6">
+          <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end bg-muted/40 px-4 py-3 sm:px-6">
             {ownedByCurrentScope ? (
               <>
                 <Button className="mr-auto text-destructive" variant="ghost" disabled={!canEdit} onClick={() => void handleUninstall()}>
@@ -1417,12 +1422,15 @@ export function SkillManageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto rounded-[6px] p-4 shadow-none sm:max-w-2xl sm:p-6 [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px]">
+      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-2xl sm:p-6 [overflow-wrap:anywhere]">
         <DialogHeader className="gap-1 pr-8">
-          <DialogTitle className="text-xl leading-tight font-normal">{current.title || current.name}</DialogTitle>
+          <DialogTitle className="flex items-center gap-3 text-xl leading-tight font-normal">
+            <PluginIconTile category="skills" title={current.title || current.name} />
+            {current.title || current.name}
+          </DialogTitle>
           {source ? <DialogDescription>{source}</DialogDescription> : null}
         </DialogHeader>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b pb-4">
+        <Card size="sm" className="flex-row flex-wrap items-center gap-x-5 gap-y-3 bg-muted/50 px-4 shadow-none">
           <label className="flex items-center gap-2">
             <Switch aria-label={enableLabel} checked={enabledLocal} disabled={busy !== null}
               onCheckedChange={(next) => void toggleEnabled(next)} />
@@ -1447,7 +1455,7 @@ export function SkillManageDialog({
           ) : isSpaceInstalled && scope.kind === "agent" && agentSpaceId && onSwitchToSpace ? (
             <Button variant="outline" onClick={() => { onOpenChange(false); onSwitchToSpace(agentSpaceId); }}>前往空间设置</Button>
           ) : null}
-        </div>
+        </Card>
         {current.description ? <p className="whitespace-pre-wrap text-muted-foreground">{current.description}</p> : null}
         {loadingMd ? (
           <p role="status" className="text-muted-foreground">正在加载技能说明…</p>

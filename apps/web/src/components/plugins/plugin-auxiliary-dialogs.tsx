@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -286,17 +287,17 @@ export function PluginsCustomAddDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto rounded-[6px] p-4 shadow-none sm:max-w-lg sm:p-6 [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px] [&_[data-slot=input]]:rounded-[6px] [&_textarea]:rounded-[6px]">
+      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-lg sm:p-6 [overflow-wrap:anywhere]">
         <DialogHeader className="gap-1 pr-8">
           <DialogTitle className="text-xl leading-tight font-normal">添加插件</DialogTitle>
           <DialogDescription>{scopeLabel}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-wrap gap-x-5 border-b">
+        <div className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1">
           {tabs.map((item) => (
             <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)}
-              className={cn("-mb-px border-b py-2", tab === item.id
-                ? "border-foreground text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground")}>
+              className={cn("rounded-lg px-3 py-2 transition-colors ease-fluid active:bg-active focus-visible:ring-2 focus-visible:ring-ring", tab === item.id
+                ? "bg-popover font-medium text-foreground shadow-surface-1"
+                : "text-muted-foreground hover:bg-hover hover:text-foreground")}>
               {item.label}
             </button>
           ))}
@@ -327,7 +328,7 @@ export function PluginsCustomAddDialog({
               <>
                 <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
                   <label className="flex flex-col gap-1">运行器
-                    <select value={stdioMgr} className="h-8 w-full rounded-[6px] border border-input bg-popover px-2 text-foreground"
+                    <select value={stdioMgr} className="h-8 w-full rounded-lg border border-input bg-popover px-2 text-foreground"
                       onChange={(e) => setStdioMgr(e.target.value === "npm" ? "npm" : "pypi")}>
                       {PKG_ITEMS.map((pkg) => <option key={pkg.value} value={pkg.value}>{pkg.label}</option>)}
                     </select>
@@ -360,10 +361,10 @@ export function PluginsCustomAddDialog({
                 {choices.length ? (
                   <section>
                     <h3>选择要安装的服务</h3>
-                    <ul className="mt-2 divide-y">
+                    <ul className="mt-2 space-y-1">
                       {choices.map((choice, index) => (
                         <li key={index}>
-                          <button type="button" className="w-full py-3 text-left hover:underline" onClick={() => openConfig(choice)}>
+                          <button type="button" className="w-full rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring active:bg-active" onClick={() => openConfig(choice)}>
                             {choice.name}
                           </button>
                         </li>
@@ -584,11 +585,11 @@ export function PluginsSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 gap-6 overflow-y-auto rounded-[6px] p-4 shadow-none sm:max-w-xl sm:p-6 [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px] [&_[data-slot=input]]:rounded-[6px]">
+      <DialogContent className="min-w-0 grid-cols-1 gap-6 overflow-y-auto p-4 sm:max-w-xl sm:p-6 [overflow-wrap:anywhere]">
         <DialogHeader className="pr-8">
           <DialogTitle className="text-xl leading-tight font-normal">插件设置</DialogTitle>
         </DialogHeader>
-        <section className="space-y-3">
+        <Card size="sm" className="gap-3 bg-muted/50 px-4 shadow-none">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-medium">技能仓库</h3>
             <Button variant="outline" disabled={busyKey !== null} onClick={() => void handleCheckSkillUpdates()}>
@@ -601,7 +602,7 @@ export function PluginsSettingsDialog({
               <Button variant="outline" onClick={() => void load()}>重试</Button>
             </div>
           ) : repos.length ? (
-            <ul className="divide-y border-y">
+            <ul className="space-y-1">
               {repos.map((repo) => (
                 <li key={repo.repoKey} className="flex items-center justify-between gap-3 py-2">
                   <div className="min-w-0">
@@ -640,8 +641,8 @@ export function PluginsSettingsDialog({
               </div>
             </div>
           ) : null}
-        </section>
-        <section className="space-y-3 border-t pt-4">
+        </Card>
+        <Card size="sm" className="gap-3 bg-muted/50 px-4 shadow-none">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-medium">MCP 来源</h3>
             <Button variant="outline" disabled={busyKey !== null} onClick={() => void handleSyncMcpRegistries()}>
@@ -657,7 +658,7 @@ export function PluginsSettingsDialog({
               </Button>
             </div>
           </div>
-        </section>
+        </Card>
       </DialogContent>
     </Dialog>
   );

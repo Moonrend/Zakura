@@ -138,7 +138,7 @@ export function McpInstallDialog({
         showOverlay={showChrome}
         inert={!showChrome}
         className={cn(
-          "min-w-0 grid-cols-1 overflow-y-auto rounded-[6px] p-4 shadow-none sm:max-w-lg sm:p-6 [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px] [&_input:not([type=radio])]:rounded-[6px]",
+          "min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-lg sm:p-6 [overflow-wrap:anywhere]",
           !showChrome &&
             "pointer-events-none fixed left-[-9999px] top-0 opacity-0",
         )}
@@ -161,7 +161,7 @@ export function McpInstallDialog({
         ) : (
           <div className={cn("space-y-4", !showChrome && "sr-only")}>
             {showChrome && hasPreviewPicker && (phase === "idle" || phase === "error") ? (
-              <fieldset className="min-w-0 divide-y border-b">
+              <fieldset className="min-w-0 space-y-1">
                 <legend className="mb-1 font-medium">安装方式</legend>
                 {visiblePreviewOptions.map((opt) => {
                   const active = config.storeMeta?.prefer === opt.prefer &&
@@ -169,7 +169,7 @@ export function McpInstallDialog({
                       ? config.storeMeta.remoteUrl === opt.remoteUrl
                       : config.storeMeta.packageIndex === opt.packageIndex);
                   return (
-                    <label key={opt.id} className="flex cursor-pointer items-start gap-3 py-3">
+                    <label key={opt.id} className="flex cursor-pointer items-start gap-3 rounded-xl p-3 transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:ring-2 has-focus-visible:ring-ring">
                       <input type="radio" name="mcp-install-method" checked={active}
                         className="mt-0.5 size-4 shrink-0 accent-foreground" onChange={() => onSelectPreview(opt)} />
                       <span className="min-w-0">

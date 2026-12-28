@@ -15,7 +15,7 @@ export function McpToolPermissionsPanel({ rules, disabled, onChange, className }
   return (
     <section className={className}>
       <h3 className="mb-1 text-base font-medium">工具权限</h3>
-      <ul className="divide-y">
+      <ul className="space-y-1 rounded-xl bg-muted/50 px-4">
         {rules.map((rule) => (
           <li key={rule.id} className="flex items-center justify-between gap-3 py-3">
             <div className="min-w-0 [overflow-wrap:anywhere]">

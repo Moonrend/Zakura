@@ -16,6 +16,7 @@ import {
   validateEmbeddingForm,
   type EmbeddingFormValue,
 } from "@/components/embedding-config-fields";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -288,7 +289,7 @@ export function GlobalMemoryPanel({
   if (!data) return <PageLoading />;
 
   return (
-    <section className="space-y-3">
+    <Card className="gap-4 px-5">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-base font-medium">记忆服务</h2>
         <Button size="sm" onClick={openCreate}><Plus />添加服务</Button>
@@ -296,12 +297,12 @@ export function GlobalMemoryPanel({
       {data.providers.length === 0 ? (
         <p className="text-sm text-muted-foreground">尚未添加记忆服务</p>
       ) : (
-        <ul className="divide-y border-y">
+        <ul className="space-y-1">
           {data.providers.map((p) => {
             const type = KIND_LABELS[p.kind] ?? kindMeta.get(p.kind)?.name ?? p.kind;
             const model = p.kind === "builtin" ? embeddingSummary(p.config, embeddingModels) : null;
             return (
-              <li key={p.id} className="flex flex-wrap items-center gap-2 py-3">
+              <li key={p.id} className="-mx-2 flex flex-wrap items-center gap-2 rounded-xl p-2 transition-colors hover:bg-hover">
                 <button type="button" className="min-w-0 flex-1 basis-36 text-left text-sm hover:underline"
                   aria-label={`编辑记忆服务 ${p.name}`} onClick={() => openEdit(p)}>
                   <span className="font-medium">{p.name}</span>
@@ -329,7 +330,7 @@ export function GlobalMemoryPanel({
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg rounded-[6px] overflow-y-auto overscroll-contain shadow-none [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+        <DialogContent className="sm:max-w-lg overflow-y-auto overscroll-contain">
           <DialogHeader>
             <DialogTitle>{edit ? "编辑记忆服务" : "添加记忆服务"}</DialogTitle>
           </DialogHeader>
@@ -453,6 +454,6 @@ export function GlobalMemoryPanel({
           </div>
         </DialogContent>
       </Dialog>
-    </section>
+    </Card>
   );
 }

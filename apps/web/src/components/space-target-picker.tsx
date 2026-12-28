@@ -1,7 +1,8 @@
 "use client";
 
-import { Boxes, Check } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Boxes } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import type { SpaceItem } from "@/lib/spaces";
 import { cn } from "@/lib/utils";
 
@@ -39,14 +40,10 @@ export function SpaceTargetPicker({
 }) {
   const count = value.all ? spaces.length : value.spaceIds.length;
 
-  function pickAll() {
-    onChange({ all: true, spaceIds: [] });
-  }
-
-  function toggle(id: string) {
+  function toggle(id: string, checked: boolean) {
     const set = new Set(value.all ? spaces.map((s) => s.id) : value.spaceIds);
-    if (set.has(id)) set.delete(id);
-    else set.add(id);
+    if (checked) set.add(id);
+    else set.delete(id);
     const next = [...set];
     onChange({
       all: next.length === spaces.length && spaces.length > 0,
@@ -61,16 +58,14 @@ export function SpaceTargetPicker({
           <Boxes className="size-3.5" />
           安装到
         </span>
-        <Button
-          type="button"
-          size="xs"
-          variant={value.all ? "default" : "outline"}
-          disabled={disabled || spaces.length === 0}
-          onClick={pickAll}
-        >
-          {value.all ? <Check className="size-3" /> : null}
+        <Label className="min-h-10 cursor-pointer px-2 text-xs has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50">
+          <Checkbox
+            checked={value.all && spaces.length > 0}
+            disabled={disabled || spaces.length === 0}
+            onCheckedChange={(all) => onChange({ all, spaceIds: [] })}
+          />
           全部空间（{spaces.length}）
-        </Button>
+        </Label>
         {!value.all ? (
           <span className="text-[11px] text-muted-foreground">
             已选 {count} 个
@@ -85,23 +80,24 @@ export function SpaceTargetPicker({
           {spaces.map((space) => {
             const picked = value.all || value.spaceIds.includes(space.id);
             return (
-              <button
+              <Label
                 key={space.id}
-                type="button"
-                disabled={disabled}
-                onClick={() => toggle(space.id)}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                  "inline-flex min-h-10 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-1 text-xs transition-colors",
                   picked
                     ? "border-foreground/30 bg-muted font-medium text-foreground"
                     : "border-border text-muted-foreground hover:bg-muted/60",
-                  disabled && "pointer-events-none opacity-50",
+                  disabled && "cursor-not-allowed opacity-50",
                 )}
                 title={space.name}
               >
-                {picked ? <Check className="size-3 shrink-0" /> : null}
+                <Checkbox
+                  checked={picked}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => toggle(space.id, checked)}
+                />
                 <span className="truncate">{space.name}</span>
-              </button>
+              </Label>
             );
           })}
         </div>
