@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/base64"
 	"net/http"
 	"time"
 )
@@ -15,7 +16,19 @@ func (h *handler) runnerIdentity(r *http.Request, kind, id string) bool {
 		return false
 	}
 	leaf := r.TLS.PeerCertificates[0]
-	return time.Now().Before(leaf.NotAfter) && len(leaf.URIs) == 1 && leaf.URIs[0].String() == "spiffe://zakura/"+kind+"/"+id
+	if !time.Now().Before(leaf.NotAfter) || len(leaf.URIs) != 1 || leaf.URIs[0].String() != "spiffe://zakura/"+kind+"/"+id {
+		return false
+	}
+	if kind == "node" && h.deps.DeviceIssuer != nil {
+		var current string
+		if err := h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT device_certificate FROM runtime_nodes WHERE id=?`), id).Scan(&current); err != nil {
+			return false
+		}
+		if current != "" || leaf.CheckSignatureFrom(h.deps.DeviceIssuer.Authority()) == nil {
+			return current == base64.StdEncoding.EncodeToString(leaf.Raw)
+		}
+	}
+	return true
 }
 
 func (h *handler) hubIdentity(r *http.Request, nodeID, incarnation string) bool {

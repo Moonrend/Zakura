@@ -18,11 +18,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/install"
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -176,7 +178,12 @@ func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 401, "unauthorized")
 		return
 	}
-	if query.Has("ticket") {
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ins_") {
+		if _, ok := h.validGrant(r, r.Header.Get("X-Zakura-Node")); !ok || len(r.Header.Values("X-Zakura-Node")) != 1 || len(query) != 0 && !(len(query) == 1 && len(query["version"]) == 1) {
+			httpx.Error(w, 401, "unauthorized")
+			return
+		}
+	} else if query.Has("ticket") {
 		if len(r.Header.Values("Authorization")) != 0 || len(query) != 2 || len(query["ticket"]) != 1 || len(query["expires"]) != 1 || !h.authorizedBinaryTicket(r, osName, arch) {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 			return
@@ -234,12 +241,14 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	cached, ok := runnerTokenCache.Load(chi.URLParam(r, "id"))
-	token, ok := cached.(string)
-	if !ok {
+	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
+	if token == "" {
 		httpx.Error(w, http.StatusBadRequest, "registration token is no longer available; recreate the node")
 		return
 	}
+	h.writeRunnerInstallInfo(w, r, node, token)
+}
+func (h *handler) writeRunnerInstallInfo(w http.ResponseWriter, r *http.Request, node map[string]any, token string) {
 	loginServer, tsAvailable := h.runnerTailscaleMeta(r.Context(), principal(r).TenantID)
 	install := h.runnerInstallPackage(node, token, "")
 	installTailscale := any(nil)
@@ -251,7 +260,7 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 		meshProvider = "headscale-platform"
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.JSON(w, http.StatusOK, map[string]any{"node": node, "install": install, "installTailscale": installTailscale, "meshConnected": tsAvailable, "hostJoinsTailscale": tsAvailable, "meshProvider": meshProvider, "tokenHint": "rnr_…"})
+	httpx.JSON(w, http.StatusOK, map[string]any{"node": node, "install": install, "installTailscale": installTailscale, "meshConnected": tsAvailable, "hostJoinsTailscale": tsAvailable, "meshProvider": meshProvider, "tokenHint": nil})
 }
 
 func (h *handler) runtimeNodeDetail(w http.ResponseWriter, r *http.Request) {
@@ -269,12 +278,10 @@ func (h *handler) runtimeNodeDetail(w http.ResponseWriter, r *http.Request) {
 	var install, installTailscale any
 	shared, _ := node["isShared"].(bool)
 	if !shared && h.authorizeRuntimeNodeInstall(r.Context(), principal(r), chi.URLParam(r, "id")) == nil {
-		if cached, ok := runnerTokenCache.Load(chi.URLParam(r, "id")); ok {
-			if token, ok := cached.(string); ok {
-				install = h.runnerInstallPackage(node, token, "")
-				if tsAvailable {
-					installTailscale = h.runnerInstallPackage(node, token, loginServer)
-				}
+		if token := h.installCredential(r.Context(), chi.URLParam(r, "id")); token != "" {
+			install = h.runnerInstallPackage(node, token, "")
+			if tsAvailable {
+				installTailscale = h.runnerInstallPackage(node, token, loginServer)
 			}
 		}
 	}
@@ -308,6 +315,10 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	base := control + "/api/runtime-nodes/" + url.PathEscape(id)
 	shURL, psURL := base+"/install.sh"+query, base+"/install.ps1?kind="+kind
 	pkg["nodeId"], pkg["installToken"] = id, token
+	if tail, ok := strings.CutPrefix(token, "ins_"); ok {
+		seconds, _, _ := strings.Cut(tail, "_")
+		pkg["installExpires"], _ = strconv.ParseInt(seconds, 10, 64)
+	}
 	pkg["bootstrapUrl"] = base + "/bootstrap.sh" + query
 	pkg["installShUrl"], pkg["installPs1Url"] = shURL, psURL
 	pkg["installCurl"], pkg["installPs1"] = install.ShellCommand(shURL), install.PowerShellCommand(psURL)
@@ -324,7 +335,12 @@ func (h *handler) runnerInstallURLs() (control, server string, ok bool) {
 	control = strings.TrimRight(h.deps.PublicURL, "/")
 	// The public API cannot establish a node identity when mTLS is disabled.
 	server = strings.TrimRight(h.deps.RunnerURL, "/")
-	return control, server, validRunnerInstallURL(control) && validRunnerInstallURL(server)
+	if !validRunnerInstallURL(control) || !validRunnerInstallURL(server) {
+		return control, server, false
+	}
+	public, _ := url.Parse(control)
+	hub, _ := url.Parse(server)
+	return control, server, !strings.EqualFold(public.Host, hub.Host) && (transport.Loopback(public.Hostname()) || !transport.Loopback(hub.Hostname()) && hub.Hostname() != "server" && hub.Hostname() != "host.docker.internal")
 }
 
 func (h *handler) runnerTailscaleMeta(ctx context.Context, tenantID string) (string, bool) {
@@ -424,7 +440,7 @@ var errRuntimeNodeUpdateForbidden = errors.New("platform admin required")
 var errRuntimeNodeInstallForbidden = errors.New("node installation permission required")
 
 func (h *handler) authorizeRuntimeNodeInstall(ctx context.Context, actor httpx.Principal, nodeID string) error {
-	if actor.APIKey || actor.SpaceID != "" || actor.AgentID != "" || !actor.IsPlatformAdmin && actor.Role != "owner" && actor.Role != "admin" {
+	if actor.APIKey || actor.OAuth || actor.SpaceID != "" || actor.AgentID != "" || !actor.IsPlatformAdmin && actor.Role != "owner" && actor.Role != "admin" {
 		return errRuntimeNodeInstallForbidden
 	}
 	var node struct {
@@ -479,7 +495,14 @@ func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request) (control, server, kind string, ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.TLS == nil || !h.authorizeRunnerNode(r, chi.URLParam(r, "id")) {
+	id := chi.URLParam(r, "id")
+	if g, valid := h.validGrant(r, id); valid {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q["kind"]) != 1 || q.Get("kind") != installKind(g.Kind) || len(q) != 1 && !(len(q) == 2 && len(q["tailscale"]) == 1 && q.Get("tailscale") == "1") {
+			http.Error(w, "Unauthorized", 401)
+			return
+		}
+	} else if r.TLS == nil || !h.authorizeRunnerNode(r, id) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}

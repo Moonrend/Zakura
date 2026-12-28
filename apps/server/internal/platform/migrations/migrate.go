@@ -199,6 +199,11 @@ var ordered = []migration{
 	{43, "bot_work", botWorkSQL, ""},
 	{44, "acp_tasks", acpTasksSQL, ""},
 	{45, "runner_connection_generation", "ALTER TABLE runtime_nodes ADD COLUMN connection_generation BIGINT NOT NULL DEFAULT 0;", ""},
+	{46, "runner_device_identity", `ALTER TABLE runtime_nodes ADD COLUMN install_nonce TEXT NOT NULL DEFAULT '';
+-- statement-breakpoint
+ALTER TABLE runtime_nodes ADD COLUMN install_expires BIGINT NOT NULL DEFAULT 0;
+-- statement-breakpoint
+ALTER TABLE runtime_nodes ADD COLUMN device_certificate TEXT NOT NULL DEFAULT '';`, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

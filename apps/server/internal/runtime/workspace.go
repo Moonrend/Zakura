@@ -970,7 +970,15 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	runnerTokenCache.Store(id, token)
+	if h.deps.DeviceIssuer != nil {
+		token, e = h.issueRunnerGrant(r.Context(), p, id)
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
+	} else {
+		runnerTokenCache.Store(id, token)
+	}
 	var loaded models.RuntimeNode
 	if e = h.deps.Gorm.WithContext(r.Context()).Where("id = ?", id).Take(&loaded).Error; e != nil {
 		statusErr(w, e)

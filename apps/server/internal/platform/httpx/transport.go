@@ -20,7 +20,7 @@ func TransportBoundary(origins ...string) func(http.Handler) http.Handler {
 			path := r.URL.Path
 			// Client identities exist only on the dedicated TLS listener. Reject
 			// requests on the wrong port before touching the token or database.
-			hub := path == "/api/runtime-nodes/installation/enroll" || path == "/api/runtime-nodes/hub" || path == "/api/runtime-nodes/register" || (strings.HasPrefix(path, "/api/runtime-nodes/") && strings.HasSuffix(path, "/heartbeat"))
+			hub := path == "/api/runtime-nodes/installation/enroll" || path == "/api/runtime-nodes/hub" || path == "/api/runtime-nodes/register" || (strings.HasPrefix(path, "/api/runtime-nodes/") && (strings.HasSuffix(path, "/heartbeat") || strings.HasSuffix(path, "/certificate/renew")))
 			if r.TLS != nil && hub != (len(r.TLS.VerifiedChains) > 0) {
 				http.NotFound(w, r)
 				return
