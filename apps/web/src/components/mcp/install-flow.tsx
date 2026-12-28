@@ -1,25 +1,13 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import {
-  AlertCircle,
-  Check,
-  ChevronDown,
-  Copy,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  Package,
-  ShieldCheck,
-} from "lucide-react";
+import { McpAuthFields, McpConnectionError, type HeaderPreset } from "./connection-fields";
 import { api } from "@/lib/api";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import {
-  kindLabel,
-  packageManagerLabel,
   type McpAuthMode,
   type UnifiedMcpConfig,
 } from "@/lib/mcp-config";
@@ -33,7 +21,6 @@ import {
   verifyUpstreamOauth,
 } from "@/lib/mcp-oauth";
 import {
-  diagnoseMcpError,
   resolveMcpProviderAuthHint,
 } from "@/lib/plugins";
 import {
@@ -41,13 +28,9 @@ import {
   resolveSpaceIds,
   type SpaceTargetValue,
 } from "@/components/space-target-picker";
-import { ProgressLinear } from "@/components/ui/progress-linear";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { subscribePlatformEvents } from "@/lib/platform-events";
 
 export type McpTargetScope =
   | { kind: "tenant"; label?: string }
@@ -68,14 +51,12 @@ type InstallResult = {
   authRequired?: boolean;
 };
 
-type HeaderPreset = "bearer" | "x-api-key" | "custom";
-
 type McpInstallFlowProps = {
   config: UnifiedMcpConfig;
   onComplete?: (result: InstallResult) => void;
   onPhaseChange?: (phase: McpInstallPhase) => void;
   className?: string;
-  hideProgress?: boolean;
+  hasPreviewPicker?: boolean;
   spaces?: SpaceItem[];
   defaultSpaceIds?: string[];
   targetScope?: McpTargetScope;
@@ -86,7 +67,7 @@ export function McpInstallFlow({
   onComplete,
   onPhaseChange,
   className,
-  hideProgress = false,
+  hasPreviewPicker,
   spaces: spacesProp,
   defaultSpaceIds,
   targetScope,
@@ -114,7 +95,6 @@ export function McpInstallFlow({
   });
 
   const [apiKeyValue, setApiKeyValue] = useState(initial.apiKey ?? "");
-  const [showKeyPlain, setShowKeyPlain] = useState(false);
   const [headerPreset, setHeaderPreset] = useState<HeaderPreset>(() => {
     const h = (initial.headerName ?? "Authorization").trim();
     if (!h || h.toLowerCase() === "authorization") return "bearer";
@@ -128,7 +108,6 @@ export function McpInstallFlow({
       ? initial.headerName
       : "",
   );
-  const [showHeaderOptions, setShowHeaderOptions] = useState(false);
 
   const [envValues, setEnvValues] = useState<Record<string, string>>(() => {
     const env: Record<string, string> = { ...(initial.env ?? {}) };
@@ -148,7 +127,6 @@ export function McpInstallFlow({
   );
 
   const [error, setError] = useState<string | null>(null);
-  const [showRawError, setShowRawError] = useState(false);
   const [instanceId, setInstanceId] = useState<string | null>(null);
   const [instanceSlug, setInstanceSlug] = useState<string>(initial.name);
   const [spaces, setSpaces] = useState<SpaceItem[]>(spacesProp ?? []);
@@ -176,7 +154,6 @@ export function McpInstallFlow({
   const [byoClientId, setByoClientId] = useState("");
   const [byoClientSecret, setByoClientSecret] = useState("");
   const [redirectUri, setRedirectUri] = useState<string | null>(null);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const unsubRef = useRef<(() => void) | null>(null);
 
   const oauthConnectorRef =
@@ -229,7 +206,7 @@ export function McpInstallFlow({
   }, [config.kind]);
 
   useEffect(() => {
-    if (config.kind !== "http" || config.auth !== "oauth") return;
+    if (config.kind !== "http" || authMode !== "oauth") return;
     const mcpUrl = config.mcpUrl?.trim() ?? "";
     const connectorRef = config.oauth?.providerId?.trim() ?? "";
     if (!mcpUrl && !connectorRef) return;
@@ -246,7 +223,7 @@ export function McpInstallFlow({
       .then((peek) => {
         if (cancelled) return;
         setSharedOauth(peek);
-        if (peek.ready) setShowByo(false);
+        if (peek.ready && config.oauth?.tier === "B") setShowByo(false);
       })
       .catch(() => {
         /* ignore */
@@ -254,7 +231,7 @@ export function McpInstallFlow({
     return () => {
       cancelled = true;
     };
-  }, [config.kind, config.auth, config.mcpUrl, config.oauth?.providerId]);
+  }, [config.kind, authMode, config.mcpUrl, config.oauth?.providerId, config.oauth?.tier]);
 
   async function bindSpaces(id: string) {
     const scoped = targetScopeRef.current;
@@ -298,7 +275,7 @@ export function McpInstallFlow({
     if (scoped) {
       if (scoped.kind === "tenant") {
         if (config.kind === "stdio") {
-          throw new Error("Stdio 本地容器服务需切换至具体 Space 或 Agent 安装");
+          throw new Error("请切换到空间或 Agent 安装本地服务。");
         }
         return { all: false as const, installScope: "tenant" as const };
       }
@@ -325,10 +302,10 @@ export function McpInstallFlow({
     const ids = resolveSpaceIds(spaceTargetRef.current, spacesRef.current);
     if (!ids.length) throw new Error("请选择所属空间");
     if (config.kind === "stdio" && ids.length !== 1) {
-      throw new Error("Stdio MCP 必须只属于一个空间，运行在该空间的服务器电脑上");
+      throw new Error("本地服务只能安装到一个空间。");
     }
     if (ids.length !== 1) {
-      throw new Error("请选择一个所属空间，远程 MCP 可在安装后显式绑定其他空间");
+      throw new Error("请选择一个空间，安装后可再关联其他空间。");
     }
     return { all: false as const, spaceId: ids[0], spaceIds: ids };
   }
@@ -340,44 +317,7 @@ export function McpInstallFlow({
   }
 
   const busy = phase !== "idle" && phase !== "done" && phase !== "error";
-  const [progressLines, setProgressLines] = useState<
-    Array<{ message: string; level: string }>
-  >([]);
-
-  useEffect(() => {
-    if (phase === "creating") setProgressLines([]);
-  }, [phase]);
-
-  useEffect(() => {
-    if (!busy) return;
-    return subscribePlatformEvents((ev) => {
-      if (ev.type !== "mcp_progress") return;
-      if (instanceId && ev.instanceId !== instanceId) return;
-      setProgressLines((prev) => [
-        ...prev.slice(-6),
-        { message: ev.message, level: ev.level },
-      ]);
-    });
-  }, [busy, instanceId]);
-
   const isStdio = config.kind === "stdio";
-
-  const pct = useMemo(() => {
-    switch (phase) {
-      case "creating":
-        return 35;
-      case "awaiting_oauth":
-        return null;
-      case "verifying":
-        return 80;
-      case "done":
-        return 100;
-      case "error":
-        return 100;
-      default:
-        return 0;
-    }
-  }, [phase]);
 
   const finishOauth = useCallback(
     async (id: string) => {
@@ -410,7 +350,6 @@ export function McpInstallFlow({
         if (!msg.ok) {
           setError(msg.error || "OAuth 授权未完成");
           setPhase("error");
-          toast.error(msg.error || "OAuth 授权未完成");
           return;
         }
         void finishOauth(msg.instanceId || id);
@@ -423,7 +362,7 @@ export function McpInstallFlow({
 
   async function installFromStore() {
     const meta = config.storeMeta;
-    if (!meta) throw new Error("缺少商店安装元数据");
+    if (!meta) throw new Error("安装信息不完整，请重新选择服务。");
 
     if (meta.prefer === "http" && authMode === "apiKey") {
       await installHttpWithMode("apiKey");
@@ -661,7 +600,6 @@ export function McpInstallFlow({
 
   async function startInstall() {
     setError(null);
-    setShowRawError(false);
     try {
       if (isStdio) {
         if (config.source === "store" && config.storeMeta && !instanceId) {
@@ -687,518 +625,109 @@ export function McpInstallFlow({
     }
   }
 
-  function copyRedirectUri() {
-    if (!redirectUri) return;
-    void navigator.clipboard?.writeText(redirectUri);
-    setCopiedRedirect(true);
-    setTimeout(() => setCopiedRedirect(false), 1800);
-  }
-
   const envHints = config.envHints ?? [];
-  const diagnosis = useMemo(
-    () => diagnoseMcpError(error, config.docsUrl),
-    [error, config.docsUrl],
-  );
-
-  const authTabs: Array<{ id: McpAuthMode; label: string }> = useMemo(() => {
-    if (isStdio) return [];
-    if (config.auth === "none" && config.source === "curated") {
-      return [
-        { id: "none", label: "免鉴权直连" },
-        { id: "apiKey", label: "API Key / 令牌（可选）" },
-      ];
-    }
-    return [
-      { id: "apiKey", label: "API Key / 令牌" },
-      { id: "oauth", label: "OAuth 账号授权" },
-      ...(config.source === "custom"
-        ? ([{ id: "none", label: "无需鉴权" }] as const)
-        : []),
-    ];
-  }, [isStdio, config.auth, config.source]);
-
+  const editable = phase === "idle" || phase === "error";
+  const modes: McpAuthMode[] = config.auth === "none" && config.source === "curated"
+    ? ["none", "apiKey"]
+    : config.source === "custom" ? ["none", "apiKey", "oauth"] : ["apiKey", "oauth"];
+  const invalidTarget = targetScope
+    ? targetScope.kind === "tenant"
+      ? isStdio
+      : targetScope.kind === "agent"
+        ? !targetScope.agentId || !targetScope.spaceId
+        : !targetScope.spaceId
+    : spaces.length > 0 && resolveSpaceIds(spaceTarget, spaces).length === 0;
+  const endpoint = isStdio
+    ? [config.command, ...(config.args ?? [])].join(" ").trim()
+    : config.mcpUrl;
   return (
-    <div className={cn("relative", className)}>
-      {!hideProgress && (busy || phase === "done" || phase === "error") ? (
-        <div className="absolute inset-x-0 -top-1 z-10">
-          <ProgressLinear
-            flush
-            value={pct}
-            indeterminate={
-              phase === "awaiting_oauth" || (phase === "creating" && isStdio)
-            }
-            barClassName={cn(phase === "error" && "bg-destructive")}
-          />
-        </div>
-      ) : null}
-
-      <div className="space-y-4 pt-0.5">
-        {/* Endpoint / Command Summary */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-2/70 px-3 py-2 ring-1 ring-border/55 dark:bg-surface-3/60">
-          <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            {isStdio
-              ? `${config.command ?? ""} ${(config.args ?? []).join(" ")}`.trim()
-              : config.mcpUrl}
-          </code>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Badge variant="secondary" className="text-[10px]">
-              {isStdio
-                ? packageManagerLabel(config.packageManager)
-                : kindLabel(config.kind)}
-            </Badge>
-            {config.docsUrl ? (
-              <a
-                href={config.docsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-              >
-                文档
-                <ExternalLink className="size-3" />
-              </a>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Stdio Environment Hints */}
-        {isStdio && envHints.length > 0 && (phase === "idle" || phase === "error") ? (
-          <div className="space-y-2.5 rounded-xl bg-surface-2/55 p-3.5 ring-1 ring-border/55 dark:bg-surface-3/45">
-            {envHints.map((h) => (
-              <div key={h.name} className="space-y-1">
-                <Label className="text-xs">
-                  {h.name}
-                  {h.isRequired ? (
-                    <span className="ml-0.5 text-destructive">*</span>
-                  ) : null}
-                </Label>
-                {h.description ? (
-                  <p className="text-[11px] text-muted-foreground">
-                    {h.description}
-                  </p>
-                ) : null}
-                <Input
-                  type={h.isSecret ? "password" : "text"}
-                  value={envValues[h.name] ?? ""}
-                  onChange={(e) =>
-                    setEnvValues((prev) => ({
-                      ...prev,
-                      [h.name]: e.target.value,
-                    }))
-                  }
-                />
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {/* Human-Friendly HTTP Authentication Selector */}
-        {!isStdio && authTabs.length > 0 && (phase === "idle" || phase === "error") ? (
-          <div className="space-y-3 rounded-xl bg-surface-2/55 p-3.5 ring-1 ring-border/55 dark:bg-surface-3/45">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-foreground">
-                认证方式
-              </span>
-              {authTabs.length > 1 ? (
-                <div className="inline-flex items-center gap-0.5 rounded-lg bg-surface-2 p-0.5 ring-1 ring-border/60 dark:bg-surface-3">
-                  {authTabs.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        setAuthMode(t.id);
-                        setError(null);
-                      }}
-                      className={cn(
-                        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                        authMode === t.id
-                          ? "bg-card text-foreground shadow-surface-1"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            {authMode === "apiKey" ? (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label className="text-xs text-muted-foreground">
-                    API Key / 访问令牌
-                  </Label>
-                  {providerHint.keyPortalUrl ? (
-                    <a
-                      href={providerHint.keyPortalUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563eb] hover:underline dark:text-[#6b97ff]"
-                    >
-                      {providerHint.keyPortalLabel || "获取密钥"}
-                      <ExternalLink className="size-3" />
-                    </a>
-                  ) : null}
-                </div>
-
-                <div className="relative">
-                  <Input
-                    type={showKeyPlain ? "text" : "password"}
-                    autoComplete="off"
-                    value={apiKeyValue}
-                    placeholder={providerHint.keyPlaceholder}
-                    onChange={(e) => setApiKeyValue(e.target.value)}
-                    className="pr-9 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={showKeyPlain ? "隐藏密钥" : "显示密钥"}
-                    onClick={() => setShowKeyPlain((v) => !v)}
-                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  >
-                    {showKeyPlain ? (
-                      <EyeOff className="size-3.5" />
-                    ) : (
-                      <Eye className="size-3.5" />
-                    )}
-                  </button>
-                </div>
-
-                <p className="text-[11px] leading-4 text-muted-foreground">
-                  {providerHint.keyTip}
-                </p>
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setShowHeaderOptions((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                  >
-                    <ChevronDown
-                      className={cn(
-                        "size-3 transition-transform",
-                        showHeaderOptions && "rotate-180",
-                      )}
-                    />
-                    请求头格式：
-                    <span className="font-mono">
-                      {headerPreset === "bearer"
-                        ? "Authorization: Bearer"
-                        : headerPreset === "x-api-key"
-                          ? "X-API-Key"
-                          : customHeaderName || "自定义"}
-                    </span>
-                  </button>
-
-                  {showHeaderOptions ? (
-                    <div className="mt-2 space-y-2">
-                      <div className="flex flex-wrap gap-1.5">
-                        {(
-                          [
-                            { id: "bearer", label: "Bearer 令牌（默认）" },
-                            { id: "x-api-key", label: "X-API-Key" },
-                            { id: "custom", label: "自定义 Header" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setHeaderPreset(opt.id)}
-                            className={cn(
-                              "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                              headerPreset === opt.id
-                                ? "bg-selected font-medium text-foreground"
-                                : "bg-card/80 text-muted-foreground ring-1 ring-border/50 hover:text-foreground",
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                      {headerPreset === "custom" ? (
-                        <Input
-                          value={customHeaderName}
-                          onChange={(e) => setCustomHeaderName(e.target.value)}
-                          placeholder="例如：Api-Key 或 X-Auth-Token"
-                          className="h-8 font-mono text-xs"
-                        />
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ) : authMode === "oauth" ? (
-              <div className="space-y-2.5">
-                {sharedOauth?.ready ? (
-                  <p className="flex items-start gap-2 text-xs text-muted-foreground">
-                    <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success" />
-                    <span>
-                      已就绪平台预配的「
-                      {sharedOauth.connectorName || sharedOauth.connectorRef}
-                      」OAuth 客户端，点击下方按钮在新窗口登录账号即可。
-                    </span>
-                  </p>
-                ) : (
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    点击下方按钮将在弹窗中打开 {config.name} 官方授权页；系统会自动尝试动态注册客户端（DCR），无需手动配置。
-                  </p>
-                )}
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setShowByo((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                  >
-                    <ChevronDown
-                      className={cn(
-                        "size-3 transition-transform",
-                        showByo && "rotate-180",
-                      )}
-                    />
-                    高级：使用自备 OAuth 应用（Client ID / Secret）
-                  </button>
-
-                  {showByo ? (
-                    <div className="mt-2.5 space-y-2.5 border-t border-border/50 pt-2.5">
-                      {redirectUri ? (
-                        <div className="space-y-1">
-                          <Label className="text-[11px] text-muted-foreground">
-                            OAuth 回调地址（Redirect URI）
-                          </Label>
-                          <div className="flex items-center gap-1.5">
-                            <code className="min-w-0 flex-1 truncate rounded-lg bg-card px-2.5 py-1.5 font-mono text-[11px] ring-1 ring-border/55">
-                              {redirectUri}
-                            </code>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={copyRedirectUri}
-                            >
-                              {copiedRedirect ? (
-                                <Check className="size-3 text-success" />
-                              ) : (
-                                <Copy className="size-3" />
-                              )}
-                              {copiedRedirect ? "已复制" : "复制"}
-                            </Button>
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <div className="space-y-1">
-                          <Label className="text-[11px] text-muted-foreground">
-                            Client ID
-                          </Label>
-                          <Input
-                            value={byoClientId}
-                            placeholder="选填"
-                            onChange={(e) => setByoClientId(e.target.value)}
-                            autoComplete="off"
-                            className="font-mono text-xs"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label className="text-[11px] text-muted-foreground">
-                            Client Secret
-                          </Label>
-                          <Input
-                            type="password"
-                            value={byoClientSecret}
-                            placeholder="选填"
-                            onChange={(e) => setByoClientSecret(e.target.value)}
-                            autoComplete="off"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                该服务支持公开免鉴权访问，安装后直接连接并拉取可用工具。
-              </p>
-            )}
-          </div>
-        ) : null}
-
-        {/* Live Progress Lines */}
-        {(busy || phase === "error") && progressLines.length > 0 ? (
-          <div className="space-y-0.5 rounded-xl bg-surface-2/70 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-            {progressLines.map((l, i) => (
-              <div
-                key={i}
-                className={cn(l.level === "error" && "text-destructive")}
-              >
-                {l.message}
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {phase === "awaiting_oauth" ? (
-          <div className="rounded-xl bg-surface-2/70 px-3.5 py-3 text-xs text-muted-foreground ring-1 ring-border/55">
-            正在等待你在弹出的官方页面中完成账号授权，授权完成后将自动验证并启用服务…
-          </div>
-        ) : null}
-
-        {phase === "done" ? (
-          <p className="flex items-center gap-1.5 text-sm text-success">
-            <Check className="size-4" />
-            已接入并启用 {config.name}
-          </p>
-        ) : null}
-
-        {/* Human-Readable Error Card */}
-        {diagnosis ? (
-          <div className="space-y-1.5 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="font-medium text-destructive">{diagnosis.title}</p>
-                <p className="text-[11px] leading-4 text-muted-foreground">
-                  {diagnosis.suggestion}
-                </p>
-                <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                  {diagnosis.preferTab === "apiKey" && authMode !== "apiKey" ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode("apiKey");
-                        setError(null);
-                      }}
-                      className="text-[11px] font-medium underline underline-offset-2"
-                    >
-                      切换至 API Key / 令牌方式 →
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setShowRawError((v) => !v)}
-                    className="text-[11px] opacity-75 hover:opacity-100"
-                  >
-                    {showRawError ? "收起原始报错" : "查看原始报错"}
-                  </button>
-                </div>
-                {showRawError ? (
-                  <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background/60 p-2 font-mono text-[10px]">
-                    {diagnosis.rawDetail}
-                  </pre>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Scope Banner */}
-        {phase === "idle" || phase === "error" ? (
-          targetScope ? (
-            targetScope.kind === "tenant" ? (
-              isStdio ? (
-                <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-destructive">
-                  Stdio 本地容器服务需切换至具体 Space 或 Agent 安装，无法安装到团队全局。
-                </div>
-              ) : (
-                <div className="rounded-xl bg-surface-2/70 px-3 py-2 text-xs text-muted-foreground">
-                  安装范围：
-                  <span className="font-medium text-foreground">
-                    团队全局（对所有 Space 与 Agent 生效）
-                  </span>
-                </div>
-              )
-            ) : targetScope.kind === "agent" ? (
-              <div className="rounded-xl bg-surface-2/70 px-3 py-2 text-xs text-muted-foreground">
-                安装范围：
-                <span className="font-medium text-foreground">
-                  Agent「{targetScope.label || "当前 Agent"}」
-                </span>
-              </div>
-            ) : (
-              <div className="rounded-xl bg-surface-2/70 px-3 py-2 text-xs text-muted-foreground">
-                安装范围：
-                <span className="font-medium text-foreground">
-                  {targetScope.label || "当前空间"}
-                </span>
-              </div>
-            )
-          ) : (
-            <SpaceTargetPicker
-              spaces={spaces}
-              value={spaceTarget}
-              onChange={setSpaceTarget}
-              disabled={busy}
-            />
-          )
-        ) : null}
-
-        {/* Primary Action Buttons */}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {phase === "awaiting_oauth" ? (
-            <>
-              {!isStdio ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    unsubRef.current?.();
-                    setPhase("idle");
-                    setAuthMode("apiKey");
-                  }}
-                >
-                  改用 API Key / 令牌
-                </Button>
-              ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void installOauth()}
-              >
-                重新打开授权窗口
-              </Button>
-            </>
+    <div className={cn("min-w-0 space-y-4 [overflow-wrap:anywhere]", className)}>
+      {editable ? (
+        <>
+          {!hasPreviewPicker && endpoint ? (
+            <p className="text-muted-foreground">{safeConnectionText(endpoint)}</p>
           ) : null}
-
-          {phase === "idle" || phase === "error" ? (
+          {targetScope ? (
+            <p>
+              {targetScope.kind === "tenant"
+                ? isStdio ? "请切换到空间或 Agent 安装本地服务。" : "安装到团队，所有空间和 Agent 均可使用。"
+                : targetScope.kind === "agent"
+                  ? `安装到 Agent「${targetScope.label || "当前 Agent"}」`
+                  : `安装到空间「${targetScope.label || "当前空间"}」`}
+            </p>
+          ) : (
+            <SpaceTargetPicker spaces={spaces} value={spaceTarget} onChange={setSpaceTarget} disabled={busy} />
+          )}
+          {invalidTarget && targetScope && targetScope.kind !== "tenant" ? (
+            <p role="alert" className="text-destructive">请先选择{targetScope.kind === "agent" ? "有所属空间的 Agent" : "空间"}。</p>
+          ) : null}
+          {isStdio ? envHints.map((hint) => (
+            <label key={hint.name} className="block min-w-0 space-y-1">
+              <span>{hint.name}{hint.isRequired ? "（必填）" : ""}</span>
+              {hint.description ? <span className="block text-muted-foreground">{hint.description}</span> : null}
+              <Input
+                type={hint.isSecret || /key|secret|token|password|credential/i.test(hint.name) ? "password" : "text"}
+                autoComplete="off"
+                required={hint.isRequired}
+                value={envValues[hint.name] ?? ""}
+                onChange={(e) => setEnvValues((prev) => ({ ...prev, [hint.name]: e.target.value }))}
+              />
+            </label>
+          )) : (
+            <McpAuthFields
+              modes={modes}
+              mode={authMode}
+              onModeChange={(next) => { setAuthMode(next); setError(null); }}
+              hint={providerHint}
+              apiKey={apiKeyValue}
+              onKeyChange={setApiKeyValue}
+              header={headerPreset}
+              onHeaderChange={setHeaderPreset}
+              customHeader={customHeaderName}
+              onCustomHeaderChange={setCustomHeaderName}
+              ownClient={showByo}
+              onOwnClientChange={setShowByo}
+              redirectUri={redirectUri}
+              clientId={byoClientId}
+              onClientIdChange={setByoClientId}
+              clientSecret={byoClientSecret}
+              onClientSecretChange={setByoClientSecret}
+            />
+          )}
+          {error ? <McpConnectionError error={error} secrets={[apiKeyValue, byoClientSecret, ...Object.values(envValues)]} /> : null}
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {config.docsUrl && (authMode !== "apiKey" || config.docsUrl !== providerHint.keyPortalUrl) ? (
+              <a className="mr-auto underline underline-offset-4" href={config.docsUrl} target="_blank" rel="noreferrer">接入文档</a>
+            ) : null}
             <Button
-              disabled={
-                busy ||
-                (!isStdio && authMode === "apiKey" && !apiKeyValue.trim()) ||
-                (targetScope
-                  ? targetScope.kind === "tenant"
-                    ? isStdio
-                    : targetScope.kind === "agent"
-                      ? !targetScope.agentId || !targetScope.spaceId
-                      : !targetScope.spaceId
-                  : spaces.length > 0 &&
-                    resolveSpaceIds(spaceTarget, spaces).length === 0)
-              }
+              disabled={invalidTarget || (isStdio
+                ? envHints.some((hint) => hint.isRequired && !envValues[hint.name]?.trim())
+                : authMode === "apiKey" && (!apiKeyValue.trim() || (headerPreset === "custom" && !customHeaderName.trim())))}
               onClick={() => void startInstall()}
             >
-              {busy ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : !isStdio && authMode === "oauth" ? (
-                <KeyRound className="size-3.5" />
-              ) : (
-                <Package className="size-3.5" />
-              )}
-              {!isStdio && authMode === "oauth"
-                ? instanceId
-                  ? "前往官方页面授权"
-                  : "安装并前往授权"
-                : !isStdio && authMode === "apiKey"
-                  ? instanceId
-                    ? "保存密钥并启用"
-                    : "安装并启用"
-                  : phase === "error"
-                    ? "重试安装"
-                    : "安装并启用"}
+              {authMode === "oauth"
+                ? instanceId ? "重新授权" : "安装并授权"
+                : instanceId ? "重试连接" : "安装并启用"}
             </Button>
-          ) : null}
+          </div>
+        </>
+      ) : (
+        <p role="status">
+          {phase === "awaiting_oauth" ? "请在新窗口完成授权。"
+            : phase === "verifying" ? "正在验证授权…"
+              : phase === "done" ? "已启用" : "正在安装…"}
+        </p>
+      )}
+      {phase === "awaiting_oauth" ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => {
+            unsubRef.current?.();
+            setPhase("idle");
+            setAuthMode("apiKey");
+          }}>改用 API Key</Button>
+          <Button onClick={() => void installOauth()}>重新打开授权窗口</Button>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

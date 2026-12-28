@@ -1,11 +1,12 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   Check,
-  Download,
   ExternalLink,
   FileText,
   Loader2,
@@ -90,7 +91,7 @@ export function SkillInstallDialog({
       setSelectedSkills(names);
       setActiveSkill(names[0] ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(safeConnectionText(err));
     } finally {
       setLoading(false);
     }
@@ -151,7 +152,7 @@ export function SkillInstallDialog({
         toast.warning(
           `部分安装失败：${failed.map((f) => f.name).join("、")}`,
           {
-            description: res.warnings[0],
+            description: res.warnings[0] && safeConnectionText(res.warnings[0]),
           },
         );
       } else {
@@ -167,13 +168,13 @@ export function SkillInstallDialog({
                 : "当前 Agent";
         toast.success(
           `已安装 ${names.join("、")} 到${destLabel}`,
-          res.warnings.length ? { description: res.warnings[0] } : undefined,
+          res.warnings.length ? { description: res.warnings[0] && safeConnectionText(res.warnings[0]) } : undefined,
         );
       }
       onInstalled?.(names);
       onOpenChange(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(safeConnectionText(err));
     } finally {
       setInstalling(false);
     }
@@ -191,12 +192,11 @@ export function SkillInstallDialog({
         className={cn(
           "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl",
           "h-[100dvh] max-h-[100dvh] max-w-full rounded-none",
-          "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-xl",
+          "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-[6px]",
         )}
       >
         <DialogHeader className="shrink-0 gap-1 border-b border-border px-4 py-3 pr-12 sm:px-5">
           <DialogTitle className="flex items-center gap-2 text-base">
-            <Download className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{active?.name ?? "安装技能"}</span>
             {active?.installed ? (
               <span className="shrink-0 text-xs font-normal text-muted-foreground">
@@ -204,8 +204,8 @@ export function SkillInstallDialog({
               </span>
             ) : null}
           </DialogTitle>
-          <DialogDescription className="truncate font-mono text-[11px]">
-            {source}
+          <DialogDescription className="truncate font-mono text-xs">
+            {safeConnectionText(source)}
           </DialogDescription>
         </DialogHeader>
 
@@ -226,7 +226,7 @@ export function SkillInstallDialog({
           <>
             {multi ? (
               <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 sm:px-5">
-                <div className="mb-1.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                <div className="mb-1.5 flex items-center gap-2 text-xs text-muted-foreground">
                   <span>
                     来源含 {resolved.skills.length} 个技能，已选{" "}
                     {selectedSkills.length} 个
@@ -255,7 +255,7 @@ export function SkillInstallDialog({
                         <span
                           key={skill.name}
                           className={cn(
-                            "inline-flex items-center overflow-hidden rounded-full border text-[11px] transition-colors",
+                            "inline-flex items-center overflow-hidden rounded-full border text-xs transition-colors",
                             active.name === skill.name
                               ? "border-foreground/40"
                               : "border-border",
@@ -294,9 +294,9 @@ export function SkillInstallDialog({
 
             <ScrollArea className="min-h-0 flex-auto">
               <div className="px-4 py-4 sm:px-6">
-                <div className="mb-4 space-y-2 rounded-lg border border-border bg-muted/40 p-3">
-                  <p className="text-xs leading-5">{active.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                <div className="mb-4 space-y-2 border-b pb-3">
+                  <p className="text-sm leading-5">{active.description}</p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
                       <FileText className="size-3" />
                       {active.files.length} 个文件 ·{" "}
@@ -326,10 +326,10 @@ export function SkillInstallDialog({
 
                 {bundled.length ? (
                   <div className="mt-6 border-t border-border pt-3">
-                    <p className="mb-1.5 text-[11px] text-muted-foreground">
+                    <p className="mb-1.5 text-xs text-muted-foreground">
                       捆绑文件（{bundled.length}）
                     </p>
-                    <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
+                    <ul className="space-y-0.5 font-mono text-xs text-muted-foreground">
                       {bundled.map((f) => (
                         <li key={f.path} className="flex gap-2">
                           <span className="truncate">{f.path}</span>
@@ -348,23 +348,23 @@ export function SkillInstallDialog({
 
         <div className="shrink-0 border-t border-border bg-muted/40">
           {resolved?.warnings.length ? (
-            <p className="flex items-start gap-1.5 border-b border-border px-4 py-2 text-[11px] text-warning-foreground sm:px-5">
+            <p className="flex items-start gap-1.5 border-b border-border px-4 py-2 text-xs text-warning-foreground sm:px-5">
               <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-              <span className="line-clamp-2">{resolved.warnings[0]}</span>
+              <span>{safeConnectionText(resolved.warnings[0])}</span>
             </p>
           ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
             <p className="text-xs text-muted-foreground">
               {effectiveScope.kind === "tenant"
-                ? "安装到团队全局并默认启用，团队内所有空间自动共享。"
+                ? "为团队所有空间安装并启用。"
                 : effectiveScope.kind === "space"
                   ? effectiveScope.label
-                    ? `安装到「${effectiveScope.label}」并默认启用，空间内所有 Agent 自动共享。`
-                    : "安装到当前空间并默认启用，空间内所有 Agent 自动共享。"
+                    ? `为「${effectiveScope.label}」的所有 Agent 安装并启用。`
+                    : "为当前空间所有 Agent 安装并启用。"
                   : effectiveScope.label
-                    ? `安装到 Agent「${effectiveScope.label}」并默认启用，仅该 Agent 专属生效。`
-                    : "安装到当前 Agent 并默认启用，仅该 Agent 专属生效。"}
+                    ? `仅为「${effectiveScope.label}」安装并启用。`
+                    : "仅为当前 Agent 安装并启用。"}
             </p>
             <div className="ml-auto flex items-center gap-2">
               <Button

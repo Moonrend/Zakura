@@ -1,5 +1,7 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { useEffect, useRef, useState } from "react";
 import {
   type StoreInstallPreview,
@@ -12,8 +14,6 @@ import {
   type McpTargetScope,
 } from "@/components/mcp/install-flow";
 import type { SpaceItem } from "@/lib/spaces";
-import { Badge } from "@/components/ui/badge";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -102,9 +102,7 @@ export function McpInstallDialog({
     targetScope?.kind === "tenant"
       ? previewOptions.filter((o) => o.prefer === "http")
       : previewOptions;
-  const firstStdioId = visiblePreviewOptions.find(
-    (o) => o.prefer === "stdio",
-  )?.id;
+  const hasPreviewPicker = visiblePreviewOptions.length > 1 && !!storeServer && !!onSelectPreview;
   const targetScopeKey = targetScope
     ? targetScope.kind === "tenant"
       ? "tenant"
@@ -135,11 +133,12 @@ export function McpInstallDialog({
   }
 
   return (
-    <Dialog open={dialogMounted} onOpenChange={handleOpenChange}>
+    <Dialog open={dialogMounted} modal={showChrome} onOpenChange={handleOpenChange}>
       <DialogContent
         showOverlay={showChrome}
+        inert={!showChrome}
         className={cn(
-          "sm:max-w-lg",
+          "min-w-0 grid-cols-1 overflow-y-auto rounded-[6px] p-4 shadow-none sm:max-w-lg sm:p-6 [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-[6px] [&_input:not([type=radio])]:rounded-[6px]",
           !showChrome &&
             "pointer-events-none fixed left-[-9999px] top-0 opacity-0",
         )}
@@ -147,8 +146,8 @@ export function McpInstallDialog({
         showCloseButton={showChrome}
       >
         {showChrome ? (
-          <DialogHeader>
-            <DialogTitle>{headerTitle}</DialogTitle>
+          <DialogHeader className="min-w-0 gap-1 pr-8">
+            <DialogTitle className="text-xl leading-tight font-normal">{headerTitle}</DialogTitle>
             {headerDesc ? (
               <DialogDescription>{headerDesc}</DialogDescription>
             ) : null}
@@ -161,66 +160,31 @@ export function McpInstallDialog({
           ) : null
         ) : (
           <div className={cn("space-y-4", !showChrome && "sr-only")}>
-            {showChrome &&
-            visiblePreviewOptions.length > 1 &&
-            storeServer &&
-            onSelectPreview &&
-            (phase === "idle" || phase === "error") ? (
-              <div className="space-y-1.5">
-                <Label>安装方案</Label>
-                <div className="space-y-1.5">
-                  {visiblePreviewOptions.map((opt) => {
-                    const active =
-                      config.storeMeta?.prefer === opt.prefer &&
-                      (opt.prefer === "http"
-                        ? config.storeMeta.remoteUrl === opt.remoteUrl
-                        : config.storeMeta.packageIndex === opt.packageIndex);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onSelectPreview(opt)}
-                        className={cn(
-                          "w-full rounded-lg px-3 py-2 text-left ring-1 transition-colors",
-                          active
-                            ? "bg-muted ring-foreground/25"
-                            : "bg-card ring-foreground/10 hover:bg-muted/50",
-                        )}
-                      >
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-medium text-foreground">
-                            {opt.label}
-                          </span>
-                          {opt.kind === "stdio-oci" ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              · Docker 运行
-                            </span>
-                          ) : null}
-                          {opt.id === firstStdioId ? (
-                            <Badge variant="secondary" className="text-[10px]">
-                              推荐
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <code className="mt-1 block break-all text-[11px] text-foreground">
-                          {opt.summary}
-                        </code>
-                        {opt.detail ? (
-                          <p className="mt-0.5 text-[10px] text-muted-foreground">
-                            {opt.detail}
-                          </p>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+            {showChrome && hasPreviewPicker && (phase === "idle" || phase === "error") ? (
+              <fieldset className="min-w-0 divide-y border-b">
+                <legend className="mb-1 font-medium">安装方式</legend>
+                {visiblePreviewOptions.map((opt) => {
+                  const active = config.storeMeta?.prefer === opt.prefer &&
+                    (opt.prefer === "http"
+                      ? config.storeMeta.remoteUrl === opt.remoteUrl
+                      : config.storeMeta.packageIndex === opt.packageIndex);
+                  return (
+                    <label key={opt.id} className="flex cursor-pointer items-start gap-3 py-3">
+                      <input type="radio" name="mcp-install-method" checked={active}
+                        className="mt-0.5 size-4 shrink-0 accent-foreground" onChange={() => onSelectPreview(opt)} />
+                      <span className="min-w-0">
+                        {opt.label}
+                        <span className="mt-1 block text-muted-foreground">{safeConnectionText(opt.summary)}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </fieldset>
             ) : null}
-
             <McpInstallFlow
               key={`${selectedId ?? config.id}:${targetScopeKey}`}
               config={config}
-              hideProgress
+              hasPreviewPicker={hasPreviewPicker}
               targetScope={targetScope}
               spaces={spaces}
               onPhaseChange={handlePhaseChange}

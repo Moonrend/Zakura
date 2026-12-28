@@ -1,7 +1,6 @@
 "use client";
 
 import type { McpToolPermissionState } from "@/lib/mcp-config";
-import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 
 type McpToolPermissionsPanelProps = {
@@ -11,49 +10,24 @@ type McpToolPermissionsPanelProps = {
   className?: string;
 };
 
-/**
- * 统一工具权限面板：provider 声明规则，实例页复用此组件。
- */
-export function McpToolPermissionsPanel({
-  rules,
-  disabled,
-  onChange,
-  className,
-}: McpToolPermissionsPanelProps) {
+export function McpToolPermissionsPanel({ rules, disabled, onChange, className }: McpToolPermissionsPanelProps) {
   if (!rules.length) return null;
-
   return (
-    <section className={className ?? "space-y-2"}>
-      <h2 className="text-sm font-medium">工具权限</h2>
-      <div className="space-y-2 rounded-lg bg-card shadow-surface-2 p-3">
+    <section className={className}>
+      <h3 className="mb-1 text-base font-medium">工具权限</h3>
+      <ul className="divide-y">
         {rules.map((rule) => (
-          <div
-            key={rule.id}
-            className="flex items-start justify-between gap-3 rounded-md border border-border/60 px-3 py-2.5"
-          >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">{rule.label}</span>
-                <code className="text-[10px] text-muted-foreground">{rule.id}</code>
-                {!rule.defaultEnabled ? (
-                  <Badge variant="secondary" className="text-[10px]">
-                    默认关
-                  </Badge>
-                ) : null}
-              </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">{rule.description}</p>
-              <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                {rule.tools.join(", ")}
-              </p>
+          <li key={rule.id} className="flex items-center justify-between gap-3 py-3">
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              <p>{rule.label}</p>
+              {rule.description ? <p className="mt-1 text-muted-foreground">{rule.description}</p> : null}
+              {rule.tools.length ? <p className="mt-1 text-muted-foreground">{rule.tools.join("、")}</p> : null}
             </div>
-            <Switch
-              checked={rule.enabled}
-              disabled={disabled}
-              onCheckedChange={(on) => onChange(rule.id, on)}
-            />
-          </div>
+            <Switch aria-label={rule.label} checked={rule.enabled} disabled={disabled}
+              onCheckedChange={(enabled) => onChange(rule.id, enabled)} />
+          </li>
         ))}
-      </div>
+      </ul>
     </section>
   );
 }
