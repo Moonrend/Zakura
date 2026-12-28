@@ -289,7 +289,20 @@ func Run(ctx context.Context, dir, server, kind string, serve func(context.Conte
 			}
 			if len(r.Issued.Certificate) == 0 || r.Grant != "" {
 				if err := r.exchange(ctx, root, nil); err != nil {
-					return err
+					// A transient outage during Prepare can leave a pending grant
+					// alongside a still-valid installation. Discard it only if the
+					// server authenticates both original credentials for this target.
+					if r.PendingToken == "" {
+						return err
+					}
+					active, e := r.clientTLS()
+					if e != nil || r.register(ctx, active) != nil {
+						return err
+					}
+					r.Grant, r.PendingToken = "", ""
+					if e := statefs.Write(root, filename, r, true); e != nil {
+						return e
+					}
 				}
 			}
 			var err error

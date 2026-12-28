@@ -116,6 +116,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
 	server := issue(&x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, &serverKey.PublicKey)
 	var count atomic.Int32
+	var unavailable atomic.Bool
 	var old, newLeaf []byte
 	var token string
 	hub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +141,10 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 			count.Add(1)
 			_ = json.NewEncoder(w).Encode(certificate{newLeaf, ca.Raw, bundle})
 		case "/api/runtime-nodes/register":
+			if unavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if !bytes.Equal(raw, newLeaf) {
 				t.Error("registration used stale leaf")
 			}
@@ -178,7 +183,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 	}
 	hub.StartTLS()
 	defer hub.Close()
-	for range 2 {
+	for attempt := range 2 {
 		run, stop := context.WithCancel(ctx)
 		connected := false
 		Run(run, dir, target.Server, target.Kind, func(_ context.Context, got string, cfg *tls.Config) {
@@ -192,8 +197,15 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 		if err := Check(ctx, dir, target); err != nil {
 			t.Fatal(err)
 		}
+		// An outage while retrying installation must not strand a working
+		// identity when the public exchange is also unavailable on restart.
+		unavailable.Store(attempt == 0)
 		if err := Prepare(ctx, dir, target, strings.NewReader(grant)); err != nil {
 			t.Fatal(err)
+		}
+		unavailable.Store(false)
+		if err := Check(ctx, dir, target); (err != nil) != (attempt == 0) {
+			t.Fatal("unexpected pending installation state")
 		}
 	}
 }
