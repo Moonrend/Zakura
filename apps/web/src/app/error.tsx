@@ -41,16 +41,17 @@ export default function AppError({
   }, [error, chunkError]);
 
   return (
-    <div className="mx-auto flex min-h-[40vh] max-w-lg flex-col items-start justify-center gap-3 px-6">
-      <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">
-        {chunkError ? "前端资源已更新" : "页面出错了"}
+    <div className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
+      <h1 className="text-[28px] font-normal sm:text-[34px]">
+        {chunkError ? "页面已更新" : "无法显示页面"}
       </h1>
-      <p className="text-sm text-muted-foreground">
+      <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">
         {chunkError
-          ? "检测到静态脚本分片已更新，请刷新页面加载最新版本。"
-          : error.message || "未知错误"}
+          ? "请刷新以加载新版本。"
+          : error.message || "请稍后重试。"}
       </p>
       <Button
+        className="h-10 rounded-[6px]"
         type="button"
         onClick={() => {
           if (chunkError && typeof window !== "undefined") {

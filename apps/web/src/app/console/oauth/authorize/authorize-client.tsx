@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { isSafeOAuthRedirectUrl } from "@/lib/safe-url";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { AuthScreen } from "@/components/auth-screen";
 
 type AuthorizeInfo = {
   issuer: string;
@@ -35,7 +35,7 @@ export default function OauthAuthorizePage() {
   const [infoError, setInfoError] = useState<string | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [busy, setBusy] = useState(false);
-  const [spaces, setSpaces] = useState<SpaceItem[]>([]);
+  const [spaces, setSpaces] = useState<SpaceItem[] | null>(null);
   const [spaceId, setSpaceId] = useState("");
   const chooseSpace = !!info && info.resource === `${info.issuer.replace(/\/+$/, "")}/mcp` && !info.agent;
   useEffect(() => {
@@ -135,66 +135,48 @@ export default function OauthAuthorizePage() {
   }
 
   return (
-    <div className="grid min-h-screen place-items-center bg-background p-6">
-      <div className="w-full max-w-[400px] space-y-5">
-        <div>
-          <h1 className="font-heading text-xl font-semibold tracking-tight sm:text-2xl">授权接入 MCP</h1>
+    <AuthScreen title="授权接入 MCP">
+      {infoError ? <p role="alert" className="mb-4">{infoError}</p> : null}
+      {info && (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 [&_dt]:text-muted-foreground">
+          <dt>应用</dt>
+          <dd>
+            <bdi>{info.client.clientName}</bdi>
+            <span className="ml-2 text-muted-foreground">
+              {info.client.registrationType === "dynamic" ? "动态注册" : info.client.registrationType}
+            </span>
+          </dd>
+          {me && <><dt>账号</dt><dd>{me.user.email}<span className="block text-muted-foreground">{me.tenant.name}</span></dd></>}
+          <dt>权限</dt><dd>{info.scope}</dd>
+          {info.agent && <><dt>助手</dt><dd>{info.agent}</dd></>}
+          {info.resource && <><dt>资源</dt><dd><bdi dir="ltr">{info.resource}</bdi></dd></>}
+          <dt>回调地址</dt><dd><bdi dir="ltr">{info.redirectUri}</bdi></dd>
+        </dl>
+      )}
+      {!infoError && (!info || !me || (chooseSpace && !spaces)) && (
+        <p role="status" className="text-muted-foreground">正在加载授权请求…</p>
+      )}
+      {me && chooseSpace && spaces && (spaces.length ? (
+        <label className="mt-5 grid gap-2">
+          授权空间
+          <select className="h-10 w-full min-w-0 rounded-[6px] border bg-background px-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
+            <option value="">选择空间</option>
+            {spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
+          </select>
+        </label>
+      ) : <p role="alert" className="mt-4">没有可授权的空间，请联系管理员。</p>)}
+      {me && (
+        <div className="mt-6 flex gap-2 border-t pt-4">
+          {infoError ? (
+            <Button className="flex-1" variant="outline" onClick={() => window.location.reload()}>重试</Button>
+          ) : (
+            <Button className="flex-1" disabled={busy || !info || (chooseSpace && !spaceId)} onClick={() => void approve()}>
+              {busy ? "授权中…" : "批准接入"}
+            </Button>
+          )}
+          <Button variant="outline" disabled={busy} onClick={deny}>拒绝</Button>
         </div>
-
-        {infoError ? (
-          <div className="rounded-md border border-destructive/30 px-3 py-2 text-xs text-destructive">
-            {infoError}
-          </div>
-        ) : null}
-
-        {info ? (
-          <div className="space-y-2 rounded-md border px-3 py-3 text-[12px]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-muted-foreground">客户端</span>
-              <span className="font-medium">{info.client.clientName}</span>
-              <Badge variant="secondary">{info.client.registrationType}</Badge>
-            </div>
-            <div>
-              <div className="text-muted-foreground">回调</div>
-              <code className="break-all text-[11px]">{info.redirectUri}</code>
-            </div>
-            <div className="flex flex-wrap gap-3 text-muted-foreground">
-              <span>scope: {info.scope}</span>
-              {info.agent ? <span>agent: {info.agent}</span> : null}
-            </div>
-            {info.resource ? (
-              <div>
-                <div className="text-muted-foreground">resource</div>
-                <code className="break-all text-[11px]">{info.resource}</code>
-              </div>
-            ) : null}
-          </div>
-        ) : !infoError ? (
-          <div className="text-xs text-muted-foreground">加载授权请求…</div>
-        ) : null}
-
-        {me ? (
-          <div className="space-y-3">
-            <div className="rounded-md border px-3 py-2 text-[12px]">
-              已登录为 <span className="font-medium">{me.user.email}</span>
-              <span className="text-muted-foreground"> · 团队 {me.tenant.name}</span>
-            </div>
-            {chooseSpace && <label className="grid gap-1 text-sm">授权空间<select className="rounded-md border bg-background p-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
-              <option value="">选择空间</option>{spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
-            </select></label>}
-            <div className="flex gap-2">
-              <Button className="flex-1" disabled={busy || !info || (chooseSpace && !spaceId)} onClick={() => void approve()}>
-                {busy ? "授权中…" : "批准接入"}
-              </Button>
-              <Button variant="outline" disabled={busy} onClick={deny}>
-                拒绝
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="text-xs text-muted-foreground">检查登录状态…</div>
-        )}
-      </div>
-    </div>
+      )}
+    </AuthScreen>
   );
 }

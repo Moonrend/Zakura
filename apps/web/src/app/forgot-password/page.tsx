@@ -21,11 +21,11 @@ function ForgotInner() {
 
   return (
     <AuthScreen
-      title={sent ? "查收邮件" : "重置密码"}
+      title={sent ? "查收邮件" : setPassword ? "设置密码" : "重置密码"}
       description={
         sent
-          ? "如果该邮箱已注册，我们会寄出重置链接。没收到就检查垃圾箱。"
-          : "输入邮箱，我们会寄出重置链接。"
+          ? `若 ${email.trim()} 已注册，请查收${setPassword ? "设置" : "重置"}密码的链接。`
+          : setPassword ? "此账号通过第三方登录创建，尚未设置密码。" : undefined
       }
       footer={
         <AuthFooter>
@@ -51,15 +51,9 @@ function ForgotInner() {
             }
           }}
         >
-          {setPassword ? (
-            <div className="mb-4 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground">
-              该账号通过第三方登录创建，尚未设置密码。提交后将发送设置密码邮件，通过邮件里的链接设置密码。
-            </div>
-          ) : null}
           <AuthField label="邮箱" htmlFor="email">
             <Input
               id="email"
-              className="h-9"
               type="email"
               autoComplete="username"
               autoFocus
@@ -70,7 +64,7 @@ function ForgotInner() {
           </AuthField>
           <Button type="submit" size="lg" className="w-full" disabled={loading}>
             {loading ? <Loader2 className="animate-spin" /> : null}
-            {loading ? "发送中…" : "发送链接"}
+            {loading ? "发送中…" : setPassword ? "发送设置链接" : "发送重置链接"}
           </Button>
         </form>
       )}

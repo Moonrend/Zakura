@@ -30,7 +30,6 @@ export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("signin");
   const [step, setStep] = useState<Step>("email");
-  const [dir, setDir] = useState<"forward" | "back">("forward");
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<string | null>(null);
   const [email, setEmail] = useState("");
@@ -100,8 +99,7 @@ export default function LoginPage() {
       .finally(() => setPlatformReady(true));
   }, []);
 
-  function go(next: Step, back = false) {
-    setDir(back ? "back" : "forward");
+  function go(next: Step) {
     setNotice(null);
     setStep(next);
   }
@@ -118,7 +116,7 @@ export default function LoginPage() {
     setMfaTicket(null);
     setSsoHint(null);
     setShowPassword(false);
-    go("email", true);
+    go("email");
   }
 
   function switchMode(next: Mode) {
@@ -193,7 +191,7 @@ export default function LoginPage() {
         return;
       }
       if (!passwordLoginEnabled && !hint) {
-        setNotice(oauthProviders.length ? "请使用上方方式登录。" : "当前没有可用的登录方式，请联系管理员。");
+        setNotice(oauthProviders.length ? "该邮箱不支持密码登录，请选择其他方式。" : "当前没有可用的登录方式，请联系管理员。");
         return;
       }
       if (found.hasPassword === false) {
@@ -398,48 +396,46 @@ export default function LoginPage() {
   const showPasskey = mode === "signin";
 
   const oauthRow = orderedOauth.length > 0 || showPasskey ? (
-    <div className="flex gap-2">
+    <div className="flex flex-wrap gap-2">
       {orderedOauth.map((p) => (
         <Button
           key={p.id}
           type="button"
-          variant="secondary"
-          className="h-11 flex-1"
+          variant="outline"
+          className="min-w-0 flex-auto whitespace-normal"
           disabled={!!oauthLoading || loading}
           aria-label={`使用 ${p.name} 继续`}
           title={p.name}
           onClick={() => void startOauth(p.id)}
         >
           {oauthLoading === p.id ? <Loader2 className="animate-spin" /> : <OauthProviderIcon id={p.id} />}
+          <span className="min-w-0 wrap-anywhere">{p.name}</span>
         </Button>
       ))}
       {showPasskey ? (
         <Button
           type="button"
-          variant="secondary"
-          className="h-11 flex-1"
+          variant="outline"
+          className="min-w-0 flex-auto whitespace-normal"
           disabled={!!oauthLoading || loading || passkeyBusy}
           aria-label="使用通行密钥登录"
           title="使用通行密钥登录"
           onClick={() => void startPasskeyLogin()}
         >
           {passkeyBusy ? <Loader2 className="animate-spin" /> : <Fingerprint className="size-4" />}
+          通行密钥
         </Button>
       ) : null}
     </div>
   ) : null;
 
-  const heading =
-    mode === "register"
-      ? { title: "欢迎使用 Zakura", description: "创建账号。" }
-      : { title: "欢迎使用 Zakura", description: "登录以继续。" };
-
+  const title = mode === "register" ? "注册 Zakura" : step === "mfa" ? "双重验证" : "登录 Zakura";
   const busy = loading || !!oauthLoading;
 
   if (!platformReady) {
     return (
-      <AuthScreen showBrand={false} title={heading.title} description={heading.description}>
-        <div className="h-32" />
+      <AuthScreen title={title}>
+        <p role="status" className="text-muted-foreground">正在加载登录方式…</p>
       </AuthScreen>
     );
   }
@@ -462,29 +458,21 @@ export default function LoginPage() {
     ) : null;
 
   return (
-    <AuthScreen showBrand={false} title={heading.title} description={heading.description} footer={footer}>
+    <AuthScreen title={title} footer={footer}>
       {suspendNotice ? (
-        <div className="mb-4 rounded-lg border border-border bg-card px-3 py-2 text-sm text-destructive">
+        <div role="alert" className="mb-4 text-destructive">
           {suspendNotice}
         </div>
       ) : null}
       {notice ? (
-        <div className="mb-4 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground">
+        <div role="alert" className="mb-4">
           {notice}
         </div>
       ) : null}
 
-      <div
-        key={`${mode}-${step}`}
-        className={
-          dir === "back"
-            ? "onboarding-step-enter onboarding-step-enter-back space-y-5"
-            : "onboarding-step-enter onboarding-step-enter-forward space-y-5"
-        }
-      >
+      <div key={`${mode}-${step}`} className="space-y-4">
         {mode === "register" ? (
           <>
-            {oauthRow}
             <form
               className="space-y-4"
               onSubmit={(e) => {
@@ -497,7 +485,6 @@ export default function LoginPage() {
                   id="email"
                   className="h-10"
                   type="email"
-                  placeholder="你的邮箱"
                   autoComplete="username"
                   autoFocus
                   required
@@ -505,11 +492,11 @@ export default function LoginPage() {
                   onChange={(e) => setEmail(e.target.value)}
                 />
               </AuthField>
-              <AuthField label="密码" htmlFor="password">
+              <AuthField label="密码（至少 10 位）" htmlFor="password">
                 <div className="relative">
                   <Input
                     id="password"
-                    className="h-10 pr-9"
+                    className="h-10 pr-10"
                     type={showPassword ? "text" : "password"}
                     minLength={10}
                     autoComplete="new-password"
@@ -519,7 +506,7 @@ export default function LoginPage() {
                   />
                   <button
                     type="button"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    className="absolute inset-y-0 right-0 grid size-10 place-items-center text-muted-foreground hover:text-foreground"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? "隐藏密码" : "显示密码"}
                   >
@@ -527,7 +514,7 @@ export default function LoginPage() {
                   </button>
                 </div>
               </AuthField>
-              <AuthField label="显示名称" htmlFor="name">
+              <AuthField label="显示名称（选填）" htmlFor="name">
                 <Input
                   id="name"
                   className="h-10"
@@ -536,11 +523,10 @@ export default function LoginPage() {
                   onChange={(e) => setName(e.target.value)}
                 />
               </AuthField>
-              <AuthField label="团队名称" htmlFor="tenantName">
+              <AuthField label="团队名称（选填）" htmlFor="tenantName">
                 <Input
                   id="tenantName"
                   className="h-10"
-                  placeholder="可选，默认用邮箱前缀"
                   value={tenantName}
                   onChange={(e) => setTenantName(e.target.value)}
                 />
@@ -550,12 +536,12 @@ export default function LoginPage() {
                 {loading ? "创建中…" : "注册"}
               </Button>
             </form>
+            {oauthRow}
           </>
         ) : null}
 
         {mode === "signin" && step === "email" ? (
           <>
-            {oauthRow}
             <form
               className="space-y-4"
               onSubmit={(e) => {
@@ -568,7 +554,6 @@ export default function LoginPage() {
                   id="email"
                   className="h-10"
                   type="email"
-                  placeholder="你的邮箱"
                   autoComplete="username"
                   autoFocus
                   required
@@ -578,9 +563,10 @@ export default function LoginPage() {
               </AuthField>
               <Button type="submit" className="h-10 w-full" disabled={busy}>
                 {loading ? <Loader2 className="animate-spin" /> : null}
-                {loading ? "继续…" : "使用邮箱继续"}
+                {loading ? "正在检查…" : "继续"}
               </Button>
             </form>
+            {oauthRow}
           </>
         ) : null}
 
@@ -631,18 +617,17 @@ export default function LoginPage() {
                 <div className="relative">
                   <Input
                     id="password"
-                    className="h-10 pr-9"
+                    className="h-10 pr-10"
                     type={showPassword ? "text" : "password"}
                     autoComplete="current-password"
                     autoFocus
                     required
-                    placeholder="密码"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                   />
                   <button
                     type="button"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    className="absolute inset-y-0 right-0 grid size-10 place-items-center text-muted-foreground hover:text-foreground"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? "隐藏密码" : "显示密码"}
                   >
@@ -655,12 +640,6 @@ export default function LoginPage() {
                 {loading ? "登录中…" : "登录"}
               </Button>
             </form>
-            <p className="text-center text-sm">
-              <button type="button" className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" onClick={backToEmail}>
-                <ChevronLeft className="size-3.5" />
-                更换方式
-              </button>
-            </p>
           </>
         ) : null}
 
@@ -675,7 +654,7 @@ export default function LoginPage() {
                 <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm">
                   {mfaMethods.includes("totp") ? (
                     <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => { setMfaMode("totp"); setCode(""); }}>
-                      改用验证码
+                      改用验证器
                     </button>
                   ) : null}
                   {mfaMethods.includes("email") ? (
@@ -696,7 +675,6 @@ export default function LoginPage() {
                   void completeMfa({ emailCode: code });
                 }}
               >
-                <p className="text-sm text-muted-foreground">验证码已发送至你的邮箱</p>
                 <AuthField
                   label="邮箱验证码"
                   htmlFor="mfa-code"
@@ -707,7 +685,7 @@ export default function LoginPage() {
                       disabled={sendingCode || resendIn > 0}
                       onClick={() => void sendEmailCode()}
                     >
-                      {resendIn > 0 ? `${resendIn}s 后重发` : "发送验证码"}
+                      {resendIn > 0 ? `${resendIn} 秒后重发` : sendingCode ? "发送中…" : "发送验证码"}
                     </button>
                   }
                 >
@@ -729,7 +707,7 @@ export default function LoginPage() {
                 <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm">
                   {mfaMethods.includes("totp") ? (
                     <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => { setMfaMode("totp"); setCode(""); }}>
-                      改用验证码
+                      改用验证器
                     </button>
                   ) : null}
                   {mfaMethods.includes("webauthn") ? (
@@ -751,14 +729,14 @@ export default function LoginPage() {
                   else void completeMfa({ totp: code });
                 }}
               >
-                <AuthField label={mfaMode === "recovery" ? "恢复码" : "验证码"} htmlFor="mfa-code">
+                <AuthField label={mfaMode === "recovery" ? "恢复码" : "验证器验证码"} htmlFor="mfa-code">
                   <Input
                     id="mfa-code"
                     className="h-10 tracking-widest"
                     inputMode={mfaMode === "totp" ? "numeric" : "text"}
                     autoComplete={mfaMode === "totp" ? "one-time-code" : "off"}
                     autoFocus
-                    placeholder={mfaMode === "recovery" ? "恢复码" : "6 位数字"}
+                    placeholder={mfaMode === "recovery" ? undefined : "6 位数字"}
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
                   />
@@ -770,7 +748,7 @@ export default function LoginPage() {
                 <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm">
                   {mfaMode !== "totp" && mfaMethods.includes("totp") ? (
                     <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => { setMfaMode("totp"); setCode(""); }}>
-                      改用验证码
+                      改用验证器
                     </button>
                   ) : null}
                   {mfaMethods.includes("webauthn") ? (
@@ -798,7 +776,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setMfaTicket(null);
                   setCode("");
-                  go("password", true);
+                  go(email.trim() ? "password" : "email");
                 }}
               >
                 <ChevronLeft className="size-3.5" />

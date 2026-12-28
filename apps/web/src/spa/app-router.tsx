@@ -216,22 +216,16 @@ class RedirectAndErrorBoundary extends Component<
 function NotFoundView() {
   const router = useRouter();
   return (
-    <div className="mx-auto flex min-h-[60vh] max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-      <p className="font-mono text-xs text-muted-foreground">404</p>
-      <h1 className="font-heading text-xl font-semibold tracking-tight">
-        页面不存在
-      </h1>
-      <p className="text-sm text-muted-foreground">
-        所访问的地址不存在或已被移除。
-      </p>
+    <main className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
+      <h1 className="text-[28px] font-normal sm:text-[34px]">页面不存在</h1>
       <button
         type="button"
         onClick={() => router.replace("/")}
-        className="mt-2 inline-flex h-8 items-center justify-center rounded-md border bg-background px-3 text-xs font-medium hover:bg-accent"
+        className="inline-flex h-10 items-center justify-center rounded-[6px] bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/80"
       >
         返回首页
       </button>
-    </div>
+    </main>
   );
 }
 

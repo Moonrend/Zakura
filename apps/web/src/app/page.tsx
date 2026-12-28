@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type PlatformInfo, setSession } from "@/lib/api";
+import { Button } from "@/components/ui/button";
 import { defaultChatHref } from "@/lib/default-chat-mode";
 
 export default function HomePage() {
@@ -22,7 +23,7 @@ export default function HomePage() {
           router.replace("/login");
           return;
         }
-          try {
+        try {
           await api("/api/me");
           const current = await api<{
             onboardingCompleted?: boolean;
@@ -45,12 +46,11 @@ export default function HomePage() {
 
   if (error) {
     return (
-      <div className="grid min-h-screen place-items-center p-6 text-sm">
-        <div className="space-y-1 text-center">
-          <p className="font-medium">无法连接 API</p>
-          <p className="text-muted-foreground">{error}</p>
-        </div>
-      </div>
+      <main className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
+        <h1 className="text-[28px] font-normal sm:text-[34px]">无法连接服务器</h1>
+        <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">{error}</p>
+        <Button className="h-10 rounded-[6px]" onClick={() => window.location.reload()}>重试</Button>
+      </main>
     );
   }
 

@@ -17,21 +17,31 @@ function ResetInner() {
   const [done, setDone] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  if (!token) {
+    return (
+      <AuthScreen title="重置链接不完整">
+        <Button className="w-full" nativeButton={false} render={<Link href="/forgot-password" />}>
+          重新获取链接
+        </Button>
+      </AuthScreen>
+    );
+  }
+
   return (
     <AuthScreen
       title={done ? "密码已更新" : "设置新密码"}
-      description={done ? "请用新密码重新登录。" : "至少 10 位。改完后其他设备会退出。"}
-      footer={
+      description={done ? undefined : "至少 10 位。保存后，其他设备将退出登录。"}
+      footer={!done && (
         <AuthFooter>
           <Link href="/login" className="text-foreground underline-offset-4 hover:underline">
             返回登录
           </Link>
         </AuthFooter>
-      }
+      )}
     >
       {done ? (
         <Button size="lg" className="w-full" nativeButton={false} render={<Link href="/login" />}>
-          去登录
+          重新登录
         </Button>
       ) : (
         <form
@@ -52,7 +62,6 @@ function ResetInner() {
           <AuthField label="新密码" htmlFor="password">
             <Input
               id="password"
-              className="h-9"
               type="password"
               minLength={10}
               autoComplete="new-password"
@@ -62,7 +71,7 @@ function ResetInner() {
               onChange={(e) => setPassword(e.target.value)}
             />
           </AuthField>
-          <Button type="submit" size="lg" className="w-full" disabled={loading || !token}>
+          <Button type="submit" size="lg" className="w-full" disabled={loading}>
             {loading ? <Loader2 className="animate-spin" /> : null}
             {loading ? "保存中…" : "保存"}
           </Button>

@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { BrandMark } from "@/components/brand-mark";
 import { Label } from "@/components/ui/label";
 
 export function AuthScreen({
@@ -10,33 +9,26 @@ export function AuthScreen({
   description,
   children,
   footer,
-  showBrand = true,
 }: {
-  title?: string;
+  title: string;
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
-  showBrand?: boolean;
 }) {
   return (
-    <div className="relative grid min-h-svh place-items-center bg-surface-1 p-6">
+    <main className="relative flex min-h-svh flex-col bg-background px-4 py-16 [--radius:6px] sm:px-6">
       <div className="absolute right-4 top-4">
         <ThemeToggle />
       </div>
-      <div className="w-full max-w-[400px] animate-in-page">
-        {showBrand ? <BrandMark className="mb-8" iconClassName="size-8" /> : null}
-        {title ? (
-          <div className={showBrand ? "mb-6" : "mb-8"}>
-            <h1 className="font-heading text-[28px] font-semibold leading-tight tracking-tight">{title}</h1>
-            {description ? (
-              <p className="mt-1.5 text-[17px] leading-snug text-muted-foreground">{description}</p>
-            ) : null}
-          </div>
-        ) : null}
+      <div className="mx-auto my-auto w-full max-w-sm wrap-anywhere text-sm leading-5 [&_[data-slot=input]]:h-10 [&_[data-slot=button]]:min-h-10">
+        <header className="mb-6">
+          <h1 className="text-[28px] leading-9 font-normal sm:text-[34px] sm:leading-10">{title}</h1>
+          {description ? <p className="mt-2 text-muted-foreground">{description}</p> : null}
+        </header>
         {children}
         {footer}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -56,8 +48,8 @@ export function AuthField({
   children: ReactNode;
 }) {
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-3">
+    <div className="space-y-2">
+      <div className="flex items-center flex-wrap justify-between gap-2">
         <Label htmlFor={htmlFor}>{label}</Label>
         {action}
       </div>
