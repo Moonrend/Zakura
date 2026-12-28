@@ -184,6 +184,8 @@ func (h *Handler) workspaceFS(ctx context.Context, binding protocol.Binding, met
 	case "host.fs.list":
 		entries, err := fs.List(p.Path)
 		return map[string]any{"path": canonical, "entries": entries}, err
+	case "host.fs.reserveHome", "host.fs.checkHome":
+		return fs.PrivateHome(p.Path, method == "host.fs.reserveHome")
 	case "host.fs.managedRead":
 		return fs.ReadManaged(p.Path)
 	case "host.fs.read":

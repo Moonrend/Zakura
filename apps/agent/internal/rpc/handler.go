@@ -125,7 +125,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		if p.ACPCapabilities {
-			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
+			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "privateHomeV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
 		} else if p.Light {
 			result = sys.VersionInfo()
 		} else {
@@ -163,12 +163,16 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		result, err = h.fsStat(msg.Params)
 	case "host.fs.list":
 		result, err = h.fsList(msg.Params)
-	case "host.fs.managedRead":
+	case "host.fs.managedRead", "host.fs.reserveHome", "host.fs.checkHome":
 		var p spacePath
 		if err = decodeDockerCreate(msg.Params, &p); err == nil {
 			var root string
 			if root, err = h.resolveRoot(p); err == nil {
-				result, err = host.ReadManaged(root, p.Path)
+				if msg.Method == "host.fs.managedRead" {
+					result, err = host.ReadManaged(root, p.Path)
+				} else {
+					result, err = host.PrivateHome(root, p.Path, msg.Method == "host.fs.reserveHome")
+				}
 			}
 		}
 	case "host.fs.read":

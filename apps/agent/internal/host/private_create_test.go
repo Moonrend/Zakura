@@ -54,3 +54,28 @@ func TestPrivateCreateConcurrentLogin(t *testing.T) {
 		t.Fatal("replaced link")
 	}
 }
+
+func TestPrivateHomeExclusive(t *testing.T) {
+	root := t.TempDir()
+	for _, create := range []bool{false, true, false} {
+		ack, err := PrivateHome(root, "/account/new", create)
+		if err != nil || create && ack["private"] != true {
+			t.Fatal("private directory unavailable")
+		}
+	}
+	if _, err := PrivateHome(root, "/account/new", true); err == nil {
+		t.Fatal("adopted existing directory")
+	}
+	if err := os.Chmod(filepath.Join(root, "account", "new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if ack, err := PrivateHome(root, "/account/new", false); err == nil && ack["private"] != false {
+		t.Fatal("unsafe mode accepted")
+	}
+	if err := os.Symlink("account", filepath.Join(root, "alias")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if _, err := PrivateHome(root, "/alias/new2", true); err == nil {
+		t.Fatal("followed link")
+	}
+}
