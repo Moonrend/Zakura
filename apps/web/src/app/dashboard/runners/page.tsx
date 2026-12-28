@@ -2,7 +2,7 @@
 
 import { FluidList, FluidItem } from "@/components/ui/fluid-hover";
 import { SettingsSection } from "@/components/settings-shell";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { RunnerDetails } from "@/components/runner-details";
@@ -28,9 +28,13 @@ export default function RunnersPage() {
   const router = useRouter();
   const params = useSearchParams();
   const [selected, setSelected] = useState<string | null>(null);
+  const addTrigger = useRef<HTMLButtonElement>(null);
+  const deviceTrigger = useRef<HTMLElement>(null);
   const deviceId = selected ?? params.get("device");
   const device = rows?.find((row) => row.id === deviceId);
   function closeDevice() {
+    // A link from Updates opens the dialog without a focused trigger.
+    deviceTrigger.current = document.getElementById(`device-${deviceId}`);
     setSelected(null);
     if (params.has("device")) {
       const next = new URLSearchParams(params);
@@ -56,7 +60,7 @@ export default function RunnersPage() {
     <RunnerPage title="设备" actions={
       <>
         {!!rows?.length && <Link className="px-2 py-2 hover:underline" href="/dashboard/runners/upgrades">设备更新</Link>}
-        {canManage && <Button className="h-9 px-3" onClick={() => setOpen(true)}>添加设备</Button>}
+        {canManage && <Button ref={addTrigger} className="h-9 px-3" onClick={() => setOpen(true)}>添加设备</Button>}
       </>
     }>
       {error && <RunnerError error={error} retry={load} />}
@@ -72,7 +76,7 @@ export default function RunnersPage() {
                 (node.access === "shared" || node.isShared) && "共享"].filter(Boolean).join(" · ");
               return (
                 <FluidItem role="listitem" key={node.id}>
-                  <button type="button" aria-haspopup="dialog" onClick={() => setSelected(node.id)}
+                  <button id={`device-${node.id}`} type="button" aria-haspopup="dialog" onClick={() => setSelected(node.id)}
                     className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-lg px-2 py-3 text-left transition-colors duration-150 ease-fluid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:bg-foreground/10 motion-reduce:transition-none">
                     <span className="min-w-0 space-y-1">
                       <span className="block text-base">{node.name}</span>
@@ -87,7 +91,7 @@ export default function RunnersPage() {
         </SettingsSection>
       ) : <p className="text-muted-foreground">{query ? "没有匹配的设备" : "暂无设备"}</p>)}
       <Dialog open={!!deviceId && !!rows} onOpenChange={(value) => { if (!value) closeDevice(); }}>
-        <DialogContent className={runnerDialog}>
+        <DialogContent className={runnerDialog} finalFocus={() => deviceTrigger.current?.isConnected ? deviceTrigger.current : addTrigger.current}>
           {device ? <RunnerDetails key={device.id} node={device} reload={load} close={closeDevice} /> : (
             <>
               <DialogTitle>找不到设备</DialogTitle>
@@ -97,7 +101,7 @@ export default function RunnersPage() {
         </DialogContent>
       </Dialog>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className={runnerDialog}>
+        <DialogContent className={runnerDialog} finalFocus={addTrigger}>
           <AddDevice rows={rows} reload={load} close={() => setOpen(false)} />
         </DialogContent>
       </Dialog>
