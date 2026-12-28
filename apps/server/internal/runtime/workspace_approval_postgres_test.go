@@ -269,8 +269,9 @@ func TestPostgresWorkspaceCreateReceiptFencing(t *testing.T) {
 	if err != nil || loaded.ConfigDigest == nil || *loaded.ConfigDigest != digest {
 		t.Fatalf("receipt digest=%+v err=%v", loaded, err)
 	}
-	if err := rig.h.deps.Gorm.Table("computer_workspace_leases").Where("space_id=?", rig.space.ID).Update("token", "replacement-claim").Error; err != nil {
-		t.Fatal(err)
+	replaced := rig.h.deps.Gorm.Table(lease.tableName()).Where("space_id=? AND token=?", rig.space.ID, lease.Token).Update("token", "replacement-claim")
+	if replaced.Error != nil || replaced.RowsAffected != 1 {
+		t.Fatalf("replace active workspace lease: rows=%d err=%v", replaced.RowsAffected, replaced.Error)
 	}
 	if err := rig.h.reconcileWorkspaceCreate(ctx, lease, runner, op, obs); !errors.Is(err, errWorkspaceLeaseLost) {
 		t.Fatalf("replaced claim changed creation journal: %v", err)
