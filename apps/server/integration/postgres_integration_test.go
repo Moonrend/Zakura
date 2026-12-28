@@ -143,8 +143,8 @@ func TestPostgresCoreWorkflow(t *testing.T) {
 		t.Fatalf("session title in PG: %q", storedTitle)
 	}
 
-	// A real loopback MCP upstream exercises the same HTTP initialization and
-	// Space-scoped capability/call path as production, without external services.
+	// Only the loopback httptest upstream needs the development HTTP exception.
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	var mcpInitializations, mcpCalls atomic.Int64
 	mcpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {

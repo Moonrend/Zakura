@@ -16,6 +16,7 @@ import (
 
 func TestSharedRuntimeNodeInstallMaterialRequiresOwningPlatformAdmin(t *testing.T) {
 	d := testDeps(t)
+	d.RunnerURL = "https://runner.example.test:8788"
 	seedTenant(t, d, "owner-tenant")
 	seedTenant(t, d, "other-tenant")
 	now := runtimeTimeString(d.Clock())
