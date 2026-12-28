@@ -536,14 +536,14 @@ export function SpaceAgentSwitcher({
           aria-label="切换 Space、Agent 与 Bot"
           onClick={handleToggleOpen}
           className={cn(
-            "group flex w-full min-w-0 items-center gap-2.5 rounded-xl bg-card px-2.5 py-2 text-left shadow-surface-2",
-            "transition-[background-color,box-shadow,transform] duration-150 ease-fluid",
-            "hover:bg-hover active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-            open && "bg-hover",
+            "group flex w-full min-w-0 items-center gap-2.5 rounded-xl bg-background px-2.5 py-2 text-left shadow-[0_0_0_1px_var(--border)]",
+            "transition-[box-shadow,transform] duration-150 ease-fluid",
+            "hover:shadow-[0_0_0_1px_color-mix(in_oklch,var(--foreground)_18%,transparent)] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+            open && "shadow-[0_0_0_1px_color-mix(in_oklch,var(--foreground)_18%,transparent)]",
             className,
           )}
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-xs font-medium text-foreground">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-xs font-medium text-foreground">
             {isBotTab ? (
               <Bot className="size-3.5 text-muted-foreground" />
             ) : isCurrentGateway ? (
@@ -619,10 +619,10 @@ export function SpaceAgentSwitcher({
                           ? "top left"
                           : "bottom left",
                     }}
-                    className="z-[71] overflow-hidden rounded-2xl border border-border/80 bg-popover p-1.5 text-popover-foreground shadow-surface-5"
+                    className="chat-layer-2 z-[71] overflow-hidden rounded-2xl p-1.5 text-popover-foreground"
                   >
-                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-muted-foreground">
-                      Spaces
+                    <div className="px-2.5 pt-1 pb-1 text-[11px] text-muted-foreground">
+                      空间
                     </div>
 
                     <div
@@ -662,12 +662,12 @@ export function SpaceAgentSwitcher({
                                 "group flex h-10 w-full items-center justify-between gap-2.5 rounded-xl px-2.5 text-left",
                                 "transition-colors duration-150 ease-fluid",
                                 isCurrent
-                                  ? "bg-muted/65 text-foreground"
+                                  ? "bg-active text-foreground"
                                   : "text-foreground/90 hover:bg-hover",
                               )}
                             >
                               <span className="flex min-w-0 items-center gap-2.5">
-                                <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-[11px] font-medium text-foreground/85">
+                                <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-[11px] font-medium text-foreground/85">
                                   {initial}
                                 </span>
                                 <span className="truncate text-sm font-medium">
@@ -722,7 +722,7 @@ export function SpaceAgentSwitcher({
                           width: layer2.width,
                           transformOrigin: "top center",
                         }}
-                        className="z-[72] rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-surface-6"
+                        className="chat-layer-3 z-[72] rounded-2xl p-1.5 text-popover-foreground"
                       >
                         {/* Top Item: 1:1 Aligned Space Name + State Directional Arrow (Click to close Layer 2) */}
                         <button
@@ -730,10 +730,10 @@ export function SpaceAgentSwitcher({
                           aria-expanded="true"
                           onClick={closeSecondary}
                           title="收起并选择其他 Space"
-                          className="group flex h-10 w-full items-center justify-between gap-2.5 rounded-xl bg-muted/75 px-2.5 text-left transition-colors duration-150 ease-fluid hover:bg-muted"
+                          className="group flex h-10 w-full items-center justify-between gap-2.5 rounded-xl bg-active px-2.5 text-left transition-colors duration-150 ease-fluid hover:bg-foreground/12"
                         >
                           <span className="flex min-w-0 items-center gap-2.5">
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-background text-[11px] font-medium text-foreground shadow-surface-1">
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/10 text-[11px] font-medium text-foreground">
                               {activeSpace.name
                                 .trim()
                                 .slice(0, 1)
@@ -768,15 +768,15 @@ export function SpaceAgentSwitcher({
                             style={{ maxHeight: layer2.maxBodyHeight }}
                             className="scrollbar-subtle mt-1 space-y-0.5 overflow-y-auto border-t border-border/60 pt-1"
                           >
-                            <div className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-muted-foreground">
-                              Agents
+                            <div className="px-2.5 pt-1 pb-0.5 text-[11px] text-muted-foreground">
+                              Agent
                             </div>
 
                             {loadingSpaceId === activeSpace.id &&
                             activeSpaceAgents.length === 0 ? (
                               <div className="space-y-1 px-1 py-1">
-                                <div className="h-9 animate-pulse rounded-xl bg-muted/60" />
-                                <div className="h-9 animate-pulse rounded-xl bg-muted/40" />
+                                <div className="h-9 animate-pulse rounded-xl bg-foreground/6" />
+                                <div className="h-9 animate-pulse rounded-xl bg-foreground/4" />
                               </div>
                             ) : activeSpaceAgents.length === 0 ? (
                               <div className="px-2.5 py-2 text-xs text-muted-foreground">
@@ -801,12 +801,12 @@ export function SpaceAgentSwitcher({
                                       "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left",
                                       "transition-colors duration-150 ease-fluid",
                                       selected
-                                        ? "bg-selected/45 text-foreground"
+                                        ? "bg-active text-foreground"
                                         : "text-foreground/90 hover:bg-hover",
                                     )}
                                   >
                                     <span className="flex min-w-0 items-center gap-2.5">
-                                      <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-[11px] font-medium text-foreground">
+                                      <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-[11px] font-medium text-foreground">
                                         {initial}
                                       </span>
                                       <span className="min-w-0">
@@ -844,12 +844,12 @@ export function SpaceAgentSwitcher({
                                     "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left",
                                     "transition-colors duration-150 ease-fluid",
                                     botSelected
-                                      ? "bg-selected/45 text-foreground"
+                                      ? "bg-active text-foreground"
                                       : "text-foreground/90 hover:bg-hover",
                                   )}
                                 >
                                   <span className="flex min-w-0 items-center gap-2.5">
-                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-muted-foreground">
                                       <Bot className="size-3.5" />
                                     </span>
                                     <span className="min-w-0">
@@ -883,12 +883,12 @@ export function SpaceAgentSwitcher({
                                     "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left",
                                     "transition-colors duration-150 ease-fluid",
                                     gatewaySelected
-                                      ? "bg-selected/45 text-foreground"
+                                      ? "bg-active text-foreground"
                                       : "text-foreground/90 hover:bg-hover",
                                   )}
                                 >
                                   <span className="flex min-w-0 items-center gap-2.5">
-                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-muted-foreground">
                                       <Route className="size-3.5" />
                                     </span>
                                     <span className="min-w-0">

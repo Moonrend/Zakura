@@ -765,8 +765,10 @@
 }
 
 /* ==========================================================================
-   聊天页：同底、轻边。侧栏不再做成更深的色块，减少视觉分区。
-   表面抬升用前景色混入，明暗模式同一套，避免卡片「贴」在页面上。
+   聊天页：中性灰阶，靠明度分层，不靠投影。
+   层级 0 侧栏（最深）→ 层级 1 对话面板 → 层级 2 弹层 → 层级 3 二级弹层。
+   token 挂在 body:has(.chat-shell) 上，搜索框、切换器等 portal 到 body 的弹层
+   也拿到同一套色，不会混入控制台的蓝灰色调。
    ========================================================================== */
 
 /* 聊天页由 .chat-shell 接管视觉视口与内部滚动，禁止外层文档在手机弹键盘时发生橡皮筋偏移 */
@@ -778,7 +780,8 @@ body:has(.chat-shell) {
   overscroll-behavior: none;
 }
 
-.chat-shell {
+.chat-shell,
+body:has(.chat-shell) {
   --background: oklch(0.99 0 0);
   --foreground: oklch(0.18 0 0);
   --card: oklch(0.99 0 0);
@@ -796,14 +799,19 @@ body:has(.chat-shell) {
   --border: oklch(0.18 0 0 / 8%);
   --input: oklch(0.18 0 0 / 10%);
   --ring: oklch(0.55 0 0);
-  --chat-sidebar: var(--background);
+  --hover: oklch(0.18 0 0 / 5%);
+  --active: oklch(0.18 0 0 / 8%);
+  --selected: oklch(0.915 0 0);
+  --chat-sidebar: oklch(0.945 0 0);
+  --chat-popover-2: oklch(1 0 0);
   --surface-2: color-mix(in oklch, var(--foreground) 4.5%, var(--background));
   --surface-3: color-mix(in oklch, var(--foreground) 7%, var(--background));
   --shadow-soft: 0 1px 1px oklch(0 0 0 / 3%);
   color-scheme: light;
 }
 
-.dark .chat-shell {
+.dark .chat-shell,
+.dark body:has(.chat-shell) {
   --background: oklch(0.185 0 0);
   --foreground: oklch(0.93 0 0);
   --card: oklch(0.205 0 0);
@@ -822,7 +830,11 @@ body:has(.chat-shell) {
   --border: oklch(1 0 0 / 7%);
   --input: oklch(1 0 0 / 9%);
   --ring: oklch(0.55 0 0);
-  --chat-sidebar: var(--background);
+  --hover: oklch(1 0 0 / 5.5%);
+  --active: oklch(1 0 0 / 9%);
+  --selected: oklch(0.29 0 0);
+  --chat-sidebar: oklch(0.145 0 0);
+  --chat-popover-2: oklch(0.25 0 0);
   --surface-2: color-mix(in oklch, var(--foreground) 6%, var(--background));
   --surface-3: color-mix(in oklch, var(--foreground) 9%, var(--background));
   --shadow-soft: 0 1px 2px oklch(0 0 0 / 18%);
@@ -831,6 +843,51 @@ body:has(.chat-shell) {
 
 .chat-shell .chat-sidebar {
   background: var(--chat-sidebar);
+}
+
+/* 桌面端：侧栏是底板，对话面板以圆角卡片浮在其上 */
+@media (min-width: 768px) {
+  .chat-shell {
+    background: var(--chat-sidebar);
+  }
+
+  .chat-shell > :is(.chat-main, .bot-thread) {
+    height: auto;
+    align-self: stretch;
+    margin: 0.5rem 0.5rem 0.5rem 0;
+    overflow: hidden;
+    border-radius: 0.875rem;
+    background: var(--background);
+    box-shadow: 0 0 0 1px var(--border), 0 1px 2px oklch(0 0 0 / 4%);
+    transition: margin 200ms var(--ease-fluid);
+  }
+
+  .chat-shell > .chat-sidebar[data-state="closed"] ~ :is(.chat-main, .bot-thread) {
+    margin-left: 0.5rem;
+  }
+}
+
+/* 聊天页弹层：层级 2（一级弹层、搜索框）与层级 3（叠在其上的二级弹层） */
+.chat-layer-2 {
+  border: 0;
+  background: var(--popover);
+  box-shadow: 0 0 0 1px var(--border), 0 12px 32px -12px oklch(0 0 0 / 18%);
+}
+
+.chat-layer-3 {
+  border: 0;
+  background: var(--chat-popover-2);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
+    0 18px 40px -12px oklch(0 0 0 / 24%);
+}
+
+.dark .chat-layer-2 {
+  box-shadow: 0 0 0 1px var(--border), 0 12px 32px -12px oklch(0 0 0 / 55%);
+}
+
+.dark .chat-layer-3 {
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
+    0 18px 40px -12px oklch(0 0 0 / 65%);
 }
 
 @layer utilities {

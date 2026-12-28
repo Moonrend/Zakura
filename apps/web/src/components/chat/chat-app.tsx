@@ -4,7 +4,7 @@ import { characterMood } from "./agent-character/state";
 import { resolveStoredDefaultChatMode } from "@/lib/default-chat-mode";
 import { SpaceAgentSwitcher } from "./space-agent-switcher";
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import { ComputerSelector } from "@/components/computer-selector";
@@ -26,6 +26,7 @@ import {
   ListFilter,
   PanelLeft,
   Search,
+  MoreHorizontal,
   Settings2,
   SquarePen,
   Square,
@@ -169,6 +170,7 @@ import { ProjectListPane, ProjectSettingsPane, NewProjectFields } from "./projec
 import { SessionSearchDialog } from "./session-search-dialog";
 import { PresenceAvatars } from "./presence-avatars";
 import { ChatProjectRow } from "./chat-project-row";
+import { SidebarResizeHandle, useSidebarWidth } from "./sidebar-resize-handle";
 import { UserAvatar } from "@/components/user-avatar";
 import { useTenantPresence } from "@/lib/sync/presence";
 import { useSessionDoc } from "@/lib/sync/session-doc";
@@ -212,6 +214,8 @@ import {
   type ChatAcpAuthStatus,
   type ChatAcpRuntimeView,
 } from "./chat-helpers";
+
+const SIDEBAR_RECENT_PROJECTS = 3;
 
 export function ChatApp() {
   const { confirm } = useConfirmDialog();
@@ -330,6 +334,7 @@ export function ChatApp() {
   const [configError, setConfigError] = useState(false);
   const [agentReady, setAgentReady] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarWidth = useSidebarWidth();
   const [mainPane, setMainPane] = useState<"chat" | "files" | "tasks" | "projects" | "project-settings">(
     "chat",
   );
@@ -1004,6 +1009,19 @@ export function ChatApp() {
         };
       });
   }, [projects, sessions, visibleKinds, isGatewaySession]);
+  /** 侧栏只放最近活跃的几个项目，其余去项目页查看 */
+  const recentProjectRows = useMemo(() => {
+    const lastActive = (row: (typeof projectRows)[number]) =>
+      row.sessions.reduce((max, s) => {
+        const t = Date.parse(s.updatedAt);
+        return Number.isFinite(t) && t > max ? t : max;
+      }, 0);
+    return projectRows
+      .map((row, index) => ({ row, index, at: lastActive(row) }))
+      .sort((a, b) => b.at - a.at || a.index - b.index)
+      .slice(0, SIDEBAR_RECENT_PROJECTS)
+      .map(({ row }) => row);
+  }, [projectRows]);
   const listedProjects = useMemo(() => {
     const have = new Set(projects.map((p) => p.slug));
     const extra: AgentProject[] = projectRows
@@ -3707,16 +3725,27 @@ export function ChatApp() {
         />
       )}
       <aside
+        data-state={sidebarOpen ? "open" : "closed"}
+        style={{ "--chat-sidebar-w": `${sidebarWidth.width}px` } as CSSProperties}
         className={cn(
-          "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40",
-          "md:transition-[width] md:duration-200",
+          "chat-sidebar flex h-full shrink-0 flex-col border-r border-border/40 md:relative md:border-r-0",
+          !sidebarWidth.resizing && "md:transition-[width] md:duration-200",
           "max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[290px] max-md:shadow-surface-6 max-md:transition-transform max-md:duration-200",
-          botTab && "max-md:w-full md:dark:bg-[#141414]",
+          botTab && "max-md:w-full",
           sidebarOpen
-            ? "w-[264px] max-md:translate-x-0"
+            ? "md:w-[var(--chat-sidebar-w)] max-md:translate-x-0"
             : "w-0 overflow-hidden border-r-0 max-md:-translate-x-full",
         )}
       >
+        {sidebarOpen ? (
+          <SidebarResizeHandle
+            width={sidebarWidth.width}
+            onWidthChange={sidebarWidth.setWidth}
+            onCommit={sidebarWidth.commit}
+            resizing={sidebarWidth.resizing}
+            onResizingChange={sidebarWidth.setResizing}
+          />
+        ) : null}
         {/* Space & Agent 两级悬浮切换器（子菜单含 Bot 切换） */}
         <div className={cn("p-2 pb-0", botTab && currentSpaceId && !botAccountOpen && "max-md:hidden")}>
           <SpaceAgentSwitcher
@@ -3805,7 +3834,7 @@ export function ChatApp() {
               "press group/new flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors duration-150 ease-fluid",
               sessionId === null
                 ? "text-foreground"
-                : "text-foreground/80 hover:bg-muted/40 hover:text-foreground",
+                : "text-foreground/80 hover:bg-hover hover:text-foreground",
             )}
           >
             <SquarePen className="h-4 w-4 transition-transform duration-300 ease-overshoot group-hover/new:-rotate-12" />
@@ -3815,11 +3844,11 @@ export function ChatApp() {
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-fluid hover:bg-hover hover:text-foreground"
             >
               <Search className="h-4 w-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate text-left">搜索对话</span>
-              <kbd className="hidden shrink-0 rounded border border-border/60 px-1 text-[10px] text-muted-foreground/80 md:inline">
+              <kbd className="hidden shrink-0 rounded-md bg-background px-1.5 py-0.5 font-sans text-[10px] leading-none text-muted-foreground shadow-[0_0_0_1px_var(--border)] md:inline">
                 {typeof navigator !== "undefined" && /Mac|iPhone/.test(navigator.userAgent)
                   ? "⌘K"
                   : "Ctrl+K"}
@@ -3840,8 +3869,8 @@ export function ChatApp() {
                       className={cn(
                         "relative shrink-0 rounded-lg p-1.5 transition-colors duration-150 ease-fluid",
                         !isDefaultVisibleKinds(visibleKinds)
-                          ? "bg-muted text-foreground hover:bg-muted/80"
-                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                          ? "bg-background text-foreground shadow-[0_0_0_1px_var(--border)]"
+                          : "text-muted-foreground hover:bg-hover hover:text-foreground",
                       )}
                     />
                   }
@@ -3954,7 +3983,7 @@ export function ChatApp() {
                       项目
                     </div>
                     <FluidList className="flex flex-col">
-                      {projectRows.map((row) => (
+                      {recentProjectRows.map((row) => (
                         <FluidItem key={row.slug}>
                           <ChatProjectRow
                             slug={row.slug}
@@ -3967,6 +3996,28 @@ export function ChatApp() {
                         </FluidItem>
                       ))}
                     </FluidList>
+                    {projectRows.length > recentProjectRows.length ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsProject(null);
+                          goPane("projects");
+                          closeNavOnMobile();
+                        }}
+                        aria-current={mainPane === "projects" ? "page" : undefined}
+                        className={cn(
+                          "flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 ease-fluid",
+                          "focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                          mainPane === "projects"
+                            ? "bg-background text-foreground shadow-[0_0_0_1px_var(--border)]"
+                            : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                        )}
+                      >
+                        <MoreHorizontal className="h-4 w-4 shrink-0" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate">查看全部项目</span>
+                        <span className="shrink-0 text-xs tabular-nums">{projectRows.length}</span>
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
                 {sidebarSessions.map((g) => (
@@ -4010,7 +4061,7 @@ export function ChatApp() {
           ) : null}
           <Link
             href="/dashboard/spaces"
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-fluid hover:bg-hover hover:text-foreground"
           >
             <LayoutDashboard className="h-4 w-4" />
             控制台
@@ -4073,7 +4124,7 @@ export function ChatApp() {
         setBotInboxRefreshNonce((n) => n + 1);
       } : undefined} events={visibleEvents} hasMore={sessionMatchesAgent && hasMoreHistory} loadingOlder={loadingOlder} onLoadOlder={() => void loadOlderMessages()} value={botInput} change={bindValueChange} send={handleSend} attach={handleAttachFiles} attachments={botAttachments} removeAttachment={removeAttachment} active={activeRunId} pending={switchingSession || sending || uploads.length > 0} inboxOpen={sidebarOpen} openInbox={() => setSidebarOpen(v => !v)} keyboardOpen={keyboardOpen} /> : <>
       {/* ===== 主区 ===== */}
-      <div className="relative flex h-full min-w-0 flex-1 flex-col">
+      <div className="chat-main relative flex h-full min-w-0 flex-1 flex-col">
         {mainPane === "chat" ? (
           <MessageNavigator turns={turns} scrollEl={scrollEl ?? null} />
         ) : null}

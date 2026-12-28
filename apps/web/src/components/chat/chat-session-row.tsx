@@ -67,7 +67,7 @@ const SESSION_INDICATOR_SPRING = {
   mass: 0.7,
 };
 
-function SessionKindPill({ badge }: { badge: SessionKindBadge }) {
+export function SessionKindPill({ badge }: { badge: SessionKindBadge }) {
   const Icon =
     badge.variant === "acp"
       ? Terminal
@@ -141,7 +141,7 @@ export function ChatSessionRow({
             layoutId="chat-active-session-bg"
             transition={SESSION_INDICATOR_SPRING}
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-lg bg-selected/40"
+            className="pointer-events-none absolute inset-0 rounded-lg bg-background shadow-[0_0_0_1px_var(--border)]"
           />
           <motion.span
             layoutId="chat-active-session-bar"
