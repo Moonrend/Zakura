@@ -3,7 +3,7 @@
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -37,6 +37,7 @@ import {
 } from "@/lib/skills";
 import type { SpaceProviderOptions } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -48,6 +49,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import {
   MarketplacePluginRow,
+  PluginGrid,
+  PluginIconTile,
   PluginRowSkeleton,
 } from "@/components/plugins/plugin-row-card";
 import { cn } from "@/lib/utils";
@@ -168,13 +171,14 @@ export function SkillsMarketplaceSection({
     }
   }
 
+  const reduceMotion = useReducedMotion();
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             role="group"
             aria-label="技能来源"
-            className="flex flex-wrap gap-1"
+            className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1"
           >
             {SKILL_STORES.map((s) => {
               const active = store === s.id;
@@ -188,7 +192,7 @@ export function SkillsMarketplaceSection({
                     if (s.id !== "curated") setRepoSlug(null);
                   }}
                   className={cn(
-                    "rounded-[6px] px-2 py-2 text-sm aria-pressed:bg-muted",
+                    "rounded-lg px-3 py-2 text-sm transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -211,9 +215,10 @@ export function SkillsMarketplaceSection({
         <div className="scrollbar-subtle scrollbar-x-compact -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
           <button
             type="button"
+            aria-pressed={repoSlug === null}
             onClick={() => void selectRepo(null)}
             className={cn(
-              "shrink-0 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
+              "shrink-0 rounded-lg px-2.5 py-1 text-xs transition-colors",
               repoSlug === null
                 ? "bg-selected font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -225,9 +230,10 @@ export function SkillsMarketplaceSection({
             <button
               key={r.repoKey}
               type="button"
+              aria-pressed={repoSlug === r.slug}
               onClick={() => void selectRepo(r.slug)}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors",
                 repoSlug === r.slug
                   ? "bg-selected font-medium text-foreground"
                   : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -252,7 +258,7 @@ export function SkillsMarketplaceSection({
         <button
           type="button"
           onClick={() => onOpenInstall(page.direct!.installSpec)}
-          className="flex w-full items-center gap-2.5 rounded-[6px] bg-surface-2/80 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-2 dark:bg-surface-3"
+          className="flex w-full items-center gap-2.5 rounded-lg bg-surface-2/80 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-2 dark:bg-surface-3"
         >
           <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">
@@ -269,17 +275,17 @@ export function SkillsMarketplaceSection({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.14, ease: FLUID_EASE }}
+            transition={{ duration: reduceMotion ? 0 : 0.14, ease: FLUID_EASE }}
           >
             <PluginRowSkeleton count={8} />
           </motion.div>
         ) : page.items.length === 0 ? (
           <motion.div
             key={`${store}:${repoSlug ?? "all"}:empty`}
-            initial={{ opacity: 0, y: 4 }}
+            initial={{ opacity: 0, y: reduceMotion ? 0 : 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.15, ease: FLUID_EASE }}
+            transition={{ duration: reduceMotion ? 0 : 0.15, ease: FLUID_EASE }}
             className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]"
           >
             {searchQuery
@@ -289,23 +295,24 @@ export function SkillsMarketplaceSection({
         ) : (
           <motion.div
             key={`${store}:${repoSlug ?? "all"}`}
-            initial={{ opacity: 0, y: 4 }}
+            initial={{ opacity: 0, y: reduceMotion ? 0 : 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16, ease: FLUID_EASE }}
+            transition={{ duration: reduceMotion ? 0 : 0.16, ease: FLUID_EASE }}
             className="space-y-4"
           >
-            <div className="grid gap-x-6 sm:grid-cols-2">
+            <PluginGrid>
               {page.items.map((item: SkillSearchItem) => (
                 <MarketplacePluginRow
                   key={item.id}
+                  category="skills"
                   title={item.name}
                   description={item.description || safeConnectionText(item.source)}
                   installed={installedNames.has(item.name.toLowerCase())}
                   onClick={() => onOpenInstall(item.installSpec)}
                 />
               ))}
-            </div>
+            </PluginGrid>
 
             {page.hasMore ? (
               <div className="flex justify-center pt-1">
@@ -460,12 +467,12 @@ export function McpMarketplaceSection({
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             role="group"
             aria-label="MCP 来源"
-            className="flex flex-wrap gap-1"
+            className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1"
           >
             {tabs.map((t) => {
               const active = source === t.id;
@@ -476,7 +483,7 @@ export function McpMarketplaceSection({
                   aria-pressed={active}
                   onClick={() => setSource(t.id)}
                   className={cn(
-                    "rounded-[6px] px-2 py-2 text-sm aria-pressed:bg-muted",
+                    "rounded-lg px-3 py-2 text-sm transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -499,7 +506,7 @@ export function McpMarketplaceSection({
                 aria-pressed={effectiveKindFilter === k}
                 onClick={() => setKindFilter(k)}
                 className={cn(
-                  "rounded-[6px] px-2.5 py-1 text-xs transition-colors",
+                  "rounded-lg px-2.5 py-1 text-xs transition-colors",
                   effectiveKindFilter === k
                     ? "bg-selected font-medium text-foreground"
                     : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
@@ -520,17 +527,19 @@ export function McpMarketplaceSection({
               : `没有匹配的精选 MCP 服务`}
           </div>
         ) : (
-          <div className="grid gap-x-6 sm:grid-cols-2">
+          <PluginGrid>
             {filteredCurated.map((mcp) => (
               <MarketplacePluginRow
                 key={mcp.id}
+                category="mcp"
+                homepage={mcp.docsUrl ?? mcp.mcpUrl}
                 title={mcp.name}
                 description={mcp.description ?? "远程 MCP"}
                 installed={isCuratedMcpInstalled(mcp, instances, scope, boundIds)}
                 onClick={() => onSelectCurated(mcp)}
               />
             ))}
-          </div>
+          </PluginGrid>
         )
       ) : loadingCommunity ? (
         <PluginRowSkeleton count={8} />
@@ -544,7 +553,7 @@ export function McpMarketplaceSection({
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="grid gap-x-6 sm:grid-cols-2">
+          <PluginGrid>
             {visibleCommunityItems.map((item) => {
               const title = item.title || item.name.split("/").pop() || item.name;
               const installed =
@@ -553,6 +562,7 @@ export function McpMarketplaceSection({
               return (
                 <MarketplacePluginRow
                   key={`${item.storeId}:${item.name}`}
+                  category="mcp"
                   title={title}
                   description={item.description || item.name}
                   installed={installed}
@@ -560,7 +570,7 @@ export function McpMarketplaceSection({
                 />
               );
             })}
-          </div>
+          </PluginGrid>
           {communityTotal > visibleCommunityItems.length ? (
             <p className="pt-1 text-center text-xs text-muted-foreground">
               已显示前 {visibleCommunityItems.length} 项（共 {communityTotal} 项），可通过搜索精确筛选
@@ -626,9 +636,10 @@ export function SpaceCapabilityPanel({
     : summarizeSpaceMemory(providers);
 
   return (
-    <section className="space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
+    <Card className="items-start px-5">
+      <div className="flex w-full items-start gap-3">
+        <PluginIconTile title={title} category={kind} />
+        <div className="min-w-0 flex-1 space-y-1">
           <h2 className="font-medium">{title}</h2>
           <p className="text-sm text-muted-foreground">{summary}</p>
         </div>
@@ -636,7 +647,7 @@ export function SpaceCapabilityPanel({
           aria-label={`在 ${spaceName} 启用${title}`} onCheckedChange={onToggle} />
       </div>
       <Button size="sm" variant="outline" onClick={onSwitchToTenant}>团队设置</Button>
-    </section>
+    </Card>
   );
 }
 
@@ -844,9 +855,10 @@ export function AgentMemoryCapabilityPanel({
   }
 
   return (
-    <div className="agent-memory space-y-4 border-b pb-5">
+    <Card className="agent-memory px-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 basis-48">
+        <PluginIconTile title="长期记忆" category="memory" />
+        <div className="min-w-0 flex-1 basis-40">
           <h2 className="font-medium">{agentName}的长期记忆</h2>
           {!defaultProvider && <p className="mt-1 text-sm text-muted-foreground">请先配置团队记忆服务。</p>}
           {resolvedSpaceId && !spaceProviders && (
@@ -909,7 +921,7 @@ export function AgentMemoryCapabilityPanel({
         </Select>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {resolvedSpaceId && spaceMemoryEnabled && onSwitchToSpace ? (
             <Button
@@ -925,6 +937,6 @@ export function AgentMemoryCapabilityPanel({
           </Button>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }
