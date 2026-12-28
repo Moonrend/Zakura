@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +27,7 @@ type RedisCache interface {
 // through DB; Clock/NewID are replaceable so tests remain deterministic.
 type Dependencies struct {
 	DevHTTP                bool
+	DeviceIssuer           *localpki.DeviceIssuer
 	RunnerURL              string
 	NodeUpdateURL          string
 	Context                context.Context

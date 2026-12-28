@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"math/big"
 	"net"
@@ -60,6 +61,39 @@ func (c Config) Listeners() ([]net.Listener, error) {
 	if err != nil {
 		api.Close()
 		return nil, err
+	}
+	if d := c.DeviceIssuer; d != nil {
+		u, _ := url.Parse(c.RunnerURL)
+		opts := x509.VerifyOptions{DNSName: u.Hostname(), Intermediates: x509.NewCertPool()}
+		if len(d.ServerRoots) > 0 {
+			opts.Roots = x509.NewCertPool()
+			opts.Roots.AppendCertsFromPEM(d.ServerRoots)
+		}
+		for _, der := range cert.Certificate[1:] {
+			intermediate, e := x509.ParseCertificate(der)
+			if e != nil {
+				api.Close()
+				return nil, e
+			}
+			opts.Intermediates.AddCert(intermediate)
+		}
+		if _, e := cert.Leaf.Verify(opts); e != nil {
+			api.Close()
+			return nil, e
+		}
+		node.ClientCAs.AddCert(d.Authority())
+		verify := node.VerifyConnection
+		node.VerifyConnection = func(cs tls.ConnectionState) error {
+			if err := verify(cs); err != nil {
+				return err
+			}
+			chain := cs.VerifiedChains[0]
+			leaf := chain[0]
+			if chain[len(chain)-1].Equal(d.Authority()) && (len(chain) != 2 || len(leaf.URIs) != 1 || !strings.HasPrefix(leaf.URIs[0].String(), "spiffe://zakura/node/")) {
+				return errors.New("device issuer cannot authenticate managed installations")
+			}
+			return nil
+		}
 	}
 	hub, err := tls.Listen("tcp", env("ZAKURA_RUNNER_LISTEN_ADDR", ":8788"), node)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/transport"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 )
 
 const (
@@ -19,6 +20,7 @@ const (
 
 type Config struct {
 	DevHTTP               bool
+	DeviceIssuer          *localpki.DeviceIssuer
 	RunnerURL             string
 	NodeUpdateURL         string
 	ListenAddr            string
@@ -117,6 +119,15 @@ func Load() (Config, error) {
 	}
 	if c.Edition != "oss" && c.Edition != "saas" {
 		return Config{}, errors.New("ZAKURA_EDITION must be oss or saas")
+	}
+	if file := os.Getenv("ZAKURA_RUNNER_ISSUER_FILE"); file != "" {
+		if c.RunnerURL == "" || c.DevHTTP {
+			return Config{}, errors.New("device signing requires a dedicated TLS listener")
+		}
+		c.DeviceIssuer, err = localpki.LoadDeviceIssuer(file, os.Getenv("ZAKURA_RUNNER_SERVER_CA_FILE"))
+		if err != nil {
+			return Config{}, err
+		}
 	}
 	return c, nil
 }

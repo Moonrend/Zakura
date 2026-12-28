@@ -63,6 +63,14 @@ func issue(path string, template *x509.Certificate, issuer *tls.Certificate, mod
 
 func Provision(dir, installation string, renew bool) error {
 	now := time.Now()
+	var external string
+	if endpoint := os.Getenv("ZAKURA_RUNNER_URL"); endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return errors.New("invalid runner URL")
+		}
+		external = u.Hostname()
+	}
 	// Validate the installation binding before rotating any other endpoint.
 	roles := []string{"node", "server", "web", "postgres", "redis"}
 	issuerPath := filepath.Join(dir, "issuer", "authority.pem")
@@ -100,10 +108,17 @@ func Provision(dir, installation string, renew bool) error {
 			leaf.DNSNames = []string{role}
 			if role == "server" {
 				leaf.DNSNames = append(leaf.DNSNames, "host.docker.internal")
+				if external != "" && external != "localhost" {
+					if ip := net.ParseIP(external); ip != nil {
+						leaf.IPAddresses = append(leaf.IPAddresses, ip)
+					} else {
+						leaf.DNSNames = append(leaf.DNSNames, external)
+					}
+				}
 			}
 			if role == "web" || role == "server" {
 				leaf.DNSNames = append(leaf.DNSNames, "localhost")
-				leaf.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+				leaf.IPAddresses = append(leaf.IPAddresses, net.IPv4(127, 0, 0, 1), net.IPv6loopback)
 			}
 		}
 		old, err := tls.LoadX509KeyPair(path, path)
@@ -114,7 +129,7 @@ func Provision(dir, installation string, renew bool) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err != nil || renew || old.Leaf.NotAfter.Before(now.AddDate(0, 0, 30)) {
+		if err != nil || renew || role == "server" && external != "" && old.Leaf.VerifyHostname(external) != nil || old.Leaf.NotAfter.Before(now.AddDate(0, 0, 30)) {
 			if err := issue(path, leaf, &ca, mode); err != nil {
 				return err
 			}
@@ -123,5 +138,5 @@ func Provision(dir, installation string, renew bool) error {
 			return err
 		}
 	}
-	return nil
+	return provisionDeviceIssuer(dir, now)
 }
