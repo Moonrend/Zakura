@@ -237,7 +237,7 @@ export default function AccountSettingsPage() {
           <TabsTrigger value="sessions">会话</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="profile" className="mt-5 space-y-6">
+        <TabsContent value="profile" className="mt-5 space-y-5">
           <SettingsSection>
             <div className="flex flex-wrap items-center gap-4">
               <UserAvatar
@@ -338,9 +338,7 @@ export default function AccountSettingsPage() {
                 </TabsList>
               </Tabs>
             </SettingsRow>
-          </SettingsSection>
 
-          <SettingsSection title="邮箱">
             <SettingsRow
               label={me.user.email}
               description={me.user.emailVerified ? "已验证" : "验证后才能接收通知邮件。"}
@@ -375,7 +373,7 @@ export default function AccountSettingsPage() {
           </SettingsSection>
         </TabsContent>
 
-        <TabsContent value="security" className="mt-5 space-y-6">
+        <TabsContent value="security" className="mt-5 space-y-5">
           <SettingsSection>
             {me.user.hasPassword === false ? (
               <p className="text-sm text-muted-foreground">这个账号通过单点登录接入，没有登录密码。</p>
@@ -386,6 +384,9 @@ export default function AccountSettingsPage() {
                 </Button>
               </SettingsRow>
             )}
+            <SettingsRow label="通行密钥" description={mfa.credentials.length ? `已注册 ${mfa.credentials.length} 个` : "可用于免密登录和两步验证。"}>
+              <Button size="sm" variant="outline" onClick={() => setPasskeyManagerOpen(true)}>管理通行密钥</Button>
+            </SettingsRow>
           </SettingsSection>
 
           <SettingsSection
@@ -400,7 +401,7 @@ export default function AccountSettingsPage() {
               />
             }
           >
-            <div className="divide-y">
+            <div className="space-y-1">
               <SettingsRow
                 label="验证器应用"
                 description={mfa.totp
@@ -447,20 +448,14 @@ export default function AccountSettingsPage() {
               ) : null}
             </div>
           </SettingsSection>
-
-          <SettingsSection>
-            <SettingsRow label="通行密钥" description={mfa.credentials.length ? `已注册 ${mfa.credentials.length} 个` : "可用于免密登录和两步验证。"}>
-              <Button size="sm" variant="outline" onClick={() => setPasskeyManagerOpen(true)}>管理通行密钥</Button>
-            </SettingsRow>
-          </SettingsSection>
         </TabsContent>
 
-        <TabsContent value="connections" className="mt-5 space-y-6">
+        <TabsContent value="connections" className="mt-5 space-y-5">
           <SettingsSection title="第三方账号">
             {identities.length === 0 ? (
               <p className="text-sm text-muted-foreground">暂未连接第三方账号。</p>
             ) : (
-              <div className="divide-y">
+              <div className="space-y-1">
                 {identities.map((identity) => (
                   <div key={identity.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
@@ -481,7 +476,7 @@ export default function AccountSettingsPage() {
           </SettingsSection>
         </TabsContent>
 
-        <TabsContent value="sessions" className="mt-5 space-y-6">
+        <TabsContent value="sessions" className="mt-5 space-y-5">
           <SettingsSection
             title="登录会话"
             action={
@@ -507,7 +502,7 @@ export default function AccountSettingsPage() {
             }
           >
             {!sessions.length ? <p className="text-sm text-muted-foreground">暂无登录会话</p> : null}
-            <div className="divide-y">
+            <div className="space-y-1">
               {sessions.map((row) => {
                 const device = describeUserAgent(row.userAgent);
                 return (

@@ -74,7 +74,7 @@ export function UserUsagePanel({
 
       <SettingsSection title={`活动（${data.eventTotal}）`}>
         {data.events.length ? (
-          <ul className="divide-y text-sm">
+          <ul className="space-y-1 text-sm">
             {data.events.map((event) => (
               <li key={event.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
                 <div className="min-w-0">
@@ -93,7 +93,7 @@ export function UserUsagePanel({
 
       {data.sessions.length ? (
         <SettingsSection title="最近会话">
-          <ul className="divide-y text-sm">
+          <ul className="space-y-1 text-sm">
             {data.sessions.map((session) => (
               <li key={session.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
                 <Link href={chatSessionHref(session.agentId, session.id)} className="hover:underline">

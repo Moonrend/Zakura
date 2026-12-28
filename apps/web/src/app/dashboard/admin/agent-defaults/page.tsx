@@ -221,17 +221,17 @@ export default function AdminAgentDefaultsPage() {
       />
 
       <SettingsSection>
-        <div className="divide-y divide-border/60">
-          <SettingsRow label="默认启用网页搜索">
-            <Switch aria-label="默认启用网页搜索"
+        <div className="space-y-0.5">
+          <SettingsRow htmlFor="search-enabled" label="默认启用网页搜索">
+            <Switch id="search-enabled"
               checked={defaults.webSearchEnabled}
               onCheckedChange={(v) =>
                 setDefaults((d) => d && { ...d, webSearchEnabled: v })
               }
             />
           </SettingsRow>
-          <SettingsRow label="默认启用网页抓取">
-            <Switch aria-label="默认启用网页抓取"
+          <SettingsRow htmlFor="fetch-enabled" label="默认启用网页抓取">
+            <Switch id="fetch-enabled"
               checked={defaults.webFetchEnabled}
               onCheckedChange={(v) =>
                 setDefaults((d) => d && { ...d, webFetchEnabled: v })

@@ -16,7 +16,7 @@ import {
   subscribePlatformEvents,
   type PlatformServiceProgressSnapshot,
 } from "@/lib/platform-events";
-import { SettingsHeader } from "@/components/settings-shell";
+import { SettingsSection, SettingsHeader } from "@/components/settings-shell";
 import { PlatformTransactionalEmailPanel } from "@/components/platform-transactional-email-panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -321,7 +321,7 @@ export default function PlatformServicesPage() {
       />
 
       {!data.services.length ? <p className="text-sm text-muted-foreground">暂无自托管服务</p> : null}
-      <div className="divide-y border-t">
+      {data.services.length > 0 && <SettingsSection contentClassName="space-y-6">
         {data.services.map((s) => {
           const lc = s.lifecycle;
           const busy = Boolean(actionKey === s.key || lc.busy || s.progress?.running);
@@ -332,7 +332,7 @@ export default function PlatformServicesPage() {
           const canViewLogs = Boolean(hasContainer || progressText || containerLogs[s.key]);
 
           return (
-            <section key={s.key} className="py-5">
+            <section key={s.key}>
               {busy ? (
                 <div className="mb-3">
                   <ProgressLinear
@@ -463,7 +463,7 @@ export default function PlatformServicesPage() {
             </section>
           );
         })}
-      </div>
+      </SettingsSection>}
       {!me.multiTenant && data.canManage ? <PlatformTransactionalEmailPanel /> : null}
 
       <Dialog

@@ -253,9 +253,9 @@ export default function AdminAuthPage() {
     <div className="settings-page">
       <SettingsHeader title="登录与认证" />
       <SettingsSection>
-        <div className="divide-y divide-border/60">
-          <SettingsRow label="仅允许 OAuth 登录" description={!anyOauthReady ? "请先启用至少一种 OAuth 登录方式。" : undefined}>
-            <Switch aria-label="仅允许 OAuth 登录"
+        <div className="space-y-0.5">
+          <SettingsRow htmlFor="oauth-only" label="仅允许 OAuth 登录" description={!anyOauthReady ? "请先启用至少一种 OAuth 登录方式。" : undefined}>
+            <Switch id="oauth-only"
               checked={disablePasswordLogin}
               disabled={savingPolicy || (!anyOauthReady && !disablePasswordLogin)}
               onCheckedChange={(v) => void savePolicy({ disablePasswordLogin: v })}
@@ -291,7 +291,7 @@ export default function AdminAuthPage() {
         title="身份提供商"
         description="使用相同邮箱登录时，账号会自动合并。"
       >
-        <div className="-mx-2 divide-y divide-border/60">
+        <div className="-mx-2 space-y-1">
           {providers.map((p) => {
             const statusText = p.ready
               ? "已启用"
@@ -303,7 +303,7 @@ export default function AdminAuthPage() {
                 key={p.id}
                 type="button"
                 onClick={() => openProvider(p.id)}
-                className="flex w-full items-center justify-between gap-3 rounded-[6px] px-2 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-hover active:bg-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <span className="min-w-0 text-sm font-medium">{p.name}</span>
                 <div className="flex shrink-0 items-center gap-2">
@@ -330,7 +330,7 @@ export default function AdminAuthPage() {
           if (!open && !saving) setSelectedOpen(null);
         }}
       >
-        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 [&_[data-slot=input]]:rounded-[6px] sm:max-w-xl">
+        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 sm:max-w-xl">
           <SheetHeader className="p-0 pr-8">
             <SheetTitle>
               {selected ? `${selected.name} 登录配置` : "提供商配置"}
@@ -343,7 +343,7 @@ export default function AdminAuthPage() {
           {selected ? (
             <div className="space-y-5">
               <div className="space-y-2">
-                <div className="divide-y">
+                <div className="space-y-1">
                   <SettingsRow label={`启用 ${selected.name} 登录`}>
                     <Switch aria-label={`启用 ${selected.name} 登录`}
                       checked={draft.enabled}
@@ -352,8 +352,8 @@ export default function AdminAuthPage() {
                       }
                     />
                   </SettingsRow>
-                  <SettingsRow label="首次登录自动创建团队">
-                    <Switch aria-label="首次登录自动创建团队"
+                  <SettingsRow htmlFor="create-tenant" label="首次登录自动创建团队">
+                    <Switch id="create-tenant"
                       checked={draft.allowRegistration}
                       onCheckedChange={(v) =>
                         setDraft((d) => ({ ...d, allowRegistration: v }))
@@ -363,7 +363,7 @@ export default function AdminAuthPage() {
                 </div>
               </div>
 
-              <div className="space-y-3 border-t border-border/60 pt-4">
+              <div className="space-y-3 rounded-xl bg-surface-2 p-4">
                 <h3 className="text-sm font-medium">凭据</h3>
                 <div className="space-y-2">
                   <Label htmlFor="oauth-client-id">Client ID</Label>
@@ -411,7 +411,7 @@ export default function AdminAuthPage() {
                 </div>
               </div>
 
-              <div className="space-y-3 border-t border-border/60 pt-4">
+              <div className="space-y-3 rounded-xl bg-surface-2 p-4">
                 <h3 className="text-sm font-medium">{protocolLabel(selected)} 端点</h3>
                 <div className="space-y-2">
                   <Label htmlFor="oauth-scope">Scope</Label>

@@ -152,7 +152,7 @@ export default function TeamsSettingsPage() {
 
       <SettingsSection>
         {!list.length ? <p className="text-sm text-muted-foreground">暂无团队</p> : null}
-        <ul className="divide-y">
+        <ul className="space-y-1">
           {list.map((item) => (
             <li
               key={item.tenant.id}

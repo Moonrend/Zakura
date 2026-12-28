@@ -194,7 +194,7 @@ export default function AdminTenantDetailPage() {
       />
 
       {tenant.suspended ? (
-        <div className="space-y-1 border-y py-3 text-sm">
+        <div className="space-y-1 rounded-xl bg-destructive/10 p-4 text-sm">
           <div className="font-medium text-destructive">
             该团队已于 {formatAbsolute(tenant.suspendedAt)} 被封禁
           </div>
@@ -205,7 +205,7 @@ export default function AdminTenantDetailPage() {
         </div>
       ) : null}
 
-      <SettingsSection
+      <SettingsSection plain
         title={`成员（${data.members.length}）`}
         action={
           <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
@@ -303,7 +303,7 @@ export default function AdminTenantDetailPage() {
       </SettingsSection>
 
       {data.runners.length ? (
-        <SettingsSection title={`Runner（${data.runners.length}）`}>
+        <SettingsSection plain title={`Runner（${data.runners.length}）`}>
           <Table data-records>
             <TableHeader>
               <TableRow>

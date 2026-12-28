@@ -5,7 +5,7 @@ import { ChevronDown } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ImageUpdateIndicator } from "@/components/image-update-status";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
+import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 
 export type HubTab = {
   id: string;
@@ -199,13 +199,13 @@ export function DashboardHubSubnav({ hub }: { hub: DashboardHub }) {
     <>{tab.label}{tab.showImageUpdates ? <ImageUpdateIndicator /> : null}</>
   );
   return (
-    <nav aria-label={hub.label} className="flex min-w-0 flex-wrap items-center gap-x-4 lg:gap-x-6">
+    <nav aria-label={hub.label} className="flex min-w-0 flex-wrap items-center gap-1">
       {mobile ? (
         <DropdownMenu>
           <DropdownMenuTrigger className="flex min-h-10 items-center gap-1 text-sm">
             {hub.label.replace(/导航$/, "")}<ChevronDown className="size-4" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-48 rounded-[6px]">
+          <DropdownMenuContent align="start" className="w-48">
             {hub.tabs.map((tab, i) => (
               <DropdownMenuItem
                 key={tab.id}
@@ -217,21 +217,21 @@ export function DashboardHubSubnav({ hub }: { hub: DashboardHub }) {
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : hub.tabs.map((tab, i) => (
-        <Link
-          key={tab.id}
-          href={tab.href}
-          aria-current={i === hub.activeIndex ? "page" : undefined}
-          className={cn(
-            "inline-flex min-h-12 items-center gap-1 border-b text-sm whitespace-nowrap",
-            i === hub.activeIndex
-              ? "border-foreground text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {label(tab)}
-        </Link>
-      ))}
+      ) : (
+        <FluidList axis="xy" gapClick={false} className="flex min-w-0 flex-wrap gap-1">
+          {hub.tabs.map((tab, i) => (
+            <FluidItem key={tab.id}>
+              <Link
+                href={tab.href}
+                aria-current={i === hub.activeIndex ? "page" : undefined}
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors duration-150 ease-fluid hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:bg-selected aria-current:bg-selected aria-current:font-medium aria-current:text-foreground pointer-coarse:min-h-11"
+              >
+                {label(tab)}
+              </Link>
+            </FluidItem>
+          ))}
+        </FluidList>
+      )}
     </nav>
   );
 }

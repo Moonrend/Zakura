@@ -163,7 +163,7 @@ export function PasskeyManagerDialog({
           ) : credentials.length === 0 ? (
             <p className="py-2 text-sm text-muted-foreground">暂无通行密钥</p>
           ) : (
-            <div className="divide-y divide-border/60">
+            <div className="space-y-1">
               {credentials.map((credential) => (
                 <div
                   key={credential.id}

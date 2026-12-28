@@ -142,7 +142,7 @@ export default function AdminTenantsPage() {
         }
       />
 
-      <ListToolbar className="rounded-none bg-transparent p-0 shadow-none">
+      <ListToolbar>
         <SearchField
           value={list.query}
           onValueChange={list.setQuery}

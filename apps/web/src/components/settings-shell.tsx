@@ -1,5 +1,8 @@
 "use client";
 
+import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
+import { Label } from "@/components/ui/label";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
 import { Check, Loader2, AlertCircle, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -25,11 +28,17 @@ export function SettingsLinks({ title, base, items }: {
   items: [string, string][];
 }) {
   return <SettingsSection title={title}>
-    <nav aria-label={title} className="grid gap-1 sm:grid-cols-2">
-      {items.map(([path, label]) => <Link key={path} href={`${base}/${path}`}
-        className="flex items-center justify-between rounded-md px-3 py-2 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-        {label}<ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
-      </Link>)}
+    <nav aria-label={title}>
+      <FluidList axis="xy" gapClick={false} className="-mx-2 grid gap-1 sm:grid-cols-2">
+        {items.map(([path, label]) => (
+          <FluidItem key={path}>
+            <Link href={`${base}/${path}`}
+              className="flex min-h-11 items-center justify-between rounded-lg px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring active:bg-selected">
+              {label}<ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
+            </Link>
+          </FluidItem>
+        ))}
+      </FluidList>
     </nav>
   </SettingsSection>;
 }
@@ -143,44 +152,43 @@ export function SettingsSaveIndicator({
   );
 }
 
-/** 同级区块以细线分隔。表单与操作区保留独立布局。 */
+/** 一组相关设置共用一个表面。已有表面（例如数据表）只复用标题和间距。 */
 export function SettingsSection({
-  id,
-  title,
-  description,
-  children,
-  className,
-  action,
+  id, title, description, action, children, className, contentClassName, plain = false,
+  "aria-label": ariaLabel,
 }: {
   id?: string;
+  "aria-label"?: string;
   title?: React.ReactNode;
   description?: React.ReactNode;
+  action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
-  action?: React.ReactNode;
+  contentClassName?: string;
+  plain?: boolean;
 }) {
+  const header = title || description || action ? (
+    <CardHeader className={cn("flex flex-wrap items-center justify-between gap-3", plain && "px-0")}>
+      <div className="min-w-0 flex-1 basis-40 space-y-1 wrap-anywhere">
+        {title && <CardTitle><h2>{title}</h2></CardTitle>}
+        {description && <CardDescription className="text-[13px] leading-5">{description}</CardDescription>}
+      </div>
+      {action && <CardAction className="min-w-0 max-w-full self-center">{action}</CardAction>}
+    </CardHeader>
+  ) : null;
+
   return (
-    <section
-      id={id}
-      className={cn(
-        "settings-section min-w-0 scroll-mt-20 space-y-4 not-first:border-t not-first:pt-5",
-        className,
+    <section id={id} aria-label={ariaLabel} className={cn("min-w-0 scroll-mt-20", className)}>
+      {plain ? (
+        <div className="space-y-3">{header}{children}</div>
+      ) : (
+        <Card className="settings-section min-w-0 overflow-visible">
+          {header}
+          <CardContent className={cn("min-w-0 space-y-4 wrap-anywhere", contentClassName)}>
+            {children}
+          </CardContent>
+        </Card>
       )}
-    >
-      {title || description || action ? (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1 wrap-anywhere">
-            {title ? (
-              <h2 className="text-base font-medium text-foreground">{title}</h2>
-            ) : null}
-            {description ? (
-              <p className="text-[13px] leading-5 text-muted-foreground">{description}</p>
-            ) : null}
-          </div>
-          {action ? <div className="min-w-0 max-w-full">{action}</div> : null}
-        </div>
-      ) : null}
-      {children}
     </section>
   );
 }
@@ -207,18 +215,17 @@ export function SettingsRow({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5 first:pt-0 last:pb-0",
         stacked && "grid grid-cols-1 gap-y-2",
         className,
       )}
     >
       <div className="min-w-0 flex-1 basis-32 space-y-1 wrap-anywhere">
-        <label
-          htmlFor={htmlFor}
-          className="text-sm font-medium leading-5 peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
-        >
-          {label}
-        </label>
+        {htmlFor ? (
+          <Label htmlFor={htmlFor} className="block leading-5">{label}</Label>
+        ) : (
+          <div className="text-sm font-medium leading-5">{label}</div>
+        )}
         {description ? (
           <p className="text-[13px] leading-5 text-muted-foreground">
             {description}
@@ -253,7 +260,7 @@ export function SettingsCategoryNav({
             onSelect?.(item.id);
             document.getElementById(`settings-${item.id}`)?.scrollIntoView({ block: "start" });
           }}
-          className="rounded-[6px] px-3 py-2 text-left text-sm text-muted-foreground hover:text-foreground aria-current:bg-muted aria-current:text-foreground"
+          className="min-h-10 rounded-lg px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-hover hover:text-foreground active:bg-selected focus-visible:ring-2 focus-visible:ring-ring aria-current:bg-muted aria-current:text-foreground"
         >
           {item.label}
           {item.description ? <span className="mt-1 block text-xs">{item.description}</span> : null}

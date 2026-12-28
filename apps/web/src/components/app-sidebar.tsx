@@ -282,7 +282,7 @@ function SidebarUserFooter() {
   const label = user?.name?.trim() || user?.email || "账户";
 
   return (
-    <SidebarFooter className="border-t border-sidebar-border">
+    <SidebarFooter className="pt-3">
       <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
         {user?.id ? (
           <SidebarMenuButton
@@ -455,7 +455,7 @@ function SpaceConfigSidebar({
 
   return (
     <>
-      <SidebarHeader className="gap-2 border-b border-sidebar-border px-3 py-3">
+      <SidebarHeader className="gap-2 px-3 pt-4 pb-2">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
@@ -578,7 +578,7 @@ function AdminSidebar({ pathname }: { pathname: string }) {
 
   return (
     <>
-      <SidebarHeader className="gap-2 border-b border-sidebar-border px-3 py-3">
+      <SidebarHeader className="gap-2 px-3 pt-4 pb-2">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
@@ -726,7 +726,7 @@ function PlatformSidebar({
 
   return (
     <>
-      <SidebarHeader className="gap-1 border-b border-sidebar-border px-3 py-3">
+      <SidebarHeader className="gap-1 px-3 pt-4 pb-2">
         <TenantHeader tenant={tenant} multiTenant={multiTenant} />
       </SidebarHeader>
 

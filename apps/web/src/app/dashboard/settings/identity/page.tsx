@@ -194,7 +194,7 @@ export default function IdentitySettingsPage() {
         {domains.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂未添加验证域名</p>
         ) : (
-          <div className="divide-y">
+          <div className="space-y-1">
             {domains.map((row) => (
               <div
                 key={row.id}
@@ -277,9 +277,9 @@ export default function IdentitySettingsPage() {
         )}
       </SettingsSection>
 
-      <SettingsSection title="SSO" className="space-y-3 [&>div]:py-0">
-        <SettingsRow label="启用 SSO">
-          <Switch aria-label="启用 SSO"
+      <SettingsSection title="SSO" contentClassName="space-y-4 [&>div]:py-0">
+        <SettingsRow htmlFor="sso-enabled" label="启用 SSO">
+          <Switch id="sso-enabled"
             checked={sso.enabled}
             onCheckedChange={(enabled) => setSso({ ...sso, enabled })}
           />
@@ -350,14 +350,14 @@ export default function IdentitySettingsPage() {
             </p>
           </>
         )}
-        <SettingsRow label="首次登录自动创建账号">
-          <Switch aria-label="首次登录自动创建账号"
+        <SettingsRow htmlFor="sso-jit" label="首次登录自动创建账号">
+          <Switch id="sso-jit"
             checked={sso.jitEnabled}
             onCheckedChange={(jitEnabled) => setSso({ ...sso, jitEnabled })}
           />
         </SettingsRow>
-        <SettingsRow label="强制 SSO">
-          <Switch aria-label="强制 SSO"
+        <SettingsRow htmlFor="sso-required" label="强制 SSO">
+          <Switch id="sso-required"
             checked={sso.enforceSso}
             onCheckedChange={(enforceSso) => setSso({ ...sso, enforceSso })}
           />
@@ -439,7 +439,7 @@ export default function IdentitySettingsPage() {
         {scim.tokens.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂无 SCIM 访问令牌</p>
         ) : (
-          <div className="divide-y divide-border/60">
+          <div className="space-y-1">
             {scim.tokens.map((row) => (
               <div
                 key={row.id}
@@ -473,7 +473,7 @@ export default function IdentitySettingsPage() {
       </SettingsSection>
 
       <SettingsSection title="两步验证">
-        <div className="divide-y">
+        <div className="space-y-1">
           {MFA_OPTIONS.map((option) => (
             <label key={option.value} className="flex cursor-pointer items-center gap-3 py-3 text-sm">
               <input

@@ -92,7 +92,7 @@ export default function OauthClientsPage() {
         <p className="text-sm text-muted-foreground">暂无 OAuth 客户端</p>
       ) : groups.map(({ title, clients }) => (
         <SettingsSection key={title} title={title}>
-          <ul className="divide-y">
+          <ul className="space-y-1">
             {clients.map((client) => (
               <li key={client.id} className="grid items-center gap-2 py-3 text-sm first:pt-0 last:pb-0 sm:grid-cols-2 sm:gap-6">
                 <div className="min-w-0">

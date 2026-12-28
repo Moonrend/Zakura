@@ -189,7 +189,7 @@ export function PlatformConnectorProvisionPanel() {
             加载中…
           </div>
         ) : (
-          <div className="divide-y">
+          <div className="space-y-1">
             {filtered.map((profile) => (
               <div
                 key={profile.key}

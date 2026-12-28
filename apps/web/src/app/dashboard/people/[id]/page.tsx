@@ -10,7 +10,7 @@ import { formatWhen } from "@/lib/device-from-ua";
 import { useMe } from "@/components/me-context";
 import { ROLE_LABELS, personName, type Person } from "@/lib/people";
 import { UserAvatar } from "@/components/user-avatar";
-import { SettingsHeader } from "@/components/settings-shell";
+import { SettingsSection, SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -90,37 +90,39 @@ export default function PersonPage() {
         </div>
       </div>
 
-      <dl className="grid gap-4 border-t pt-5 text-sm sm:grid-cols-2">
-        <div className="space-y-1">
-          <dt className="text-xs text-muted-foreground">邮箱</dt>
-          <dd className="flex items-center gap-2">
-            <span className="min-w-0 wrap-anywhere">{person.email}</span>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="复制邮箱"
-              onClick={async () => {
-                await navigator.clipboard.writeText(person.email);
-                toast.success("已复制邮箱");
-              }}
-            >
-              <Copy />
-            </Button>
-          </dd>
-        </div>
-        <div className="space-y-1">
-          <dt className="text-xs text-muted-foreground">角色</dt>
-          <dd>{role}</dd>
-        </div>
-        <div className="space-y-1">
-          <dt className="text-xs text-muted-foreground">加入团队</dt>
-          <dd>{formatWhen(person.joinedAt)}</dd>
-        </div>
-        <div className="space-y-1">
-          <dt className="text-xs text-muted-foreground">最近登录</dt>
-          <dd>{person.lastLoginAt ? formatWhen(person.lastLoginAt) : "尚未登录"}</dd>
-        </div>
-      </dl>
+      <SettingsSection>
+        <dl className="grid gap-5 text-sm sm:grid-cols-2">
+          <div className="space-y-1">
+            <dt className="text-xs text-muted-foreground">邮箱</dt>
+            <dd className="flex items-center gap-2">
+              <span className="min-w-0 wrap-anywhere">{person.email}</span>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="复制邮箱"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(person.email);
+                  toast.success("已复制邮箱");
+                }}
+              >
+                <Copy />
+              </Button>
+            </dd>
+          </div>
+          <div className="space-y-1">
+            <dt className="text-xs text-muted-foreground">角色</dt>
+            <dd>{role}</dd>
+          </div>
+          <div className="space-y-1">
+            <dt className="text-xs text-muted-foreground">加入团队</dt>
+            <dd>{formatWhen(person.joinedAt)}</dd>
+          </div>
+          <div className="space-y-1">
+            <dt className="text-xs text-muted-foreground">最近登录</dt>
+            <dd>{person.lastLoginAt ? formatWhen(person.lastLoginAt) : "尚未登录"}</dd>
+          </div>
+        </dl>
+      </SettingsSection>
     </div>
   );
 }

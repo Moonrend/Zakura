@@ -165,7 +165,7 @@ export default function AdminUserDetailPage() {
       />
 
       {user.suspended ? (
-        <div className="space-y-1 border-y py-3 text-sm">
+        <div className="space-y-1 rounded-xl bg-destructive/10 p-4 text-sm">
           <div className="font-medium text-destructive">
             该账号已于 {formatAbsolute(user.suspendedAt)} 被封禁
           </div>
@@ -177,9 +177,9 @@ export default function AdminUserDetailPage() {
       ) : null}
 
       <SettingsSection>
-        <div className="divide-y">
-          <SettingsRow label="平台管理员">
-            <Switch aria-label="平台管理员"
+        <div className="space-y-0.5">
+          <SettingsRow htmlFor="platform-admin" label="平台管理员">
+            <Switch id="platform-admin"
               checked={user.isPlatformAdmin}
               disabled={busy || user.suspended}
               onCheckedChange={(v) => void patch({ isPlatformAdmin: v })}
@@ -201,7 +201,7 @@ export default function AdminUserDetailPage() {
         </div>
       </SettingsSection>
 
-      <SettingsSection title={`所属团队（${data.memberships.length}）`}>
+      <SettingsSection plain title={`所属团队（${data.memberships.length}）`}>
         <Table data-records>
           <TableHeader>
             <TableRow>
@@ -254,7 +254,7 @@ export default function AdminUserDetailPage() {
       <UserUsagePanel userId={userId} scope="all" />
 
       {data.runners.length ? (
-        <SettingsSection title={`创建的 Runner（${data.runners.length}）`}>
+        <SettingsSection plain title={`创建的 Runner（${data.runners.length}）`}>
           <Table data-records>
             <TableHeader>
               <TableRow>

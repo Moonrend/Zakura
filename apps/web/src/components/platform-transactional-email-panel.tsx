@@ -129,8 +129,8 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
       <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
     }>
       <div className="space-y-3">
-        <SettingsRow label="启用系统发信">
-          <Switch aria-label="启用系统发信"
+        <SettingsRow htmlFor="email-enabled" label="启用系统发信">
+          <Switch id="email-enabled"
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />

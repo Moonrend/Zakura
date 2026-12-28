@@ -112,8 +112,8 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
       <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
     }>
       <div className="mt-4 space-y-4">
-        <SettingsRow label="启用平台托管网络">
-          <Switch aria-label="启用平台托管网络"
+        <SettingsRow htmlFor="headscale-enabled" label="启用平台托管网络">
+          <Switch id="headscale-enabled"
             checked={draft.enabled}
             onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
           />

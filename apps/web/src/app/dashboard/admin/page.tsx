@@ -1,5 +1,6 @@
 "use client";
 
+import { Card, CardContent } from "@/components/ui/card";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -49,21 +50,24 @@ export default function AdminOverviewPage() {
   return (
     <div className="settings-page">
       <SettingsHeader title="概览" />
-      <ul className="divide-y border-y">
+      <ul className="grid gap-4 @3xl/settings:grid-cols-3">
         {rows.map(({ path, label, count, detail, suspended }) => (
-          <li key={path} className="relative flex items-center gap-4 py-4">
-            <div className="min-w-0 flex-1">
-              <Link href={`/dashboard/admin/${path}`} className="text-base after:absolute after:inset-0 hover:underline">{label}</Link>
-              <div className="mt-1 flex flex-wrap gap-x-3 text-[13px] text-muted-foreground">
-                {detail}
-                {suspended ? (
-                  <Link className="relative underline underline-offset-4" href={`/dashboard/admin/${path}?status=suspended`}>
-                    已封禁 {suspended}
-                  </Link>
-                ) : null}
-              </div>
-            </div>
-            <span className="text-xl tabular-nums">{count}</span>
+          <li key={path}>
+            <Card className="relative h-full transition-[background-color,box-shadow] duration-150 ease-fluid hover:shadow-surface-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring active:bg-selected">
+              <CardContent className="space-y-3">
+                <Link href={`/dashboard/admin/${path}`} className="flex items-center justify-between gap-3 font-medium after:absolute after:inset-0">
+                  {label}<span className="text-2xl font-normal tabular-nums">{count}</span>
+                </Link>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+                  {detail}
+                  {suspended ? (
+                    <Link className="relative underline underline-offset-4" href={`/dashboard/admin/${path}?status=suspended`}>
+                      已封禁 {suspended}
+                    </Link>
+                  ) : null}
+                </div>
+              </CardContent>
+            </Card>
           </li>
         ))}
       </ul>

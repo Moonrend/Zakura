@@ -132,15 +132,15 @@ export default function DashboardLayout({
             isPlatformAdmin={!!me.isPlatformAdmin}
           />
           <SidebarInset>
-            <header className="shrink-0 border-b">
+            <header className="shrink-0 pt-1">
               <div className="mx-auto flex min-h-12 max-w-[var(--content-max)] items-center gap-3 px-4 md:gap-5 md:px-6">
-                <SidebarTrigger aria-label="切换侧栏" className="-ml-2 size-9 rounded-[6px]" />
+                <SidebarTrigger aria-label="切换侧栏" className="-ml-2 size-10 rounded-lg" />
                 {hub ? <DashboardHubSubnav hub={hub} /> : null}
                 <DashboardContextLabel label={pathname.startsWith("/dashboard/admin") ? "平台后台" : me.tenant.name} />
               </div>
             </header>
             <div key={pathname} className="scrollbar-subtle min-h-0 flex-1 overflow-auto">
-              <div className="mx-auto max-w-[var(--content-max)] px-4 pt-6 pb-8 md:px-6 md:pt-8 md:pb-12">
+              <div className="mx-auto max-w-[var(--content-max)] px-4 pt-4 pb-8 md:px-6 md:pt-6 md:pb-12">
                 {settingsView ? <div className={styles.page}>{children}</div> : children}
               </div>
             </div>
