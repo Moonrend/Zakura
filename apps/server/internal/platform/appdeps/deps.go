@@ -25,6 +25,9 @@ type RedisCache interface {
 // runtime and integration route packages. Business state is always persisted
 // through DB; Clock/NewID are replaceable so tests remain deterministic.
 type Dependencies struct {
+	DevHTTP                bool
+	RunnerURL              string
+	NodeUpdateURL          string
 	Context                context.Context
 	DB                     *sql.DB
 	Gorm                   *gorm.DB

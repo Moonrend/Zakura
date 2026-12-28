@@ -70,6 +70,7 @@ func TestLoadAllowPrivateUpstreamsDefaultsAndOverride(t *testing.T) {
 	// Local debug mode on loopback allows private upstreams even when testing SaaS/multi-tenant.
 	t.Setenv("ZAKURA_EDITION", "saas")
 	t.Setenv("MULTI_TENANT", "true")
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	t.Setenv("PUBLIC_BASE_URL", "http://127.0.0.1:8787")
 	t.Setenv("WEB_PUBLIC_URL", "http://localhost:3001")
 	cfg, err = Load()
@@ -97,5 +98,46 @@ func TestLoadRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
 	t.Setenv("TRUSTED_PROXY_CIDRS", "127.0.0.1")
 	if _, err := Load(); err == nil {
 		t.Fatal("trusted proxy without an explicit prefix was accepted")
+	}
+}
+
+func TestDatabaseTransport(t *testing.T) {
+	for _, tc := range []struct {
+		url     string
+		dev, ok bool
+	}{
+		{"file:./data.db", false, true},
+		{"postgres://postgres/db?sslmode=verify-full&sslrootcert=/pki/server/ca.pem", false, true},
+		{"postgresql:///db?host=/var/run/postgresql", false, true},
+		{"postgres://postgres/db", false, false},
+		{"postgres://postgres/db?sslmode=require", false, false},
+		{"postgres://postgres/db?sslmode=verify-full&sslmode=disable", false, false},
+		{"postgres://postgres/db?sslmode=disable", true, false},
+		{"postgres://localhost/db?host=postgres&sslmode=disable", true, false},
+		{"postgres://127.0.0.1/db?sslmode=disable", false, false},
+		{"postgres://127.0.0.1/db?sslmode=disable", true, true},
+	} {
+		if validDatabaseTransport(tc.url, tc.dev) != tc.ok {
+			t.Errorf("unexpected database policy for %q, dev=%t", tc.url, tc.dev)
+		}
+	}
+}
+
+func TestTransportIsOptInOnlyOnLoopback(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "")
+	t.Setenv("ZAKURA_TLS_CERT_FILE", "")
+	t.Setenv("ZAKURA_TLS_KEY_FILE", "")
+	if _, err := (Config{ListenAddr: "127.0.0.1:0"}).Listeners(); err == nil {
+		t.Fatal("started without TLS credentials")
+	}
+	if validBaseURL("http://localhost:8787") == nil {
+		t.Fatal("HTTP enabled by default")
+	}
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
+	if validBaseURL("http://server:8787") == nil {
+		t.Fatal("Docker network treated as local")
+	}
+	if _, err := (Config{DevHTTP: true, ListenAddr: "0.0.0.0:0"}).Listeners(); err == nil {
+		t.Fatal("plaintext listener exposed to network")
 	}
 }

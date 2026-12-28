@@ -12,14 +12,27 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/config"
 	platformdb "github.com/Moonrend/Zakura/apps/server/internal/platform/db"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/migrations"
 	platformserver "github.com/Moonrend/Zakura/apps/server/internal/platform/server"
 )
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if len(os.Args) == 2 && os.Args[1] == "init-compose-tls" {
+		installation, err := bootstrap.Initialize(context.Background(), "/node-bootstrap")
+		if err == nil {
+			err = localpki.Provision("/pki", installation.ID, os.Getenv("ZAKURA_TLS_RENEW") == "1")
+		}
+		if err != nil {
+			log.Error("initialize Compose TLS", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		log.Error("invalid configuration", "error", err)
@@ -27,12 +40,14 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	listeners, err := cfg.Listeners()
 	if err != nil {
 		log.Error("server listen failed", "address", cfg.ListenAddr, "error", err)
 		os.Exit(1)
 	}
-	defer listener.Close()
+	for _, l := range listeners {
+		defer l.Close()
+	}
 	conn, err := platformdb.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Error("database connection failed", "error", err)
@@ -66,11 +81,13 @@ func main() {
 			}
 		},
 	}
-	serverResult := make(chan error, 1)
-	go func() {
-		log.Info("server listening", "address", listener.Addr().String())
-		serverResult <- srv.Serve(listener)
-	}()
+	serverResult := make(chan error, len(listeners))
+	for _, listener := range listeners {
+		go func() {
+			log.Info("server listening", "address", listener.Addr().String(), "tls", !cfg.DevHTTP)
+			serverResult <- srv.Serve(listener)
+		}()
+	}
 	serveFailed := false
 	select {
 	case <-ctx.Done():

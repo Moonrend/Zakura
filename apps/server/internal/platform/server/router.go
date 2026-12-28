@@ -28,6 +28,7 @@ func Router(cfg config.Config, d *appdeps.Dependencies, log *slog.Logger) http.H
 	r := chi.NewRouter()
 	r.Use(httpx.Recoverer(log))
 	r.Use(httpx.SecurityHeaders)
+	r.Use(httpx.TransportBoundary(append([]string{cfg.WebURL, cfg.PublicURL}, cfg.CORSAllowedOrigins...)...))
 	r.Use(httpx.CORS(append([]string{cfg.WebURL}, cfg.CORSAllowedOrigins...)...))
 	r.Use(httpx.RequestLog(log))
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +64,7 @@ func Router(cfg config.Config, d *appdeps.Dependencies, log *slog.Logger) http.H
 }
 
 func NewDependencies(cfg config.Config, db *sql.DB, dialect string, rebind func(string) string, gormDB *gorm.DB) *appdeps.Dependencies {
-	d := &appdeps.Dependencies{DB: db, Gorm: gormDB, Dialect: dialect, Rebind: rebind, Clock: time.Now, NewID: newID, Secret: []byte(cfg.Secret), PublicURL: cfg.PublicURL, WebURL: cfg.WebURL, DataDir: cfg.DataDir, Edition: cfg.Edition, MultiTenant: cfg.MultiTenant, AllowPrivateUpstreams: cfg.AllowPrivateUpstreams, VerifyDomain: VerifyDNSDomain, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs}
+	d := &appdeps.Dependencies{DevHTTP: cfg.DevHTTP, RunnerURL: cfg.RunnerURL, NodeUpdateURL: cfg.NodeUpdateURL, DB: db, Gorm: gormDB, Dialect: dialect, Rebind: rebind, Clock: time.Now, NewID: newID, Secret: []byte(cfg.Secret), PublicURL: cfg.PublicURL, WebURL: cfg.WebURL, DataDir: cfg.DataDir, Edition: cfg.Edition, MultiTenant: cfg.MultiTenant, AllowPrivateUpstreams: cfg.AllowPrivateUpstreams, VerifyDomain: VerifyDNSDomain, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs}
 	d.OnTenantCreated = func(ctx context.Context, tenantID string) {
 		_ = admin.SyncManagedWebDefaultsForTenant(ctx, d, tenantID)
 	}

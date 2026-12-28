@@ -26,6 +26,7 @@ func TestServerRejectsOccupiedPortBeforeDatabaseInitialization(t *testing.T) {
 	t.Setenv("LISTEN_ADDR", listener.Addr().String())
 	t.Setenv("DATABASE_URL", "file:"+filepath.ToSlash(dbPath))
 	t.Setenv("ZAKURA_SECRET", strings.Repeat("local-test-only-", 3))
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	t.Setenv("PUBLIC_BASE_URL", "http://127.0.0.1:8787")
 	t.Setenv("WEB_PUBLIC_URL", "http://127.0.0.1:3001")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

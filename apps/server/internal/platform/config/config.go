@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
 
 const (
@@ -16,6 +18,9 @@ const (
 )
 
 type Config struct {
+	DevHTTP               bool
+	RunnerURL             string
+	NodeUpdateURL         string
 	ListenAddr            string
 	DatabaseURL           string
 	DataDir               string
@@ -58,15 +63,23 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	edition := env("ZAKURA_EDITION", "oss")
-	publicURL := strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8787"), "/")
-	webURL := strings.TrimRight(env("WEB_PUBLIC_URL", "http://localhost:3000"), "/")
+	publicURL := strings.TrimRight(env("PUBLIC_BASE_URL", "https://localhost:8787"), "/")
+	webURL := strings.TrimRight(env("WEB_PUBLIC_URL", "https://localhost:3001"), "/")
 	defaultAllowPrivate := (!multiTenant && edition == "oss") || isLoopbackBaseURL(publicURL) || isLoopbackBaseURL(webURL)
 	allowPrivateUpstreams, err := boolEnv("ALLOW_PRIVATE_UPSTREAMS", defaultAllowPrivate)
 	if err != nil {
 		return Config{}, err
 	}
+	dev := os.Getenv("ZAKURA_DEV_HTTP") == "1"
+	addr := ":8787"
+	if dev {
+		addr = "127.0.0.1:8787"
+	}
 	c := Config{
-		ListenAddr:            env("LISTEN_ADDR", ":8787"),
+		DevHTTP:               dev,
+		RunnerURL:             strings.TrimRight(env("ZAKURA_RUNNER_URL", ""), "/"),
+		NodeUpdateURL:         strings.TrimRight(env("ZAKURA_NODE_UPDATE_URL", ""), "/"),
+		ListenAddr:            env("LISTEN_ADDR", addr),
 		DatabaseURL:           env("DATABASE_URL", "file:./data/zakura.db"),
 		DataDir:               env("DATA_DIR", ""),
 		Secret:                os.Getenv("ZAKURA_SECRET"),
@@ -88,11 +101,19 @@ func Load() (Config, error) {
 	if normalizedSecret == publishedComposeSecret || normalizedSecret == publishedReadmeSecret {
 		return Config{}, errors.New("ZAKURA_SECRET must not use a published placeholder value")
 	}
+	if !validDatabaseTransport(c.DatabaseURL, dev) {
+		return Config{}, errors.New("PostgreSQL TCP connections require sslmode=verify-full")
+	}
 	if err := validBaseURL(c.PublicURL); err != nil {
 		return Config{}, errors.New("invalid PUBLIC_BASE_URL")
 	}
 	if err := validBaseURL(c.WebURL); err != nil {
 		return Config{}, errors.New("invalid WEB_PUBLIC_URL")
+	}
+	for _, base := range []string{c.RunnerURL, c.NodeUpdateURL} {
+		if base != "" && (validBaseURL(base) != nil || !strings.HasPrefix(base, "https://")) {
+			return Config{}, errors.New("invalid HTTPS runner or node update URL")
+		}
 	}
 	if c.Edition != "oss" && c.Edition != "saas" {
 		return Config{}, errors.New("ZAKURA_EDITION must be oss or saas")
@@ -173,11 +194,37 @@ func originListEnv(k string) ([]string, error) {
 	return origins, nil
 }
 func validBaseURL(raw string) error {
-	u, err := url.ParseRequestURI(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	_, err := transport.BaseURL(raw)
+	if err != nil {
 		return errors.New("invalid base URL")
 	}
 	return nil
+}
+
+// lib/pq's weaker modes can encrypt a connection without validating the server.
+// A Unix socket is local. A Docker service name still requires host verification.
+func validDatabaseTransport(raw string, dev bool) bool {
+	if !strings.HasPrefix(raw, "postgres://") && !strings.HasPrefix(raw, "postgresql://") {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["sslmode"]) > 1 || len(q["host"]) > 1 {
+		return false
+	}
+	if q.Get("sslmode") == "verify-full" {
+		return true
+	}
+	if q.Has("hostaddr") || q.Has("service") {
+		return false
+	}
+	if q.Has("host") {
+		return u.Host == "" && strings.HasPrefix(q.Get("host"), "/") && !strings.Contains(q.Get("host"), ",")
+	}
+	return dev && transport.Loopback(u.Hostname())
 }
 
 func isLoopbackBaseURL(raw string) bool {

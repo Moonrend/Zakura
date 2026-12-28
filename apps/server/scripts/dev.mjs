@@ -32,9 +32,12 @@ function ensureSecret() {
 ensureSecret();
 
 const defaults = {
+  ZAKURA_DEV_HTTP: "1",
+  LISTEN_ADDR: "127.0.0.1:8787",
   DATABASE_URL: "file:./data/zakura.db",
   PUBLIC_BASE_URL: "http://localhost:8787",
   WEB_PUBLIC_URL: "http://localhost:3001",
+  CORS_ALLOWED_ORIGINS: "http://127.0.0.1:3001",
   ALLOW_PRIVATE_UPSTREAMS: "true",
   CGO_ENABLED: "1",
 };

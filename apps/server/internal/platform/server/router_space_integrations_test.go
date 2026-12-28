@@ -26,6 +26,7 @@ import (
 )
 
 func TestRouterZeroAgentConnectionUsesRegisteredRuntimeLifecycle(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "1")
 	db, e := sql.Open("sqlite3", "file:"+t.Name()+"?mode=memory&cache=shared")
 	if e != nil {
 		t.Fatal(e)
