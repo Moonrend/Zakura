@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Loader2, Plus } from "lucide-react";
+import { ChevronRight, Loader2, Plus } from "lucide-react";
 import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,35 +17,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Empty, EmptyContent, EmptyDescription, EmptyTitle } from "@/components/ui/empty";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
-import {
-  createSpace,
-  fetchSpaces,
-  type SpaceItem,
-} from "@/lib/spaces";
-import { cn } from "@/lib/utils";
-
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
-
-function workspaceStatusView(status: string): {
-  label: string;
-  tone: "ready" | "busy" | "error" | "idle";
-} {
-  switch (status) {
-    case "running":
-    case "ready":
-      return { label: "运行中", tone: "ready" };
-    case "starting":
-    case "provisioning":
-      return { label: "启动中", tone: "busy" };
-    case "error":
-    case "failed":
-      return { label: "异常", tone: "error" };
-    default:
-      return { label: "已停止", tone: "idle" };
-  }
-}
+import { createSpace, fetchSpaces, type SpaceItem } from "@/lib/spaces";
+import { WorkspaceStatus } from "./workspace-status";
 
 export default function SpacesListPage() {
   const router = useRouter();
@@ -109,9 +81,10 @@ export default function SpacesListPage() {
   return (
     <div className="settings-page">
       <SettingsHeader
-        title="Spaces"
+        title="空间"
+        className="items-center"
         actions={
-          <Button size="sm" onClick={openCreate}>
+          <Button className="pointer-coarse:h-11" onClick={openCreate}>
             <Plus />
             新建空间
           </Button>
@@ -121,93 +94,32 @@ export default function SpacesListPage() {
       {loading ? (
         <PageLoading />
       ) : list.length === 0 ? (
-        <Empty>
-          <EmptyTitle>还没有空间</EmptyTitle>
-          <EmptyDescription>创建一个空间，把相关的 Agent 放到同一台共享电脑上</EmptyDescription>
-          <EmptyContent>
-            <Button size="sm" onClick={openCreate}>
-              <Plus />
-              新建空间
-            </Button>
-          </EmptyContent>
-        </Empty>
+        <p className="py-8 text-center text-sm text-muted-foreground">还没有空间</p>
       ) : (
-        <FluidList
-          axis="xy"
-          gapClick={{ maxDistance: 16 }}
-          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
-          highlightClassName="rounded-2xl"
-        >
-          {list.map((space, index) => {
-            const status = workspaceStatusView(space.workspaceStatus);
-            const initial = space.name.trim().slice(0, 1).toUpperCase() || "S";
-            return (
-              <motion.div
-                key={space.id}
-                layout
-                initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{
-                  duration: 0.24,
-                  delay: Math.min(index * 0.035, 0.21),
-                  ease: FLUID_EASE,
-                  layout: {
-                    type: "spring",
-                    stiffness: 460,
-                    damping: 36,
-                    mass: 0.7,
-                  },
-                }}
-                className="h-full"
+        <ul className="divide-y">
+          {list.map((space) => (
+            <li key={space.id}>
+              <Link
+                href={`/dashboard/spaces/${encodeURIComponent(space.id)}`}
+                className="flex min-h-14 items-center gap-3 rounded-lg px-1 hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring sm:gap-6 sm:px-3"
               >
-                <FluidItem className="h-full">
-                  <Link
-                    href={`/dashboard/spaces/${space.id}`}
-                    className="flex h-full min-h-[9.5rem] flex-col rounded-2xl bg-card p-4 shadow-surface-2 transition-shadow duration-200 ease-fluid hover:shadow-surface-3 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-sm font-medium text-foreground/90 dark:bg-muted/70">
-                        {initial}
-                      </span>
-                      <span
-                        className={cn(
-                          "shrink-0 text-xs",
-                          status.tone === "error"
-                            ? "text-destructive"
-                            : status.tone === "ready"
-                              ? "text-success"
-                              : status.tone === "busy"
-                                ? "text-warning"
-                                : "text-muted-foreground",
-                        )}
-                      >
-                        {status.label}
-                      </span>
-                    </div>
-                    <div className="mt-auto pt-4">
-                      <div className="flex items-baseline gap-1.5">
-                        <h3 className="min-w-0 truncate text-[15px] font-medium tracking-tight text-foreground">
-                          {space.name}
-                        </h3>
-                        {space.isDefault ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            默认
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                        {space.description || space.slug}
-                      </p>
-                      <div className="mt-2.5 text-xs text-muted-foreground/75">
-                        {space.agentCount} 个 Agent
-                      </div>
-                    </div>
-                  </Link>
-                </FluidItem>
-              </motion.div>
-            );
-          })}
-        </FluidList>
+                <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                  <span className="truncate font-medium sm:text-[15px]" title={space.name}>
+                    {space.name}
+                  </span>
+                  {space.isDefault && <span className="shrink-0 text-xs text-muted-foreground">默认</span>}
+                </span>
+                <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+                  {space.agentCount} 个 Agent
+                </span>
+                <span className="flex w-12 shrink-0">
+                  <WorkspaceStatus status={space.workspaceStatus} />
+                </span>
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              </Link>
+            </li>
+          ))}
+        </ul>
       )}
 
       <Dialog
