@@ -29,7 +29,6 @@ import {
   UpstreamModelSetup,
   type UpstreamModelItem,
 } from "@/components/models/upstream-model-setup";
-import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
@@ -87,72 +86,6 @@ type Props = {
 };
 
 type AiTab = "cloud" | "local" | "subscription";
-
-type FeaturedCloudProvider = {
-  protocol: ModelUpstreamProtocol;
-  label: string;
-  note: string;
-  homepage?: string;
-  accent: string;
-};
-
-const FEATURED_CLOUD_PROVIDERS: readonly FeaturedCloudProvider[] = [
-  {
-    protocol: "deepseek",
-    label: "DeepSeek",
-    note: "官方 API",
-    homepage: "https://www.deepseek.com",
-    accent: "#2563eb",
-  },
-  {
-    protocol: "openai",
-    label: "OpenAI",
-    note: "GPT 系列",
-    homepage: "https://openai.com",
-    accent: "#10a37f",
-  },
-  {
-    protocol: "anthropic",
-    label: "Anthropic",
-    note: "Claude 系列",
-    homepage: "https://www.anthropic.com",
-    accent: "#d97757",
-  },
-  {
-    protocol: "gemini",
-    label: "Gemini",
-    note: "Google AI",
-    homepage: "https://ai.google.dev",
-    accent: "#4f46e5",
-  },
-  {
-    protocol: "openrouter",
-    label: "OpenRouter",
-    note: "聚合路由",
-    homepage: "https://openrouter.ai",
-    accent: "#475569",
-  },
-  {
-    protocol: "bailian",
-    label: "阿里云百炼",
-    note: "通义千问",
-    homepage: "https://bailian.console.aliyun.com",
-    accent: "#ea580c",
-  },
-  {
-    protocol: "siliconflow",
-    label: "SiliconFlow",
-    note: "开源模型托管",
-    homepage: "https://siliconflow.cn",
-    accent: "#334155",
-  },
-  {
-    protocol: "custom",
-    label: "自定义接口",
-    note: "OpenAI 兼容",
-    accent: "#334155",
-  },
-];
 
 const SUBSCRIPTION_BRANDS: Record<
   string,
@@ -285,13 +218,15 @@ export function StepAiProvider({
     ) {
       return initialUpstream.protocol;
     }
-    return "deepseek";
+    return cloudProtocols.some((item) => item.protocol === "deepseek")
+      ? "deepseek"
+      : cloudProtocols[0]?.protocol ?? "deepseek";
   });
   const [region, setRegion] = useState<string>(
     String(initialUpstream?.config?.region ?? "cn") || "cn",
   );
   const [baseUrl, setBaseUrl] = useState<string>(() =>
-    resolveUpstreamBaseUrl(initialUpstream, "deepseek"),
+    resolveUpstreamBaseUrl(initialUpstream?.protocol === protocol ? initialUpstream : null, protocol),
   );
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
@@ -315,7 +250,7 @@ export function StepAiProvider({
   const [selectedSubProtocol, setSelectedSubProtocol] = useState<string>(() =>
     initialUpstream && isAgentSubscriptionProtocol(initialUpstream.protocol)
       ? initialUpstream.protocol
-      : AGENT_SUBSCRIPTION_PROTOCOLS[0],
+      : subscriptionProtocols[0]?.protocol ?? AGENT_SUBSCRIPTION_PROTOCOLS[0],
   );
   const [subUpstream, setSubUpstream] = useState<OnboardingUpstream | null>(() =>
     initialUpstream && isAgentSubscriptionProtocol(initialUpstream.protocol)
@@ -344,10 +279,6 @@ export function StepAiProvider({
         keywords: item.keywords,
       })),
     [cloudProtocols],
-  );
-
-  const isFeaturedProtocol = FEATURED_CLOUD_PROVIDERS.some(
-    (p) => p.protocol === protocol,
   );
 
   function selectCloudProtocol(nextProtocol: string) {
@@ -547,19 +478,10 @@ export function StepAiProvider({
     "模型服务";
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <SettingsHeader
-        title="连接模型"
-        description={
-          isSaaS
-            ? "接入常用云端 API 或订阅账号；暂不接入也可直接下一步。"
-            : "接入常用 API、本地 Ollama 或订阅账号；暂不接入也可直接下一步。"
-        }
-      />
-
+    <div className="space-y-6">
       {configured && upstream && !editing ? (
-        <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <section className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Check className="size-4 shrink-0 text-success" />
@@ -588,7 +510,7 @@ export function StepAiProvider({
             </Button>
           </div>
 
-          <div className="border-t border-border/60 p-5">
+          <div className="border-t py-4">
             <UpstreamModelSetup
               upstreamId={upstream.id}
               protocol={upstream.protocol}
@@ -623,99 +545,33 @@ export function StepAiProvider({
               setEditing(true);
             }
           }}
-          className="space-y-3.5"
+          className="space-y-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="cloud">云端 API</TabsTrigger>
-              {!isSaaS ? (
-                <TabsTrigger value="local">本地模型</TabsTrigger>
-              ) : null}
-              <TabsTrigger value="subscription">订阅账号</TabsTrigger>
-            </TabsList>
+          <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
+            <TabsTrigger value="cloud">云端 API</TabsTrigger>
+            {!isSaaS && <TabsTrigger value="local">本地模型</TabsTrigger>}
+            {subscriptionProtocols.length > 0 && <TabsTrigger value="subscription">订阅账号</TabsTrigger>}
+          </TabsList>
 
-            {tab === "cloud" ? (
-              <div className="w-full sm:w-52">
-                <SearchableSelect
-                  items={searchableCloudItems}
-                  value={protocol}
-                  onValueChange={(val) => {
-                    if (val) selectCloudProtocol(val);
-                  }}
-                  placeholder="更多提供商 (35+)…"
-                  searchPlaceholder="搜索 Kimi、GLM、火山、Groq…"
-                  triggerClassName="h-8 text-xs"
-                />
-              </div>
-            ) : null}
-          </div>
-
-          {/* 云端 API：单层容器 + FluidList 弹簧指针高亮，零卡片套卡片 */}
           <TabsContent value="cloud" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
-              <div className="p-2.5 sm:p-3">
-                <FluidList
-                  axis="xy"
-                  gapClick={{ maxDistance: 10 }}
-                  highlightClassName="rounded-xl"
-                  role="radiogroup"
-                  aria-label="常用模型提供商"
-                  className="grid grid-cols-2 gap-1 sm:grid-cols-4"
-                >
-                  {FEATURED_CLOUD_PROVIDERS.map((item) => {
-                    const active = protocol === item.protocol;
-                    return (
-                      <FluidItem key={item.protocol}>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => selectCloudProtocol(item.protocol)}
-                          className={cn(
-                            "press flex w-full items-center gap-2.5 rounded-xl p-2.5 text-left transition-colors duration-150 ease-fluid",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                            active
-                              ? "bg-surface-2 shadow-surface-1 dark:bg-muted/75"
-                              : "text-foreground/85 hover:text-foreground",
-                          )}
-                        >
-                          <BrandIcon
-                            brandId={item.protocol}
-                            name={item.label}
-                            homepage={item.homepage}
-                            accent={item.accent}
-                            size="sm"
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-xs font-medium text-foreground">
-                              {item.label}
-                            </span>
-                            <span className="block truncate text-[11px] text-muted-foreground">
-                              {item.note}
-                            </span>
-                          </span>
-                        </button>
-                      </FluidItem>
-                    );
-                  })}
-                </FluidList>
+            <section className="min-w-0">
+              <div className="space-y-4">
+                <div className="space-y-2" role="group" aria-label="模型提供商">
+                  <p className="text-sm font-medium">模型提供商</p>
+                  <SearchableSelect
+                    items={searchableCloudItems}
+                    value={protocol}
+                    onValueChange={(value) => {
+                      if (value && value !== protocol) selectCloudProtocol(value);
+                    }}
+                    placeholder={activeProtocolMeta?.name ?? "选择模型提供商"}
+                    searchPlaceholder="搜索提供商"
+                    triggerClassName="h-10"
+                  />
+                </div>
 
-                {!isFeaturedProtocol && activeProtocolMeta ? (
-                  <div className="mt-1.5 flex items-center justify-between px-2.5 py-1 text-xs text-muted-foreground">
-                    <span>
-                      已选提供商：
-                      <strong className="ml-1 font-medium text-foreground">
-                        {activeProtocolMeta.name}
-                      </strong>
-                    </span>
-                    <code className="font-mono text-[11px]">{protocol}</code>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="space-y-4 border-t border-border/60 p-4 sm:p-5">
                 {protocol === "bailian" ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <Label htmlFor="onboarding-bailian-region">区域</Label>
                     <Select
                       value={region}
@@ -743,7 +599,7 @@ export function StepAiProvider({
                   </div>
                 ) : null}
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <Label htmlFor="onboarding-api-key">
                       API Key
@@ -756,6 +612,7 @@ export function StepAiProvider({
                     {protocol !== "custom" && protocol !== "azure-openai" ? (
                       <button
                         type="button"
+                        aria-expanded={showAdvancedUrl}
                         onClick={() => setShowAdvancedUrl((v) => !v)}
                         className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
                       >
@@ -781,17 +638,16 @@ export function StepAiProvider({
                           ? "已保存密钥；留空则保持不变"
                           : protocol === "custom"
                             ? "免鉴权端点可留空"
-                            : "sk-..."
+                            : undefined
                       }
                       autoComplete="new-password"
-                      className="pr-9"
+                      className="pr-10"
                     />
                     <button
                       type="button"
-                      tabIndex={-1}
                       aria-label={showKey ? "隐藏密钥" : "显示密钥"}
                       onClick={() => setShowKey((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                      className="absolute inset-y-0 right-0 grid size-10 place-items-center rounded text-muted-foreground hover:text-foreground"
                     >
                       {showKey ? (
                         <EyeOff className="size-3.5" />
@@ -804,7 +660,7 @@ export function StepAiProvider({
 
                 {protocol === "azure-openai" ? (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-azure-version">API Version</Label>
                       <Input
                         id="onboarding-azure-version"
@@ -813,7 +669,7 @@ export function StepAiProvider({
                         placeholder="2024-08-01-preview"
                       />
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-azure-deployment">
                         Deployment（选填）
                       </Label>
@@ -828,7 +684,7 @@ export function StepAiProvider({
                 ) : null}
 
                 {protocol === "custom" || protocol === "azure-openai" ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <Label htmlFor="onboarding-base-url">Base URL</Label>
                     <Input
                       id="onboarding-base-url"
@@ -848,7 +704,7 @@ export function StepAiProvider({
                     data-open={showAdvancedUrl ? "" : undefined}
                   >
                     <div className="disclosure-inner">
-                      <div className="space-y-1.5 pt-0.5">
+                      <div className="space-y-2 pt-0.5">
                         <Label htmlFor="onboarding-base-url">Base URL</Label>
                         <Input
                           id="onboarding-base-url"
@@ -879,7 +735,7 @@ export function StepAiProvider({
               </div>
 
               {upstream && upstream.protocol === protocol ? (
-                <div className="border-t border-border/60 p-4 sm:p-5">
+                <div className="border-t border-border/60 py-4">
                   <UpstreamModelSetup
                     upstreamId={upstream.id}
                     protocol={upstream.protocol}
@@ -896,27 +752,11 @@ export function StepAiProvider({
 
           {/* 本地模型 */}
           <TabsContent value="local" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
-              <div className="space-y-4 p-4 sm:p-5">
-                <div className="flex items-center gap-3">
-                  <BrandIcon
-                    brandId="ollama"
-                    name="Ollama"
-                    homepage="https://ollama.com"
-                    accent="#0f172a"
-                    size="sm"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">Ollama / 本地兼容服务</p>
-                    <p className="text-xs text-muted-foreground">
-                      连接本机或局域网内的开源推理端点，无需 API Key。
-                    </p>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
+            <section className="min-w-0">
+              <div className="space-y-4 py-4">
+                <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="onboarding-local-url">服务地址</Label>
+                    <Label htmlFor="onboarding-local-url">Ollama 兼容地址</Label>
                     <button
                       type="button"
                       onClick={() =>
@@ -935,7 +775,7 @@ export function StepAiProvider({
                   />
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="onboarding-local-key">
                     访问令牌
                     <span className="ml-1 text-xs font-normal text-muted-foreground">
@@ -947,7 +787,6 @@ export function StepAiProvider({
                     type="password"
                     value={localApiKey}
                     onChange={(e) => setLocalApiKey(e.target.value)}
-                    placeholder="默认留空"
                     autoComplete="new-password"
                   />
                 </div>
@@ -965,7 +804,7 @@ export function StepAiProvider({
               </div>
 
               {upstream && upstream.protocol === "ollama" ? (
-                <div className="border-t border-border/60 p-4 sm:p-5">
+                <div className="border-t border-border/60 py-4">
                   <UpstreamModelSetup
                     upstreamId={upstream.id}
                     protocol="ollama"
@@ -982,12 +821,12 @@ export function StepAiProvider({
 
           {/* 订阅账号 */}
           <TabsContent value="subscription" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
-              <div className="p-2.5 sm:p-3">
+            <section className="min-w-0">
+              <div className="pb-4">
                 <FluidList
                   axis="xy"
                   gapClick={{ maxDistance: 10 }}
-                  highlightClassName="rounded-xl"
+                  highlightClassName="rounded-[6px]"
                   role="radiogroup"
                   aria-label="订阅登录渠道"
                   className="grid gap-1 sm:grid-cols-2"
@@ -1006,9 +845,9 @@ export function StepAiProvider({
                           aria-checked={active}
                           onClick={() => setSelectedSubProtocol(item.protocol)}
                           className={cn(
-                            "press flex w-full items-center gap-3 rounded-xl p-2.5 text-left transition-colors duration-150 ease-fluid",
+                            "flex w-full items-center gap-3 rounded-[6px] p-3 text-left transition-colors duration-150 ease-fluid",
                             active
-                              ? "bg-surface-2 shadow-surface-1 dark:bg-muted/75"
+                              ? "bg-surface-2 ring-1 ring-inset ring-foreground/40 dark:bg-muted/75"
                               : "text-foreground/85 hover:text-foreground",
                           )}
                         >
@@ -1021,18 +860,13 @@ export function StepAiProvider({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-medium text-foreground">
+                              <span className="text-sm font-medium text-foreground">
                                 {item.name}
                               </span>
-                              <span className="shrink-0 text-[11px] text-muted-foreground">
+                              <span className="shrink-0 text-xs text-muted-foreground">
                                 {brand.method}
                               </span>
                             </div>
-                            {item.description ? (
-                              <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                                {item.description}
-                              </p>
-                            ) : null}
                           </div>
                         </button>
                       </FluidItem>
@@ -1041,7 +875,7 @@ export function StepAiProvider({
                 </FluidList>
               </div>
 
-              <div className="border-t border-border/60 p-4 sm:p-5">
+              <div className="border-t border-border/60 py-4">
                 {subUpstream && subUpstream.protocol === selectedSubProtocol ? (
                   <UpstreamAuthPanel
                     upstreamId={subUpstream.id}
@@ -1055,10 +889,7 @@ export function StepAiProvider({
                     onChanged={() => void refreshSubscriptionUpstream()}
                   />
                 ) : (
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-xs text-muted-foreground">
-                      使用现有订阅凭证授权，免去按量 API Key 配置。
-                    </p>
+                  <div className="flex justify-end">
                     <Button
                       type="button"
                       disabled={saving || busy}
@@ -1076,7 +907,7 @@ export function StepAiProvider({
               {subUpstream &&
               subUpstream.protocol === selectedSubProtocol &&
               subUpstream.auth?.loggedIn ? (
-                <div className="border-t border-border/60 p-4 sm:p-5">
+                <div className="border-t border-border/60 py-4">
                   <UpstreamModelSetup
                     upstreamId={subUpstream.id}
                     protocol={subUpstream.protocol}
@@ -1093,13 +924,7 @@ export function StepAiProvider({
         </Tabs>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <p className="text-xs text-muted-foreground">
-          {configured
-            ? "模型已就绪，随时可在「模型」设置中扩展"
-            : "暂时没有提供商也可以先跳过，进入系统后再配置"}
-        </p>
-
+      <div className="flex justify-end border-t pt-4">
         {!configured ? (
           <Button
             type="button"
@@ -1107,7 +932,7 @@ export function StepAiProvider({
             disabled={saving || busy}
             onClick={onSkipProvider}
           >
-            暂不接入，下一步
+            跳过此步
             <ArrowRight className="size-4" />
           </Button>
         ) : (
@@ -1116,7 +941,7 @@ export function StepAiProvider({
             disabled={saving || busy}
             onClick={() => onConfigured({ upstream, modelLabel })}
           >
-            下一步：MCP 工具
+            下一步
             <ArrowRight className="size-4" />
           </Button>
         )}

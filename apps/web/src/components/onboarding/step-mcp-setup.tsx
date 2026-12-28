@@ -11,8 +11,6 @@ import { toast } from "sonner";
 import { McpImportPanel } from "@/components/mcp/import-panel";
 import { McpInstallDialog } from "@/components/mcp/install-dialog";
 import type { McpInstallPhase } from "@/components/mcp/install-flow";
-import { McpServerCard } from "@/components/mcp/server-card";
-import { SettingsHeader } from "@/components/settings-shell";
 import { SpaceConnectPanel } from "@/components/space-connect-panel";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -40,7 +38,6 @@ type OnboardingSpace = {
 
 type Props = {
   space: OnboardingSpace | null;
-  highlightGateway?: boolean;
   isSaaS?: boolean;
   busy?: boolean;
   onBack: () => void;
@@ -72,7 +69,6 @@ function isInstalled(mcp: UnifiedMcpConfig, list: InstalledRow[]) {
 
 export function StepMcpSetup({
   space,
-  highlightGateway = false,
   isSaaS = false,
   busy,
   onBack,
@@ -118,28 +114,18 @@ export function StepMcpSetup({
   const equippedCount = installed.length;
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <SettingsHeader
-        title="装配 MCP 工具"
-        description="连接文档检索、代码仓库或协作服务，安装后自动授权给默认空间。"
-      />
-
-      <Tabs defaultValue="featured" className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList>
-            <TabsTrigger value="featured">精选服务</TabsTrigger>
-            <TabsTrigger value="upstream">导入配置</TabsTrigger>
-          </TabsList>
-
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {equippedCount > 0 ? `已添加 ${equippedCount} 项` : "可选步骤"}
-          </span>
-        </div>
+    <div className="space-y-6">
+      <p className="text-sm text-muted-foreground">添加后，「{space?.name ?? "默认空间"}」将获得工具使用权限。</p>
+      <Tabs defaultValue="featured" className="space-y-4">
+        <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
+          <TabsTrigger value="featured">精选服务</TabsTrigger>
+          <TabsTrigger value="upstream">导入配置</TabsTrigger>
+        </TabsList>
 
         <TabsContent value="featured" className="mt-0">
-          <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="divide-y">
             {featured.map((mcp) => (
-              <FeaturedMcpCard
+              <FeaturedMcpRow
                 key={mcp.id}
                 mcp={mcp}
                 installed={isInstalled(mcp, installed)}
@@ -151,30 +137,23 @@ export function StepMcpSetup({
         </TabsContent>
 
         <TabsContent value="upstream" className="mt-0">
-          <section className="rounded-2xl bg-card p-4 shadow-surface-2 sm:p-5">
-            <McpImportPanel
-              embedded
-              isSaaS={isSaaS}
-              onComplete={({ instanceIds }) => void complete(instanceIds)}
-            />
-          </section>
+          <McpImportPanel
+            embedded
+            isSaaS={isSaaS}
+            onComplete={({ instanceIds }) => void complete(instanceIds)}
+          />
         </TabsContent>
       </Tabs>
 
       {space ? (
-        <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
+        <section className="min-w-0">
           <button
             type="button"
             aria-expanded={gatewayOpen}
             onClick={() => setGatewayOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-hover sm:px-5"
+            className="flex w-full items-center justify-between gap-3 border-t py-3 text-left transition-colors hover:bg-hover"
           >
-            <span className="min-w-0 truncate text-xs text-muted-foreground sm:text-[13px]">
-              <span className="font-medium text-foreground">
-                将 {space.name} 暴露为标准 MCP 网关
-              </span>
-              {highlightGateway ? " · 无需配置模型即可接入 Cursor / Claude" : " · 供外部客户端调用"}
-            </span>
+            <span className="min-w-0 text-sm">配置 {space.name} 的 MCP 网关</span>
             <ChevronDown
               className={cn(
                 "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-fluid",
@@ -185,7 +164,7 @@ export function StepMcpSetup({
 
           <div className="disclosure" data-open={gatewayOpen ? "" : undefined}>
             <div className="disclosure-inner">
-              <div className="border-t border-border/60 p-4 sm:p-5">
+              <div className="border-t border-border/60 py-4">
                 <SpaceConnectPanel
                   spaceId={space.id}
                   spaceSlug={space.slug}
@@ -201,7 +180,7 @@ export function StepMcpSetup({
         </section>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
         <Button
           type="button"
           variant="ghost"
@@ -218,7 +197,7 @@ export function StepMcpSetup({
           onClick={onContinue}
         >
           {binding ? <Loader2 className="animate-spin" /> : null}
-          {equippedCount > 0 ? "下一步：电脑环境" : "跳过，配置电脑"}
+          {equippedCount > 0 ? "下一步" : "跳过此步"}
           {!binding ? <ArrowRight className="size-4" /> : null}
         </Button>
       </div>
@@ -226,7 +205,7 @@ export function StepMcpSetup({
   );
 }
 
-function FeaturedMcpCard({
+function FeaturedMcpRow({
   mcp,
   installed,
   disabled,
@@ -241,28 +220,26 @@ function FeaturedMcpCard({
   const [phase, setPhase] = useState<McpInstallPhase>("idle");
   const [installedLocal, setInstalledLocal] = useState(installed);
   const tier = oauthTierBadge(mcp);
+  const installing = phase === "creating" || phase === "awaiting_oauth" || phase === "verifying";
 
   useEffect(() => setInstalledLocal(installed), [installed]);
 
   return (
     <>
-      <McpServerCard
-        server={{
-          id: mcp.id,
-          title: mcp.name,
-          description: mcp.description,
-          subtitle: mcp.mcpUrl,
-          brandId: mcp.oauth?.providerId ?? mcp.id,
-          mcpUrl: mcp.mcpUrl,
-          homepage: mcp.docsUrl,
-          badges: [{ label: tier.label, variant: tier.variant }],
-          installed: installedLocal,
-        }}
-        busy={disabled}
-        installPhase={phase}
-        installLabel="添加"
-        onInstall={() => setOpen(true)}
-      />
+      <div className="flex items-center justify-between gap-4 py-3 text-sm">
+        <div className="min-w-0">
+          <p>{mcp.name}<span className="ml-2 text-xs text-muted-foreground">{tier.label}</span></p>
+          {mcp.description && <p className="mt-1 text-muted-foreground">{mcp.description}</p>}
+        </div>
+        <Button
+          variant="outline"
+          aria-label={`${installedLocal ? "已添加" : "添加"} ${mcp.name}`}
+          disabled={disabled || installing || installedLocal}
+          onClick={() => setOpen(true)}
+        >
+          {installedLocal ? "已添加" : installing ? "添加中…" : "添加"}
+        </Button>
+      </div>
       <McpInstallDialog
         open={open}
         onOpenChange={setOpen}

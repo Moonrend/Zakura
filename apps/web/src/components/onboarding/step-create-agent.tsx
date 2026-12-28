@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
-import { LayoutGroup, motion } from "framer-motion";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,7 +16,6 @@ import {
   ModelRouteSelector,
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
-import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
@@ -51,12 +49,12 @@ const DEFAULT_MODE_OPTIONS: ReadonlyArray<{
   {
     value: "agent",
     title: "Agent 模式",
-    description: "多会话工作台，支持项目与外部代理",
+    description: "项目与任务",
   },
   {
     value: "bot",
     title: "Bot 模式",
-    description: "即时通讯界面，支持单聊与多 Bot 群聊",
+    description: "单聊与群聊",
   },
 ];
 
@@ -75,17 +73,12 @@ export type AssistantAgentDraft = {
 
 type Props = {
   draft: AssistantAgentDraft;
-  spaceName?: string | null;
   hasChatModel: boolean;
-  providerLabel?: string | null;
   defaultModelLabel?: string | null;
-  mcpNames: string[];
-  computerSummary?: string | null;
   busy?: boolean;
   onDraftChange: (patch: Partial<AssistantAgentDraft>) => void;
   onBack: () => void;
   onConfigureAi: () => void;
-  onConfigureComputer?: () => void;
   onSubmit: () => Promise<void> | void;
 };
 
@@ -93,16 +86,12 @@ export function StepCreateAgent({
   draft,
   hasChatModel,
   defaultModelLabel,
-  mcpNames,
-  computerSummary,
   busy,
   onDraftChange,
   onBack,
   onConfigureAi,
-  onConfigureComputer,
   onSubmit,
 }: Props) {
-  const modeGroupId = useId();
   const [models, setModels] = useState<ChatModelOption[]>([]);
   const [manualMoodIdx, setManualMoodIdx] = useState(0);
   const [typingMood, setTypingMood] = useState<Mood | null>(null);
@@ -173,9 +162,6 @@ export function StepCreateAgent({
     Boolean(draft.avatarColor) || activeShape !== "blob";
   const activeMood: Mood =
     typingMood ?? CLICK_MOODS[manualMoodIdx % CLICK_MOODS.length] ?? "idle";
-  const activeShapeLabel =
-    BOT_SHAPE_PRESETS.find((s) => s.id === activeShape)?.label ?? "水滴";
-
   const isBotDefault = draft.defaultChatMode === "bot";
   const leaving = Boolean(busy || submitting);
 
@@ -198,17 +184,120 @@ export function StepCreateAgent({
     <form
       onSubmit={handleFormSubmit}
       aria-busy={leaving}
-      className="mx-auto w-full max-w-3xl space-y-6"
+      className="space-y-6"
     >
-      <SettingsHeader
-        title="创建你的助手"
-        description="定制名称与形象，并选择打开应用时默认进入的对话模式。"
-      />
+      <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_288px] md:gap-8">
+        <div className="min-w-0 space-y-4">
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">默认使用方式</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {DEFAULT_MODE_OPTIONS.map((option) => (
+                <label
+                  key={option.value}
+                  className="flex cursor-pointer items-start gap-2 rounded-[6px] border p-3 text-sm has-checked:border-foreground"
+                >
+                  <input
+                    type="radio"
+                    name="default-mode"
+                    className="mt-1 accent-foreground"
+                    value={option.value}
+                    checked={draft.defaultChatMode === option.value}
+                    disabled={leaving}
+                    onChange={() => {
+                      onDraftChange({ defaultChatMode: option.value });
+                      setHopKey((k) => k + 1);
+                    }}
+                  />
+                  <span>{option.title}<span className="block text-muted-foreground">{option.description}</span></span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
-      <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2 lg:grid lg:grid-cols-12 lg:divide-x lg:divide-border/60">
-        {/* 左栏：角色展台与能力账本 */}
-        <div className="flex flex-col justify-between border-b border-border/60 bg-surface-2/35 dark:bg-muted/15 lg:col-span-5 lg:border-b-0">
-          <div className="space-y-4 p-5">
+          <div
+            className={cn(
+              "grid gap-4",
+              !isBotDefault && "sm:grid-cols-2",
+            )}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="onboarding-agent-name">助手名称</Label>
+              <Input
+                id="onboarding-agent-name"
+                value={draft.name}
+                disabled={leaving}
+                onFocus={() => setTypingMood("listening")}
+                onBlur={() => setTypingMood(null)}
+                onChange={(e) => onDraftChange({ name: e.target.value })}
+                placeholder="Zakura"
+                required
+              />
+            </div>
+
+            {!isBotDefault ? (
+              <div className="space-y-2">
+                <Label htmlFor="onboarding-user-nickname">
+                  你的称呼
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    （选填）
+                  </span>
+                </Label>
+                <Input
+                  id="onboarding-user-nickname"
+                  value={draft.userNickname}
+                  disabled={leaving}
+                  onFocus={() => setTypingMood("listening")}
+                  onBlur={() => setTypingMood(null)}
+                  onChange={(e) =>
+                    onDraftChange({ userNickname: e.target.value })
+                  }
+                  placeholder="例如 小林"
+                  autoComplete="nickname"
+                />
+              </div>
+            ) : null}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="onboarding-agent-desc">
+              职责简介
+              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                （选填）
+              </span>
+            </Label>
+            <Textarea
+              id="onboarding-agent-desc"
+              rows={2}
+              className="min-h-10"
+              value={draft.description}
+              disabled={leaving}
+              onFocus={() => setTypingMood("writing")}
+              onBlur={() => setTypingMood(null)}
+              onChange={(e) => onDraftChange({ description: e.target.value })}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="onboarding-agent-prompt">
+              系统提示词
+              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                （选填）
+              </span>
+            </Label>
+            <Textarea
+              id="onboarding-agent-prompt"
+              rows={5}
+              value={draft.systemPrompt}
+              disabled={leaving}
+              onFocus={() => setTypingMood("writing")}
+              onBlur={() => setTypingMood(null)}
+              onChange={(e) => onDraftChange({ systemPrompt: e.target.value })}
+              placeholder="留空使用默认提示词"
+            />
+          </div>
+        </div>
+        <div className="min-w-0 space-y-4">
+          <div className="space-y-4">
             <div className="flex flex-col items-center pt-1 text-center">
               <button
                 type="button"
@@ -218,7 +307,7 @@ export function StepCreateAgent({
                 }}
                 title="点击互动"
                 aria-label="点击切换助手动作"
-                className="press group relative flex size-20 items-center justify-center rounded-2xl transition-transform"
+                className="press group relative flex size-20 items-center justify-center rounded-[6px]"
               >
                 <AgentCharacter
                   mood={activeMood}
@@ -233,36 +322,25 @@ export function StepCreateAgent({
                 />
               </button>
 
-              <p className="mt-2 max-w-full truncate text-sm font-semibold tracking-tight text-foreground">
-                {displayName}
-              </p>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span>{activeShapeLabel}</span>
-                <span>·</span>
-                <span>默认以 {isBotDefault ? "Bot" : "Agent"} 打开</span>
-                {hasCustomAppearance ? (
-                  <>
-                    <span>·</span>
-                    <button
-                      type="button"
-                      disabled={leaving}
-                      onClick={() => {
-                        onDraftChange({ avatarColor: null, avatarShape: null });
-                        setHopKey((k) => k + 1);
-                      }}
-                      className="text-foreground/80 underline underline-offset-2 hover:text-foreground"
-                    >
-                      重置
-                    </button>
-                  </>
-                ) : null}
-              </div>
+              {hasCustomAppearance && (
+                <button
+                  type="button"
+                  disabled={leaving}
+                  onClick={() => {
+                    onDraftChange({ avatarColor: null, avatarShape: null });
+                    setHopKey((k) => k + 1);
+                  }}
+                  className="text-sm underline underline-offset-4"
+                >
+                  重置外观
+                </button>
+              )}
             </div>
 
             <div
               role="radiogroup"
               aria-label="助手配色"
-              className="flex flex-wrap items-center justify-center gap-1.5"
+              className="flex flex-wrap items-center justify-center gap-1"
             >
               <button
                 type="button"
@@ -356,7 +434,7 @@ export function StepCreateAgent({
             <FluidList
               axis="xy"
               gapClick={{ maxDistance: 8 }}
-              highlightClassName="rounded-xl"
+              highlightClassName="rounded-[6px]"
               role="radiogroup"
               aria-label="助手造型"
               className="grid grid-cols-4 gap-1"
@@ -378,9 +456,9 @@ export function StepCreateAgent({
                         setHopKey((k) => k + 1);
                       }}
                       className={cn(
-                        "press flex w-full flex-col items-center gap-1 rounded-xl px-1 py-1.5 text-[11px] transition-colors",
+                        "press flex w-full flex-col items-center gap-1 rounded-[6px] px-1 py-1.5 text-xs transition-colors",
                         selected
-                          ? "bg-card font-medium text-foreground shadow-surface-1"
+                          ? "bg-card font-medium text-foreground ring-1 ring-inset ring-foreground/40"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -404,8 +482,8 @@ export function StepCreateAgent({
             </FluidList>
           </div>
 
-          <div className="divide-y divide-border/50 border-t border-border/60 px-5 text-xs">
-            <div className="flex items-center justify-between gap-3 py-2.5">
+          <div className="divide-y border-t text-sm">
+            <div className="flex items-center justify-between gap-3 py-3">
               <span className="shrink-0 text-muted-foreground">对话模型</span>
               {modelReady ? (
                 <div className="min-w-0 max-w-44 flex-1">
@@ -425,64 +503,33 @@ export function StepCreateAgent({
                     }}
                     disabled={leaving || (!models.length && !draft.model)}
                     placeholder="跟随默认"
-                    className="h-7 w-full max-w-none justify-between rounded-md border border-border/80 bg-background px-2 text-xs font-normal text-foreground"
+                    className="h-9 w-full max-w-none justify-between rounded-[6px] border bg-background px-2 text-sm font-normal text-foreground"
                   />
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">未接入</span>
+                  <span className="text-muted-foreground">未连接</span>
                   <button
                     type="button"
                     disabled={leaving}
                     onClick={onConfigureAi}
                     className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
                   >
-                    去配置
+                    连接模型
                   </button>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <span className="shrink-0 text-muted-foreground">MCP 工具</span>
-              <span className="truncate text-foreground/90">
-                {mcpNames.length > 0
-                  ? `${mcpNames.slice(0, 2).join("、")}${mcpNames.length > 2 ? ` +${mcpNames.length - 2}` : ""}`
-                  : "稍后添加"}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <span className="shrink-0 text-muted-foreground">电脑环境</span>
-              {computerSummary ? (
-                <span className="truncate text-foreground/90">
-                  {computerSummary}
-                </span>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">未配置</span>
-                  {onConfigureComputer ? (
-                    <button
-                      type="button"
-                      disabled={leaving}
-                      onClick={onConfigureComputer}
-                      className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-                    >
-                      去配置
-                    </button>
-                  ) : null}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
+            <div className="flex items-center justify-between gap-3 py-3">
               <Label
                 htmlFor="onboarding-agent-memory"
-                className="cursor-pointer text-xs font-normal text-muted-foreground"
+                className="cursor-pointer text-sm font-normal text-muted-foreground"
               >
                 长期记忆
               </Label>
               <Switch
+                className="mr-3"
                 id="onboarding-agent-memory"
                 checked={draft.enableMemory}
                 disabled={leaving}
@@ -494,165 +541,9 @@ export function StepCreateAgent({
           </div>
         </div>
 
-        {/* 右栏：默认模式偏好 + 助手设定 */}
-        <div className="space-y-4 p-5 sm:p-6 lg:col-span-7">
-          {/* 默认使用 Agent 还是 Bot */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label>默认使用方式</Label>
-              <span className="text-xs text-muted-foreground">
-                打开应用时默认跳转，可在账户设置中修改
-              </span>
-            </div>
-            <LayoutGroup id={modeGroupId}>
-              <FluidList
-                axis="x"
-                gapClick={{ maxDistance: 8 }}
-                highlightClassName="rounded-[10px]"
-                role="radiogroup"
-                aria-label="默认使用方式"
-                className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2/80 p-1 dark:bg-muted/50"
-              >
-                {DEFAULT_MODE_OPTIONS.map((option) => {
-                  const active = draft.defaultChatMode === option.value;
-                  return (
-                    <FluidItem key={option.value}>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        disabled={leaving}
-                        onClick={() => {
-                          if (!active) {
-                            onDraftChange({ defaultChatMode: option.value });
-                            setHopKey((k) => k + 1);
-                          }
-                        }}
-                        className={cn(
-                          "press relative flex w-full flex-col items-start gap-0.5 rounded-[10px] px-3 py-2 text-left transition-colors duration-150 ease-fluid",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                          active
-                            ? "text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {active ? (
-                          <motion.span
-                            layoutId="onboarding-default-mode-pill"
-                            transition={{
-                              type: "spring",
-                              stiffness: 520,
-                              damping: 38,
-                              mass: 0.7,
-                            }}
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-[10px] bg-card shadow-surface-1"
-                          />
-                        ) : null}
-                        <span className="relative z-[1] text-xs font-semibold">
-                          {option.title}
-                        </span>
-                        <span className="relative z-[1] line-clamp-1 text-[11px] text-muted-foreground">
-                          {option.description}
-                        </span>
-                      </button>
-                    </FluidItem>
-                  );
-                })}
-              </FluidList>
-            </LayoutGroup>
-          </div>
+      </div>
 
-          <div
-            className={cn(
-              "grid gap-3.5",
-              !isBotDefault && "sm:grid-cols-2",
-            )}
-          >
-            <div className="space-y-1.5">
-              <Label htmlFor="onboarding-agent-name">助手名称</Label>
-              <Input
-                id="onboarding-agent-name"
-                value={draft.name}
-                disabled={leaving}
-                onFocus={() => setTypingMood("listening")}
-                onBlur={() => setTypingMood(null)}
-                onChange={(e) => onDraftChange({ name: e.target.value })}
-                placeholder="Zakura"
-                required
-              />
-            </div>
-
-            {!isBotDefault ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="onboarding-user-nickname">
-                  你的称呼
-                  <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    （选填）
-                  </span>
-                </Label>
-                <Input
-                  id="onboarding-user-nickname"
-                  value={draft.userNickname}
-                  disabled={leaving}
-                  onFocus={() => setTypingMood("listening")}
-                  onBlur={() => setTypingMood(null)}
-                  onChange={(e) =>
-                    onDraftChange({ userNickname: e.target.value })
-                  }
-                  placeholder="例如 小林"
-                  autoComplete="nickname"
-                />
-              </div>
-            ) : null}
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="onboarding-agent-desc">
-              职责简介
-              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                （选填）
-              </span>
-            </Label>
-            <Input
-              id="onboarding-agent-desc"
-              value={draft.description}
-              disabled={leaving}
-              onFocus={() => setTypingMood("writing")}
-              onBlur={() => setTypingMood(null)}
-              onChange={(e) => onDraftChange({ description: e.target.value })}
-              placeholder="日常对话、资料检索与工具调用"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="onboarding-agent-prompt">
-              系统提示词
-              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                （选填）
-              </span>
-            </Label>
-            <Textarea
-              id="onboarding-agent-prompt"
-              rows={5}
-              value={draft.systemPrompt}
-              disabled={leaving}
-              onFocus={() => setTypingMood("writing")}
-              onBlur={() => setTypingMood(null)}
-              onChange={(e) => onDraftChange({ systemPrompt: e.target.value })}
-              placeholder="定义回答风格、习惯或偏好；留空即可使用默认助手设定…"
-            />
-          </div>
-
-          {!modelReady ? (
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              当前尚未接入模型提供商，创建后仍会保存全部设定并按默认方式进入{isBotDefault ? " Bot " : " Agent "}页面。
-            </p>
-          ) : null}
-        </div>
-      </section>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
         <Button
           type="button"
           variant="ghost"
@@ -665,15 +556,7 @@ export function StepCreateAgent({
 
         <Button type="submit" disabled={!draft.name.trim() || leaving}>
           {leaving ? <Loader2 className="animate-spin" /> : null}
-          {leaving
-            ? "正在进入对话…"
-            : isBotDefault
-              ? modelReady
-                ? "进入 Bot 聊天"
-                : "完成并进入 Bot"
-              : modelReady
-                ? "开始 Agent 对话"
-                : "完成并进入 Agent"}
+          {leaving ? "正在进入…" : isBotDefault ? "进入 Bot" : "进入 Agent"}
           {!leaving ? <ArrowRight className="size-4" /> : null}
         </Button>
       </div>

@@ -35,7 +35,6 @@ import {
 } from "@/lib/default-chat-mode";
 import { isSaaSEdition } from "@/lib/saas-policy";
 import { fetchSpaceProviders, saveSpaceProviders } from "@/lib/spaces";
-import { cn } from "@/lib/utils";
 
 const START_PROMPT = "请简要介绍你能为我做什么，以及现在已经具备哪些能力。";
 const LEGACY_BOOTSTRAP_DESC = "引导自动创建的默认 Agent";
@@ -84,11 +83,11 @@ type ModelRouteRow = {
   upstream?: OnboardingUpstream | null;
 };
 
-const STEP_ORDER: Record<OnboardingStepId, number> = {
-  ai: 0,
-  mcp: 1,
-  computer: 2,
-  agent: 3,
+const STEP_TITLES: Record<OnboardingStepId, string> = {
+  ai: "连接模型",
+  mcp: "添加 MCP 工具",
+  computer: "连接电脑",
+  agent: "创建助手",
 };
 
 export default function TenantOnboardingPage() {
@@ -127,9 +126,6 @@ export default function TenantOnboardingPage() {
   });
 
   const [step, setStep] = useState<OnboardingStepId>("ai");
-  const [stepDirection, setStepDirection] = useState<"forward" | "back">(
-    "forward",
-  );
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -323,19 +319,6 @@ export default function TenantOnboardingPage() {
     router.prefetch("/chat");
   }, [router]);
 
-  const moveTo = useCallback(
-    (next: OnboardingStepId) => {
-      setStep((current) => {
-        if (current === next) return current;
-        setStepDirection(
-          STEP_ORDER[next] >= STEP_ORDER[current] ? "forward" : "back",
-        );
-        return next;
-      });
-    },
-    [],
-  );
-
   const markProgress = useCallback(async (stepsPatch: OnboardingSteps) => {
     try {
       await api("/api/tenant/onboarding", {
@@ -462,27 +445,11 @@ export default function TenantOnboardingPage() {
     space?.id,
   ]);
 
-  const providerLabel =
-    configuredUpstream?.meta?.name ?? configuredUpstream?.name ?? null;
-
   const stepperItems = useMemo<OnboardingStepperItem[]>(() => {
-    const aiDetail = hasChatModel
-      ? (providerLabel ?? "已连接")
-      : aiSkipped
-        ? "稍后"
-        : null;
-
-    const mcpDetail = mcpNames.length > 0 ? `${mcpNames.length} 项` : null;
-    const computerDetail = computerSummary.configured
-      ? "已就绪"
-      : computerVisited && step === "agent"
-        ? "稍后"
-        : null;
-
     return [
       {
         id: "ai",
-        label: "接入 AI",
+        label: "模型",
         state:
           step === "ai"
             ? "active"
@@ -491,12 +458,11 @@ export default function TenantOnboardingPage() {
               : aiSkipped
                 ? "skipped"
                 : "pending",
-        detail: aiDetail,
         canNavigate: true,
       },
       {
         id: "mcp",
-        label: "MCP 工具",
+        label: "工具",
         state:
           step === "mcp"
             ? "active"
@@ -505,12 +471,11 @@ export default function TenantOnboardingPage() {
               : step === "computer" || step === "agent" || mcpVisited
                 ? "skipped"
                 : "pending",
-        detail: mcpDetail,
         canNavigate: hasChatModel || aiSkipped || step !== "ai",
       },
       {
         id: "computer",
-        label: "电脑环境",
+        label: "电脑",
         state:
           step === "computer"
             ? "active"
@@ -519,7 +484,6 @@ export default function TenantOnboardingPage() {
               : step === "agent" || computerVisited
                 ? "skipped"
                 : "pending",
-        detail: computerDetail,
         canNavigate:
           mcpVisited ||
           step === "mcp" ||
@@ -528,9 +492,8 @@ export default function TenantOnboardingPage() {
       },
       {
         id: "agent",
-        label: "创建助手",
+        label: "助手",
         state: step === "agent" ? "active" : "pending",
-        detail: null,
         canNavigate:
           computerVisited || step === "computer" || step === "agent",
       },
@@ -542,16 +505,15 @@ export default function TenantOnboardingPage() {
     hasChatModel,
     mcpNames.length,
     mcpVisited,
-    providerLabel,
     step,
   ]);
 
   return (
-    <div className="min-h-svh bg-background">
+    <div className="min-h-svh bg-background [--radius:6px]">
       <OnboardingHeader
         steps={!loading && !error && agent ? stepperItems : undefined}
         busy={busy}
-        onSelectStep={moveTo}
+        onSelectStep={setStep}
         onSkipAll={
           !loading && !error && agent
             ? () => {
@@ -575,20 +537,20 @@ export default function TenantOnboardingPage() {
         }
       />
 
-      <main className="px-5 pb-10 pt-6 sm:px-8 sm:pt-8">
+      <main className="mx-auto max-w-3xl px-4 pt-6 pb-8 wrap-anywhere md:px-6 md:pt-10 md:pb-12 [&_[data-slot=input]]:h-10 [&_[data-slot=button]]:min-h-9">
         {loading ? (
           <div
             className="mx-auto flex min-h-[55svh] items-center justify-center gap-2 text-sm text-muted-foreground"
             role="status"
           >
             <Loader2 className="size-4 animate-spin" />
-            正在初始化空间与助手环境…
+            正在准备空间…
           </div>
         ) : error || !agent ? (
           <div className="mx-auto flex min-h-[55svh] max-w-sm flex-col items-center justify-center space-y-4 text-center">
             <div>
-              <p className="text-sm font-medium">环境准备失败</p>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              <h1 className="text-[28px] font-normal sm:text-[34px]">无法准备空间</h1>
+              <p role="alert" className="mt-2 text-sm text-muted-foreground">
                 {error ?? "未能获取空间与助手信息"}
               </p>
             </div>
@@ -603,15 +565,10 @@ export default function TenantOnboardingPage() {
             </Button>
           </div>
         ) : (
-          <div
-            key={step}
-            className={cn(
-              "onboarding-step-enter",
-              stepDirection === "back"
-                ? "onboarding-step-enter-back"
-                : "onboarding-step-enter-forward",
-            )}
-          >
+          <div key={step}>
+            <h1 className="mb-6 text-[28px] leading-9 font-normal sm:text-[34px] sm:leading-10">
+              {STEP_TITLES[step]}
+            </h1>
             {step === "ai" ? (
               <StepAiProvider
                 protocols={protocols}
@@ -631,21 +588,20 @@ export default function TenantOnboardingPage() {
                     aiProviderConfigured: true,
                     aiSkipped: false,
                   });
-                  moveTo("mcp");
+                  setStep("mcp");
                 }}
                 onSkipProvider={() => {
                   setAiSkipped(true);
                   void markProgress({ aiSkipped: true });
-                  moveTo("mcp");
+                  setStep("mcp");
                 }}
               />
             ) : step === "mcp" ? (
               <StepMcpSetup
                 space={space}
-                highlightGateway={aiSkipped && !hasChatModel}
                 isSaaS={isSaaS}
                 busy={busy}
-                onBack={() => moveTo("ai")}
+                onBack={() => setStep("ai")}
                 onSummaryChange={setMcpNames}
                 onGatewayConfigured={() => {
                   void markProgress({ connectReady: true });
@@ -668,7 +624,7 @@ export default function TenantOnboardingPage() {
                 onContinue={() => {
                   setMcpVisited(true);
                   void markProgress({ mcpVisited: true });
-                  moveTo("computer");
+                  setStep("computer");
                 }}
               />
             ) : step === "computer" ? (
@@ -676,7 +632,7 @@ export default function TenantOnboardingPage() {
                 space={space}
                 isSaaS={isSaaS}
                 busy={busy}
-                onBack={() => moveTo("mcp")}
+                onBack={() => setStep("mcp")}
                 onSummaryChange={setComputerSummary}
                 onConfigured={() => {
                   setComputerVisited(true);
@@ -693,23 +649,18 @@ export default function TenantOnboardingPage() {
                       ? { computerConfigured: true }
                       : {}),
                   });
-                  moveTo("agent");
+                  setStep("agent");
                 }}
               />
             ) : (
               <StepCreateAgent
                 draft={draft}
-                spaceName={space?.name}
                 hasChatModel={hasChatModel}
-                providerLabel={providerLabel}
                 defaultModelLabel={defaultModelLabel}
-                mcpNames={mcpNames}
-                computerSummary={computerSummary.label}
                 busy={busy}
                 onDraftChange={handleDraftChange}
-                onBack={() => moveTo("computer")}
-                onConfigureAi={() => moveTo("ai")}
-                onConfigureComputer={() => moveTo("computer")}
+                onBack={() => setStep("computer")}
+                onConfigureAi={() => setStep("ai")}
                 onSubmit={handleCreateAssistant}
               />
             )}

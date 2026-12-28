@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
-import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
@@ -264,24 +263,6 @@ export function StepComputerSetup({
     [nodes],
   );
 
-  // 若暂无在线工作区节点，默认聚焦到“接入远程节点”或“云沙箱”
-  useEffect(() => {
-    if (
-      !loading &&
-      !serverState?.space.runtimeNodeId &&
-      onlineWorkspaceNodes.length === 0 &&
-      tab === "workspace"
-    ) {
-      setTab(isSaaS ? "sandbox" : "runner");
-    }
-  }, [
-    isSaaS,
-    loading,
-    onlineWorkspaceNodes.length,
-    serverState?.space.runtimeNodeId,
-    tab,
-  ]);
-
   // 轮询等待新创建的远程节点上线，或工作区启动中状态更新
   const createdRunnerNode = useMemo(
     () =>
@@ -490,19 +471,10 @@ export function StepComputerSetup({
   const disabled = busy || actionBusy;
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <SettingsHeader
-        title="配置电脑环境"
-        description={
-          isSaaS
-            ? "启用云端隔离容器、云沙箱或授权远程节点；纯对话与远程 MCP 可直接跳过。"
-            : "为默认空间绑定容器工作区或远程电脑，以支持代码执行、文件读写与桌面操作。"
-        }
-      />
-
+    <div className="space-y-6">
       {workspaceInitialized && serverState ? (
-        <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <section className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Check className="size-4 shrink-0 text-success" />
@@ -512,8 +484,7 @@ export function StepComputerSetup({
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {WORKSPACE_STATUS_LABELS[serverState.space.workspaceStatus] ??
-                  "容器已绑定"}{" "}
-                · 容器隔离运行，持久数据盘已就绪
+                  "容器已绑定"}
               </p>
             </div>
 
@@ -558,37 +529,33 @@ export function StepComputerSetup({
         <Tabs
           value={tab}
           onValueChange={(val) => setTab(val as ComputerTab)}
-          className="space-y-3.5"
+          className="space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="workspace">空间工作区</TabsTrigger>
+            <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
+              <TabsTrigger value="workspace">工作区</TabsTrigger>
               <TabsTrigger value="sandbox">云沙箱 / SSH</TabsTrigger>
-              <TabsTrigger value="runner">接入远程节点</TabsTrigger>
+              <TabsTrigger value="runner">远程节点</TabsTrigger>
             </TabsList>
 
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {summary.configured
-                ? `已就绪 · ${summary.label}`
-                : "可选步骤"}
-            </span>
+            {summary.configured && <span className="text-sm text-muted-foreground">{summary.label}</span>}
           </div>
 
           {/* Tab 1: 在线容器节点一键初始化空间主工作区 */}
           <TabsContent value="workspace" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
+            <section className="min-w-0">
               {loading ? (
                 <div className="flex items-center justify-center gap-2 p-8 text-xs text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" />
                   正在检测可用运行节点…
                 </div>
               ) : onlineWorkspaceNodes.length > 0 ? (
-                <div className="space-y-4 p-4 sm:p-5">
+                <div className="space-y-4 py-4">
                   <div className="space-y-2">
                     <Label>选择运行节点</Label>
                     <FluidList
                       axis="y"
-                      highlightClassName="rounded-xl"
+                      highlightClassName="rounded-[6px]"
                       className="space-y-1"
                     >
                       {onlineWorkspaceNodes.map((node) => {
@@ -603,7 +570,7 @@ export function StepComputerSetup({
                               disabled={disabled}
                               onClick={() => setSelectedNodeId(node.id)}
                               className={cn(
-                                "flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors",
+                                "flex w-full items-center justify-between gap-3 rounded-[6px] px-3.5 py-2.5 text-left transition-colors",
                                 selected
                                   ? "bg-selected/60 text-foreground"
                                   : "text-foreground/85 hover:bg-hover",
@@ -651,35 +618,11 @@ export function StepComputerSetup({
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3 p-5">
-                  <div>
-                    <p className="text-sm font-medium text-foreground">
-                      暂无在线的容器工作区节点
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      {isSaaS
-                        ? "当前未分配托管容器节点。你可以直接添加 E2B / Railway 云沙箱，或在自有云服务器上接入远程节点。"
-                        : "请先在自有服务器或工作站上接入 Runner 节点（需启用 Docker），或改用云沙箱。"}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setTab("sandbox")}
-                    >
-                      使用云沙箱 / SSH
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setTab("runner")}
-                    >
-                      接入远程节点
-                    </Button>
-                  </div>
+                <div className="space-y-2 py-4 text-sm">
+                  <p>没有在线的工作区节点</p>
+                  <p className="text-muted-foreground">
+                    {isSaaS ? "可使用云沙箱或接入远程节点。" : "可使用云沙箱，或接入安装了 Docker 的远程节点。"}
+                  </p>
                 </div>
               )}
             </section>
@@ -687,15 +630,15 @@ export function StepComputerSetup({
 
           {/* Tab 2: 云沙箱 / 公网 SSH 主机 */}
           <TabsContent value="sandbox" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
+            <section className="min-w-0">
               <form
                 onSubmit={handleAttachSandbox}
-                className="space-y-4 p-4 sm:p-5"
+                className="space-y-4 py-4"
               >
                 <FluidList
                   axis="xy"
                   gapClick={{ maxDistance: 12 }}
-                  highlightClassName="rounded-xl"
+                  highlightClassName="rounded-[6px]"
                   className="grid gap-1.5 sm:grid-cols-3"
                 >
                   {SANDBOX_PROVIDERS.map((item) => {
@@ -718,7 +661,7 @@ export function StepComputerSetup({
                             );
                           }}
                           className={cn(
-                            "flex h-full w-full flex-col items-start gap-1 rounded-xl p-3 text-left transition-colors",
+                            "flex h-full w-full flex-col items-start gap-1 rounded-[6px] p-3 text-left transition-colors",
                             selected ? "bg-selected/60" : "hover:bg-hover",
                           )}
                         >
@@ -726,7 +669,7 @@ export function StepComputerSetup({
                           <span className="text-xs font-medium text-foreground">
                             {item.label}
                           </span>
-                          <span className="text-[11px] leading-snug text-muted-foreground">
+                          <span className="text-xs leading-snug text-muted-foreground">
                             {item.note}
                           </span>
                         </button>
@@ -735,7 +678,7 @@ export function StepComputerSetup({
                   })}
                 </FluidList>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="onboarding-sandbox-name">名称</Label>
                   <Input
                     id="onboarding-sandbox-name"
@@ -748,7 +691,7 @@ export function StepComputerSetup({
 
                 {sandboxProvider === "e2b" ? (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-e2b-key">E2B API Key</Label>
                       <Input
                         id="onboarding-e2b-key"
@@ -760,7 +703,7 @@ export function StepComputerSetup({
                         disabled={disabled}
                       />
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-e2b-template">沙箱模板</Label>
                       <Input
                         id="onboarding-e2b-template"
@@ -773,7 +716,7 @@ export function StepComputerSetup({
                   </div>
                 ) : sandboxProvider === "railway" ? (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-railway-token">
                         Railway API Token
                       </Label>
@@ -786,7 +729,7 @@ export function StepComputerSetup({
                         disabled={disabled}
                       />
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-railway-env">
                         Environment ID
                       </Label>
@@ -804,7 +747,7 @@ export function StepComputerSetup({
                 ) : (
                   <div className="space-y-3">
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
                         <Label htmlFor="onboarding-ssh-host">主机地址</Label>
                         <Input
                           id="onboarding-ssh-host"
@@ -820,7 +763,7 @@ export function StepComputerSetup({
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2">
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           <Label htmlFor="onboarding-ssh-user">用户名</Label>
                           <Input
                             id="onboarding-ssh-user"
@@ -831,7 +774,7 @@ export function StepComputerSetup({
                             disabled={disabled}
                           />
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           <Label htmlFor="onboarding-ssh-port">端口</Label>
                           <Input
                             id="onboarding-ssh-port"
@@ -846,7 +789,7 @@ export function StepComputerSetup({
                       </div>
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-ssh-fp">
                         主机公钥指纹（SHA256）
                       </Label>
@@ -861,7 +804,7 @@ export function StepComputerSetup({
                       />
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <Label htmlFor="onboarding-ssh-key">SSH 私钥</Label>
                       <Textarea
                         id="onboarding-ssh-key"
@@ -876,7 +819,7 @@ export function StepComputerSetup({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                   <p className="text-xs text-muted-foreground">
                     {isSaaS && sandboxProvider === "ssh"
                       ? "SaaS 模式仅允许连接具备公网地址的远程主机。"
@@ -904,13 +847,13 @@ export function StepComputerSetup({
 
           {/* Tab 3: 接入远程 Runner 节点 */}
           <TabsContent value="runner" className="mt-0">
-            <section className="overflow-hidden rounded-2xl bg-card shadow-surface-2">
+            <section className="min-w-0">
               {!createdRunner ? (
                 <form
                   onSubmit={handleCreateRunner}
-                  className="space-y-4 p-4 sm:p-5"
+                  className="space-y-4 py-4"
                 >
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <Label htmlFor="onboarding-runner-name">节点名称</Label>
                     <Input
                       id="onboarding-runner-name"
@@ -919,10 +862,10 @@ export function StepComputerSetup({
                       placeholder="例如：云服务器-01"
                       disabled={disabled}
                     />
-                    <p className="text-xs leading-relaxed text-muted-foreground">
+                    <p className="text-sm leading-relaxed text-muted-foreground">
                       {isSaaS
-                        ? "在你的远程云主机上安装轻量 Runner 代理，通过加密反向通道托管隔离容器，平台不会读取当前浏览器所在本机信息。"
-                        : "在装有 Docker 的机器上执行一键安装命令，上线后即可作为空间容器工作区节点。"}
+                        ? "在目标云主机上安装 Runner，通过加密通道连接隔离容器。"
+                        : "请在装有 Docker 的目标电脑上执行安装命令。"}
                     </p>
                   </div>
 
@@ -936,7 +879,7 @@ export function StepComputerSetup({
                   </div>
                 </form>
               ) : (
-                <div className="space-y-4 p-4 sm:p-5">
+                <div className="space-y-4 py-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-sm font-medium text-foreground">
@@ -986,7 +929,7 @@ export function StepComputerSetup({
         </Tabs>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
         <Button
           type="button"
           variant="ghost"
@@ -998,7 +941,7 @@ export function StepComputerSetup({
         </Button>
 
         <Button type="button" disabled={disabled} onClick={onContinue}>
-          {summary.configured ? "下一步：创建助手" : "暂不配置，创建助手"}
+          {summary.configured ? "下一步" : "跳过此步"}
           <ArrowRight className="size-4" />
         </Button>
       </div>
