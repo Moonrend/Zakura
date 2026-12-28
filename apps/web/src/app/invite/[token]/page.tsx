@@ -90,7 +90,7 @@ export default function InviteAcceptPage() {
   const role = info.role === "admin" ? "管理员" : info.role === "member" ? "成员" : info.role;
   return (
     <AuthScreen title="加入团队">
-      <dl className="mb-5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-b pb-5">
+      <dl className="mb-5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-xl bg-surface-2 p-4">
         <dt className="text-muted-foreground">团队</dt><dd>{info.tenant.name}</dd>
         <dt className="text-muted-foreground">角色</dt><dd>{role}</dd>
         <dt className="text-muted-foreground">邀请邮箱</dt><dd>{info.email}</dd>

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
@@ -480,7 +481,7 @@ export function StepAiProvider({
   return (
     <div className="space-y-6">
       {configured && upstream && !editing ? (
-        <section className="min-w-0">
+        <SettingsSection>
           <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -510,7 +511,7 @@ export function StepAiProvider({
             </Button>
           </div>
 
-          <div className="border-t py-4">
+          <div className="rounded-xl bg-surface-2 p-4">
             <UpstreamModelSetup
               upstreamId={upstream.id}
               protocol={upstream.protocol}
@@ -521,7 +522,7 @@ export function StepAiProvider({
               onReady={(model) => handleModelReady(model, upstream)}
             />
           </div>
-        </section>
+        </SettingsSection>
       ) : (
         <Tabs
           value={tab}
@@ -554,7 +555,7 @@ export function StepAiProvider({
           </TabsList>
 
           <TabsContent value="cloud" className="mt-0">
-            <section className="min-w-0">
+            <SettingsSection>
               <div className="space-y-4">
                 <div className="space-y-2" role="group" aria-label="模型提供商">
                   <p className="text-sm font-medium">模型提供商</p>
@@ -736,7 +737,7 @@ export function StepAiProvider({
               </div>
 
               {upstream && upstream.protocol === protocol ? (
-                <div className="border-t border-border/60 py-4">
+                <div className="rounded-xl bg-surface-2 p-4">
                   <UpstreamModelSetup
                     upstreamId={upstream.id}
                     protocol={upstream.protocol}
@@ -748,13 +749,13 @@ export function StepAiProvider({
                   />
                 </div>
               ) : null}
-            </section>
+            </SettingsSection>
           </TabsContent>
 
           {/* 本地模型 */}
           <TabsContent value="local" className="mt-0">
-            <section className="min-w-0">
-              <div className="space-y-4 py-4">
+            <SettingsSection>
+              <div className="space-y-4">
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label htmlFor="onboarding-local-url">Ollama 兼容地址</Label>
@@ -805,7 +806,7 @@ export function StepAiProvider({
               </div>
 
               {upstream && upstream.protocol === "ollama" ? (
-                <div className="border-t border-border/60 py-4">
+                <div className="rounded-xl bg-surface-2 p-4">
                   <UpstreamModelSetup
                     upstreamId={upstream.id}
                     protocol="ollama"
@@ -817,12 +818,12 @@ export function StepAiProvider({
                   />
                 </div>
               ) : null}
-            </section>
+            </SettingsSection>
           </TabsContent>
 
           {/* 订阅账号 */}
           <TabsContent value="subscription" className="mt-0">
-            <section className="min-w-0">
+            <SettingsSection>
               <div className="pb-4">
                 <FluidList
                   axis="xy"
@@ -876,7 +877,7 @@ export function StepAiProvider({
                 </FluidList>
               </div>
 
-              <div className="border-t border-border/60 py-4">
+              <div className="rounded-xl bg-surface-2 p-4">
                 {subUpstream && subUpstream.protocol === selectedSubProtocol ? (
                   <UpstreamAuthPanel
                     upstreamId={subUpstream.id}
@@ -908,7 +909,7 @@ export function StepAiProvider({
               {subUpstream &&
               subUpstream.protocol === selectedSubProtocol &&
               subUpstream.auth?.loggedIn ? (
-                <div className="border-t border-border/60 py-4">
+                <div className="rounded-xl bg-surface-2 p-4">
                   <UpstreamModelSetup
                     upstreamId={subUpstream.id}
                     protocol={subUpstream.protocol}
@@ -920,12 +921,12 @@ export function StepAiProvider({
                   />
                 </div>
               ) : null}
-            </section>
+            </SettingsSection>
           </TabsContent>
         </Tabs>
       )}
 
-      <div className="flex justify-end border-t pt-4">
+      <div className="flex justify-end pt-1">
         {!configured ? (
           <Button
             type="button"

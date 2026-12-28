@@ -32,7 +32,7 @@ export function OnboardingHeader({
     <header className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-y-2 px-4 pt-4 md:px-6">
       <BrandMark iconClassName="size-6" />
       {steps && (
-        <nav aria-label="设置进度" className="order-3 grid w-full grid-cols-4 border-b">
+        <nav aria-label="设置进度" className="order-3 grid w-full grid-cols-4 gap-1 rounded-xl bg-surface-2 p-1">
           {steps.map(({ id, label, state, canNavigate }) => {
             const active = state === "active";
             return (
@@ -43,8 +43,8 @@ export function OnboardingHeader({
                 aria-current={active ? "step" : undefined}
                 onClick={() => onSelectStep?.(id)}
                 className={cn(
-                  "-mb-px flex h-10 items-center justify-center gap-1 border-b text-sm focus-visible:outline-2",
-                  active ? "border-foreground" : "border-transparent text-muted-foreground enabled:hover:text-foreground",
+                  "flex min-h-10 items-center justify-center gap-1 rounded-lg text-sm transition-colors focus-visible:outline-2 enabled:active:bg-selected pointer-coarse:min-h-11",
+                  active ? "bg-card font-medium shadow-surface-2" : "text-muted-foreground enabled:hover:bg-hover enabled:hover:text-foreground",
                 )}
               >
                 {state === "done" && <Check className="size-3" aria-hidden="true" />}

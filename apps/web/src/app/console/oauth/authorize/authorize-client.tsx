@@ -159,14 +159,14 @@ export default function OauthAuthorizePage() {
       {me && chooseSpace && spaces && (spaces.length ? (
         <label className="mt-5 grid gap-2">
           授权空间
-          <select className="h-10 w-full min-w-0 rounded-[6px] border bg-background px-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
+          <select className="h-10 w-full min-w-0 rounded-lg border bg-background px-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
             <option value="">选择空间</option>
             {spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
           </select>
         </label>
       ) : <p role="alert" className="mt-4">没有可授权的空间，请联系管理员。</p>)}
       {me && (
-        <div className="mt-6 flex gap-2 border-t pt-4">
+        <div className="mt-6 flex gap-2">
           {infoError ? (
             <Button className="flex-1" variant="outline" onClick={() => window.location.reload()}>重试</Button>
           ) : (

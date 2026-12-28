@@ -1,5 +1,6 @@
 "use client";
 
+import { Card } from "@/components/ui/card";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type PlatformInfo, setSession } from "@/lib/api";
@@ -47,9 +48,11 @@ export default function HomePage() {
   if (error) {
     return (
       <main className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
-        <h1 className="text-[28px] font-normal sm:text-[34px]">无法连接服务器</h1>
-        <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">{error}</p>
-        <Button className="h-10 rounded-[6px]" onClick={() => window.location.reload()}>重试</Button>
+        <Card className="w-full items-start px-5">
+          <h1 className="text-[28px] font-normal sm:text-[34px]">无法连接服务器</h1>
+          <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">{error}</p>
+          <Button className="h-10" onClick={() => window.location.reload()}>重试</Button>
+        </Card>
       </main>
     );
   }

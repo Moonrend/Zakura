@@ -1,5 +1,6 @@
 "use client";
 
+import { Card } from "@/components/ui/card";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -42,7 +43,7 @@ function CallbackInner() {
 
   return (
     <div className="grid min-h-svh place-items-center p-6">
-      <div className="w-full max-w-xs space-y-5 animate-in-page text-center">
+      <Card className="w-full max-w-sm items-center px-5 text-center animate-in-page">
         <div className="flex items-center justify-center">
           <div className="flex size-10 items-center justify-center rounded-lg border border-destructive/30 text-destructive">
             <X className="size-4" />
@@ -57,7 +58,7 @@ function CallbackInner() {
         >
           返回 Spaces
         </Button>
-      </div>
+      </Card>
     </div>
   );
 }

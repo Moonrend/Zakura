@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
@@ -130,7 +131,7 @@ export function StepMcpSetup({
         </TabsList>
 
         <TabsContent value="featured" className="mt-0">
-          <div className="divide-y">
+          <SettingsSection contentClassName="space-y-1">
             {featured.map((mcp) => (
               <FeaturedMcpRow
                 key={mcp.id}
@@ -140,7 +141,7 @@ export function StepMcpSetup({
                 onInstalled={(id) => void complete([id])}
               />
             ))}
-          </div>
+          </SettingsSection>
         </TabsContent>
 
         <TabsContent value="upstream" keepMounted={importVisited} className="mt-0">
@@ -153,12 +154,12 @@ export function StepMcpSetup({
       </Tabs>
 
       {space ? (
-        <section className="min-w-0">
+        <SettingsSection>
           <button
             type="button"
             aria-expanded={gatewayOpen}
             onClick={() => setGatewayOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-3 border-t py-3 text-left transition-colors hover:bg-hover"
+            className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-hover"
           >
             <span className="min-w-0 text-sm">配置 {space.name} 的 MCP 网关</span>
             <ChevronDown
@@ -171,7 +172,7 @@ export function StepMcpSetup({
 
           <div className="disclosure" inert={!gatewayOpen} data-open={gatewayOpen ? "" : undefined}>
             <div className="disclosure-inner">
-              <div className="border-t border-border/60 py-4">
+              <div className="pt-3">
                 <SpaceConnectPanel
                   spaceId={space.id}
                   spaceSlug={space.slug}
@@ -184,10 +185,10 @@ export function StepMcpSetup({
               </div>
             </div>
           </div>
-        </section>
+        </SettingsSection>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <Button
           type="button"
           variant="ghost"

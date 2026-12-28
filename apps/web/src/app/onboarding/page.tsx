@@ -509,7 +509,7 @@ export default function TenantOnboardingPage() {
   ]);
 
   return (
-    <div className="min-h-svh bg-background [--radius:6px]">
+    <div className="min-h-svh bg-background">
       <OnboardingHeader
         steps={!loading && !error && agent ? stepperItems : undefined}
         busy={busy}

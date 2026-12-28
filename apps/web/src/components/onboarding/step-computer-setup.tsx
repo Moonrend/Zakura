@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
@@ -473,7 +474,7 @@ export function StepComputerSetup({
   return (
     <div className="space-y-6">
       {workspaceInitialized && serverState ? (
-        <section className="min-w-0">
+        <SettingsSection>
           <div className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -520,11 +521,11 @@ export function StepComputerSetup({
           </div>
 
           {attached.length > 0 ? (
-            <div className="border-t border-border/60 px-5 py-3 text-xs text-muted-foreground">
+            <div className="rounded-xl bg-surface-2 p-3 text-xs text-muted-foreground">
               已附加电脑：{attached.map((item) => item.name).join("、")}
             </div>
           ) : null}
-        </section>
+        </SettingsSection>
       ) : (
         <Tabs
           value={tab}
@@ -543,14 +544,14 @@ export function StepComputerSetup({
 
           {/* Tab 1: 在线容器节点一键初始化空间主工作区 */}
           <TabsContent value="workspace" className="mt-0">
-            <section className="min-w-0">
+            <SettingsSection>
               {loading ? (
                 <div className="flex items-center justify-center gap-2 p-8 text-xs text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" />
                   正在检测可用运行节点…
                 </div>
               ) : onlineWorkspaceNodes.length > 0 ? (
-                <div className="space-y-4 py-4">
+                <div className="space-y-4">
                   <div className="space-y-2">
                     <Label>选择运行节点</Label>
                     <FluidList
@@ -599,7 +600,7 @@ export function StepComputerSetup({
                     </FluidList>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <p className="text-xs text-muted-foreground">
                       将自动分配持久化数据盘并启用隔离容器环境。
                     </p>
@@ -625,15 +626,15 @@ export function StepComputerSetup({
                   </p>
                 </div>
               )}
-            </section>
+            </SettingsSection>
           </TabsContent>
 
           {/* Tab 2: 云沙箱 / 公网 SSH 主机 */}
           <TabsContent value="sandbox" className="mt-0">
-            <section className="min-w-0">
+            <SettingsSection>
               <form
                 onSubmit={handleAttachSandbox}
-                className="space-y-4 py-4"
+                className="space-y-4"
               >
                 <FluidList
                   axis="xy"
@@ -819,7 +820,7 @@ export function StepComputerSetup({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <p className="text-xs text-muted-foreground">
                     {isSaaS && sandboxProvider === "ssh"
                       ? "SaaS 模式仅允许连接具备公网地址的远程主机。"
@@ -835,23 +836,23 @@ export function StepComputerSetup({
               </form>
 
               {attached.length > 0 ? (
-                <div className="flex items-center gap-2 border-t border-border/60 px-5 py-3 text-xs text-foreground/90">
+                <div className="flex items-center gap-2 rounded-xl bg-surface-2 p-3 text-xs text-foreground/90">
                   <Check className="size-3.5 shrink-0 text-success" />
                   <span>
                     已添加：{attached.map((item) => item.name).join("、")}
                   </span>
                 </div>
               ) : null}
-            </section>
+            </SettingsSection>
           </TabsContent>
 
           {/* Tab 3: 接入远程 Runner 节点 */}
           <TabsContent value="runner" className="mt-0">
-            <section className="min-w-0">
+            <SettingsSection>
               {!createdRunner ? (
                 <form
                   onSubmit={handleCreateRunner}
-                  className="space-y-4 py-4"
+                  className="space-y-4"
                 >
                   <div className="space-y-2">
                     <Label htmlFor="onboarding-runner-name">节点名称</Label>
@@ -879,7 +880,7 @@ export function StepComputerSetup({
                   </div>
                 </form>
               ) : (
-                <div className="space-y-4 py-4">
+                <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-sm font-medium text-foreground">
@@ -924,12 +925,12 @@ export function StepComputerSetup({
                   <RunnerInstallPanel install={createdRunner.install} compact />
                 </div>
               )}
-            </section>
+            </SettingsSection>
           </TabsContent>
         </Tabs>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <Button
           type="button"
           variant="ghost"

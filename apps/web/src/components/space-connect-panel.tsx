@@ -201,7 +201,7 @@ export function SpaceConnectPanel({
         </div>
       </section>
 
-      <section className="border-t border-border/70 pt-6" aria-labelledby={`access-key-${spaceId}`}>
+      <section className="rounded-xl bg-surface-2 p-4" aria-labelledby={`access-key-${spaceId}`}>
         <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <p id={`access-key-${spaceId}`} className="text-sm font-medium">访问凭据</p>
@@ -236,7 +236,7 @@ export function SpaceConnectPanel({
       </section>
 
       <Dialog open={showAdvanced} onOpenChange={setShowAdvanced}>
-        <DialogContent showCloseButton={false} className="grid-cols-1 overflow-y-auto rounded-[6px] p-4 sm:max-w-xl">
+        <DialogContent showCloseButton={false} className="grid-cols-1 overflow-y-auto p-4 sm:max-w-xl">
           <DialogHeader className="flex-row items-center justify-between">
             <DialogTitle>高级配置与示例</DialogTitle>
             <DialogClose render={<Button variant="ghost" />}>关闭</DialogClose>
@@ -273,7 +273,7 @@ export function SpaceConnectPanel({
             />
 
             {meta?.authorizationServer ? (
-              <div className="space-y-2 border-t border-border/60 pt-3">
+              <div className="space-y-2 pt-2">
                 <p className="text-xs font-medium text-foreground">OAuth 端点</p>
                 <dl className="grid grid-cols-1 gap-3 wrap-anywhere font-mono text-xs">
                   <div>

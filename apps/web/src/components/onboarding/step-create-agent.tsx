@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
@@ -186,15 +187,15 @@ export function StepCreateAgent({
       aria-busy={leaving}
       className="space-y-6"
     >
-      <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_288px] md:gap-8">
-        <div className="min-w-0 space-y-4">
+      <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_300px]">
+        <SettingsSection>
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">默认使用方式</legend>
             <div className="grid grid-cols-2 gap-2">
               {DEFAULT_MODE_OPTIONS.map((option) => (
                 <label
                   key={option.value}
-                  className="flex cursor-pointer items-start gap-2 rounded-[6px] border p-3 text-sm has-checked:border-foreground"
+                  className="flex cursor-pointer items-start gap-2 rounded-xl p-3 text-sm transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:ring-2 has-focus-visible:ring-ring"
                 >
                   <input
                     type="radio"
@@ -295,8 +296,8 @@ export function StepCreateAgent({
               placeholder="留空使用默认提示词"
             />
           </div>
-        </div>
-        <div className="min-w-0 space-y-4">
+        </SettingsSection>
+        <SettingsSection>
           <div className="space-y-4">
             <div className="flex flex-col items-center pt-1 text-center">
               <button
@@ -482,7 +483,7 @@ export function StepCreateAgent({
             </FluidList>
           </div>
 
-          <div className="divide-y border-t text-sm">
+          <div className="space-y-1 text-sm">
             <div className="flex items-center justify-between gap-3 py-3">
               <span className="shrink-0 text-muted-foreground">对话模型</span>
               {modelReady ? (
@@ -539,11 +540,10 @@ export function StepCreateAgent({
               />
             </div>
           </div>
-        </div>
-
+        </SettingsSection>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <Button
           type="button"
           variant="ghost"

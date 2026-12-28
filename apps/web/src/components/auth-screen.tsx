@@ -1,5 +1,6 @@
 "use client";
 
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ReactNode } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Label } from "@/components/ui/label";
@@ -16,18 +17,20 @@ export function AuthScreen({
   footer?: ReactNode;
 }) {
   return (
-    <main className="relative flex min-h-svh flex-col bg-background px-4 py-16 [--radius:6px] sm:px-6">
+    <main className="relative flex min-h-svh flex-col bg-background px-4 py-16 sm:px-6">
       <div className="absolute right-4 top-4">
         <ThemeToggle />
       </div>
-      <div className="mx-auto my-auto w-full max-w-sm wrap-anywhere text-sm leading-5 [&_[data-slot=input]]:h-10 [&_[data-slot=button]]:min-h-10">
-        <header className="mb-6">
-          <h1 className="text-[28px] leading-9 font-normal sm:text-[34px] sm:leading-10">{title}</h1>
-          {description ? <p className="mt-2 text-muted-foreground">{description}</p> : null}
-        </header>
-        {children}
-        {footer}
-      </div>
+      <Card className="mx-auto my-auto w-full max-w-md wrap-anywhere leading-5 sm:[--card-spacing:--spacing(7)] [&_[data-slot=input]]:h-10 [&_[data-slot=button]]:min-h-10">
+        <CardHeader className="gap-2">
+          <CardTitle><h1 className="text-[28px] leading-9 font-normal sm:text-[34px] sm:leading-10">{title}</h1></CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
+        </CardHeader>
+        <CardContent>
+          {children}
+          {footer}
+        </CardContent>
+      </Card>
     </main>
   );
 }
