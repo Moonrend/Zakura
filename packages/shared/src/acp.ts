@@ -1212,7 +1212,12 @@ export function resolveAcpLaunch(
   // over PATH — see the comment there for why PATH alone is not enough.
   const command = setup.command?.trim() || profile.command;
   let args = setup.args?.length ? setup.args : profile.args;
-  const env: Record<string, string> = { ...(setup.env ?? {}) };
+  // A managed launch must not inherit stale credentials, SDK/config paths or
+  // executable overrides. Custom commands and native self mode own their env.
+  const ownEnv = setup.command?.trim() || (setup.setupMode === "self" && setup.modelProvider !== "zakura");
+  const env = Object.fromEntries(Object.entries(setup.env ?? {}).filter(([name]) =>
+    ownEnv || /^(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LANG|LC_ALL|TZ)$/i.test(name),
+  ));
   const key = setup.managed.api_key?.trim();
   const baseUrl = setup.managed.base_url?.trim();
   const model = setup.managed.model?.trim();
@@ -1227,16 +1232,18 @@ export function resolveAcpLaunch(
       env.ZAKURA_MODEL = zakuraModel;
     }
   }
-  if (setup.setupMode === "oauth" && profile.id === "claude-code" && oauthToken) {
+  if (setup.modelProvider !== "zakura" && setup.setupMode === "oauth" && profile.id === "claude-code" && oauthToken) {
     env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
   }
   if (setup.modelProvider !== "zakura" && setup.setupMode === "api_key" && key) {
     if (profile.id === "claude-code") {
-      // 第三方 Anthropic 兼容端点（Kimi、镜像网关等）普遍只认 Bearer；
-      // 官方 API 两种头都接受。两个变量一起铺，避免按端点猜。
-      env.ANTHROPIC_API_KEY = key;
-      env.ANTHROPIC_AUTH_TOKEN = key;
-      if (baseUrl) env.ANTHROPIC_BASE_URL = baseUrl;
+      // Choose one auth scheme: compatible endpoints use Bearer, the official API uses x-api-key.
+      if (baseUrl) {
+        env.ANTHROPIC_AUTH_TOKEN = key;
+        env.ANTHROPIC_BASE_URL = baseUrl;
+      } else {
+        env.ANTHROPIC_API_KEY = key;
+      }
     } else if (profile.id === "codex") {
       env.OPENAI_API_KEY = key;
       if (baseUrl) env.OPENAI_BASE_URL = baseUrl;
@@ -1343,6 +1350,7 @@ function applyZakuraRouteEnv(
     if (profileId === "grok") {
       env.XAI_API_KEY = key;
       env.GROK_API_KEY = key;
+      env.GROK_TITLE_REFRESH = "0";
     } else if (profileId === "kimi-code") {
       env.KIMI_API_KEY = key;
       env.MOONSHOT_API_KEY = key;

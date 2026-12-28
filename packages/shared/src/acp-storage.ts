@@ -140,6 +140,15 @@ export function acpRuntimeLayout(
   for (const [key, value] of Object.entries(spec.env ?? {})) {
     env[key] = expand(value);
   }
+  if (profileId === "grok") {
+    env.GROK_HOME = `${env.HOME}/.grok`;
+    env.GROK_DISABLE_AUTOUPDATER = "1";
+  }
+  if (profileId === "kimi-code" && setupMode === "api_key") {
+    // Kimi reads this path before ~/.kimi. Never stage a routing credential
+    // over the user's own account, even with a persistent container HOME.
+    env.KIMI_SHARE_DIR = `${env.HOME}/.zakura/kimi`;
+  }
   // Device-code flows must not try to open a browser inside the container.
   if (setupMode === "oauth") {
     for (const [key, value] of Object.entries(authSpec?.noBrowserEnv ?? {})) {
@@ -406,7 +415,17 @@ export type AcpGatewayModel = {
 };
 
 function tomlStr(value: string): string {
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return JSON.stringify(value).replace(/\x7f/g, "\\u007f");
+}
+
+// Match acpNormalizeGatewayPreferredModel: an exact gateway alias wins over
+// stripping an ACP provider qualifier, including aliases containing slashes.
+function gatewayAlias(preferred: string, models: AcpGatewayModel[] = []): string {
+  if (!preferred || models.some((m) => m.id === preferred)) return preferred;
+  const alias = preferred.replace(/^(?:zakura|custom|(?:openai|anthropic)(?:-compatible)?)\//, "");
+  return alias && (preferred.startsWith("zakura/") || !models.length || models.some((m) => m.id === alias))
+    ? alias
+    : preferred;
 }
 
 /**
@@ -437,7 +456,57 @@ export function acpGeneratedRuntimeFiles(input: {
   const key = (routed ? managed.zakura_api_key : managed.api_key)?.trim() ?? "";
   const baseUrl = (routed ? managed.zakura_base_url : managed.base_url)?.trim() ?? "";
   const model = managed.model?.trim() ?? "";
+  const preferred = input.preferredModel?.trim() ?? "";
+  const alias = routed ? gatewayAlias(preferred, input.gatewayModels) : preferred;
+  const selected = model || alias || input.gatewayModels?.[0]?.id;
 
+  if (layout.profileId === "grok") {
+    // Grok Build ignores the base URL env aliases. Always replace both
+    // endpoints, including an empty reset when returning to a native key.
+    if (routed && (!key || !baseUrl)) throw new Error("Grok Zakura route requires a key and base URL");
+    const endpoint = tomlStr(baseUrl.replace(/\/+$/, ""));
+    let content = baseUrl
+      ? `[endpoints]\nxai_api_base_url = ${endpoint}\nmodels_base_url = ${endpoint}\n`
+      : "\n";
+    if (routed) {
+      if (!selected) throw new Error("Grok Zakura route requires a gateway model");
+      const id = tomlStr(selected);
+      content += `\n[auth]\npreferred_method = "api_key"\n\n[models]\ndefault = ${id}\nsession_summary = ${id}\n`;
+    }
+    return [{ dest: `${layout.env.GROK_HOME}/config.toml`, content }];
+  }
+  if (layout.profileId === "kimi-code" && routed) {
+    const dir = layout.env.KIMI_SHARE_DIR;
+    if (!dir || !key || !baseUrl) throw new Error("Kimi Zakura route requires a managed share directory, key and base URL");
+    const models = new Map(input.gatewayModels?.map((m) => [m.id, m] as const));
+    if (!selected) throw new Error("Kimi Zakura route requires a gateway model");
+    for (const id of [model, alias]) {
+      if (id && !models.has(id)) models.set(id, { id });
+    }
+    const lines = [`default_model = ${tomlStr(`zakura/${selected}`)}`, "telemetry = false", ""];
+    for (const m of models.values()) {
+      lines.push(
+        `[models.${tomlStr(`zakura/${m.id}`)}]`,
+        'provider = "zakura"',
+        `model = ${tomlStr(m.id)}`,
+        `max_context_size = ${m.contextLimit || 128_000}`,
+        "",
+      );
+    }
+    lines.push(
+      "[providers.zakura]",
+      'type = "openai_legacy"',
+      `base_url = ${tomlStr(baseUrl.replace(/\/+$/, ""))}`,
+      `api_key = ${tomlStr(key)}`,
+    );
+    // Kimi's local presence check is independent of the provider credentials.
+    // Only the isolated custom provider receives the gateway key.
+    const marker = { access_token: "zakura-gateway-route", refresh_token: "", expires_at: 0, scope: "", token_type: "Bearer", expires_in: 0 };
+    return [
+      { dest: `${dir}/config.toml`, content: `${lines.join("\n")}\n` },
+      { dest: `${dir}/credentials/kimi-code.json`, content: `${JSON.stringify(marker)}\n` },
+    ];
+  }
   if (layout.profileId === "opencode") {
     const file = opencodeConfigFile(
       layout,
@@ -601,7 +670,7 @@ function codexConfigFiles(
   const codexHome = layout.env.CODEX_HOME;
   if (!codexHome) return [];
   const preferred = model || fallbackModel || "";
-  if (!baseUrl && !preferred) return [];
+  // An empty projection clears a previous custom provider as well.
   const lines: string[] = [];
   if (preferred) lines.push(`model = ${tomlStr(preferred)}`);
   if (baseUrl) {
