@@ -192,7 +192,7 @@ export function SkillsMarketplaceSection({
                     if (s.id !== "curated") setRepoSlug(null);
                   }}
                   className={cn(
-                    "rounded-lg px-3 py-2 text-sm transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active",
+                    "min-h-9 rounded-lg px-2 py-2 text-xs transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active @md:px-3 @md:text-sm dark:aria-pressed:bg-surface-5",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -483,7 +483,7 @@ export function McpMarketplaceSection({
                   aria-pressed={active}
                   onClick={() => setSource(t.id)}
                   className={cn(
-                    "rounded-lg px-3 py-2 text-sm transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active",
+                    "min-h-9 rounded-lg px-2 py-2 text-xs transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active @md:px-3 @md:text-sm dark:aria-pressed:bg-surface-5",
                     active
                       ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
