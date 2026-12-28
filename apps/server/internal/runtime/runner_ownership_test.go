@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/go-chi/chi/v5"
 )
@@ -137,7 +138,9 @@ func TestRunnerHeartbeatRejectsRevocationAndIdentityDrift(t *testing.T) {
 			if _, err := d.DB.Exec(`UPDATE runtime_nodes SET incarnation='storage-v1'; INSERT INTO node_installations(id,tenant_id,node_id,node_incarnation,bootstrap_hash,credential_nonce,created_at) VALUES('installation','tenant','node','storage-v1','fixture','fixture','before')`); err != nil {
 				t.Fatal(err)
 			}
-			h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
+			h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d),
+				nodeInstallation: &bootstrap.Installation{ID: "installation"},
+			}
 			var wrongIdentity atomic.Bool
 			var calls atomic.Int64
 			s, _ := connectPresenceRunner(t, h, func(method string, _ map[string]any) (any, error) {

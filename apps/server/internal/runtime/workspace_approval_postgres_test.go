@@ -25,7 +25,8 @@ func runtimePostgresDeps(t *testing.T) *appdeps.Dependencies {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	d.Context, d.Secret = ctx, bytes.Repeat([]byte("p"), 32)
-	d.PublicURL = "http://example.test"
+	d.PublicURL = "https://example.test"
+	d.DevHTTP = true // In-process Runner and workspace fixtures use loopback httptest servers.
 	var ids atomic.Int64
 	d.NewID = func() string { return fmt.Sprintf("pg-runtime-%06d", ids.Add(1)) }
 	return d
