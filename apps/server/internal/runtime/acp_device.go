@@ -116,7 +116,7 @@ type acpDeviceTarget struct {
 
 func (h *handler) codexDeviceTarget(ctx context.Context, tenant, spaceID, profile string) (acpDeviceTarget, error) {
 	var target acpDeviceTarget
-	if profile != "codex" {
+	if acpAdapterID(profile) != "codex" {
 		return target, errors.New("device authentication is supported only for Codex")
 	}
 	space, raw, err := h.acpSpace(ctx, tenant, "", spaceID)
@@ -139,6 +139,7 @@ func (h *handler) codexDeviceTarget(ctx context.Context, tenant, spaceID, profil
 	if err != nil {
 		return target, err
 	}
+	setup.DisplayName = ""
 	rawSetup, _ := json.Marshal([]any{setup, exec.workspace, acpRunnerIncarnation(runner)})
 	digest := sha256.Sum256(rawSetup)
 	return acpDeviceTarget{space: space, setup: setup, runner: runner, exec: exec, hash: hex.EncodeToString(digest[:])}, nil
@@ -569,7 +570,7 @@ func (h *handler) currentACPDeviceAttempt(ctx context.Context, principal, tenant
 	if principal == "" {
 		return nil, ErrNotFound
 	}
-	if profile != "codex" {
+	if acpAdapterID(profile) != "codex" {
 		return nil, errors.New("device authentication is supported only for Codex")
 	}
 	var attempt acpDeviceAttempt

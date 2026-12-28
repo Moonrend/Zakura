@@ -80,6 +80,7 @@ func (h *handler) resolveACPLogin(ctx context.Context, tenant, space, profile st
 	if err != nil {
 		return nil, err
 	}
+	setup.DisplayName = "" // a rename does not change the login target
 	raw, err := json.Marshal(struct {
 		Setup       acpSetup
 		Image       string

@@ -137,6 +137,7 @@ type acpLiveRuntime struct {
 	leases                       int
 	launchFingerprint            string
 	assistant                    strings.Builder
+	assistantID, thoughtID       string
 	userID                       string
 	toolStarted                  map[string]time.Time
 	toolRecorded                 map[string]bool
@@ -862,7 +863,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.adapterImage, _ = profile["image"].(string)
 	if routeSetup, ok := profile["setup"].(acpSetup); ok {
 		rt.zakuraRouted = routeSetup.ModelProvider == "zakura"
-		if image != "" && !rt.zakuraRouted && (profileID == "codex" || profileID == "grok") && (routeSetup.SetupMode == "oauth" || routeSetup.SetupMode == "self") {
+		if image != "" && !rt.zakuraRouted && (acpAdapterID(profileID) == "codex" || acpAdapterID(profileID) == "grok") && (routeSetup.SetupMode == "oauth" || routeSetup.SetupMode == "self") {
 			rt.loginHome = binding.fs.home
 		}
 	}
@@ -911,8 +912,8 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		return rt, fmt.Errorf("ACP initialized notification: %w", err)
 	}
 	rt.mu.Lock()
-	rt.initialAccount = acpInitialAccount(profileID, initialized)
-	rt.state["authMethods"] = normalizeACPAuthMethods(profileID, rt.adapterImage, initialized["authMethods"])
+	rt.initialAccount = acpInitialAccount(acpAdapterID(profileID), initialized)
+	rt.state["authMethods"] = normalizeACPAuthMethods(acpAdapterID(profileID), rt.adapterImage, initialized["authMethods"])
 	rt.state["authRequired"], rt.state["authenticated"] = false, false
 	forceHTTPMCP, _ := profile["forceHttpMcp"].(bool)
 	if !forceHTTPMCP {
@@ -1130,7 +1131,7 @@ func (rt *acpLiveRuntime) beginAuthentication(ctx context.Context, methodID stri
 	// Check after sibling shutdown, while this attempt owns the writer lease.
 	if rt.loginHome != "" {
 		fs := acpManagedFS{home: rt.loginHome, profile: rt.profileID, space: rt.spaceID, call: rt.remote.callAny}
-		name := "." + rt.profileID + "/auth.json"
+		name := "." + acpAdapterID(rt.profileID) + "/auth.json"
 		_, exists, err := fs.inspect(ctx, rt.loginHome+"/"+name)
 		if err != nil || exists {
 			unblock()
@@ -1384,41 +1385,49 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 		return
 	default:
 	}
-	if run == "" {
-		// Mode, config and command notifications are valid between turns.
-		switch update["sessionUpdate"] {
-		case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan":
-			rt.mu.Unlock()
-			return
-		}
-	} else if rt.firstUpdate != nil {
+	kind := acpText(update["sessionUpdate"])
+	if run == "" && !acpStateOnlyUpdate(kind) || kind == "user_message_chunk" || kind == "user_message" {
+		rt.mu.Unlock()
+		return
+	}
+	if run != "" && rt.firstUpdate != nil {
 		rt.firstUpdate()
 		rt.firstUpdate = nil
 	}
-	var usage *appdeps.UsageRecord
-	switch update["sessionUpdate"] {
-	case "agent_message_chunk":
-		if content, _ := update["content"].(map[string]any); content != nil && content["type"] == "text" {
-			rt.assistant.WriteString(fmt.Sprint(content["text"]))
+	// Use the same timeline vocabulary for live delivery and history. Finish
+	// the current text segment before a tool so the final answer cannot repeat it.
+	effect := translateACPUpdate(update, rt.assistantID, rt.thoughtID)
+	if effect.rotateAssistant && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		if rt.assistant.Len() > 0 {
+			effect.events = append([]acpTimelineEvent{{Type: "assistant_message", Payload: map[string]any{"messageId": rt.assistantID, "content": rt.assistant.String(), "provider": "acp"}}}, effect.events...)
+			rt.assistant.Reset()
 		}
-	case "current_mode_update":
+		rt.assistantID, rt.thoughtID = newEventID(), newEventID()
+	}
+	if effect.assistantText != "" {
+		rt.assistant.WriteString(effect.assistantText)
+		rt.thoughtID = newEventID()
+	}
+	var usage *appdeps.UsageRecord
+	switch {
+	case effect.modeID != "":
 		modes, _ := rt.state["modes"].(map[string]any)
 		if modes == nil {
 			modes = map[string]any{"available": []any{}}
 		}
-		modes["currentId"] = update["currentModeId"]
+		modes["currentId"] = effect.modeID
 		rt.state["modes"] = modes
-	case "config_option_update":
-		if options, ok := update["configOptions"].([]any); ok {
+	case effect.hasConfig:
+		if options, ok := effect.configOptions.([]any); ok {
 			rt.applyConfigOptionsLocked(options)
 		}
-	case "available_commands_update":
-		rt.state["availableCommands"] = normalizeACPCommands(update["availableCommands"])
-	case "tool_call":
+	case kind == "available_commands_update":
+		rt.state["availableCommands"] = effect.commands
+	case kind == "tool_call":
 		if id := fmt.Sprint(update["toolCallId"]); id != "" {
 			rt.toolStarted[id] = rt.manager.h.store.now()
 		}
-	case "tool_call_update":
+	case kind == "tool_call_update":
 		id, status := fmt.Sprint(update["toolCallId"]), fmt.Sprint(update["status"])
 		if id != "" && (status == "completed" || status == "failed") && !rt.toolRecorded[id] && rt.userID != "" {
 			rt.toolRecorded[id] = true
@@ -1436,18 +1445,22 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	rt.mu.Unlock()
 	eventCtx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), 5*time.Second)
 	defer cancel()
-	_, eventErr := rt.manager.h.store.AppendEvent(eventCtx, rt.tenantID, rt.agentID, rt.sid, "session_update", optionalString(run), update)
-	if eventErr != nil {
-		_ = rt.close(errors.New("ACP update persistence failed"))
-		return
+	for _, event := range effect.events {
+		if event.Type == "run_status" {
+			event.Payload["runId"] = run
+		}
+		if _, err := rt.manager.h.store.AppendEvent(eventCtx, rt.tenantID, rt.agentID, rt.sid, event.Type, optionalString(run), event.Payload); err != nil {
+			_ = rt.close(errors.New("ACP update persistence failed"))
+			return
+		}
 	}
 	if usage != nil && rt.manager.h.deps.RecordUsage != nil {
 		_ = rt.manager.h.deps.RecordUsage(eventCtx, *usage)
 	}
-	if update["sessionUpdate"] == "current_mode_update" || update["sessionUpdate"] == "config_option_update" || update["sessionUpdate"] == "available_commands_update" {
+	if effect.modeID != "" || effect.hasConfig || kind == "available_commands_update" {
 		_ = rt.persistSnapshot(rt.manager.h.deps.RunContext())
 	}
-	if (update["sessionUpdate"] == "current_mode_update" || update["sessionUpdate"] == "config_option_update") && rt.auditedClaudeACP() && rt.approvalUpdatePending.CompareAndSwap(false, true) {
+	if (effect.modeID != "" || effect.hasConfig) && rt.auditedClaudeACP() && rt.approvalUpdatePending.CompareAndSwap(false, true) {
 		// Keep response parsing available while a policy check closes the process.
 		go func() {
 			defer rt.approvalUpdatePending.Store(false)
@@ -1861,7 +1874,11 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 	}
 	rt.mu.Unlock()
 	if mode, ok := patch["modeId"].(string); ok && mode != "" {
-		method, params["modeId"] = "session/set_mode", mode
+		if modeConfigID != "" {
+			method, params["configId"], params["value"] = "session/set_config_option", modeConfigID, mode
+		} else {
+			method, params["modeId"] = "session/set_mode", mode
+		}
 	}
 	if model, ok := patch["modelId"].(string); ok && model != "" {
 		if preferModelConfigOption && modelConfigID != "" {
@@ -1902,7 +1919,7 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 			}
 		} else if mode, ok := patch["modeId"].(string); ok && mode != "" && modeConfigID != "" {
 			result = map[string]any{}
-			if fallbackErr := rt.call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": modeConfigID, "value": mode}, &result); fallbackErr != nil {
+			if fallbackErr := rt.call(ctx, "session/set_mode", map[string]any{"sessionId": sessionID, "modeId": mode}, &result); fallbackErr != nil {
 				return fallbackErr
 			}
 		} else {
@@ -2048,7 +2065,8 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	if !rt.beginOperation() {
 		return errACPRuntimeBusy
 	}
-	defer rt.endOperation()
+	finishOperation := sync.OnceFunc(rt.endOperation)
+	defer finishOperation()
 	rt.mu.Lock()
 	if rt.acpSessionID == "" || rt.state["authRequired"] == true {
 		rt.mu.Unlock()
@@ -2081,6 +2099,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	rt.turnDone = ctx.Done()
 	rt.firstUpdate = acpPhase(ctx, "prompt.first_update")
 	rt.assistant.Reset()
+	rt.assistantID, rt.thoughtID = newEventID(), newEventID()
 	rt.state["state"] = "active"
 	delete(rt.state, "error")
 	warning, _ := rt.state["historyWarning"].(string)
@@ -2145,7 +2164,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 		return err
 	}
 	rt.mu.Lock()
-	text := rt.assistant.String()
+	text, messageID := rt.assistant.String(), rt.assistantID
 	rt.currentRunID, rt.turnDone, rt.firstUpdate = "", nil, nil
 	select {
 	case <-rt.done: // close already recorded the terminal lifecycle state
@@ -2165,13 +2184,20 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 		return ctx.Err()
 	}
 	if result["stopReason"] == "cancelled" {
+		finishOperation()
 		return rt.manager.h.store.FinishRun(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, runID, "cancelled", nil, nil)
 	}
 	if strings.HasPrefix(rt.sid, acpTaskPrefix) && result["stopReason"] != "end_turn" {
 		return fmt.Errorf("ACP stopped: %v", result["stopReason"])
 	}
-	_, err = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "assistant_message", &runID, map[string]any{"content": text, "provider": "acp", "stopReason": result["stopReason"]})
+	if text != "" || strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		_, err = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "assistant_message", &runID, map[string]any{"messageId": messageID, "content": text, "provider": "acp", "stopReason": result["stopReason"]})
+	}
 	if err == nil {
+		rt.recordCredentialRefresh(ctx)
+		// FinishRun exposes an idle session to new HTTP requests immediately.
+		// Drop the adapter lease first so the next prompt cannot race teardown.
+		finishOperation()
 		err = rt.manager.h.store.FinishRun(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, runID, "completed", nil, map[string]any{"runId": runID, "stopReason": result["stopReason"]})
 	}
 	return err

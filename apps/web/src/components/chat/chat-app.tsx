@@ -109,6 +109,8 @@ import {
   setAcpConfigOption, setAcpMode, setAcpModel, startAcpLogin, type AcpDeviceAttempt,
 } from "@/lib/acp";
 import { CodexDevicePanel } from "@/components/space-acp-panel";
+import { acpAdapterId } from "@zakura/shared";
+import { replayACPHistory } from "@/lib/acp-history";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
 import { grokVerificationLink, loginFailure, loginNeedsAccountCheck, watchAcpLogin } from "@/lib/acp-login";
 import {
@@ -799,7 +801,7 @@ export function ChatApp() {
     ? (sessions.find((s) => s.id === sessionId) ?? null)
     : null;
   const visibleEvents = useMemo(
-    () => (sessionMatchesAgent ? events : []),
+    () => (sessionMatchesAgent ? replayACPHistory(events) : []),
     [sessionMatchesAgent, events],
   );
   // Older cloud sessions may have a null/undefined origin after schema
@@ -1387,7 +1389,7 @@ export function ChatApp() {
     const res = await listCloudSessions(targetAgent, { kinds, limit: 200 });
     if (revision !== listRevision.current || acpAuthAgentRef.current !== targetAgent) return [];
     const server = res.sessions.find(item => item.id === sessionIdRef.current);
-    if (server && server.lastSeq > seqRef.current && server.activeRunId) feedRef.current?.confirm(seqRef.current);
+    if (server) feedRef.current?.advanced(server.lastSeq);
     setSessions((prev) => {
       // A slow sidebar response must not remove a deep-linked session or roll back its metadata.
       const current = prev.find(item => item.id === sessionIdRef.current);
@@ -1942,17 +1944,22 @@ export function ChatApp() {
 
   // 首屏未撑满视口时继续回拉，避免「还有历史但滚不到顶」
   useEffect(() => {
-    if (!scrollEl || !hasMoreHistory || loadingOlder) return;
+    if (!hasMoreHistory || loadingOlder) return;
     // 切换会话期间跳过：此时视口里是骨架屏，高度必然「没撑满」，
     // 会立刻对着上一个会话的 hasMoreHistory 再发一次回拉请求，
     // 和正在进行的切换抢带宽、抢渲染。
     if (switchingSession) return;
-    if (scrollEl.scrollHeight <= scrollEl.clientHeight + 48) {
+    // A streamed turn can span several pages. Its anchor may be older than
+    // the tail page, in which case the empty view has no scroll container.
+    if ((emptyConversation && !botTab && !isGatewaySession) || (scrollEl && scrollEl.scrollHeight <= scrollEl.clientHeight + 48)) {
       void loadOlderMessages();
     }
   }, [
     scrollEl,
     hasMoreHistory,
+    emptyConversation,
+    botTab,
+    isGatewaySession,
     loadingOlder,
     switchingSession,
     events.length,
@@ -2225,7 +2232,7 @@ export function ChatApp() {
         }
         // The server may read session metadata before the events in this same GET.
         // Do not let a pre-terminal snapshot hide an end/error or a newer start.
-        if (page.session && (page.session.lastSeq >= seq || !page.events.length)) {
+        if (page.session && page.session.lastSeq >= seq) {
           setCheckedRun({ sid: sessionId, seq, id: page.session.activeRunId ?? null });
         }
       },
@@ -2259,8 +2266,13 @@ export function ChatApp() {
     };
     window.addEventListener("offline", offline);
     window.addEventListener("online", online);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void feed.check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     if (!navigator.onLine) offline();
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
       feed.close();
@@ -4456,11 +4468,12 @@ export function ChatApp() {
                   关闭进程
                 </Button>
               </div>
-              {draftRuntimeId === "codex"
+              {acpAdapterId(draftRuntimeId) === "codex"
                 && (acpRuntime?.authRequired
                   || acpRuntime?.state === "auth_required"
                   || (acpRuntime?.state === "error" && acpRuntime?.error?.includes("another profile authentication is active"))) ? (
                 <CodexDevicePanel
+                  profileId={draftRuntimeId}
                   key={sessionId}
                   agentId={agentId}
                   disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}

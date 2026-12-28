@@ -204,15 +204,21 @@ func (s *Service) Cancel(ctx context.Context, tenant, agent, session string) (Ru
 	if live := s.lookupRun(runID); live != nil {
 		live.cancelRequested.Store(true)
 		live.cancel()
-		if sess.Kind != "acp" {
-			select {
-			case <-live.done:
-			case <-time.After(s.cancelGrace):
-			case <-ctx.Done():
-			}
-			if run, err := s.store.GetRun(context.WithoutCancel(ctx), tenant, agent, session, runID); err == nil && run.Status != "running" && run.Status != "queued" {
-				return run, nil
-			}
+		settled := false
+		select {
+		case <-live.done:
+			settled = true
+		case <-time.After(s.cancelGrace):
+		case <-ctx.Done():
+		}
+		// An ACP cancel is a notification. Keep the run active until the
+		// original prompt has acknowledged it or its transport has closed.
+		// executeTurn owns settlement and queue admission even if HTTP leaves.
+		if !settled && sess.Kind == "acp" {
+			return s.store.GetRun(context.WithoutCancel(ctx), tenant, agent, session, runID)
+		}
+		if run, err := s.store.GetRun(context.WithoutCancel(ctx), tenant, agent, session, runID); err == nil && run.Status != "running" && run.Status != "queued" {
+			return run, nil
 		}
 	}
 	// Settle the run captured above, never whichever run has become active

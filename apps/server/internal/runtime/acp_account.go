@@ -3,10 +3,125 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
+
+var acpLabelPattern = regexp.MustCompile(`^[\pL\pN][\pL\pN ._+-]{0,39}$`)
+
+// Display hints only. Never use a decoded claim to authorize or select a HOME.
+// Omit email domains and all credential fields.
+func acpLoginLabel(fields map[string]json.RawMessage, identity string) string {
+	if identity == "providers" {
+		if len(fields) != 1 {
+			return ""
+		}
+		for _, raw := range fields {
+			var provider map[string]json.RawMessage
+			if json.Unmarshal(raw, &provider) != nil {
+				return ""
+			}
+			return acpLoginLabel(provider, "id-token")
+		}
+	}
+	if identity != "id-token" && identity != "profile" {
+		return ""
+	}
+	var tokens struct {
+		ID string `json:"id_token"`
+	}
+	_ = json.Unmarshal(fields["tokens"], &tokens)
+	if tokens.ID == "" {
+		_ = json.Unmarshal(fields["id_token"], &tokens.ID)
+	}
+	sources := []map[string]json.RawMessage{fields}
+	for _, key := range []string{"account", "user", "metadata"} {
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(fields[key], &nested) == nil {
+			sources = append(sources, nested)
+		}
+	}
+	if parts := strings.Split(tokens.ID, "."); identity == "id-token" && len(parts) == 3 && len(parts[1]) < 32768 {
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var claims map[string]json.RawMessage
+		if err == nil && json.Unmarshal(raw, &claims) == nil {
+			sources = append(sources, claims)
+		}
+	}
+	for _, source := range sources {
+		for _, key := range []string{"username", "preferred_username", "login", "email", "name"} {
+			var value string
+			if json.Unmarshal(source[key], &value) != nil {
+				continue
+			}
+			value, _, _ = strings.Cut(strings.TrimSpace(value), "@")
+			if acpLabelPattern.MatchString(value) && !strings.HasPrefix(value, "sk-") && acpRedactSecrets(value) == value {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func (h *handler) acpHomeScope(runner *runnerSession, exec *resolvedExecution, actor, profile, mode string) string {
+	var instance string
+	var generation int64
+	if exec.workspace != nil {
+		instance, generation = exec.workspace.Target.InstanceID, exec.workspace.Target.Generation
+	}
+	return acpHomeMAC(h.deps.Secret, "scope", exec.computer.TenantID, exec.spaceID, actor, exec.nodeID, acpRunnerIncarnation(runner), exec.computer.ID, instance, generation, profile, mode)
+}
+
+// Keep provider identity scoped to the viewer. Only explicit aliases go into
+// the shared Space configuration and survive a change of signed-in account.
+func (h *handler) accountConfig(ctx context.Context, s Space, raw map[string]any) map[string]any {
+	response := acpConfigResponse(raw)
+	profiles := response["profiles"].([]acpPublicProfile)
+	parsed := parseACPConfig(raw)
+	actor := acpHomeActor(ctx, Session{})
+	byScope := map[string]int{}
+	var runner *runnerSession
+	var exec *resolvedExecution
+	var scopes []string
+	for i, p := range profiles {
+		setup := parsed.Agents[p.ID]
+		if setup.DisplayName != "" || acpAdapterID(p.ID) == p.ID || setup.ModelProvider != "native" || (setup.SetupMode != "oauth" && setup.SetupMode != "self") {
+			continue
+		}
+		if runner == nil {
+			var err error
+			runner, exec, err = h.acpSpaceRunner(ctx, s.TenantID, s.ID)
+			if err != nil {
+				return response
+			}
+		}
+		scope := h.acpHomeScope(runner, exec, actor, p.ID, setup.SetupMode)
+		byScope[scope] = i
+		scopes = append(scopes, scope)
+	}
+	if len(scopes) == 0 {
+		return response
+	}
+	var rows []struct {
+		ScopeHash    string `gorm:"column:scope_hash"`
+		AccountLabel string `gorm:"column:account_label"`
+	}
+	if err := h.deps.Gorm.WithContext(ctx).Table("acp_active_homes").Select("scope_hash,account_label").Where("scope_hash IN ?", scopes).Scan(&rows).Error; err != nil {
+		return response
+	}
+	for _, row := range rows {
+		if i, ok := byScope[row.ScopeHash]; ok && acpLabelPattern.MatchString(row.AccountLabel) {
+			base, _ := acpBuiltinProfile(acpAdapterID(profiles[i].ID))
+			profiles[i].DisplayName = base.DisplayName + " · " + row.AccountLabel
+		}
+	}
+	return response
+}
 
 // initialize may contain environment, account and credential details. Keep only
 // an explicit boolean on this process. An advertised method is normally a

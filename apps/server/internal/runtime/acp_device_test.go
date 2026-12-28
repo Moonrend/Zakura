@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 type deviceRoundTripper func(*http.Request) (*http.Response, error)
@@ -81,7 +82,7 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 				close(rig.blockWrite)
 				<-rig.resumeWrite
 			}
-			if params["spaceId"] != space.ID || !regexp.MustCompile(`^/\.zakura/acp/codex/managed/[a-f0-9]{48}/\.codex/auth\.json$`).MatchString(params["path"].(string)) || !rig.fs.dirs[path.Dir(path.Dir(params["path"].(string)))] || params["mode"] != float64(384) || params["atomic"] != true {
+			if params["spaceId"] != space.ID || !regexp.MustCompile(`^/\.zakura/acp/codex(\.p-[0-9a-f]{16})?/managed/[a-f0-9]{48}/\.codex/auth\.json$`).MatchString(params["path"].(string)) || !rig.fs.dirs[path.Dir(path.Dir(params["path"].(string)))] || params["mode"] != float64(384) || params["atomic"] != true {
 				return nil, fmt.Errorf("unsafe write target")
 			}
 			raw, _ := base64.StdEncoding.DecodeString(params["base64"].(string))
@@ -149,7 +150,7 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 			if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("client_id") != codexDeviceClientID || r.Form.Get("code") != "authorization-secret" || r.Form.Get("code_verifier") != "verifier-secret" || r.Form.Get("redirect_uri") != codexDeviceIssuer+"/deviceauth/callback" {
 				return nil, fmt.Errorf("invalid OAuth exchange contract")
 			}
-			jwt := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account-1"}}`)) + ".signature"
+			jwt := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"example-user@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"account-1"}}`)) + ".signature"
 			body, _ := json.Marshal(map[string]any{"expires_in": 3600, "id_token": jwt, "access_token": "access-secret", "refresh_token": "refresh-secret"})
 			return deviceResponse(200, string(body)), nil
 		default:
@@ -171,6 +172,65 @@ func (r *deviceTestRig) start(t *testing.T) acpDevicePublic {
 		t.Fatal(err)
 	}
 	return a
+}
+
+func TestACPIndependentDeviceAccounts(t *testing.T) {
+	r := newDeviceTestRig(t)
+	ctx := context.Background()
+	ids := []string{"codex.p-1111111111111111", "codex.p-2222222222222222"}
+	entries := map[string]any{}
+	for _, id := range ids {
+		entries[id] = map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}
+	}
+	raw := map[string]any{"agents": entries}
+	if err := r.h.saveSpaceACP(ctx, "tenant", r.space.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	homes := map[string]bool{}
+	for _, id := range ids {
+		if acpAdapterImage(id, "") != acpAdapterImage("codex", "") {
+			t.Fatal("image not shared")
+		}
+		attempt, err := r.h.startACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, id)
+		if err != nil || attempt.Status != "pending" {
+			t.Fatal(err, attempt.Status)
+		}
+		r.advance(6 * time.Second)
+		result, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, id, attempt.AttemptID)
+		if err != nil || result.Status != "success" {
+			t.Fatal(err, result.Status, result.Error)
+		}
+		target, err := r.h.codexDeviceTarget(ctx, "tenant", r.space.ID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.setup.DisplayName = "renamed"
+		b, err := r.h.lookupACPHome(ctx, target.runner, target.exec, target.setup, "user:user", false)
+		if err != nil || b.candidate || homes[b.fs.home] || !strings.Contains(b.fs.home, "/"+id+"/") {
+			t.Fatal("account directory not restored", err)
+		}
+		var stored string
+		if err := r.h.deps.DB.QueryRow("SELECT account_label FROM acp_active_homes WHERE scope_hash=?", b.record.ScopeHash).Scan(&stored); err != nil || stored != "example-user" {
+			t.Fatal("missing display hint", stored, err)
+		}
+		homes[b.fs.home] = true
+	}
+	for _, user := range []string{"user", "other-user"} {
+		viewer := httpx.WithPrincipal(ctx, httpx.Principal{TenantID: "tenant", UserID: user})
+		if _, _, err := r.h.acpSpaceRunner(viewer, r.space.TenantID, r.space.ID); err != nil {
+			t.Fatal("account viewer", err)
+		}
+		view := r.h.accountConfig(viewer, r.space, raw)
+		matches := 0
+		for _, p := range view["profiles"].([]acpPublicProfile) {
+			if strings.HasSuffix(p.DisplayName, " · example-user") {
+				matches++
+			}
+		}
+		if user == "user" && matches != 2 || user != "user" && matches != 0 {
+			t.Fatalf("viewer %s saw %d account labels", user, matches)
+		}
+	}
 }
 
 func TestCodexDeviceFlowKeepsSecretsServerSideAndSavesPrivateHOME(t *testing.T) {

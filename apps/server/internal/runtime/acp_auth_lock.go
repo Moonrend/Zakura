@@ -310,7 +310,7 @@ func (h *handler) acpAuthLockTransient(ctx context.Context, tenant, space, profi
 }
 
 func (h *handler) settlePendingACPDeviceAttempt(ctx context.Context, tenant, space, profile string, targets ...*resolvedExecution) bool {
-	if profile != "codex" {
+	if acpAdapterID(profile) != "codex" {
 		return false
 	}
 	instance := ""

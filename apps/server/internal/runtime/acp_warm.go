@@ -63,7 +63,7 @@ func newACPWarmPool() *acpWarmPool {
 func (p *acpWarmPool) candidate(ctx context.Context, remote *remoteWorkspace, exec *resolvedExecution, space Space, agent Agent, sess Session, setup acpSetup, imageID, cwd string, env map[string]string, files [32]byte) *acpShell {
 	// The entrypoint, disposable locations and absence of extra persistent
 	// volumes have been tested only for this bundled adapter.
-	if p == nil || p.limit == 0 || setup.ID != "codex" || setup.SetupMode != "oauth" || setup.ModelProvider != "native" || acpHasNativeCredentials(setup) ||
+	if p == nil || p.limit == 0 || acpAdapterID(setup.ID) != "codex" || setup.SetupMode != "oauth" || setup.ModelProvider != "native" || acpHasNativeCredentials(setup) ||
 		len(setup.Env) > 0 || len(setup.Args) > 0 || setup.Command != "" || setup.PinnedVersion != "" || !strings.HasPrefix(imageID, "sha256:") || len(imageID) != 71 {
 		return nil
 	}

@@ -20,7 +20,70 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestGatewaySilentStreamingProvider(t *testing.T) {
+	for _, stage := range []string{"headers", "heartbeat", "after-commit"} {
+		t.Run(stage, func(t *testing.T) {
+			var requests, retries atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				if stage == "headers" {
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if stage == "after-commit" {
+					_, _ = io.WriteString(w, "data: result\n\n")
+				}
+				for {
+					_, _ = io.WriteString(w, ": ok\n\ndata: { \"type\": \"ping\" }\n\ndata: \n\n")
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, gatewayRetryKey{}, func(int) { retries.Add(1) })
+			g := NewGateway(NewStore(testDeps(t)))
+			g.streamHeaderTimeout, g.streamIdleTimeout = 150*time.Millisecond, 100*time.Millisecond
+			resp, err := g.doCandidate(ctx, "tenant", "chat", []byte(`{"stream":true}`), ModelRoute{Model: "m"}, Upstream{Protocol: "openai", Config: raw(map[string]any{"baseUrl": server.URL})})
+			if stage == "after-commit" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, readErr := io.ReadAll(resp.Body)
+				if !errors.Is(readErr, errGatewayNoProgress) || !bytes.HasPrefix(data, []byte("data: result")) {
+					t.Fatalf("committed read %v", readErr)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "time") {
+				t.Fatalf("unexpected timeout %v", err)
+			}
+			want := int32(1)
+			if stage == "headers" {
+				want = 2
+			}
+			if ctx.Err() != nil || requests.Load() != want || retries.Load() != want-1 {
+				t.Fatalf("requests=%d retries=%d context=%v", requests.Load(), retries.Load(), ctx.Err())
+			}
+		})
+	}
+}
+
 func TestGatewayStreamCommitFramingAndReplay(t *testing.T) {
+	for _, prefix := range []string{": keep-alive\n\n", "event: ping\r\ndata: {}\r\n\r\n", "data: {\"type\":\"ping\"}\n\n"} {
+		if _, err := commitStream(io.NopCloser(strings.NewReader(prefix + "event: error\ndata: failed\n\n"))); err == nil {
+			t.Fatal("heartbeat masked upstream error")
+		}
+		if _, err := commitStream(io.NopCloser(strings.NewReader(prefix))); err == nil {
+			t.Fatal("heartbeat committed an empty stream")
+		}
+	}
 	for _, first := range []string{
 		"data: first\n\n", "data: first\r\n\r\n",
 		"data: " + strings.Repeat("x", 4096-6) + "\n\n",

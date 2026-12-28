@@ -3,10 +3,11 @@
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { SpaceSettingsSection } from "@/components/space-settings-section";
+import { RuntimeIcon } from "@/components/chat/runtime-icon";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronRight, Download, Loader2, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, Loader2, Plus, RefreshCw, Terminal, Trash2, Users } from "lucide-react";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   SettingsRow,
@@ -45,6 +46,7 @@ import {
 } from "@/components/ui/select";
 import {
   fetchAcpConfig,
+  addAcpInstance,
   saveAcpConfig,
   fetchAcpDeviceLogin,
   startAcpDeviceLogin,
@@ -53,7 +55,6 @@ import {
   fetchAcpAuthRecovery,
   acknowledgeAcpAuthRecovery,
   type AcpAuthRecovery,
-  probeAcpAdapter,
   installAcpAdapter,
   fetchAcpAdapterInstalls,
   fetchAcpAdapterStatus,
@@ -69,6 +70,9 @@ import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
   acpManualSetupCommand,
+  acpAdapterId,
+  acpAgentByProfile,
+  lookupBuiltinAcpProfile,
   isMaskedAcpSecret,
   missingRequiredAcpField,
   parseAcpAgentSetup,
@@ -93,6 +97,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [adapterId, setAdapterId] = useState<string | null>(null);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [guideId, setGuideId] = useState<string | null>(null);
   const [customId, setCustomId] = useState("");
   const [customDialogOpen, setCustomDialogOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -105,7 +115,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const requestedInstallsRef = useRef(new Set<string>());
   const notifiedInstallsRef = useRef(new Set<string>());
   const [installOutput, setInstallOutput] = useState<string | null>(null);
-  const [probeResults, setProbeResults] = useState<Record<string, { installed: boolean; output: string }>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [authRecoveryVersion, setAuthRecoveryVersion] = useState(0);
 
@@ -169,7 +178,10 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   useEffect(() => {
     if (!hasActiveInstall) return;
     let stopped = false;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const installs = await fetchAcpAdapterInstalls({ spaceId: id });
         if (!stopped && Array.isArray(installs)) {
@@ -179,7 +191,10 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             // server-side job returns. Otherwise this poll can win the race and
             // make a rebuild click look like it did nothing.
             for (const [profileId, job] of Object.entries(current)) {
-              if (!next[profileId] && job.message.startsWith("正在提交")) {
+              const incoming = next[profileId];
+              if (job.message.startsWith("正在提交") || !incoming ||
+                  Date.parse(incoming.startedAt) < Date.parse(job.startedAt) ||
+                  (incoming.startedAt === job.startedAt && (job.state === "completed" || job.state === "failed"))) {
                 next[profileId] = job;
               }
             }
@@ -189,6 +204,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       } catch {
         // A transient poll failure must not turn a healthy background pull into
         // a user-visible install failure. The next tick will retry.
+      } finally {
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void poll(), 600);
@@ -209,7 +226,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       notifiedInstallsRef.current.add(key);
       if (job.state === "completed") {
         toast.success("适配器镜像已就绪");
-        setInstallOutput(job.output ?? "镜像拉取及安装完成");
       } else {
         toast.error(safeConnectionText(job.error ?? job.message ?? "适配器安装失败"));
         setInstallOutput(job.error ?? job.message);
@@ -258,19 +274,31 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     setTerminalOpen(true);
   }
 
-  async function handleProbe(profileId: string) {
+  async function addProfile(profile: AcpPublicProfile, mode: AcpSetupMode, routed = false) {
+    if (creating) return;
+    setCreating(true);
     try {
-      const result = await probeAcpAdapter({ spaceId: id }, profileId);
-      setProbeResults((prev) => ({ ...prev, [profileId]: result }));
-      if (result.installed) {
-        toast.success(`${profileId} 已就绪`);
-      } else {
-        toast.info(`${profileId} 未安装`);
-      }
-    } catch (err) {
-      toast.error(safeConnectionText(err));
+      const instance = await addAcpInstance(id, profile.id, mode, routed, getAdapterInstallInfo(profile.id).status?.pinnedVersion);
+      await load();
+      setGuideId(instance);
+    } catch (error) {
+      toast.error(safeConnectionText(error instanceof Error ? error.message : String(error)));
+    } finally {
+      setCreating(false);
     }
   }
+
+  useEffect(() => {
+    if (!guideId || !config) return;
+    const profile = profiles.find(p => p.id === guideId);
+    const setup = config.agents[guideId];
+    if (!profile || !setup || !setup.enabled || selectedId) return;
+    setSelectedId(guideId);
+    const adapter = acpAdapterId(guideId);
+    if (setup.modelProvider === "native" && setup.setupMode !== "api_key" && adapter !== "codex" && adapter !== "claude-code" && acpManualSetupCommand(adapter).command[0] !== "bash") {
+      openTerminal(profile);
+    }
+  }, [config, guideId, profiles, selectedId]);
 
   async function handleInstall(profileId: string, isUpdate = false, isRebuild = false) {
     setInstallOutput(null);
@@ -300,7 +328,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       const job = result.install;
       requestedInstallsRef.current.add(`${job.profileId}:${job.startedAt}`);
       setInstallJobs((current) => ({ ...current, [job.profileId]: job }));
-      toast.success(job.state === "queued" ? "已加入镜像拉取队列" : "正在拉取镜像");
+      if (job.state !== "completed") toast.info("正在准备适配器镜像");
     } catch (err) {
       setInstallJobs((current) => {
         if (current[profileId]?.startedAt !== optimisticStartedAt) return current;
@@ -341,10 +369,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     // adapter rendered as "not installed" with a button that POSTed to a
     // nonexistent id.
     const status = adapterStatuses.find(
-      (a) => a.profileId === profileId || a.id === profileId,
+      (a) => a.profileId === acpAdapterId(profileId),
     );
-    const probe = probeResults[profileId];
-    return { status, probe };
+    return { status };
   }
 
   if (!config) {
@@ -367,6 +394,27 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     ? profiles
     : Object.values(config.agents).map((s) => publicProfileForSetup(s));
   const selectedProfile = selectedId ? (catalog.find((p) => p.id === selectedId) ?? null) : null;
+  const selectedAdapter = acpAdapterId(selectedId ?? "");
+  const accounts = catalog.filter(p => config.agents[p.id]);
+  const accountsFor = (id: string) => accounts.filter(p => acpAdapterId(p.id) === id);
+  const adapters = catalog.filter(p => p.managed && p.id === acpAdapterId(p.id))
+    .map(p => lookupBuiltinAcpProfile(p.id) ?? p);
+  const installed = [...adapters.filter(p => accountsFor(p.id).length || installJobs[p.id] || getAdapterInstallInfo(p.id).status?.imageReady),
+    ...accounts.filter(p => !p.managed)];
+  const choices = adapters.filter(p => `${p.id} ${p.displayName}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const adapter = adapters.find(p => p.id === adapterId);
+  const registry = adapter && acpAgentByProfile(adapter.id);
+  const job = adapter && installJobs[adapter.id];
+  const preparing = job?.state === "queued" || job?.state === "pulling";
+  const ready = Boolean(adapter && (getAdapterInstallInfo(adapter.id).status?.imageReady || (job?.state === "completed" && requestedInstallsRef.current.has(`${adapter.id}:${job.startedAt}`))));
+  const members = adapter ? accountsFor(adapter.id) : [];
+  const openAdapter = (profile: AcpPublicProfile, download = false) => {
+    if (!profile.managed) { setSelectedId(profile.id); return; }
+    setAdding(false);
+    setAdapterId(profile.id);
+    setAccountsOpen(false);
+    if (download) void handleInstall(profile.id);
+  };
   const selectedSetup: AcpAgentSetup = selectedProfile
     ? (config.agents[selectedProfile.id] ?? defaultSetupForProfile(selectedProfile))
     : parseAcpAgentSetup("_unused", { enabled: false, setupMode: "api_key" });
@@ -431,33 +479,23 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setCustomDialogOpen(true)}
+              onClick={() => { setSearch(""); setAdding(true); }}
+              disabled={creating || status === "dirty" || status === "saving"}
             >
               <Plus className="size-3.5" />
-              添加自定义命令
+              添加 ACP
             </Button>
           </div>
         }
       >
         <div className="divide-y">
-          {catalog.map((profile) => {
-            const setup = config.agents[profile.id] ?? defaultSetupForProfile(profile);
-            const row = rowState(profile, setup);
-            const { status: adapterStatus, probe } = getAdapterInstallInfo(profile.id);
+          {!installed.length && <p className="py-6 text-sm text-muted-foreground">点击「添加 ACP」下载镜像，然后在「管理账户」中登录。</p>}
+          {installed.map((profile) => {
+            const { status: adapterStatus } = getAdapterInstallInfo(profile.id);
             const installJob = installJobs[profile.id];
             const isInstalling =
               installJob?.state === "queued" || installJob?.state === "pulling";
-            const isInstalled = probe?.installed || (adapterStatus?.installed?.length ?? 0) > 0;
-            const hasUpdate = adapterStatus?.updateAvailable;
-            const isContainer = adapterStatus?.source === "container";
-            const imageMissing = isContainer && adapterStatus?.imageReady === false;
-            const needsPrepare = imageMissing && !isInstalling;
-            const canRebuild = isContainer && !imageMissing && !isInstalling;
-
-            const detail = isInstalling ? null
-              : row === "on_needs_config" ? "待配置"
-              : hasUpdate && !isContainer && adapterStatus?.latest ? `可更新至 ${adapterStatus.latest}`
-              : null;
+            const count = accountsFor(profile.id).length;
 
             return (
               <div
@@ -468,78 +506,22 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                   type="button"
                   className="absolute inset-0 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={profile.displayName}
-                  onClick={() => setSelectedId(profile.id)}
+                  onClick={() => openAdapter(profile)}
                 />
+                <RuntimeIcon id={profile.id} className="pointer-events-none size-4 text-muted-foreground" />
                 <span className="pointer-events-none min-w-0 flex-1 basis-40">
                   <span className="block truncate text-sm font-medium">
                     {profile.displayName || profile.id}
                   </span>
-                  {detail && <span className="mt-1 block text-sm text-muted-foreground">{detail}</span>}
+                  <span className="block text-xs text-muted-foreground">
+                    {profile.managed ? `${count} 个账户 · ${isInstalling ? "正在下载" : adapterStatus?.imageReady ? "镜像已就绪" : adapterStatus?.imageReady === false ? "待下载" : "镜像待检查"}` : "自定义命令"}
+                  </span>
                 </span>
-                <div className="relative z-10 flex shrink-0 items-center gap-2">
-                  {setup.enabled && !isContainer && (hasUpdate || !isInstalled) && !isInstalling ? (
-                    <Button
-                      type="button"
-                      variant={hasUpdate ? "default" : "outline"}
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleInstall(profile.id, Boolean(hasUpdate));
-                      }}
-                    >
-                      {hasUpdate ? <RefreshCw className="size-3" /> : <Download className="size-3" />}
-                      {hasUpdate ? "更新" : "安装"}
-                    </Button>
-                  ) : null}
-                  {setup.enabled && needsPrepare ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleInstall(profile.id, false);
-                      }}
-                    >
-                      <Download className="size-3" />
-                      拉取镜像
-                    </Button>
-                  ) : null}
-                  {setup.enabled && canRebuild ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleInstall(profile.id, false, true);
-                      }}
-                    >
-                      <RefreshCw className="size-3" />
-                      重建
-                    </Button>
-                  ) : null}
+                <div className="pointer-events-none flex shrink-0 items-center gap-2">
                   {isInstalling ? (
                     <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
                   ) : null}
                   <ChevronRight className="pointer-events-none size-4 text-muted-foreground/60" />
-                  <Switch
-                    checked={setup.enabled}
-                    aria-label={`启用 ${profile.displayName}`}
-                    onCheckedChange={(enabled) => {
-                      const nextSetup: AcpAgentSetup =
-                        enabled && shouldDefaultToZakuraRoute(profile, setup)
-                          ? { ...setup, enabled, modelProvider: "zakura" }
-                          : { ...setup, enabled };
-                      upsert(nextSetup, true);
-                      if (enabled && missingRequiredAcpField(profile, nextSetup)) {
-                        setSelectedId(profile.id);
-                      }
-                    }}
-                  />
                 </div>
                 {installJob &&
                 (installJob.state === "queued" ||
@@ -578,10 +560,100 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         </div>
       </SpaceSettingsSection>
 
+      <Dialog open={adding} onOpenChange={open => { if (!creating) setAdding(open); }}>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-3 overflow-hidden rounded-md sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>添加 ACP</DialogTitle>
+            <DialogDescription>先准备镜像，再管理账户。同一代理只需下载一次。</DialogDescription>
+          </DialogHeader>
+          <Input aria-label="搜索 ACP" placeholder="搜索代理" value={search} onChange={e => setSearch(e.target.value)} />
+          <div className="min-h-0 divide-y overflow-y-auto" aria-busy={creating}>
+            {!choices.length && <p className="py-5 text-sm text-muted-foreground">未找到匹配的代理</p>}
+            {choices.map(profile => {
+              const count = accountsFor(profile.id).length;
+              const cached = getAdapterInstallInfo(profile.id).status?.imageReady;
+              const active = ["pulling", "queued"].includes(installJobs[profile.id]?.state ?? "");
+              return <div key={profile.id} className="flex items-center gap-3 py-3 pr-1">
+                <RuntimeIcon id={profile.id} className="size-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{profile.displayName}</div>
+                  <div className="text-xs text-muted-foreground">{getAdapterInstallInfo(profile.id).status?.imageReady ? "镜像已就绪" : "自动准备镜像"}{count ? ` · 已添加 ${count} 个` : ""}</div>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => openAdapter(profile, !cached && !active)}>
+                  {cached ? "打开" : active ? "查看进度" : <><Download className="size-3.5" />下载镜像</>}
+                </Button>
+              </div>;
+            })}
+          </div>
+          <DialogFooter><Button variant="ghost" disabled={creating} onClick={() => { setAdding(false); setCustomDialogOpen(true); }}>添加自定义命令</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(adapter && !selectedId)} onOpenChange={open => {
+        if (!open && !creating) { setAdapterId(null); setAccountsOpen(false); }
+      }}>
+        {adapter && <DialogContent className="max-h-[85dvh] gap-4 overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 pr-5">
+              {accountsOpen ? <Button variant="ghost" size="icon" aria-label="返回代理详情" onClick={() => setAccountsOpen(false)}><ArrowLeft /></Button> : <RuntimeIcon id={adapter.id} />}
+              {adapter.displayName}{accountsOpen && " · 管理账户"}
+            </DialogTitle>
+            <DialogDescription>{accountsOpen ? "账户分别保存登录信息和会话文件。在新对话中展开代理即可选择账户。" : adapter.description || "管理适配器镜像和登录账户"}</DialogDescription>
+          </DialogHeader>
+          {!accountsOpen ? <>
+            <div className="flex items-center justify-between gap-3 border-y py-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-sm font-medium">{preparing ? "正在下载镜像" : ready ? "镜像已就绪" : job?.state === "failed" ? "下载失败" : "镜像未就绪"}</div>
+                <div className="break-all font-mono text-xs text-muted-foreground">{getAdapterInstallInfo(adapter.id).status?.image ?? registry?.image}</div>
+              </div>
+              <Button size="sm" variant="outline" disabled={preparing} onClick={() => void handleInstall(adapter.id, false, ready)}>
+                {preparing ? <Loader2 className="animate-spin" /> : ready ? <RefreshCw /> : <Download />}{ready ? "重新下载" : "下载镜像"}
+              </Button>
+            </div>
+            {preparing && <ProgressLinear value={job?.percent ?? undefined} indeterminate={job?.percent == null} />}
+            {job?.state === "failed" && <p role="alert" className="break-words text-xs text-destructive">{safeConnectionText(job.error || job.message)}</p>}
+            <Button variant="ghost" className="h-10 w-full justify-start" disabled={!ready && !members.length} onClick={() => setAccountsOpen(true)}>
+              <Users />管理账户<span className="ml-auto text-muted-foreground">{members.length}</span><ChevronRight />
+            </Button>
+          </> : <>
+            <div className="divide-y">
+              {members.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">还没有账户，选择下方方式添加。</p>}
+              {members.map(member => {
+                const setup = config.agents[member.id]!;
+                return <button key={member.id} type="button" className="flex w-full items-center gap-2 rounded-sm px-1 py-3 text-left hover:bg-muted" onClick={() => setSelectedId(member.id)}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{setup.displayName || member.displayName}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {setup.modelProvider === "zakura" ? "Zakura 路由" : setupModeItems([setup.setupMode])[0]?.label}
+                      {members.some(m => m.id !== member.id && m.displayName === member.displayName) && ` · ${member.id.slice(-6)}`}
+                      {!setup.enabled ? " · 已停用" : rowState(member, setup) === "on_needs_config" ? " · 待配置" : ""}
+                    </span>
+                  </span>
+                  {config.defaultRuntime === member.id && <span className="text-xs text-muted-foreground">默认</span>}<ChevronRight className="size-4" />
+                </button>;
+              })}
+            </div>
+            <div className="space-y-2 border-t pt-3">
+              <h3 className="text-sm font-medium">添加账户</h3>
+              <div className="flex flex-wrap gap-2">
+                {setupModeItems(adapter.setupModes).sort((a,b) => Number(b.value === registry?.ui?.primary) - Number(a.value === registry?.ui?.primary)).map(item => {
+                  const flow = registry?.ui?.flows.find(f => f.mode === item.value);
+                  return <Button key={item.value} size="sm" variant={registry?.ui?.primary === item.value ? "default" : "outline"} disabled={!ready || preparing || creating || status === "saving" || status === "dirty"} onClick={() => void addProfile(adapter, item.value as AcpSetupMode)}>
+                    <Plus />{flow?.label || item.label}
+                  </Button>;
+                })}
+                {supportsAcpZakuraRoute(adapter) && <Button size="sm" variant="outline" disabled={!ready || preparing || creating || status === "saving" || status === "dirty"} onClick={() => void addProfile(adapter, "api_key", true)}><Plus />Zakura 路由</Button>}
+              </div>
+              {!ready && <p className="text-xs text-muted-foreground">请先返回代理详情下载镜像。</p>}
+            </div>
+          </>}
+        </DialogContent>}
+      </Dialog>
+
       <Sheet
         open={Boolean(selectedProfile)}
         onOpenChange={(open) => {
-          if (!open) setSelectedId(null);
+          if (!open) { setSelectedId(null); setGuideId(null); }
         }}
       >
         <SheetContent className="flex flex-col gap-0 overflow-y-auto p-0 data-[side=right]:w-full sm:max-w-xl">
@@ -600,7 +672,16 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           {selectedProfile ? (
             <>
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                {registry?.ui?.flows.filter(flow => flow.mode === (modelProvider === "zakura" ? "route" : selectedSetup.setupMode)).map(flow => (
+                  <ol key={flow.mode} className="list-inside list-decimal space-y-1 text-sm text-muted-foreground">
+                    {flow.steps.map(step => <li key={step}>{step}</li>)}
+                  </ol>
+                ))}
                 <div className="divide-y divide-border/60">
+                  <SettingsRow label="显示名称" description="自定义名称对空间成员可见。留空使用自动名称，改名不会影响已有对话。">
+                    <Input className="max-w-72" aria-label="显示名称" maxLength={80} placeholder={selectedProfile.displayName}
+                      value={selectedSetup.displayName ?? ""} onChange={e => upsert({ ...selectedSetup, displayName: e.target.value })} />
+                  </SettingsRow>
                   <SettingsRow
                     label="启用代理"
                   >
@@ -608,11 +689,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                       checked={selectedSetup.enabled}
                       aria-label={`启用 ${selectedProfile.displayName}`}
                       onCheckedChange={(enabled) => {
-                        const nextSetup: AcpAgentSetup =
-                          enabled && shouldDefaultToZakuraRoute(selectedProfile, selectedSetup)
-                            ? { ...selectedSetup, enabled, modelProvider: "zakura" }
-                            : { ...selectedSetup, enabled };
-                        upsert(nextSetup, true);
+                        upsert({ ...selectedSetup, enabled }, true);
                       }}
                     />
                   </SettingsRow>
@@ -668,7 +745,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         onValueChange={(v) => {
                           if (v === "api_key" || v === "oauth" || v === "self") {
                             upsert({ ...selectedSetup, setupMode: v }, true);
-                            if (v === "self") openTerminal(selectedProfile);
                           }
                         }}
                         items={setupModeItems(selectedProfile.setupModes)}
@@ -753,7 +829,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
 
                 {modelProvider !== "zakura" && selectedSetup.setupMode === "oauth" ? (
                   <div className="space-y-3">
-                    {selectedProfile.id === "claude-code" ? (
+                    {selectedAdapter === "claude-code" ? (
                       <>
                         <p className="text-xs text-muted-foreground">
                           在本机运行 <span className="font-mono">claude setup-token</span>{" "}
@@ -781,14 +857,17 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                           ))}
                       </>
                     ) : null}
-                    {selectedProfile.id === "codex" ? (
+                    {selectedAdapter === "codex" ? (
                       <CodexDevicePanel
-                        key={`${id}:${authRecoveryVersion}`}
+                        key={`${id}:${selectedProfile.id}:${authRecoveryVersion}`}
+                        profileId={selectedProfile.id}
+                        autoStart={guideId === selectedProfile.id}
+                        onCheckAccount={reason => { if (reason === "success") void load(); }}
                         agentId={{ spaceId: id }}
                       />
                     ) : null}
-                    {selectedProfile.id !== "claude-code" &&
-                    selectedProfile.id !== "codex" &&
+                    {selectedAdapter !== "claude-code" &&
+                    selectedAdapter !== "codex" &&
                     manualCommand ? (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
                         <p className="min-w-0 text-xs text-muted-foreground">
@@ -808,11 +887,11 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         </Button>
                       </div>
                     ) : null}
-                    {selectedProfile.id === "claude-code" ? (
+                    {selectedAdapter === "claude-code" ? (
                       <p className="text-xs text-muted-foreground">
                         也可在对话中通过 ACP 协议完成登录。
                       </p>
-                    ) : selectedProfile.id === "codex" ? (
+                    ) : selectedAdapter === "codex" ? (
                       <p className="text-xs text-muted-foreground">
                         也可在对话界面直接通过设备码完成登录。
                       </p>
@@ -851,7 +930,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 </div>
               </div>
 
-              {!selectedProfile.managed ? (
                 <SheetFooter className="mt-auto shrink-0 flex-row items-center justify-between border-t border-border/60 px-5 py-3.5">
                   <Button
                     type="button"
@@ -861,8 +939,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     onClick={() => {
                       void (async () => {
                         const ok = await confirm({
-                          title: `删除自定义 Agent「${selectedProfile.displayName}」？`,
-                          description: "已保存的命令与凭证会一并移除。",
+                          title: `移除「${selectedProfile.displayName}」？`,
+                          description: "该配置将无法继续用于旧对话。聊天记录和镜像会保留。如需以后继续使用，请改为停用。",
                           confirmLabel: "删除",
                           destructive: true,
                         });
@@ -870,8 +948,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         patch((prev) => {
                           const agents = { ...prev.agents };
                           delete agents[selectedProfile.id];
-                          return { ...prev, agents };
+                          return { ...prev, agents, defaultRuntime: prev.defaultRuntime === selectedProfile.id ? ZAKURA_RUNTIME_ID : prev.defaultRuntime };
                         }, true);
+                        setGuideId(null);
                         setSelectedId(null);
                       })();
                     }}
@@ -880,7 +959,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     删除
                   </Button>
                 </SheetFooter>
-              ) : null}
             </>
           ) : null}
         </SheetContent>
@@ -927,7 +1005,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 toast.error("标识不合法");
                 return;
               }
-              if (config.agents[nextId] || catalog.some((p) => p.id === nextId)) {
+              if (config.agents[nextId] || acpAdapterId(nextId) !== nextId || catalog.some((p) => p.id === nextId)) {
                 toast.error("该标识已存在");
                 return;
               }
@@ -981,6 +1059,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
         request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
         open={terminalOpen}
+        onExit={code => { if (code === 0) { setTerminalOpen(false); toast.success("登录已保存"); void load(); } }}
         onOpenChange={setTerminalOpen}
       />
     </div>
@@ -1088,21 +1167,6 @@ function defaultSetupForProfile(profile: AcpPublicProfile): AcpAgentSetup {
     setupMode: defaultMode,
     ...(supportsZakura ? { modelProvider: "zakura" } : {}),
   });
-}
-
-function shouldDefaultToZakuraRoute(
-  profile: AcpPublicProfile,
-  setup: AcpAgentSetup,
-): boolean {
-  if (!supportsAcpZakuraRoute(profile)) return false;
-  if (setup.command?.trim()) return false;
-  if (setup.modelProvider === "zakura") return false;
-  if (setup.setupMode !== "api_key") return false;
-  return (
-    !setup.managed.api_key?.trim() &&
-    !setup.managed.base_url?.trim() &&
-    !setup.managed.oauth_token?.trim()
-  );
 }
 
 function rowState(
@@ -1244,6 +1308,8 @@ function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
 }
 
 type DevicePanelOptions = {
+  profileId?: string;
+  autoStart?: boolean;
   disabled?: boolean;
   onCheckAccount?: (reason: "success" | "unknown") => void;
 };
@@ -1252,10 +1318,10 @@ export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & {
   // Parent settings renders a fresh target object on every render. Key by its
   // identity so polling is stable, and switching Spaces unmounts all old work.
   const targetKey = typeof agentId === "string" ? `agent:${agentId}` : `space:${agentId.spaceId}`;
-  return <CodexDeviceAttemptPanel key={targetKey} targetKey={targetKey} {...options} />;
+  return <CodexDeviceAttemptPanel key={`${targetKey}:${options.profileId}`} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: DevicePanelOptions & { targetKey: string }) {
+function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileId = "codex", autoStart }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"load" | "start" | "cancel" | null>(null);
@@ -1278,7 +1344,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     const controller = new AbortController();
     request.current = controller;
     setBusy("load");
-    void fetchAcpDeviceLogin(target(), "codex", controller.signal)
+    void fetchAcpDeviceLogin(target(), profileId, controller.signal)
       .then((existing) => {
         if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
         if (existing) setSnap(existing);
@@ -1295,7 +1361,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
       generation.current += 1;
       request.current?.abort();
     };
-  }, [target]);
+  }, [target, profileId]);
 
   useEffect(() => {
     if (!snap || snap.status !== "pending" || error || busy) return;
@@ -1309,7 +1375,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     }
     const timer = window.setTimeout(() => {
       request.current = controller;
-      void pollAcpDeviceLogin(target(), "codex", attemptId, controller.signal)
+      void pollAcpDeviceLogin(target(), profileId, attemptId, controller.signal)
         .then((next) => {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
           if (next.attemptId !== attemptId) throw new Error("设备登录尝试不匹配，请重试查询");
@@ -1335,7 +1401,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
       controller.abort();
       if (request.current === controller) request.current = null;
     };
-  }, [snap, error, busy, target]);
+  }, [snap, error, busy, target, profileId]);
 
   const start = async (reauthorize = false) => {
     if (busy || request.current) return;
@@ -1345,12 +1411,12 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     setBusy("start");
     setError(null);
     try {
-      const next = await startAcpDeviceLogin(target(), "codex", controller.signal, reauthorize);
+      const next = await startAcpDeviceLogin(target(), profileId, controller.signal, reauthorize);
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       setSnap(next);
     } catch (err) {
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
-        const existing = await fetchAcpDeviceLogin(target(), "codex", controller.signal).catch(() => null);
+        const existing = await fetchAcpDeviceLogin(target(), profileId, controller.signal).catch(() => null);
         if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
         if (existing) {
           setSnap(existing);
@@ -1365,6 +1431,13 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     }
   };
 
+  const prompted = useRef(false);
+  useEffect(() => {
+    if (!autoStart || disabled || busy || request.current || prompted.current || error || snap) return;
+    prompted.current = true;
+    void start();
+  }, [autoStart, disabled, busy, error, snap]);
+
   const cancel = async () => {
     if (!snap || snap.status !== "pending" || busy) return;
     const attemptId = snap.attemptId;
@@ -1375,7 +1448,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     setBusy("cancel");
     setError(null);
     try {
-      const result = await cancelAcpDeviceLogin(target(), "codex", attemptId, controller.signal);
+      const result = await cancelAcpDeviceLogin(target(), profileId, attemptId, controller.signal);
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       const confirmed = result.device;
       if (confirmed?.attemptId !== attemptId) throw new Error("服务端尚未确认取消");

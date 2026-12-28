@@ -102,12 +102,36 @@ test("a silent accepted send recovers by GET, and failed checks do not declare t
   await Promise.resolve();
   assert.deepEqual(seqs(), [1, 2]);
   feed.setActive(true);
-  t.mock.timers.tick(12000);
+  t.mock.timers.tick(5000);
   await Promise.resolve();
-  assert.match(notices.at(-1)!, /仍在执行/);
+  assert.equal(notices.at(-1), null);
   feed.close();
   t.mock.timers.tick(60000);
   assert.equal(calls, 3);
+});
+
+test("sidebar progress repairs a lost terminal event even after the run is inactive", async () => {
+  const cursors: number[] = [];
+  const { feed, seqs, snapshots } = fixture(async after => {
+    cursors.push(after);
+    return { events: [event(3, "run_end")], session: { lastSeq: 4, activeRunId: null } as CloudSession };
+  });
+  feed.event(event(2, "run_start"));
+  feed.advanced(4);
+  await Promise.resolve();
+  feed.advanced(4);
+  assert.deepEqual(cursors, [2]);
+  assert.deepEqual(seqs(), [1, 2, 3]);
+  assert.deepEqual(snapshots, [3]);
+  feed.close();
+});
+
+test("an empty stale read cannot revive a completed run", async () => {
+  const { feed, snapshots } = fixture(async () => ({ events: [], session: { lastSeq: 1, activeRunId: "r" } as CloudSession }));
+  feed.event(event(2, "run_end"));
+  await feed.check();
+  assert.deepEqual(snapshots, []);
+  feed.close();
 });
 
 test("a user echo alone does not satisfy the run confirmation", async t => {

@@ -247,7 +247,7 @@ func acpToolResult(update map[string]any, toolCallID string) acpTimelineEvent {
 		contentBlocks = update["content"]
 	}
 	diffs := acpDiffs(contentBlocks)
-	result := acpText(update["title"])
+	result := ""
 	if raw, ok := update["rawOutput"]; ok && raw != nil {
 		if text, isText := raw.(string); isText {
 			result = text
@@ -268,6 +268,9 @@ func acpToolResult(update map[string]any, toolCallID string) acpTimelineEvent {
 			parts = append(parts, fmt.Sprintf("--- %s\n%s\n+++ %s\n%s", diff["path"], acpTruncate(oldText, 4000), diff["path"], acpTruncate(diff["newText"].(string), 4000)))
 		}
 		result = strings.Join(parts, "\n\n")
+	}
+	if result == "" {
+		result = acpText(update["title"])
 	}
 	payload := map[string]any{"toolCallId": toolCallID, "name": acpToolName(update), "isError": update["status"] == "failed", "resultText": acpTruncate(result, 12_000), "durationMs": 0}
 	if len(diffs) > 0 {
@@ -347,16 +350,25 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 			contentBlocks = update["content"]
 		}
 		status := acpText(update["status"])
+		if args := acpToolArguments(update); args != "" {
+			emit("tool_call_args", map[string]any{"toolCallId": id, "arguments": args})
+		}
 		if status == "completed" || status == "failed" {
 			effect.events = append(effect.events, acpToolResult(update, id))
-		} else if update["title"] != nil || update["rawOutput"] != nil || len(acpDiffs(contentBlocks)) > 0 {
-			emit("tool_call_progress", map[string]any{"toolCallId": id, "message": update["title"]})
+		} else if update["title"] != nil || update["rawOutput"] != nil || contentBlocks != nil {
+			progress := map[string]any{"toolCallId": id, "message": update["title"]}
+			if output := acpText(update["rawOutput"]); output != "" {
+				progress["stdout"] = acpTruncate(output, 12000)
+			} else if output := acpRenderToolContent(contentBlocks); output != "" {
+				progress["delta"] = acpTruncate(output, 12000)
+			}
+			emit("tool_call_progress", progress)
 		}
 		effect.runStatus = "tool"
 	case "tool_call_content_chunk":
 		id := acpText(update["toolCallId"])
 		if text := acpRenderContent(update["content"]); id != "" && text != "" {
-			emit("tool_call_progress", map[string]any{"toolCallId": id, "message": text})
+			emit("tool_call_progress", map[string]any{"toolCallId": id, "delta": text})
 			effect.runStatus = "tool"
 		}
 	case "plan", "plan_update", "plan_removed":
@@ -370,7 +382,7 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 		}
 		emit("acp_plan", map[string]any{"entries": entries})
 	case "usage_update":
-		emit("run_log", map[string]any{"level": "info", "message": "ACP 用量", "data": map[string]any{"cost": update["used"]}})
+		emit("run_log", map[string]any{"level": "info", "message": "ACP 用量", "data": map[string]any{"promptTokens": update["used"], "contextLimit": update["size"], "cost": update["cost"]}})
 	case "available_commands_update":
 		commands := normalizeACPCommands(update["availableCommands"])
 		effect.commands = commands
@@ -393,6 +405,21 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 		}
 	case "session_info_update":
 		effect.sessionTitle = strings.TrimSpace(acpText(update["title"]))
+		meta, _ := update["_meta"].(map[string]any)
+		if retry, exists := meta["opencode/retry"]; exists {
+			status := "thinking"
+			if retry != nil {
+				status = "retrying"
+			}
+			emit("run_status", map[string]any{"status": status})
+		}
+		if compact, ok := meta["opencode/compaction"].(map[string]any); ok {
+			if compact["status"] == "started" {
+				emit("context_compacting", map[string]any{"phase": "summarizing"})
+			} else {
+				emit("context_compacted", map[string]any{"failed": compact["status"] == "failed"})
+			}
+		}
 	case "user_message", "user_message_chunk":
 		if text := acpRenderContent(update["content"]); text != "" {
 			emit("run_log", map[string]any{"level": "debug", "message": "ACP 用户消息回显", "data": map[string]any{"text": text}})
@@ -403,10 +430,7 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 			text = acpText(update["output"])
 		}
 		if text != "" {
-			payload := map[string]any{"level": "info", "message": text}
-			if terminal := acpText(update["terminalId"]); terminal != "" {
-				payload["data"] = map[string]any{"terminalId": terminal}
-			}
+			payload := map[string]any{"level": "info", "message": text, "data": map[string]any{"source": "acp-terminal", "terminalId": acpText(update["terminalId"])}}
 			emit("run_log", payload)
 			effect.runStatus = "tool"
 		}

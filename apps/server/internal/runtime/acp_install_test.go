@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,11 +34,18 @@ func TestACPInstallDispatchesRegistrySpecAndPersistsProgress(t *testing.T) {
 	server := httptest.NewServer(router)
 	defer server.Close()
 	pulls := make(chan string, 4)
+	var present atomic.Bool
 	startMigrationRunner(t, server.URL, runnerToken, func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
 			return map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true}, "hostInfo": map[string]any{"platform": "linux"}}, nil
+		case "docker.images":
+			if present.Load() {
+				return []computerImageStatus{{Image: acpAdapterImage("codex", ""), ID: "cached"}}, nil
+			}
+			return []computerImageStatus{}, nil
 		case "docker.pull":
+			present.Store(true)
 			pulls <- fmt.Sprint(params["image"])
 			return map[string]any{"ok": true}, nil
 		default:
@@ -78,6 +86,10 @@ func TestACPInstallDispatchesRegistrySpecAndPersistsProgress(t *testing.T) {
 					fresh, _ := store.GetAgent(context.Background(), "tenant", agent.ID)
 					if string(fresh.Config) != "{}" {
 						t.Fatalf("install leaked into Agent config: %s", fresh.Config)
+					}
+					code, reused := doJSON(t, server.Client(), http.MethodPost, server.URL+"/api/spaces/"+space.ID+"/acp/agents/codex/install", token, map[string]any{})
+					if code != 200 || reused["install"].(map[string]any)["state"] != "completed" || len(pulls) != 0 {
+						t.Fatal("cached image pulled twice", code, reused)
 					}
 					return
 				}

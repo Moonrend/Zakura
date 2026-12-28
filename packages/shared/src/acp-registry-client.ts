@@ -41,6 +41,12 @@ export interface AcpStorageSpec {
 }
 
 export interface AcpAuthSpec {
+  account?: {
+    login: string;
+    credential?: string;
+    identity?: "profile" | "id-token" | "providers";
+    history?: string[];
+  };
   modes: AcpSetupMode[];
   apiKeyEnv?: string[];
   /** Env forcing device-code flow instead of opening a browser. */
@@ -69,6 +75,12 @@ export interface AcpIntegrationSpec {
 }
 
 export interface AcpCuratedAgent {
+  ui?: {
+    primary: AcpSetupMode;
+    flows: { mode: AcpSetupMode | "route"; action: string; label: string; steps: string[]; fields: string[] }[];
+    status: Record<string, string>;
+    recovery: string;
+  };
   id: string;
   name: string;
   version: string;
@@ -125,8 +137,15 @@ reindex(active);
 /** Current index, including any successful runtime refresh. */
 export const acpRegistryIndex = (): AcpCuratedIndex => active;
 
+/** Only for provider capabilities. Login attempts and session paths keep the complete ID. */
+export function acpAdapterId(raw: string): string {
+  const id = raw.trim().toLowerCase();
+  const base = /^([a-z0-9][a-z0-9_-]*)\.p-[0-9a-f]{16}$/.exec(id)?.[1];
+  return base && byProfile.has(base) ? base : id;
+}
+
 export const acpAgentByProfile = (profileId: string): AcpCuratedAgent | undefined =>
-  byProfile.get(profileId);
+  byProfile.get(acpAdapterId(profileId));
 
 export const acpAgentById = (id: string): AcpCuratedAgent | undefined => byId.get(id);
 

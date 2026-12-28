@@ -59,6 +59,12 @@ type acpRegistryAgent struct {
 		} `json:"artifacts"`
 	} `json:"storage"`
 	Auth struct {
+		Account struct {
+			Login      string   `json:"login"`
+			Credential string   `json:"credential,omitempty"`
+			Identity   string   `json:"identity,omitempty"`
+			History    []string `json:"history,omitempty"`
+		} `json:"account"`
 		Modes        []string          `json:"modes"`
 		APIKeyEnv    []string          `json:"apiKeyEnv"`
 		NoBrowserEnv map[string]string `json:"noBrowserEnv"`
@@ -86,9 +92,29 @@ var acpCatalogOnce = sync.OnceValue(func() acpCatalogIndex {
 	return index
 })
 
+// Only catalog lookups and provider-specific behavior use the adapter ID.
+// Configuration, locks, session origins, receipts and HOME use the full ID.
+var acpInstanceID = regexp.MustCompile(`^([a-z0-9][a-z0-9_-]*)\.p-([0-9a-f]{16})$`)
+
+func acpAdapterID(id string) string {
+	if match := acpInstanceID.FindStringSubmatch(id); match != nil {
+		for _, agent := range acpCatalogOnce().Agents {
+			if agent.ProfileID == match[1] {
+				return match[1]
+			}
+		}
+	}
+	return id
+}
+
 func acpBuiltinProfile(id string) (acpPublicProfile, bool) {
+	adapter := acpAdapterID(id)
 	for _, profile := range acpCatalogOnce().Profiles {
-		if profile.ID == id {
+		if profile.ID == adapter {
+			profile.ID = id
+			if id != adapter {
+				profile.DisplayName += " · " + id[len(id)-6:]
+			}
 			return cloneACPProfile(profile), true
 		}
 	}
@@ -96,6 +122,7 @@ func acpBuiltinProfile(id string) (acpPublicProfile, bool) {
 }
 
 func acpRegistryAgentFor(profileID string) (acpRegistryAgent, bool) {
+	profileID = acpAdapterID(profileID)
 	for _, agent := range acpCatalogOnce().Agents {
 		if agent.ProfileID == profileID {
 			return agent, true
@@ -358,6 +385,9 @@ func acpConfigJSON(cfg acpConfig, previous map[string]any) map[string]any {
 
 func acpProfileForSetup(setup acpSetup) acpPublicProfile {
 	if builtin, ok := acpBuiltinProfile(setup.ID); ok {
+		if setup.DisplayName != "" {
+			builtin.DisplayName = setup.DisplayName
+		}
 		if setup.Command != "" {
 			builtin.Command = setup.Command
 		}
@@ -496,7 +526,7 @@ func missingRequiredACPField(profile acpPublicProfile, setup acpSetup) *acpManag
 		return nil
 	}
 	if setup.SetupMode == "oauth" {
-		if profile.ID == "claude-code" && strings.TrimSpace(setup.Managed["oauth_token"]) == "" {
+		if acpAdapterID(profile.ID) == "claude-code" && strings.TrimSpace(setup.Managed["oauth_token"]) == "" {
 			for _, field := range profile.ManagedFields {
 				if field.ID == "oauth_token" {
 					return &field
@@ -537,7 +567,7 @@ func resolveACPLaunch(profile acpPublicProfile, setup acpSetup) acpLaunch {
 	env := acpBaseLaunchEnv(setup)
 	managed := func(key string) string { return strings.TrimSpace(setup.Managed[key]) }
 	key, baseURL, model, oauthToken := managed("api_key"), managed("base_url"), managed("model"), managed("oauth_token")
-	id := profile.ID
+	id := acpAdapterID(profile.ID)
 	if setup.ModelProvider == "zakura" {
 		applyACPZakuraRouteEnv(env, id, managed("zakura_api_key"), managed("zakura_base_url"))
 		if model != "" {
@@ -782,6 +812,7 @@ type acpRuntimeFile struct {
 // under home: registry dotenv/runtime templates plus the OpenCode, Codex and
 // Pi configs that cannot be expressed through environment variables alone.
 func acpRuntimeFiles(home string, setup acpSetup, gatewayModels []acpGatewayModel, preferredModel string) ([]acpRuntimeFile, map[string]string) {
+	setup.ID = acpAdapterID(setup.ID)
 	routed := setup.ModelProvider == "zakura"
 	if setup.SetupMode != "api_key" && !routed {
 		return nil, nil

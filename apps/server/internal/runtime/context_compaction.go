@@ -76,7 +76,10 @@ func checkpointSplit(messages []chatMessage, target int) int {
 	}
 	if len(pending) == 0 && len(messages) > 0 {
 		last := messages[len(messages)-1]
-		if last.Role == "assistant" && len(last.ToolCalls) == 0 {
+		// An oversized final tool round can exceed the budget on its own.
+		// Include the complete pair in the summary when no suffix fits.
+		// The request and steering messages are protected by the caller.
+		if last.Role == "assistant" && len(last.ToolCalls) == 0 || last.Role == "tool" && fallback > 0 && suffix[fallback] > target {
 			return len(messages)
 		}
 	}
@@ -162,7 +165,14 @@ func (s *Service) compactWorkingContext(ctx context.Context, req TurnRequest, ac
 	delete(summaryPayload, "stream_options")
 	summaryPayload["max_tokens"] = summaryLimit
 	summaryPayload["messages"] = append(append([]map[string]any(nil), wire...), map[string]any{"role": "user", "content": continuationSummaryPrompt + fmt.Sprintf("\nThe final %d messages will also be retained verbatim; summarize the whole task state without copying their raw output.", len(messages)-split)})
-	summaryCtx, cancelSummary := context.WithTimeout(ctx, 2*time.Minute)
+	// Automatic compaction is opportunistic. Continue with the original
+	// messages if a silent upstream delays the next model round. Explicit
+	// compaction and overflow recovery still get the full fragment budget.
+	budget := 2 * time.Minute
+	if source == "auto" {
+		budget = 35 * time.Second
+	}
+	summaryCtx, cancelSummary := context.WithTimeout(ctx, budget)
 	defer cancelSummary()
 	summary, usage, err := s.contextSummaryResult(summaryCtx, req.Tenant, model, raw(summaryPayload))
 	if contextOverflow(err) {

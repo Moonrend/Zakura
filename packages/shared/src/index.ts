@@ -750,6 +750,7 @@ export {
   acpStdioArgv,
   acpCommandResolveExpr,
   acpManualSetupCommand,
+  acpAdapterId,
   acpAdapterLoginBootScript,
   acpManualSetupBootScript,
   normalizeAcpProfileId,

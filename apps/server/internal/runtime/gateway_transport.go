@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,27 +39,126 @@ func (w *gatewayResponseWriter) Write(p []byte) (int, error) {
 // Keep the buffered reader for replay: it may already contain subsequent events.
 func readStreamCommit(body *bufio.Reader) ([]byte, error) {
 	var out bytes.Buffer
-	atLineStart := true
-	sawField := false
+	lineStart := 0
+	sawData := false
 	for out.Len() < 64<<10 {
 		line, err := body.ReadSlice('\n')
 		if out.Len()+len(line) > 64<<10 {
 			return nil, errors.New("first stream event exceeds 64 KiB")
 		}
 		out.Write(line)
-		blank := atLineStart && err == nil && (bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n")))
-		if !blank && len(line) > 0 {
-			sawField = true
+		if err == nil {
+			field := bytes.TrimRight(out.Bytes()[lineStart:], "\r\n")
+			if len(field) == 0 {
+				if sawData && !gatewayHeartbeat(out.Bytes()) {
+					return out.Bytes(), nil
+				}
+				// Comments and pings may continue after a broken upstream.
+				// They must not commit a route or mask its first error.
+				out.Reset()
+				sawData = false
+			} else if data, ok := bytes.CutPrefix(field, []byte("data:")); ok && len(bytes.TrimSpace(data)) > 0 {
+				sawData = true
+			}
+			lineStart = out.Len()
 		}
-		if blank && sawField {
-			return out.Bytes(), nil
-		}
-		atLineStart = err != bufio.ErrBufferFull
 		if err != nil && err != bufio.ErrBufferFull {
 			return nil, fmt.Errorf("stream failed before first complete event: %w", err)
 		}
 	}
 	return nil, errors.New("first stream event exceeds 64 KiB")
+}
+
+func gatewayHeartbeat(frame []byte) bool {
+	var hasData bool
+	for line := range bytes.SplitSeq(frame, []byte("\n")) {
+		if value, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+			switch string(bytes.TrimSpace(value)) {
+			case "ping", "heartbeat", "keepalive":
+				return true
+			}
+		}
+		if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			value = bytes.TrimSpace(value)
+			if len(value) == 0 {
+				continue
+			}
+			hasData = true
+			if len(value) <= 1024 && (bytes.Contains(value, []byte("ping")) || bytes.Contains(value, []byte("heartbeat")) || bytes.Contains(value, []byte("keepalive"))) {
+				var event struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(value, &event) != nil {
+					event.Type = string(value)
+				}
+				switch event.Type {
+				case "ping", "heartbeat", "keepalive":
+					return true
+				}
+			}
+		}
+	}
+	return !hasData
+}
+
+var errGatewayNoProgress = errors.New("model provider stream timed out waiting for data")
+
+// The request context governs both headers and body. Reset only on complete
+// provider events, even if a comment or ping spans several network reads.
+type gatewayProgressBody struct {
+	io.ReadCloser
+	ctx       context.Context
+	timer     *time.Timer
+	cancel    context.CancelFunc
+	idle      time.Duration
+	sse       bool
+	frame     []byte
+	oversize  bool
+	lineBytes int
+}
+
+func (b *gatewayProgressBody) Close() error {
+	b.timer.Stop()
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (b *gatewayProgressBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && errors.Is(context.Cause(b.ctx), errGatewayNoProgress) {
+		err = errGatewayNoProgress
+	}
+	if !b.sse {
+		return n, err
+	}
+	progress := false
+	for _, c := range p[:n] {
+		if len(b.frame) < 4096 {
+			b.frame = append(b.frame, c)
+		} else {
+			b.oversize = true
+		}
+		if c != '\n' {
+			if c != '\r' {
+				b.lineBytes++
+			}
+			continue
+		}
+		if b.lineBytes == 0 {
+			if bytes.HasPrefix(b.frame, []byte("data:")) || bytes.Contains(b.frame, []byte("\ndata:")) {
+				if b.oversize || !gatewayHeartbeat(b.frame) {
+					progress = true
+				}
+			}
+			b.frame = b.frame[:0]
+			b.oversize = false
+		}
+		b.lineBytes = 0
+	}
+	if progress {
+		b.timer.Reset(b.idle)
+	}
+	return n, err
 }
 
 var gatewayStreamBuffers = sync.Pool{New: func() any {

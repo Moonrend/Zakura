@@ -273,7 +273,7 @@ export function Composer({
   routeReady,
   switching,
   preparing,
-  sending: _sending,
+  sending,
   runActive,
   /** 运行中发送按钮的提示（注入 / 排队） */
   runSendHint,
@@ -929,7 +929,7 @@ export function Composer({
                 onValueChange={(v) => {
                   if (v && v !== acpModes.currentId) onAcpModeChange(v);
                 }}
-                disabled={Boolean(runtimeLoading)}
+                disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
                 items={acpModes.available.map((m) => ({ value: m.id, label: m.name }))}
               >
                 <SelectTrigger
@@ -969,7 +969,7 @@ export function Composer({
                   onSelectionChange={(v) => {
                     if (v && v !== acpModels.currentId) onAcpModelChange(v);
                   }}
-                  disabled={Boolean(runtimeLoading)}
+                  disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
                   side="top"
                   className={cn(
                     "max-w-[min(14rem,46vw)] rounded-md px-2 text-xs transition-opacity duration-200",
@@ -989,7 +989,7 @@ export function Composer({
                   onValueChange={(v) => {
                     if (v && v !== acpReasoning.current) onAcpReasoningChange(v);
                   }}
-                  disabled={Boolean(runtimeLoading)}
+                  disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
                   items={acpReasoning.available.map((m) => ({ value: m.id, label: m.name }))}
                 >
                   <SelectTrigger

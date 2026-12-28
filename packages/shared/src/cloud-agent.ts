@@ -94,6 +94,7 @@ export type CloudAgentEventType = (typeof CLOUD_AGENT_EVENT_TYPES)[number];
 
 export type CloudAgentRunStatus =
   | "queued"
+  | "retrying"
   | "thinking"
   | "streaming"
   | "tool"
@@ -368,6 +369,7 @@ export type CloudAgentToolCallArgsPayload = {
 /** 工具执行中的增量输出（shell 日志等）；不进入模型上下文 */
 export type CloudAgentToolCallProgressPayload = {
   toolCallId: string;
+  delta?: string;
   message?: string;
   stdout?: string;
   stderr?: string;

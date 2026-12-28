@@ -11,6 +11,67 @@ import (
 	"time"
 )
 
+func TestACPQueuedFollowupWaitsForDelayedCancel(t *testing.T) {
+	started, release, next := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var promptID any
+	var prompts atomic.Int32
+	fake := &fakeACPAdapter{onRPC: func(_ string, rpc map[string]any, send func(any)) bool {
+		switch rpc["method"] {
+		case "session/prompt":
+			if prompts.Add(1) == 1 {
+				promptID = rpc["id"]
+				close(started)
+			} else {
+				send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "result": map[string]any{"stopReason": "end_turn"}})
+				close(next)
+			}
+			return true
+		case "session/cancel":
+			select {
+			case <-release:
+			case <-time.After(time.Second):
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": promptID, "result": map[string]any{"stopReason": "cancelled"}})
+			return true
+		}
+		return false
+	}}
+	m, a, s := acpAuthHarness(t, fake)
+	rt := ensureSupervisorRuntime(t, m, a, s)
+	svc := m.h.service
+	svc.cancelGrace = 10 * time.Millisecond
+	svc.acpRunner = func(ctx context.Context, _, _, _, run, content string) error { return rt.prompt(ctx, run, content) }
+	ctx := context.Background()
+	if _, _, err := svc.StartTurn(ctx, "tenant", a.ID, s.ID, "first", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing first prompt")
+	}
+	if _, q, err := svc.StartTurn(ctx, "tenant", a.ID, s.ID, "second", nil, nil, true); err != nil || q == nil {
+		t.Fatal("not queued", err)
+	}
+	if run, err := svc.Cancel(ctx, "tenant", a.ID, s.ID); err != nil || run.Status != "running" {
+		t.Fatal("settled before ack", run.Status, err)
+	}
+	close(release)
+	select {
+	case <-next:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued followup lost")
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		current, err := m.h.store.GetSession(ctx, "tenant", a.ID, s.ID)
+		if err == nil && current.ActiveRunID == nil && prompts.Load() == 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("followup failed to settle")
+}
+
 func TestACPStopOnlyAcceptsOriginalPromptReply(t *testing.T) {
 	replies := make(chan acpRPCReply, 1)
 	rt := &acpLiveRuntime{pending: map[string]chan acpRPCReply{"7": replies}}
@@ -330,6 +391,47 @@ func TestACPLoadFallbackOnlyOnExplicitLoss(t *testing.T) {
 			}
 			if warnings != int(created.Load()) || notices != warnings {
 				t.Fatalf("history warnings=%d, notices=%d, replacements=%d", warnings, notices, created.Load())
+			}
+		})
+	}
+}
+
+func TestACPModeUsesDeclaredOptionAndOnlyFallsBackOnRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		code     int
+		fallback int32
+	}{{"accepted", 0, 0}, {"unsupported", -32601, 1}, {"unknown", -32603, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, fallback atomic.Int32
+			fake := &fakeACPAdapter{onRPC: func(_ string, rpc map[string]any, send func(any)) bool {
+				reply := map[string]any{"id": rpc["id"], "jsonrpc": "2.0", "result": map[string]any{}}
+				params, _ := rpc["params"].(map[string]any)
+				switch rpc["method"] {
+				case "session/new":
+					reply["result"] = map[string]any{"sessionId": "open", "configOptions": []any{map[string]any{"id": "agent_mode", "category": "mode", "type": "select", "currentValue": "build", "options": []any{map[string]any{"name": "Plan", "value": "plan"}}}}}
+				case "session/set_config_option":
+					if params["configId"] != "agent_mode" || params["value"] != "plan" {
+						t.Error("incorrect mode option")
+					}
+					calls.Add(1)
+					if tc.code != 0 {
+						delete(reply, "result")
+						reply["error"] = map[string]any{"code": tc.code, "message": "mode failure"}
+					}
+				case "session/set_mode":
+					fallback.Add(1)
+				default:
+					return false
+				}
+				send(reply)
+				return true
+			}}
+			m, a, s := acpAuthHarness(t, fake)
+			rt := ensureSupervisorRuntime(t, m, a, s)
+			err := rt.patch(context.Background(), map[string]any{"modeId": "plan"})
+			if (err != nil) != (tc.code == -32603) || calls.Load() != 1 || fallback.Load() != tc.fallback || rt.isClosed() != (tc.code == -32603) {
+				t.Fatalf("err=%v calls=%d fallback=%d", err, calls.Load(), fallback.Load())
 			}
 		})
 	}

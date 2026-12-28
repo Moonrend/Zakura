@@ -11,7 +11,7 @@ import {
   Zap,
   Feather,
 } from "lucide-react";
-import { ZAKURA_RUNTIME_ID } from "@zakura/shared";
+import { acpAdapterId, ZAKURA_RUNTIME_ID } from "@zakura/shared";
 
 import { cn } from "@/lib/utils";
 
@@ -45,6 +45,6 @@ export function RuntimeIcon({
       />
     );
   }
-  const Icon = LUCIDE_BY_ID[id] ?? Bot;
+  const Icon = LUCIDE_BY_ID[acpAdapterId(id)] ?? Bot;
   return <Icon className={cn("size-3.5 shrink-0", className)} />;
 }

@@ -12,6 +12,7 @@
 import { AGENT_DATA_DIR, AGENT_WORKSPACE_ROOT } from "./projects.js";
 import {
   acpAgentByProfile,
+  acpAdapterId,
   type AcpAuthSpec,
   type AcpStorageSpec,
 } from "./acp-registry-client.js";
@@ -140,11 +141,12 @@ export function acpRuntimeLayout(
   for (const [key, value] of Object.entries(spec.env ?? {})) {
     env[key] = expand(value);
   }
-  if (profileId === "grok") {
+  const adapter = acpAdapterId(profileId);
+  if (adapter === "grok") {
     env.GROK_HOME = `${env.HOME}/.grok`;
     env.GROK_DISABLE_AUTOUPDATER = "1";
   }
-  if (profileId === "kimi-code" && setupMode === "api_key") {
+  if (adapter === "kimi-code" && setupMode === "api_key") {
     // Kimi reads this path before ~/.kimi. Never stage a routing credential
     // over the user's own account, even with a persistent container HOME.
     env.KIMI_SHARE_DIR = `${env.HOME}/.zakura/kimi`;
@@ -174,6 +176,7 @@ export function acpRuntimeLayout(
  */
 export function acpManualSetupEnvironment(profileId: string): Record<string, string> {
   const durable = acpDurableDir(profileId);
+  profileId = acpAdapterId(profileId);
   const home = `${durable}/home`;
   if (profileId === "hermes") {
     return { HOME: home, HERMES_HOME: home, XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share` };
@@ -460,7 +463,8 @@ export function acpGeneratedRuntimeFiles(input: {
   const alias = routed ? gatewayAlias(preferred, input.gatewayModels) : preferred;
   const selected = model || alias || input.gatewayModels?.[0]?.id;
 
-  if (layout.profileId === "grok") {
+  const adapter = acpAdapterId(layout.profileId);
+  if (adapter === "grok") {
     // Grok Build ignores the base URL env aliases. Always replace both
     // endpoints, including an empty reset when returning to a native key.
     if (routed && (!key || !baseUrl)) throw new Error("Grok Zakura route requires a key and base URL");
@@ -475,7 +479,7 @@ export function acpGeneratedRuntimeFiles(input: {
     }
     return [{ dest: `${layout.env.GROK_HOME}/config.toml`, content }];
   }
-  if (layout.profileId === "kimi-code" && routed) {
+  if (adapter === "kimi-code" && routed) {
     const dir = layout.env.KIMI_SHARE_DIR;
     if (!dir || !key || !baseUrl) throw new Error("Kimi Zakura route requires a managed share directory, key and base URL");
     const models = new Map(input.gatewayModels?.map((m) => [m.id, m] as const));
@@ -507,7 +511,7 @@ export function acpGeneratedRuntimeFiles(input: {
       { dest: `${dir}/credentials/kimi-code.json`, content: `${JSON.stringify(marker)}\n` },
     ];
   }
-  if (layout.profileId === "opencode") {
+  if (adapter === "opencode") {
     const file = opencodeConfigFile(
       layout,
       key,
@@ -519,7 +523,7 @@ export function acpGeneratedRuntimeFiles(input: {
     );
     return file ? [file] : [];
   }
-  if (layout.profileId === "pi") {
+  if (adapter === "pi") {
     const file = piConfigFile(
       layout,
       key,
@@ -530,7 +534,7 @@ export function acpGeneratedRuntimeFiles(input: {
     );
     return file ? [file] : [];
   }
-  if (layout.profileId === "codex") {
+  if (adapter === "codex") {
     const fallback =
       input.gatewayModels?.find((m) => m.id === input.preferredModel?.trim())?.id ??
       input.gatewayModels?.[0]?.id;

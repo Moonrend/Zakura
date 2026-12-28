@@ -6,6 +6,31 @@ import (
 	"testing"
 )
 
+func TestACPInstallIgnoresLateProgressAndDoesNotCreateAccount(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	store := NewStore(d)
+	ctx := context.Background()
+	space, err := store.CreateSpace(ctx, "tenant", Space{Name: "S"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{deps: d, store: store}
+	for _, step := range [][2]string{{"a", "queued"}, {"b", "queued"}, {"a", "failed"}, {"b", "completed"}, {"b", "pulling"}} {
+		if err = h.saveACPInstall(ctx, "tenant", space.ID, "opencode", map[string]any{"jobId": step[0], "state": step[1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, cfg, err := h.acpSpace(ctx, "tenant", "", space.ID)
+	if err != nil || len(parseACPConfig(acpMap(cfg)).Agents) != 0 || gwMap(gwMap(acpMap(cfg)["installs"])["opencode"])["state"] != "completed" {
+		t.Fatal("late progress or unexpected account", err)
+	}
+	setup := parseACPSetup("opencode.p-0123456789abcdef", map[string]any{"enabled": true, "modelProvider": "native", "setupMode": "api_key"}, false)
+	if acpSetupNeedsZakuraRouteFallback(setup) {
+		t.Fatal("empty native account switched to a shared gateway")
+	}
+}
+
 func TestACPConfigMutationPreservesConcurrentInstallAndProfile(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")

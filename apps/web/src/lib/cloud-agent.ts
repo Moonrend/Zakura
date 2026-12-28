@@ -104,6 +104,8 @@ export type RunLogEntry = {
 };
 
 export type TimelineItem =
+  | { kind: "terminal"; id: string; seq: number; terminalId: string; content: string }
+  | { kind: "usage"; id: string; seq: number; used: number; limit?: number; cost?: string }
   | {
       kind: "user";
       context?: CloudAgentMessageContext;
@@ -729,6 +731,8 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       const id = typeof p.toolCallId === "string" ? p.toolCallId : "";
       const call = toolMap.get(id);
       if (call && call.status === "running") {
+        if (typeof p.message === "string" && p.message) call.title = p.message;
+        if (typeof p.delta === "string") call.liveStdout = ((call.liveStdout ?? "") + p.delta).slice(-12000);
         if (typeof p.stdout === "string") call.liveStdout = p.stdout;
         if (typeof p.stderr === "string") call.liveStderr = p.stderr;
       }
@@ -755,7 +759,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       if (call) {
         call.status = "done";
         call.isError = p.isError === true;
-        call.resultText = typeof p.resultText === "string" ? p.resultText : "";
+        call.resultText = typeof p.resultText === "string" && p.resultText ? p.resultText : call.liveStdout ?? "";
         call.durationMs = typeof p.durationMs === "number" ? p.durationMs : undefined;
         if (typeof p.name === "string" && p.name !== "tool") call.name = p.name;
         if (typeof p.childSessionId === "string") call.childSessionId = p.childSessionId;
@@ -770,6 +774,24 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
               ...(typeof d.oldText === "string" ? { oldText: d.oldText } : {}),
             }));
         }
+      }
+      continue;
+    }
+    if (ev.type === "run_log") {
+      const data = p.data as Record<string, unknown> | undefined;
+      if (data?.source === "acp-terminal" && typeof p.message === "string") {
+        const terminalId = String(data.terminalId ?? "");
+        const previous = items.at(-1);
+        if (previous?.kind === "terminal" && previous.terminalId === terminalId) {
+          previous.content += p.message;
+        } else {
+          items.push({ kind: "terminal", id: ev.id, seq: ev.seq, terminalId, content: p.message });
+        }
+      } else if (p.message === "ACP 用量" && typeof data?.promptTokens === "number") {
+        const cost = data.cost as { amount?: number; currency?: string } | undefined;
+        items.push({ kind: "usage", id: ev.id, seq: ev.seq, used: data.promptTokens,
+          limit: typeof data.contextLimit === "number" ? data.contextLimit : undefined,
+          cost: typeof cost?.amount === "number" ? `${cost.amount} ${cost.currency ?? ""}` : undefined });
       }
       continue;
     }
@@ -1297,6 +1319,7 @@ export function buildConversationTurns(
         ev.type === "tool_call_args" ||
         ev.type === "tool_call_progress" ||
         ev.type === "tool_call_result" ||
+        ev.type === "run_log" ||
         ev.type === "run_status" ||
         ev.type === "run_end" ||
         ev.type === "run_error" ||
@@ -1324,8 +1347,9 @@ export function buildConversationTurns(
   // 历史尾窗截断时，最早一批 user_message 的 parentRunId 可能不在已加载事件里，
   // 若不提升为根，从 parentKey="" 起步会得到空 turns（长对话空白欢迎页）。
   if ((childrenByParent.get("") ?? []).length === 0 && userMsgs.size > 0) {
-    const knownParents = new Set<string>(["", ...eventsByRun.keys()]);
-    for (const list of runsByReply.values()) {
+    const knownParents = new Set<string>([""]);
+    for (const [reply, list] of runsByReply) {
+      if (!userMsgs.has(reply)) continue;
       for (const rid of list) knownParents.add(rid);
     }
     for (const node of userMsgs.values()) {

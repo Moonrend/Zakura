@@ -218,7 +218,7 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 	if err != nil {
 		return acpLoginFailure(err)
 	}
-	if live.spaceID != key.space || live.profileID == "codex" && live.adapterImage != "" {
+	if live.spaceID != key.space || acpAdapterID(live.profileID) == "codex" && live.adapterImage != "" {
 		return acpLoginFailure(ErrNotFound)
 	}
 	live, reused, err := h.protocolLoginTarget(ctx, live, s.method)

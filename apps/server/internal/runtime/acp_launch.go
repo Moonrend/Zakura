@@ -21,6 +21,23 @@ func isACPImagePlatformMismatch(err error) bool {
 }
 
 func pullACPAdapterImage(ctx context.Context, runner *runnerSession, image, progressStream string) error {
+	flight := &acpImageLookup{done: make(chan struct{})}
+	if value, loaded := runner.acpPulls.LoadOrStore(image, flight); loaded {
+		other := value.(*acpImageLookup)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-other.done:
+			return other.err
+		}
+	}
+	defer runner.acpPulls.Delete(image)
+	defer close(flight.done)
+	flight.err = dispatchACPImagePull(ctx, runner, image, progressStream)
+	return flight.err
+}
+
+func dispatchACPImagePull(ctx context.Context, runner *runnerSession, image, progressStream string) error {
 	params := map[string]any{"image": image}
 	if progressStream != "" {
 		params["progressStream"] = progressStream
@@ -245,10 +262,11 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	if setup.ModelProvider == "zakura" && strings.TrimSpace(env["ZAKURA_MODEL"]) == "" {
 		return nil, errors.New("ACP Zakura route has no model; select a model or configure the gateway inventory")
 	}
-	if fs.launch && setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self") && (profileID == "codex" || profileID == "grok") {
+	adapter := acpAdapterID(profileID)
+	if fs.launch && setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self") && (adapter == "codex" || adapter == "grok") {
 		// A native account should never inherit a generated provider endpoint.
 		// Device authorization itself must not create an owned config file.
-		files = append(files, acpRuntimeFile{Path: home + "/." + profileID + "/config.toml", Content: "\n"})
+		files = append(files, acpRuntimeFile{Path: home + "/." + adapter + "/config.toml", Content: "\n"})
 	}
 	oauthEnv, err := acpNativeOAuthEnv(setup)
 	if err != nil {
@@ -260,7 +278,7 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	for key, value := range acpProfileStorageEnv(profileID, home) {
 		env[key] = value
 	}
-	if profileID == "claude-code" && setup.SetupMode == "api_key" {
+	if adapter == "claude-code" && setup.SetupMode == "api_key" {
 		// Keep native account files out of the key-mode CLI's lookup path.
 		env["CLAUDE_CONFIG_DIR"] = home + "/.zakura/claude-key"
 		for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"} {
@@ -289,7 +307,7 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		var result map[string]any
 		fs.markMutating(true)
 		dir := home
-		if profileID == "codex" && env["CODEX_HOME"] == home+"/.codex" {
+		if adapter == "codex" && env["CODEX_HOME"] == home+"/.codex" {
 			dir = env["CODEX_HOME"]
 		}
 		if err := remote.call(ctx, "host.fs.mkdir", map[string]any{"spaceId": exec.spaceID, "path": strings.TrimPrefix(dir, "/workspace")}, &result); err != nil {

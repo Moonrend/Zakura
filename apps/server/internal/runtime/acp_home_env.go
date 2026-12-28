@@ -11,6 +11,7 @@ import (
 // terminal authentication. Catalog STATE_DIR maps to the durable artifact
 // directory, not a new staging HOME that would hide an existing OAuth login.
 func acpProfileStorageEnv(profile, home string) map[string]string {
+	profile = acpAdapterID(profile)
 	env := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "XDG_DATA_HOME": home + "/.local/share"}
 	agent, ok := acpRegistryAgentFor(profile)
 	if !ok {
@@ -67,7 +68,7 @@ func acpNativeOAuthEnv(setup acpSetup) (map[string]string, error) {
 	probe.Managed = map[string]string{"api_key": "probe", "base_url": "probe"}
 	profile := acpProfileForSetup(probe)
 	keys := resolveACPLaunch(profile, probe).Env
-	if setup.ID == "claude-code" {
+	if acpAdapterID(setup.ID) == "claude-code" {
 		// Official and compatible endpoints use mutually exclusive key forms.
 		keys["ANTHROPIC_API_KEY"], keys["ANTHROPIC_AUTH_TOKEN"] = "probe", "probe"
 	}

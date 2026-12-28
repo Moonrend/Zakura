@@ -4,7 +4,8 @@
  */
 
 import { acpManualSetupEnvironment } from "./acp-storage.js";
-import { acpAgents } from "./acp-registry-client.js";
+import { acpAdapterId, acpAgentByProfile, acpAgents } from "./acp-registry-client.js";
+export { acpAdapterId };
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -165,29 +166,29 @@ function shellEnvQuote(value: string): string {
 
 /** Official login/config entry for the CLI version pinned in the workspace image. */
 export function acpManualSetupCommand(profileId: string): AcpManualSetupCommand {
-  switch (normalizeAcpProfileId(profileId)) {
-    case "grok":
+  switch (acpAgentByProfile(profileId)?.auth.account?.login) {
+    case "grok-device":
       return { command: ["grok", "login", "--device-auth"], display: "grok login --device-auth" };
     case "copilot":
-      return { command: ["copilot"], initialInput: "/login\n", display: "copilot → /login" };
-    case "kimi-code":
-      return { command: ["kimi"], initialInput: "/login\n", display: "kimi → /login" };
+      return { command: ["copilot", "login", "--device-code"], display: "copilot login --device-code" };
+    case "kimi":
+      return { command: ["kimi", "login"], display: "kimi login" };
     case "pi":
-      return { command: ["pi"], display: "pi（在交互界面完成登录/配置）" };
-    case "opencode":
+      return { command: ["pi"], initialInput: "/login\n", display: "pi → /login" };
+    case "opencode-auth":
       return { command: ["opencode", "auth", "login"], display: "opencode auth login" };
-    case "fx":
+    case "fx-login":
       return { command: ["fx", "login"], display: "fx login" };
-    case "kiro":
+    case "kiro-login":
       // Device-code flow: prints a URL + code, then polls. Nothing to paste back.
       return { command: ["kiro-cli", "login"], display: "kiro-cli login" };
-    case "codex":
+    case "codex-device":
       return { command: ["codex", "login", "--device-auth"], display: "codex login --device-auth" };
-    case "gemini-cli":
+    case "gemini":
       return { command: ["gemini"], display: "gemini" };
     case "hermes":
-      return { command: ["hermes"], display: "hermes" };
-    case "claude-code":
+      return { command: ["hermes", "model"], display: "hermes model" };
+    case "claude-token":
       return { command: ["claude-agent-acp", "--help"], display: "claude-agent-acp --help" };
     default:
       return { command: ["bash", "-l"], display: "bash -l" };
@@ -315,7 +316,7 @@ export function isValidAcpProfileId(id: string): boolean {
 }
 
 export function isBuiltinAcpProfileId(id: string): boolean {
-  return (ACP_BUILTIN_PROFILE_IDS as readonly string[]).includes(id);
+  return (ACP_BUILTIN_PROFILE_IDS as readonly string[]).includes(acpAdapterId(id));
 }
 
 /**
@@ -974,7 +975,7 @@ export function builtinAcpProfiles(): AcpPublicProfile[] {
 }
 
 export function lookupBuiltinAcpProfile(id: string): AcpPublicProfile | null {
-  const normalized = normalizeAcpProfileId(id);
+  const normalized = acpAdapterId(id);
   return builtinAcpProfiles().find((p) => p.id === normalized) ?? null;
 }
 
@@ -997,7 +998,7 @@ export function acpIntegrationEnvironment(
   profileId: string,
   managed: Record<string, string>,
 ): Record<string, string> {
-  const templates = acpAgents().find((agent) => agent.profileId === profileId)?.integration?.env ?? {};
+  const templates = acpAgentByProfile(profileId)?.integration?.env ?? {};
   const out: Record<string, string> = {};
   for (const [name, template] of Object.entries(templates)) {
     let missing = false;
@@ -1183,7 +1184,7 @@ export function missingRequiredAcpField(
   if (setup.modelProvider === "zakura" && profile.supportsZakuraRoute) return null;
   if (setup.setupMode === "self") return null;
   if (setup.setupMode === "oauth") {
-    if (profile.id === "claude-code" && !setup.managed.oauth_token?.trim()) {
+    if (acpAdapterId(profile.id) === "claude-code" && !setup.managed.oauth_token?.trim()) {
       return (
         profile.managedFields.find((f) => f.id === "oauth_token") ?? {
           id: "oauth_token",
@@ -1207,6 +1208,7 @@ export function resolveAcpLaunch(
   profile: AcpPublicProfile,
   setup: AcpAgentSetup,
 ): { command: string; args: string[]; env: Record<string, string> } {
+  profile = { ...profile, id: acpAdapterId(profile.id) };
   // Kept as authored (usually a bare name). Resolution to an absolute path happens
   // in the container via `acpCommandResolveExpr`, which prefers ACP_IMAGE_BIN_DIR
   // over PATH — see the comment there for why PATH alone is not enough.
@@ -1451,6 +1453,8 @@ export function publicProfileForSetup(
   if (managedProfile) {
     return {
       ...managedProfile,
+      id: setup.id,
+      displayName: setup.displayName || (setup.id === managedProfile.id ? managedProfile.displayName : `${managedProfile.displayName} · ${setup.id.slice(-6)}`),
       command: setup.command?.trim() || managedProfile.command,
       args: setup.args?.length ? setup.args : managedProfile.args,
     };

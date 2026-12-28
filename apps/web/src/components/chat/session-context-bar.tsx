@@ -2,6 +2,7 @@
 
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Check, ChevronDown, FolderGit2 } from "lucide-react";
+import { acpAdapterId, acpAgentByProfile } from "@zakura/shared";
 
 import {
   DropdownMenu,
@@ -10,6 +11,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -71,7 +75,13 @@ export function SessionContextBar({
   flashProject?: number;
   flashRuntime?: number;
 }) {
-  const current = runtimes.find((r) => r.id === runtimeId) ?? runtimes[0];
+  const current = runtimes.find((r) => r.id === runtimeId) ?? { id: runtimeId, label: runtimeId };
+  const groups = new Map<string, SessionRuntimeOption[]>();
+  for (const runtime of runtimes) {
+    const id = acpAdapterId(runtime.id);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)!.push(runtime);
+  }
   const projectNames =
     project && !projects.includes(project) ? [project, ...projects] : projects;
 
@@ -94,13 +104,26 @@ export function SessionContextBar({
           <DropdownMenuContent align="start" side="top" sideOffset={6} className="min-w-48">
             <DropdownMenuGroup>
               <DropdownMenuLabel>执行 Agent</DropdownMenuLabel>
-              {runtimes.map((r) => (
-                <DropdownMenuItem key={r.id} onClick={() => onRuntimeChange(r.id)}>
-                  <RuntimeIcon id={r.id} />
-                  <span className="min-w-0 flex-1 truncate">{r.label}</span>
-                  {r.id === runtimeId ? <Check className="size-3.5" /> : null}
-                </DropdownMenuItem>
-              ))}
+              {Array.from(groups, ([adapterId, members]) => {
+                const adapter = acpAgentByProfile(adapterId);
+                const entries = members.map(r => (
+                  <DropdownMenuItem key={r.id} onClick={() => onRuntimeChange(r.id)}>
+                    {!adapter && <RuntimeIcon id={r.id} />}
+                    <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                    {members.some(m => m.id !== r.id && m.label === r.label) && <span className="text-xs text-muted-foreground">{r.id.slice(-6)}</span>}
+                    {r.id === runtimeId && <Check className="size-3.5" />}
+                  </DropdownMenuItem>
+                ));
+                if (!adapter) return entries;
+                return <DropdownMenuSub key={adapterId}>
+                  <DropdownMenuSubTrigger>
+                    <RuntimeIcon id={adapterId} />
+                    <span className="min-w-0 flex-1 truncate">{adapter.name}</span>
+                    {acpAdapterId(runtimeId) === adapterId && <Check className="size-3.5" />}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-[60dvh] min-w-44 max-w-[70vw] overflow-y-auto">{entries}</DropdownMenuSubContent>
+                </DropdownMenuSub>;
+              })}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>

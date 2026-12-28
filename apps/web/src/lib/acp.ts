@@ -32,9 +32,19 @@ export async function saveAcpConfig(agentId: AcpSettingsTarget, config: AcpAgent
   });
 }
 
+export async function addAcpInstance(spaceId: string, adapter: string, mode: "api_key" | "oauth" | "self", routed: boolean, pinnedVersion?: string) {
+  const id = `${adapter}.p-${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  // Only write the new entry. In particular, never copy the credentials or
+  // login directory of a previously installed instance of this adapter.
+  await api(`${acpSettingsPath({ spaceId })}/agents/${encodeURIComponent(id)}`, {
+    method: "PUT", json: { enabled: true, setupMode: mode, modelProvider: routed ? "zakura" : "native", managed: {}, pinnedVersion },
+  });
+  return id;
+}
+
 export async function setAcpMode(agentId: string, sessionId: string, modeId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/mode`, {
-    timeoutMs: 30000,
+    timeoutMs: 40000, // allow the 35s server deadline to return its outcome
     method: "PATCH",
     json: { modeId },
   });
@@ -42,7 +52,7 @@ export async function setAcpMode(agentId: string, sessionId: string, modeId: str
 
 export async function setAcpModel(agentId: string, sessionId: string, modelId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/model`, {
-    timeoutMs: 30000,
+    timeoutMs: 40000,
     method: "PATCH",
     json: { modelId },
   });
@@ -55,7 +65,7 @@ export async function setAcpConfigOption(
   value: string | boolean,
 ) {
   return api<AcpRuntimeStatus>(`/api/agents/${agentId}/sessions/${sessionId}/acp-runtime/config`, {
-    timeoutMs: 30000,
+    timeoutMs: 40000,
     method: "PATCH",
     json: { configId, value },
   });

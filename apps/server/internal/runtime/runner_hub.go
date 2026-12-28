@@ -76,6 +76,7 @@ type runnerStream struct {
 }
 
 type runnerSession struct {
+	acpPulls       sync.Map // image -> *acpImageLookup, only while a pull is in progress
 	hub            *runnerHub
 	nodeID         string
 	conn           net.Conn

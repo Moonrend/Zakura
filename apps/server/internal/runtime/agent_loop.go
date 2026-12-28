@@ -280,35 +280,15 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		} else if turnErr != nil {
 			status = "failed"
 		}
-		settle, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
 		var errText *string
 		if turnErr != nil && status == "failed" {
 			message := turnErr.Error()
 			errText = &message
 		}
-		if status == "cancelled" && live.cancelRequested.Load() {
-			_ = s.store.deps.Gorm.WithContext(settle).Table("cloud_agent_runs").Where("id=? AND session_id=?", live.id, req.Session).Update("cancel_requested", true).Error
-		}
-		mu := s.sessionLock(req.Session)
-		mu.Lock()
-		finishErr := s.store.FinishRun(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText, nil)
-		if sessionBotOrigin(sess).BotMode {
-			// Retry only the terminal transaction. The CAS prevents a second
-			// report even if the first commit succeeded but its response was lost.
-			for _, delay := range []time.Duration{25 * time.Millisecond, 100 * time.Millisecond, 400 * time.Millisecond} {
-				if finishErr == nil || errors.Is(finishErr, ErrConflict) || settle.Err() != nil {
-					break
-				}
-				time.Sleep(delay)
-				finishErr = s.store.FinishRun(settle, req.Tenant, req.Agent, req.Session, live.id, status, errText, nil)
-			}
-		}
-		if finishErr != nil && !errors.Is(finishErr, ErrConflict) {
-			slog.Error("Run settlement failed", "session", req.Session, "run", live.id, "error", finishErr)
-		}
-		mu.Unlock()
+		s.settleTurn(live, req, status, errText)
 		s.unregisterRun(live)
+		settle, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		var endOrigin botOrigin
 		if json.Unmarshal(sess.Origin, &endOrigin) == nil && endOrigin.Platform == "zakurabot-group" && endOrigin.GroupID != "" && s.onGroupRunEnd != nil {
 			go s.onGroupRunEnd(req.Tenant, endOrigin.GroupID, req.Agent, req.Session, live.id, status)
@@ -346,6 +326,33 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		return
 	}
 	turnErr = s.chatTurn(ctx, live, req, agent, sess)
+}
+
+// A database outage must not strand an active_run_id after its worker exits.
+// Keep ownership until the terminal CAS is acknowledged. Each attempt needs a
+// fresh deadline, and no session lock is held during backoff. On shutdown the
+// startup RecoverRuns pass owns any unfinished records.
+func (s *Service) settleTurn(live *liveRun, req TurnRequest, status string, errText *string) {
+	mu := s.sessionLock(req.Session)
+	for delay := 25 * time.Millisecond; ; delay = min(delay*4, 10*time.Second) {
+		mu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if status == "cancelled" && live.cancelRequested.Load() {
+			_ = s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_runs").Where("id=? AND session_id=?", live.id, req.Session).Update("cancel_requested", true).Error
+		}
+		err := s.store.FinishRun(ctx, req.Tenant, req.Agent, req.Session, live.id, status, errText, nil)
+		cancel()
+		mu.Unlock()
+		if err == nil || errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
+			return
+		}
+		slog.Warn("Retrying run settlement", "session", req.Session, "run", live.id, "delay", delay, "error", err)
+		select {
+		case <-s.store.deps.RunContext().Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, agent Agent, sess Session) error {
@@ -839,6 +846,11 @@ func (s *Service) modelRound(ctx context.Context, req TurnRequest, runID, model 
 }
 
 func (s *Service) readModelRound(ctx context.Context, tenant, model string, payload []byte, sink *turnStreamSink) (modelRoundResult, error) {
+	if sink != nil {
+		ctx = context.WithValue(ctx, gatewayRetryKey{}, func(attempt int) {
+			_, _ = s.store.AppendEvent(ctx, tenant, sink.req.Agent, sink.req.Session, "run_status", &sink.runID, map[string]any{"status": "retrying", "attempt": attempt})
+		})
+	}
 	resp, err := s.gateway.Do(ctx, tenant, "chat", "chat", model, payload)
 	if err != nil {
 		return modelRoundResult{}, err

@@ -113,6 +113,10 @@ func TestCompactionLongToolTurn(t *testing.T) {
 	if split := checkpointSplit(messages, 1000); split != 3 {
 		t.Fatalf("long turn split=%d, want completed tool round", split)
 	}
+	messages[4].Content = strings.Repeat("large result", 4000)
+	if split := checkpointSplit(messages, 1000); split != len(messages) {
+		t.Fatalf("oversized final tool pair was retained: %d", split)
+	}
 }
 
 func TestCompactionKeepsToolPairsAndBranchScope(t *testing.T) {

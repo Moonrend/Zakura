@@ -43,6 +43,7 @@ export function sessionFeed(options: {
   const controller = new AbortController();
   const { signal } = controller;
   let cursor = options.afterSeq;
+  let checkedThrough = cursor;
   let pending: CloudAgentEvent[] = [];
   let frame: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,9 +84,9 @@ export function sessionFeed(options: {
     const delay = failures ? Math.min(30000, 2000 * 2 ** failures)
       : retryFrom !== undefined || checkAgain ? 250
       : confirmation !== undefined ? 1500
-      : offline ? 5000 : null;
+      : offline ? 2500 : null;
     const due = delay !== null ? Math.min(scheduledAt, now + delay)
-      : active ? lastActivity + 12000 : Infinity;
+      : active ? lastActivity + 5000 : Infinity;
     if (due === scheduledAt) return;
     clearTimeout(timer);
     scheduledAt = due;
@@ -121,11 +122,13 @@ export function sessionFeed(options: {
           continue;
         }
         // A later socket event wins over an older HTTP queue/run snapshot.
-        if (cursor === end) options.snapshot(page, end);
+        if (cursor === end && (!page.session || page.session.lastSeq >= end)) {
+          checkedThrough = Math.max(checkedThrough, page.session?.lastSeq ?? end);
+          options.snapshot(page, end);
+        }
         const unconfirmed = expected !== undefined && lastRunEvent <= expected && !page.session?.activeRunId && !page.queue?.length;
         options.notice(unconfirmed ? "未确认消息状态，请同步后再决定是否发送。"
-          : offline ? "实时连接已断开，正在通过历史记录同步。"
-          : page.session?.activeRunId && cursor === end && !events.length ? "服务端仍在执行，等待新事件。" : null);
+          : offline ? "实时连接已断开，正在通过历史记录同步。" : null);
         failures = 0;
         break;
       }
@@ -166,6 +169,11 @@ export function sessionFeed(options: {
       options.notice(null);
       if (reconnect || ack > cursor) void check();
       else schedule();
+    },
+    advanced(seq: number) {
+      // A sidebar refresh can be the only evidence of a lost terminal event.
+      // A private context event advances metadata but never the delivery cursor.
+      if (seq > Math.max(cursor, checkedThrough)) void check();
     },
     disconnected(message: string) {
       if (signal.aborted) return;

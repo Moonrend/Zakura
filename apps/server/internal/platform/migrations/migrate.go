@@ -213,6 +213,7 @@ ALTER TABLE runtime_nodes ADD COLUMN device_certificate TEXT NOT NULL DEFAULT ''
  );
 -- statement-breakpoint
 ALTER TABLE acp_device_auth_attempts ADD COLUMN isolated_save INTEGER NOT NULL DEFAULT 0;`, ""},
+	{48, "acp_account_labels", `ALTER TABLE acp_active_homes ADD COLUMN account_label TEXT NOT NULL DEFAULT '';`, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

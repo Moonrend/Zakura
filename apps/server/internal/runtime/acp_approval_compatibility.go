@@ -16,7 +16,7 @@ const claudeACPApprovalBoundary = "this Claude ACP version cannot enforce approv
 // Scope this refusal to the exact registry implementation, not arbitrary adapters
 // or custom commands which happen to use the same profile name.
 func (rt *acpLiveRuntime) auditedClaudeACP() bool {
-	return rt.profileID == "claude-code" && rt.adapterImage == "ghcr.io/moonrend/acp-registry/claude-acp:0.75.1"
+	return acpAdapterID(rt.profileID) == "claude-code" && rt.adapterImage == "ghcr.io/moonrend/acp-registry/claude-acp:0.75.1"
 }
 
 func (rt *acpLiveRuntime) guardedApprovalPolicy(ctx context.Context) (bool, error) {

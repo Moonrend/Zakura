@@ -178,6 +178,7 @@ func (h *handler) resolveACPTerminalAuth(ctx context.Context, tenant, agent, sid
 	if strings.TrimSpace(launch.Command) == "" {
 		return nil, errors.New("ACP profile command required")
 	}
+	setup.DisplayName = ""
 	baseRaw, _ := json.Marshal(struct {
 		Setup acpSetup
 		Image string

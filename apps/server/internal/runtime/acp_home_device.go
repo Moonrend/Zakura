@@ -41,7 +41,7 @@ func (h *handler) reusableDeviceHome(ctx context.Context, target acpDeviceTarget
 	if b.candidate || b.record.ExpiresAt <= h.store.now().Add(time.Minute).UnixMilli() {
 		return false, nil
 	}
-	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", acpManagedFS{binding: b, preflight: true})
+	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.setup.ID, target.setup, "", acpManagedFS{binding: b, preflight: true})
 	if errors.Is(err, errACPManagedConflict) {
 		return false, nil
 	}
@@ -55,7 +55,7 @@ func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget
 	if err != nil {
 		return err
 	}
-	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, "codex", target.setup, "", acpManagedFS{binding: b, login: true})
+	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.setup.ID, target.setup, "", acpManagedFS{binding: b, login: true})
 	if err != nil {
 		return err
 	}

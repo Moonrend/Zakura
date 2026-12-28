@@ -195,6 +195,7 @@ function SharedFileCards({
 
 const STATUS_LABEL: Record<string, string> = {
   queued: "排队中…",
+  retrying: "模型请求正在重试…",
   thinking: "思考中…",
   streaming: "生成中…",
   tool: "使用工具…",
@@ -725,6 +726,15 @@ function renderRunItems(
           <GeneratedUIContent content={it.content} final={it.final} messageId={it.id} runId={it.runId} agentId={opts.agentId} sessionId={opts.sessionId} snapshots={it.uiStates} canSubmit={opts.canAct} readOnly={opts.readOnly} onContinue={opts.onUIContinue} />
         </div>,
       );
+    } else if (it.kind === "terminal") {
+      blocks.push(<details key={`terminal-${it.id}`} className="my-1 w-full min-w-0 text-xs text-muted-foreground">
+        <summary className="cursor-pointer">终端输出</summary>
+        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/60 p-3 font-mono text-foreground">{it.content}</pre>
+      </details>);
+    } else if (it.kind === "usage") {
+      blocks.push(<div key={`usage-${it.id}`} className="my-1 text-xs tabular-nums text-muted-foreground">
+        上下文 {it.used.toLocaleString()}{it.limit ? ` / ${it.limit.toLocaleString()}` : ""} tokens{it.cost && ` · ${it.cost}`}
+      </div>);
     } else if (it.kind === "plan") {
       blocks.push(
         <ol

@@ -349,12 +349,13 @@ func (h *handler) gcACPAdapters(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"removed": []string{}})
 }
 func (h *handler) getACPConfig(w http.ResponseWriter, r *http.Request) {
-	_, cfg, err := h.requestACPSpace(r)
+	s, cfg, err := h.requestACPSpace(r)
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, acpConfigResponse(acpMap(cfg)))
+	w.Header().Set("Cache-Control", "private, no-store")
+	httpx.JSON(w, http.StatusOK, h.accountConfig(r.Context(), s, acpMap(cfg)))
 }
 func acpProfiles(raw map[string]any) []acpPublicProfile {
 	return acpCatalogForConfig(parseACPConfig(raw))
@@ -386,7 +387,7 @@ func (h *handler) putACPConfig(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, acpConfigResponse(next))
+	httpx.JSON(w, http.StatusOK, h.accountConfig(r.Context(), s, next))
 }
 func (h *handler) putACPProfile(w http.ResponseWriter, r *http.Request) {
 	var profile map[string]any
@@ -525,6 +526,15 @@ func (h *handler) saveACPInstall(ctx context.Context, tenant, space, profile str
 		if installs == nil {
 			installs = map[string]any{}
 		}
+		if prior, ok := installs[profile].(map[string]any); ok && install["jobId"] != nil {
+			if prior["jobId"] != install["jobId"] {
+				if install["state"] != "queued" && install["cached"] != true {
+					return acp, nil
+				}
+			} else if prior["state"] == "completed" || prior["state"] == "failed" {
+				return acp, nil
+			}
+		}
 		installs[profile] = install
 		acp["installs"] = installs
 		return acp, nil
@@ -578,6 +588,24 @@ func (h *handler) installACPProfileID(w http.ResponseWriter, r *http.Request, pr
 	}
 	now := h.store.now()
 	install := map[string]any{"profileId": profile, "registryId": adapter.ID, "computerId": exec.computer.ID, "image": image, "state": "queued", "percent": nil, "downloadedBytes": 0, "totalBytes": 0, "message": "Queued", "startedAt": now, "updatedAt": now, "finishedAt": nil, "output": nil, "error": nil, "version": nullString(version)}
+	install["jobId"] = h.store.id()
+	if r.URL.Query().Get("rebuild") != "true" && r.URL.Query().Get("update") != "true" {
+		imageID, probeErr := h.acp.resolveImage(r.Context(), runner, image)
+		if probeErr != nil {
+			statusErr(w, probeErr)
+			return
+		}
+		if imageID != "" {
+			install["cached"] = true
+			install["state"], install["percent"], install["message"], install["finishedAt"] = "completed", 100, "已复用本机镜像", now
+			if err := h.saveACPInstall(r.Context(), s.TenantID, s.ID, profile, install); err != nil {
+				statusErr(w, err)
+				return
+			}
+			httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "accepted": true, "install": install})
+			return
+		}
+	}
 	if err = h.saveACPInstall(r.Context(), s.TenantID, s.ID, profile, install); err != nil {
 		statusErr(w, err)
 		return
@@ -593,6 +621,7 @@ func (h *handler) installACPProfileID(w http.ResponseWriter, r *http.Request, pr
 		_ = h.saveACPInstall(ctx, s.TenantID, s.ID, profile, progress)
 		streamID := "acp-pull-" + h.store.id()
 		var progressMu sync.Mutex
+		finished := false
 		layers := map[string][2]int64{}
 		lastPersist := time.Time{}
 		detach := runner.onStream(streamID, func(channel string, data []byte) {
@@ -611,6 +640,10 @@ func (h *handler) installACPProfileID(w http.ResponseWriter, r *http.Request, pr
 				return
 			}
 			progressMu.Lock()
+			if finished {
+				progressMu.Unlock()
+				return
+			}
 			if ev.ID != "" && ev.ProgressDetail != nil && ev.ProgressDetail.Total > 0 {
 				layers[ev.ID] = [2]int64{ev.ProgressDetail.Current, ev.ProgressDetail.Total}
 			}
@@ -648,6 +681,7 @@ func (h *handler) installACPProfileID(w http.ResponseWriter, r *http.Request, pr
 		runErr := pullACPAdapterImage(ctx, runner, image, streamID)
 		detach()
 		progressMu.Lock()
+		finished = true
 		var downloaded, total int64
 		for _, pair := range layers {
 			downloaded += pair[0]
@@ -770,7 +804,16 @@ func (h *handler) patchACPRuntime(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	if e = live.patch(ctx, patch); e != nil {
+	// Once admitted, finish the RPC even if the browser navigates away. The
+	// original server deadline and adapter shutdown still bound the operation.
+	if ctx.Err() != nil {
+		statusErr(w, ctx.Err())
+		return
+	}
+	deadline, _ := ctx.Deadline()
+	applyCtx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer stop()
+	if e = live.patch(applyCtx, patch); e != nil {
 		httpx.Error(w, http.StatusConflict, e.Error())
 		return
 	}
@@ -792,6 +835,9 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	permission := strings.Contains(r.URL.Path, "/permission")
+	live.mu.Lock()
+	run := live.currentRunID
+	live.mu.Unlock()
 	if e = live.resolveDecision(body, permission); e != nil {
 		httpx.Error(w, http.StatusConflict, e.Error())
 		return
@@ -805,7 +851,7 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 	if !permission {
 		resolvedType = "elicitation_resolved"
 	}
-	_, _ = h.store.AppendEvent(r.Context(), p.TenantID, agent, sid, resolvedType, nil, body)
+	_, _ = h.store.AppendEvent(r.Context(), p.TenantID, agent, sid, resolvedType, optionalString(run), body)
 	httpx.JSON(w, 200, map[string]any{"ok": true, "event": ev})
 }
 func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
@@ -851,7 +897,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	if live.profileID != "codex" || live.adapterImage == "" {
+	if acpAdapterID(live.profileID) != "codex" || live.adapterImage == "" {
 		var reused bool
 		live, reused, err = h.protocolLoginTarget(ctx, live, body.MethodID)
 		if err != nil {
@@ -879,7 +925,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	if live.profileID == "codex" && live.adapterImage != "" {
+	if acpAdapterID(live.profileID) == "codex" && live.adapterImage != "" {
 		httpx.Error(w, http.StatusConflict, "Codex container authentication requires device code login")
 		return
 	}

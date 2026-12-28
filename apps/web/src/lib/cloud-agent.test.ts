@@ -1,11 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { replayACPHistory } from "./acp-history";
 import type { CloudAgentEvent } from "@zakura/shared";
 import { buildConversationTurns, buildGatewayConversationTurns, eventsToTimeline, resolveToolApproval, listCloudSessions, getCloudSession } from "./cloud-agent";
 
 function event(type: CloudAgentEvent["type"], seq: number, payload: Record<string, unknown>): CloudAgentEvent {
   return { id: `event-${seq}`, sessionId: "session", runId: "run", seq, type, payload, createdAt: "2026-10-18T00:00:00Z" } as CloudAgentEvent;
 }
+
+test("ACP history keeps raw cursors and renders text, tools, terminal and usage once", () => {
+  const events = [event("user_message",1,{messageId:"m",content:"hi"}),event("run_start",2,{replyToMessageId:"m"}),
+    event("session_update",3,{sessionUpdate:"agent_message_chunk",content:{text:"before"}}),
+    event("session_update",4,{sessionUpdate:"tool_call",toolCallId:"t",title:"test",rawInput:{command:"test"}}),
+    event("session_update",5,{sessionUpdate:"tool_call_update",toolCallId:"t",status:"completed",rawOutput:"done"}),
+    event("session_update",6,{sessionUpdate:"terminal_output_chunk",output:"a"}),
+    event("session_update",7,{sessionUpdate:"terminal_output_chunk",output:"b"}),
+    event("session_update",8,{sessionUpdate:"usage_update",used:15,size:100}),
+    event("session_update",9,{sessionUpdate:"agent_message_chunk",content:{text:"after"}}),
+    event("assistant_message",10,{content:"beforeafter",provider:"acp"}),event("run_end",11,{status:"completed"})];
+  const replay = replayACPHistory(events);
+  assert.equal(events[3]?.type,"session_update");
+  assert.equal(replay.at(-1)?.seq,11);
+  const items = buildConversationTurns(replay)[0]!.items;
+  assert.deepEqual(items.filter(i=>i.kind==="assistant").map(i=>i.content),["before","after"]);
+  assert.equal(items.find(i=>i.kind==="tool")?.call.resultText,"done");
+  assert.equal(items.find(i=>i.kind==="terminal")?.content,"ab");
+  assert.equal(items.find(i=>i.kind==="usage")?.used,15);
+});
+
+test("a truncated preceding turn does not hide the first complete turn", () => {
+  const events = [event("assistant_delta",201,{messageId:"old",delta:"tail"}),
+    { ...event("user_message",202,{parentRunId:"run",messageId:"m",content:"hello"}),runId:"new" },
+    { ...event("run_start",203,{replyToMessageId:"m"}),runId:"new" }];
+  assert.equal(buildConversationTurns(events)[0]?.activeRunId,"new");
+});
 
 test("bot replies and message wrappers replay separately with the original assistant event", () => {
   const events = [

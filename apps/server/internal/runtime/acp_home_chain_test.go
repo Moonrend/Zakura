@@ -96,12 +96,25 @@ func TestACPHomeDeviceGrantToFirstReply(t *testing.T) {
 	if _, err = h.acp.ensure(other, "tenant", a.ID, s.ID); err == nil {
 		t.Fatal("shared live runtime crossed account boundary")
 	}
+	root := strings.TrimPrefix(rt.homeBinding.fs.home, "/workspace")
+	credential := root + "/.codex/auth.json"
+	journal := root + "/.codex/sessions/test.jsonl"
+	r.fs.put(journal, "retained")
+	r.fs.put(credential, strings.Replace(r.fs.files[credential], "access-secret", "rotated", 1))
 	run, err := h.store.StartRun(ctx, "tenant", a.ID, s.ID, "hello", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = rt.prompt(ctx, run.ID, "hello"); err != nil {
 		t.Fatal(err)
+	}
+	if b := r.home(t, "user:user", nil); b.candidate || b.fs.home != "/workspace"+root || r.fs.files[journal] != "retained" || b.record.ExpiresAt != 0 {
+		t.Fatal("rotation lost the signed HOME or inherited stale expiry")
+	}
+	r.fs.put(credential, strings.Replace(r.fs.files[credential], "account-1", "another-account", 1))
+	rt.recordCredentialRefresh(ctx)
+	if !r.home(t, "user:user", nil).candidate {
+		t.Fatal("account substitution accepted as a refresh")
 	}
 	events, err := h.store.ListEvents(ctx, "tenant", a.ID, s.ID, 0, 100)
 	if err != nil {

@@ -69,6 +69,43 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "需先由管理员准备包含 Amp CLI 的镜像",
+              "填写 Amp 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "需先由管理员准备包含 Amp CLI 的镜像",
+              "使用 Amp 账号，在终端完成授权",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认当前团队已开通 Amp，再重新连接"
       }
     },
     {
@@ -101,6 +138,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Antigravity CLI 中选择 Google 账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认账号有 Antigravity 访问权，再重新授权"
       }
     },
     {
@@ -133,6 +193,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "用组织的 Augment 账号登录 Auggie",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查组织域名和席位，重新发起登录"
       }
     },
     {
@@ -165,6 +248,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "先在 Autohand CLI 配置模型提供商",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查提供商与模型是否匹配，再重试"
       }
     },
     {
@@ -230,10 +336,67 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "claude-token",
+          "credential": ".claude/.credentials.json",
+          "identity": "profile",
+          "history": [
+            ".claude/projects"
+          ]
+        }
       },
       "integration": {
         "sessionModeId": "default"
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "token",
+            "label": "订阅令牌",
+            "steps": [
+              "在自己的终端运行 claude setup-token，将结果填入下方",
+              "返回后在新会话确认账号"
+            ],
+            "fields": [
+              "oauth_token"
+            ]
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Anthropic 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "base_url",
+              "model"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "令牌被拒时检查订阅授权，或切换至 Anthropic API Key"
       }
     },
     {
@@ -266,6 +429,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Cline 中选择提供商并完成授权",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Cline 的提供商设置和模型权限"
       }
     },
     {
@@ -298,6 +484,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 CodeBuddy CLI 中选择账号所属区域并登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查腾讯账号的团队席位与服务区域"
       }
     },
     {
@@ -364,10 +573,76 @@ export const ACP_REGISTRY_SNAPSHOT = {
         ],
         "noBrowserEnv": {
           "NO_BROWSER": "1"
+        },
+        "account": {
+          "login": "codex-device",
+          "credential": ".codex/auth.json",
+          "identity": "id-token",
+          "history": [
+            ".codex/sessions",
+            ".codex/archived_sessions"
+          ]
         }
       },
       "integration": {
         "zakuraRoute": true
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "device",
+            "label": "设备码",
+            "steps": [
+              "获取设备码，在 OpenAI 授权页确认账号",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 OpenAI 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "base_url",
+              "model"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "设备码过期请重新获取，文件冲突请改选独立登录目录"
       }
     },
     {
@@ -400,6 +675,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "用 Snowflake 连接配置登录 Cortex Code",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查账户标识、角色和仓库访问权"
       }
     },
     {
@@ -432,6 +730,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "按 Corust 提示配置账号与工作区",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Corust 服务权限，重新建立会话"
       }
     },
     {
@@ -464,6 +785,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 crow-cli 中选择模型来源",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认所选提供商有权使用该模型"
       }
     },
     {
@@ -495,6 +839,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Cursor CLI 中完成浏览器登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认浏览器登录的是有 CLI 权限的账号"
       }
     },
     {
@@ -527,6 +894,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Anthropic API Key",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "配置 DeepAgents 所需的模型提供商",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "启动失败请检查适配器依赖和提供商配置"
       }
     },
     {
@@ -559,6 +961,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Devin 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "使用有 Devin CLI 权限的组织账号登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Devin 团队授权和组织选择"
       }
     },
     {
@@ -591,6 +1028,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 DimCode 中选择服务并登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "重新检查 DimCode 的账号和模型来源"
       }
     },
     {
@@ -632,6 +1092,51 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "DIRAC_BASE_URL": "${managed.zakura_base_url}",
           "DIRAC_MODEL": "${managed.model}"
         }
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Dirac 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Dirac 中选择原生提供商",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "网关失败请检查模型名称与兼容端点"
       }
     },
     {
@@ -664,6 +1169,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Factory 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "使用 Factory 账号登录 Droid",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认组织允许 Droid CLI，再重试授权"
       }
     },
     {
@@ -705,6 +1245,53 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "GENERIC__BASE_URL": "${managed.zakura_base_url}",
           "GENERIC__DEFAULT_MODEL": "${managed.model}"
         }
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 OpenAI 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "base_url",
+              "model"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "检查 fast-agent 的模型与提供商配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "启动失败请检查 fast-agent-mcp 的 ACP 入口"
       }
     },
     {
@@ -738,12 +1325,72 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "fx-login"
+        }
       },
       "description": "fx CLI（fx acp）— Vercel AI Gateway 驱动的编码代理",
       "homepage": "https://fx.sh",
       "integration": {
         "zakuraRoute": true
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "Vercel 登录",
+            "steps": [
+              "在终端通过 fx login 完成 Vercel 授权",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 AI Gateway 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "base_url",
+              "model"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 AI Gateway 的团队、项目与模型权限"
       }
     },
     {
@@ -776,7 +1423,61 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "gemini",
+          "credential": ".gemini/oauth_creds.json",
+          "identity": "id-token",
+          "history": [
+            ".gemini/tmp"
+          ]
+        }
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "Google 登录",
+            "steps": [
+              "在 Gemini CLI 中选择 Google 登录，在浏览器确认",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Gemini 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "model"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "无法回调时回到终端查看提示，或改用 Gemini API Key"
       }
     },
     {
@@ -808,7 +1509,58 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "copilot",
+          "history": [
+            ".copilot/session-state"
+          ]
+        }
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "GitHub 登录",
+            "steps": [
+              "打开终端给出的 GitHub 验证链接，输入设备码并授权",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "GitHub PAT",
+            "steps": [
+              "填写 有 Copilot 权限的 GitHub PAT",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Copilot 席位和组织 SSO 授权"
       }
     },
     {
@@ -841,6 +1593,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Z.AI API Key",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "按 GLM Agent 的提示配置服务区域与密钥",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 GLM 服务区域和订阅对应的端点"
       }
     },
     {
@@ -883,6 +1670,51 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "OPENAI_HOST": "${managed.zakura_base_url}",
           "OPENAI_BASE_PATH": "chat/completions"
         }
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 OpenAI 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Goose 中选择提供商并配置模型",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查提供商是否已启用，确认模型名"
       }
     },
     {
@@ -914,10 +1746,75 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "grok-device",
+          "credential": ".grok/auth.json",
+          "identity": "id-token",
+          "history": [
+            ".grok/sessions"
+          ]
+        }
       },
       "integration": {
         "zakuraRoute": true
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "Grok 账号",
+            "steps": [
+              "在 Grok 终端选择账号登录，按提示确认设备",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 xAI 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "model",
+              "base_url"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "设备授权超时请取消后重试，检查 xAI 账号权限"
       }
     },
     {
@@ -950,6 +1847,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Harn 中配置当前服务与账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 Harn 的提供商连接与服务配置"
       }
     },
     {
@@ -991,7 +1911,12 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "hermes",
+          "credential": "auth.json",
+          "identity": "profile"
+        }
       },
       "description": "Hermes Agent（hermes-acp）— 支持 MCP 的 Python 编码代理",
       "homepage": "https://pypi.org/project/hermes-agent/",
@@ -1003,6 +1928,54 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "runtimeFiles": {
           "config.yaml": "model:\n  provider: ${runtime_provider}\n  default: ${model}\n  base_url: ${base_url}\n  api_key: ${api_key}\n"
         }
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 模型服务 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "provider",
+              "model",
+              "api_key",
+              "base_url"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Hermes 终端配置提供商与默认模型",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查模型配置与环境变量是否指向同一提供商"
       }
     },
     {
@@ -1034,6 +2007,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 JetBrains 授权页确认 Junie 账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 JetBrains 许可证与组织限制"
       }
     },
     {
@@ -1066,6 +2062,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Kilo CLI 中连接账号或提供商",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认 Kilo 的工作区和模型来源一致"
       }
     },
     {
@@ -1097,10 +2116,51 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "kimi",
+          "credential": ".kimi/credentials/kimi-code.json",
+          "identity": "profile",
+          "history": [
+            ".kimi/sessions"
+          ]
+        }
       },
       "integration": {
         "zakuraRoute": true
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "Kimi 账号",
+            "steps": [
+              "按 kimi login 的提示打开验证链接并完成授权",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "不要混用新版 Kimi Code 的目录，必要时选择独立目录"
       }
     },
     {
@@ -1126,10 +2186,36 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "auth": {
         "modes": [
           "self"
-        ]
+        ],
+        "account": {
+          "login": "kiro-login"
+        }
       },
       "description": "AWS Kiro CLI（kiro-cli acp）— 支持 AGENTS.md、Skills 与 MCP",
-      "homepage": "https://kiro.dev"
+      "homepage": "https://kiro.dev",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Kiro CLI 选择登录方式，按提示确认设备码",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Builder ID 或组织入口，设备码过期请重新登录"
+      }
     },
     {
       "id": "minion-code",
@@ -1161,6 +2247,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "先在 Minion Code 配置默认模型",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "启动异常请核对 Python 协议依赖版本"
       }
     },
     {
@@ -1193,6 +2302,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Mistral 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "使用 Mistral 提供的密钥配置 Vibe",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Mistral 工作区和模型权限"
       }
     },
     {
@@ -1225,6 +2369,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "按 Nova 提示配置服务和账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 Nova 的区域与凭据来源"
       }
     },
     {
@@ -1264,11 +2431,77 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "opencode-auth",
+          "credential": ".local/share/opencode/auth.json",
+          "identity": "providers",
+          "history": [
+            ".local/share/opencode/opencode.db",
+            ".local/share/opencode/storage"
+          ]
+        }
       },
       "integration": {
         "zakuraRoute": true,
         "modelPrefix": "zakura/"
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "连接提供商",
+            "steps": [
+              "在终端选择提供商，按该服务的提示登录",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 OpenAI 或 Anthropic 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "base_url",
+              "model"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择 zakura/ 开头的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "更换提供商后重新选择模型，避免复用旧会话"
       }
     },
     {
@@ -1300,11 +2533,77 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "oauth",
           "api_key"
-        ]
+        ],
+        "account": {
+          "login": "pi",
+          "credential": ".pi/agent/auth.json",
+          "identity": "providers",
+          "history": [
+            ".pi/agent/sessions"
+          ]
+        }
       },
       "integration": {
         "zakuraRoute": true,
         "modelPrefix": "zakura/"
+      },
+      "ui": {
+        "primary": "oauth",
+        "flows": [
+          {
+            "mode": "oauth",
+            "action": "terminal",
+            "label": "提供商登录",
+            "steps": [
+              "从 /login 菜单选择提供商并确认授权。如果菜单尚未打开，请输入 /login",
+              "返回后在新会话确认账号"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 OpenAI 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "provider",
+              "model",
+              "api_key",
+              "base_url"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择 zakura/ 开头的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "已有配置",
+            "steps": [
+              "确认此代理在当前登录目录中已完成配置",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认 pi 与 pi-acp 均可用，并检查模型前缀"
       }
     },
     {
@@ -1337,6 +2636,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "使用组织提供的 Poolside 登录信息",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Poolside 实例和工作区授权"
       }
     },
     {
@@ -1369,6 +2691,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "个人令牌",
+            "steps": [
+              "填写 Qoder PAT",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "用 Qoder 账号完成终端登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 Qoder 团队席位与账号区域"
       }
     },
     {
@@ -1404,6 +2761,52 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "integration": {
         "zakuraRoute": true
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 DashScope 密钥",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key",
+              "model"
+            ]
+          },
+          {
+            "mode": "route",
+            "action": "route",
+            "label": "Zakura 路由",
+            "steps": [
+              "沿用空间的模型授权，无需填写个人密钥",
+              "在新会话选择空间已授权的模型"
+            ],
+            "fields": []
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Qwen Code 里选择模型服务并授权",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 DashScope 的区域、模型与密钥"
       }
     },
     {
@@ -1436,6 +2839,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "按 siGit Code 提示配置服务账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认账号的代码库访问范围与模型权限"
       }
     },
     {
@@ -1468,6 +2894,41 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Stakpak API Key",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Stakpak CLI 中连接工作区",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Stakpak 组织和项目的授权范围"
       }
     },
     {
@@ -1500,8 +2961,31 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self",
           "api_key"
         ]
+      },
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 VT Code 中选择提供商与模型",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "请确认使用 Linux 版并启用 ACP 支持"
       }
     }
   ],
-  "digest": "057821b59672c55f"
+  "digest": "40250a6a71b76b64"
 } as AcpCuratedIndex;

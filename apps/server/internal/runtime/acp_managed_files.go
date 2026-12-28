@@ -244,6 +244,7 @@ func acpManagedName(name string) bool {
 // adopt a changed credential or infer ownership from a matching key.
 func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acpRuntimeFile) error {
 	f.profile = setup.ID
+	setup.ID = acpAdapterID(setup.ID)
 	if !f.capabilitiesVerified {
 		if err := f.verifyCapabilities(ctx); err != nil {
 			return err

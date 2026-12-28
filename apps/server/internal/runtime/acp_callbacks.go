@@ -230,6 +230,9 @@ func (rt *acpLiveRuntime) queueDecision(ctx context.Context, method string, id j
 	event := "permission_request"
 	if method == "elicitation/create" {
 		event = "elicitation_request"
+		if fields := acpElicitationFields(params); len(fields) > 0 {
+			params["fields"] = fields
+		}
 	}
 	if _, err := rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, event, optionalString(run), params); err != nil {
 		rt.mu.Lock()

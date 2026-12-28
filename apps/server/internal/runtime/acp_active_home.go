@@ -27,6 +27,8 @@ type acpHomeRecord struct {
 	Signature        string
 }
 type acpHomeBinding struct {
+	refreshKey                                              string
+	accountLabel                                            string
 	record                                                  acpHomeRecord
 	previous                                                string
 	actor, tenant, space, profile, node, computer, instance string
@@ -94,6 +96,7 @@ func (b *acpHomeBinding) reserve(ctx context.Context) error {
 	}
 	b.selectID(hex.EncodeToString(nonce[:]))
 	b.record.CredentialDigest, b.record.Signature, b.record.ExpiresAt = "", "", 0
+	b.refreshKey, b.accountLabel = "", ""
 	b.candidate = true
 	ok, err := b.private(ctx, true)
 	if err != nil {
@@ -106,7 +109,9 @@ func (b *acpHomeBinding) reserve(ctx context.Context) error {
 }
 
 func (b *acpHomeBinding) credential(ctx context.Context) (string, error) {
-	name := map[string]string{"codex": ".codex/auth.json", "grok": ".grok/auth.json", "pi": ".pi/agent/auth.json", "gemini-cli": ".gemini/oauth_creds.json", "kimi-code": ".kimi/credentials/kimi-code.json", "hermes": "auth.json", "opencode": ".local/share/opencode/auth.json", "claude-code": ".claude/.credentials.json"}[b.profile]
+	adapter := acpAdapterID(b.profile)
+	agent, _ := acpRegistryAgentFor(adapter)
+	name := agent.Auth.Account.Credential
 	if !b.native || name == "" {
 		return "", nil
 	}
@@ -119,10 +124,89 @@ func (b *acpHomeBinding) credential(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var object map[string]json.RawMessage
-	if !ok || insecure || json.Unmarshal(data, &object) != nil || len(object) == 0 || b.profile == "codex" && !acpUnmanagedOAuthSafe("codex", name, data) {
+	if !ok || insecure || json.Unmarshal(data, &object) != nil || len(object) == 0 || adapter == "codex" && !acpUnmanagedOAuthSafe("codex", name, data) {
 		return "", fs.conflict(name, "尚未确认安全的登录文件")
 	}
+	if b.candidate && adapter != b.profile {
+		b.accountLabel = acpLoginLabel(object, agent.Auth.Account.Identity)
+	}
+	b.refreshKey = acpRefreshKey(fs, adapter, object)
 	return acpHomeMAC(fs.secret, "credential", fs.scope, acpManagedDigest(data)), nil
+}
+
+// Match the previously verified credential except for known rotating fields.
+// A display name or an unverified JWT alone must never establish continuity.
+func acpRefreshKey(fs acpManagedFS, adapter string, object map[string]json.RawMessage) string {
+	key := "tokens"
+	switch adapter {
+	case "codex":
+		delete(object, "last_refresh")
+	case "opencode", "pi":
+		if len(object) != 1 {
+			return ""
+		}
+		for provider := range object {
+			key = provider
+		}
+	default:
+		return ""
+	}
+	var tokens map[string]json.RawMessage
+	if json.Unmarshal(object[key], &tokens) != nil {
+		return ""
+	}
+	var account, access string
+	if adapter == "codex" {
+		_ = json.Unmarshal(tokens["account_id"], &account)
+		_ = json.Unmarshal(tokens["access_token"], &access)
+		for _, field := range []string{"access_token", "refresh_token", "id_token"} {
+			delete(tokens, field)
+		}
+	} else {
+		if string(tokens["type"]) != `"oauth"` {
+			return ""
+		}
+		_ = json.Unmarshal(tokens["accountId"], &account)
+		_ = json.Unmarshal(tokens["access"], &access)
+		for _, field := range []string{"access", "refresh", "expires"} {
+			delete(tokens, field)
+		}
+	}
+	if strings.TrimSpace(account) == "" || strings.TrimSpace(access) == "" {
+		return ""
+	}
+	object[key], _ = json.Marshal(tokens)
+	return acpHomeMAC(fs.secret, "refresh", fs.scope, object)
+}
+
+// Only the live process that opened a signed HOME may acknowledge a rotation
+// after a successful prompt. Never adopt changed files during lookup. A fresh
+// sign-in wins the CAS and a refresh cannot extend the device challenge TTL.
+func (rt *acpLiveRuntime) recordCredentialRefresh(ctx context.Context) {
+	b := rt.homeBinding
+	if b == nil || b.candidate || b.refreshKey == "" || rt.isClosed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	next := *b
+	digest, err := next.credential(ctx)
+	if err != nil || digest == b.record.CredentialDigest || next.refreshKey != b.refreshKey {
+		return
+	}
+	if err = next.verify(ctx); err != nil {
+		return
+	}
+	next.record.CredentialDigest = digest
+	next.record.ExpiresAt = 0
+	next.record.Signature = next.signature()
+	h := rt.manager.h
+	result, err := h.deps.DB.ExecContext(ctx, h.deps.Rebind(`UPDATE acp_active_homes SET credential_digest=?,expires_at=0,signature=? WHERE scope_hash=? AND directory_id=? AND signature=?`), digest, next.record.Signature, b.record.ScopeHash, b.record.DirectoryID, b.record.Signature)
+	if err == nil {
+		if n, _ := result.RowsAffected(); n == 1 {
+			b.record = next.record
+		}
+	}
 }
 
 func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec *resolvedExecution, setup acpSetup, actor string, force bool) (*acpHomeBinding, error) {
@@ -149,7 +233,7 @@ func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec
 	if !b.native {
 		mode += ":" + acpHomeMAC(h.deps.Secret, "projection", setup.Managed, setup.Env, setup.PinnedVersion)
 	}
-	scope := acpHomeMAC(h.deps.Secret, "scope", b.tenant, b.space, b.actor, b.node, acpRunnerIncarnation(runner), b.computer, b.instance, b.generation, b.profile, mode)
+	scope := h.acpHomeScope(runner, exec, actor, setup.ID, mode)
 	b.record.ScopeHash = scope
 	row := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind("SELECT directory_id,credential_digest,expires_at,signature FROM acp_active_homes WHERE scope_hash=?"), scope)
 	err := row.Scan(&b.record.DirectoryID, &b.record.CredentialDigest, &b.record.ExpiresAt, &b.record.Signature)
@@ -201,9 +285,9 @@ func (b *acpHomeBinding) publish(tx *gorm.DB, token string, now time.Time) error
 	sig := b.signature()
 	var saved *gorm.DB
 	if b.previous == "" {
-		saved = tx.Exec(`INSERT INTO acp_active_homes(scope_hash,directory_id,credential_digest,expires_at,signature) VALUES(?,?,?,?,?) ON CONFLICT(scope_hash) DO NOTHING`, r.ScopeHash, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig)
+		saved = tx.Exec(`INSERT INTO acp_active_homes(scope_hash,directory_id,credential_digest,expires_at,signature,account_label) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_hash) DO NOTHING`, r.ScopeHash, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig, b.accountLabel)
 	} else {
-		saved = tx.Exec(`UPDATE acp_active_homes SET directory_id=?,credential_digest=?,expires_at=?,signature=? WHERE scope_hash=? AND directory_id=?`, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig, r.ScopeHash, b.previous)
+		saved = tx.Exec(`UPDATE acp_active_homes SET directory_id=?,credential_digest=?,expires_at=?,signature=?,account_label=? WHERE scope_hash=? AND directory_id=?`, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig, b.accountLabel, r.ScopeHash, b.previous)
 	}
 	if saved.Error != nil || saved.RowsAffected != 1 {
 		return errACPAuthLockLost

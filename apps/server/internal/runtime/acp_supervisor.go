@@ -55,8 +55,11 @@ func (rt *acpLiveRuntime) beginOperation() bool {
 }
 
 func (rt *acpLiveRuntime) endOperation() {
+	rt.mu.Lock()
+	rt.leases--
 	rt.authMu.Unlock()
-	rt.releaseLease()
+	rt.mu.Unlock()
+	rt.touchIdle()
 }
 
 func (rt *acpLiveRuntime) releaseLease() {

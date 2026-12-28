@@ -6,6 +6,8 @@ import {
   acpManualSetupBootScript,
   acpManualSetupCommand,
   acpAgents,
+  acpAgentByProfile,
+  acpRuntimeLayout,
 } from "../src/index.js";
 
 /**
@@ -14,6 +16,20 @@ import {
  * destinations, and mixing them up silently sends credentials into a directory
  * nobody reads -- the failure mode that made every containerized login vanish.
  */
+
+test("account slots share a provider recipe and image but keep distinct paths", () => {
+  for (const adapter of ["codex", "grok", "pi", "opencode", "kimi-code"]) {
+    const id = `${adapter}.p-0123456789abcdef`;
+    assert.equal(acpAgentByProfile(id)?.image, acpAgentByProfile(adapter)?.image);
+    assert.deepEqual(acpManualSetupCommand(id), acpManualSetupCommand(adapter));
+    assert.ok(acpManualSetupBootScript(id).commandLine.includes(id));
+    const layout = acpRuntimeLayout(id, "oauth", "session", "/state");
+    assert.ok(layout.durableDir.includes(id));
+    assert.ok(layout.env.HOME?.includes(id));
+    assert.notEqual(layout.env.HOME, acpRuntimeLayout(adapter, "oauth", "session", "/state").env.HOME);
+  }
+  assert.equal(acpAgentByProfile("codex.p-invalid"), undefined);
+});
 
 test("the adapter login script never overrides HOME", () => {
   // Inside the adapter container HOME is already the credential volume. An

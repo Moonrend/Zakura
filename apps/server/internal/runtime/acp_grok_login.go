@@ -19,7 +19,7 @@ func acpLoginTTLFor(method string) time.Duration {
 
 func nativeGrokAccount(profile map[string]any) bool {
 	s, ok := profile["setup"].(acpSetup)
-	if !ok || s.ID != "grok" || s.Command != "" || s.ModelProvider == "zakura" || (s.SetupMode != "oauth" && s.SetupMode != "self") {
+	if !ok || acpAdapterID(s.ID) != "grok" || s.Command != "" || s.ModelProvider == "zakura" || (s.SetupMode != "oauth" && s.SetupMode != "self") {
 		return false
 	}
 	env := acpStringMap(profile["env"])

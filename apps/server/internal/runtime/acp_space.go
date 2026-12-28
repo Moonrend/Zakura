@@ -137,7 +137,7 @@ func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 		return nil, ErrNotFound
 	}
 	profile := acpProfileForSetup(setup)
-	if reason, unsupported := acpZakuraRouteUnsupported[id]; unsupported && setup.ModelProvider == "zakura" && setup.Command == "" {
+	if reason, unsupported := acpZakuraRouteUnsupported[acpAdapterID(id)]; unsupported && setup.ModelProvider == "zakura" && setup.Command == "" {
 		return nil, errors.New(profile.DisplayName + " cannot use the Zakura route: " + reason + "; switch it to its own API key or sign-in")
 	}
 	if setup.ModelProvider == "zakura" && (setup.Managed["zakura_api_key"] == "" || setup.Managed["zakura_base_url"] == "") {
@@ -284,6 +284,11 @@ func acpSetupCanAutoZakuraRoute(setup acpSetup) bool {
 }
 
 func acpSetupNeedsZakuraRouteFallback(setup acpSetup) bool {
+	// Only repair pre-account profiles. A new native account may still be
+	// waiting for its key and must never silently use the Space gateway.
+	if acpAdapterID(setup.ID) != setup.ID {
+		return false
+	}
 	if !setup.Enabled || strings.TrimSpace(setup.Command) != "" || setup.ModelProvider != "native" || setup.SetupMode != "api_key" {
 		return false
 	}

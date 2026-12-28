@@ -22,13 +22,14 @@ const (
 )
 
 type Gateway struct {
-	store          *Store
-	client         *http.Client
-	providerClient *http.Client
-	allowPrivate   bool
-	captureSlots   chan struct{}
-	captureMu      sync.Mutex
-	captureTails   map[*gatewayCapture]gatewayCaptureKey
+	streamHeaderTimeout, streamIdleTimeout time.Duration
+	store                                  *Store
+	client                                 *http.Client
+	providerClient                         *http.Client
+	allowPrivate                           bool
+	captureSlots                           chan struct{}
+	captureMu                              sync.Mutex
+	captureTails                           map[*gatewayCapture]gatewayCaptureKey
 }
 
 func NewGateway(store *Store) *Gateway {
@@ -214,7 +215,12 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 	failure := &gatewayRouteError{}
 	incompatible := 0
 	var incompatibility error
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
+		if i > 0 && ctx.Err() == nil {
+			if notify, ok := ctx.Value(gatewayRetryKey{}).(func(int)); ok {
+				notify(i)
+			}
+		}
 		resp, callErr := g.doCandidate(ctx, tenant, operation, payload, candidate.Route, candidate.Upstream)
 		if callErr == nil && !failoverStatus(resp.Status) {
 			if resp.Status >= 200 && resp.Status < 300 {
@@ -253,6 +259,7 @@ func (g *Gateway) Do(ctx context.Context, tenant, capability, operation, model s
 }
 
 type gatewayClientHeadersKey struct{}
+type gatewayRetryKey struct{}
 
 // withGatewayClientHeaders lets the HTTP layer forward a small allowlist of
 // client headers (Anthropic beta flags) without widening Gateway.Do.
@@ -294,8 +301,15 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 	}
 	forwarded, _ := ctx.Value(gatewayClientHeadersKey{}).(http.Header)
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	attempts := 3
+	if streaming {
+		attempts = 2
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
+			if notify, ok := ctx.Value(gatewayRetryKey{}).(func(int)); ok && ctx.Err() == nil {
+				notify(attempt)
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -319,22 +333,54 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 				req.Header.Add("anthropic-beta", v)
 			}
 		}
+		// A stalled request to a streaming endpoint used to consume three
+		// consecutive 90s header timeouts. Honor explicit provider timeouts.
+		var watch *gatewayProgressBody
+		if streaming && cfg.Timeout <= 0 {
+			header, idle := g.streamHeaderTimeout, g.streamIdleTimeout
+			if header <= 0 {
+				header = 25 * time.Second
+			}
+			if idle <= 0 {
+				idle = 75 * time.Second
+			}
+			attemptCtx, cancel := context.WithCancelCause(ctx)
+			watch = &gatewayProgressBody{ctx: attemptCtx, cancel: func() { cancel(nil) }, timer: time.AfterFunc(header, func() { cancel(errGatewayNoProgress) }), idle: idle}
+			req = req.WithContext(attemptCtx)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
+			if watch != nil {
+				watch.timer.Stop()
+				if req.Context().Err() != nil && ctx.Err() == nil {
+					err = errors.New("model provider did not return headers in time")
+				}
+				watch.cancel()
+			}
 			lastErr = err
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			continue
 		}
-		if retrySameUpstream(resp.StatusCode) && attempt < 2 {
+		if watch != nil {
+			watch.ReadCloser = resp.Body
+			watch.sse = isEventStream(resp.Header.Get("Content-Type"))
+			watch.timer.Reset(watch.idle)
+			resp.Body = watch
+		}
+		if retrySameUpstream(resp.StatusCode) && attempt+1 < attempts {
 			resp.Body.Close()
 			continue
 		}
 		if streaming && resp.StatusCode >= 200 && resp.StatusCode < 300 && isEventStream(resp.Header.Get("Content-Type")) {
 			committed, e := commitStream(resp.Body)
 			if e != nil {
+				idle := watch != nil && req.Context().Err() != nil && ctx.Err() == nil
 				resp.Body.Close()
+				if idle {
+					return nil, errors.New("model provider stream timed out before its first event")
+				}
 				lastErr = e
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

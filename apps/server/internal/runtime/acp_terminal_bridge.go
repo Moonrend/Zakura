@@ -234,18 +234,25 @@ func acpTerminalExitCode(data []byte) *int {
 }
 
 func acpLoginCommand(profile string) ([]string, bool) {
-	switch profile {
-	case "codex":
+	agent, _ := acpRegistryAgentFor(profile)
+	switch agent.Auth.Account.Login {
+	case "codex-device":
 		// The registry bundles the CLI as a private adapter dependency outside PATH.
 		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}, true
-	case "opencode":
+	case "opencode-auth":
 		return []string{"opencode", "auth", "login"}, true
-	case "fx":
+	case "fx-login":
 		return []string{"fx", "login"}, true
-	case "kiro":
+	case "kiro-login":
 		return []string{"kiro-cli", "login"}, true
-	case "grok":
+	case "grok-device":
 		return []string{"grok", "login", "--device-auth"}, true
+	case "kimi":
+		return []string{"kimi", "login"}, true
+	case "hermes":
+		return []string{"hermes", "model"}, false
+	case "copilot":
+		return []string{"copilot", "login", "--device-code"}, true
 	default:
 		return []string{"bash", "--noprofile", "--norc", "-i"}, false
 	}
