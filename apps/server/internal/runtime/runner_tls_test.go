@@ -30,13 +30,18 @@ type testNodePKI struct {
 
 func newNodePKI(t *testing.T) testNodePKI {
 	t.Helper()
+	return newInstallationPKI(t, "fixture-install")
+}
+
+func newInstallationPKI(t *testing.T, installation string) testNodePKI {
+	t.Helper()
 	p := testNodePKI{dir: t.TempDir()}
 	for _, d := range []string{"issuer", "server", "web", "node", "postgres"} {
 		if err := os.Mkdir(filepath.Join(p.dir, d), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := localpki.Provision(p.dir, "fixture-install", false); err != nil {
+	if err := localpki.Provision(p.dir, installation, false); err != nil {
 		t.Fatal(err)
 	}
 	pair := func(name string) tls.Certificate {

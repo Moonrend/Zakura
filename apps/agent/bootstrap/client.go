@@ -124,6 +124,10 @@ func enroll(ctx context.Context, client *http.Client, server, stateDirectory, in
 	}
 	defer unlock()
 	prior := saved
+	if prior.ServerURL != "" && prior.Credential != credential {
+		return Credential{}, false, errors.New("migration cannot change the enrolled credential")
+	}
+	saved = savedCredential{}
 	if err := statefs.Read(root, "node-credential.json", &saved); err == nil {
 		if saved.Credential != credential || saved.ServerURL != server && saved != prior {
 			return Credential{}, false, errors.New("concurrent node enrollment changed identity")
