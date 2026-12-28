@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/install"
 	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
@@ -37,6 +38,26 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 var validGrant = regexp.MustCompile(`^ins_[0-9]+_[a-zA-Z0-9_-]{43}$`)
 
 type Target struct{ Control, Server, ID, Kind string }
+
+// MatchLegacy reads the old service definition, never its command line via argv.
+// A matching executable name alone is insufficient to claim an old workspace.
+func MatchLegacy(t Target, proof string, input io.Reader) bool {
+	if t.validate() != nil || len(proof) != 64 {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(input, 65537))
+	if err != nil || len(raw) > 65536 {
+		return false
+	}
+	for _, token := range regexp.MustCompile(`rnr_[A-Za-z0-9_-]+`).FindAll(raw, -1) {
+		hash := sha256.Sum256(token)
+		if install.LegacyProof(t.ID, hex.EncodeToString(hash[:])) == proof {
+			return true
+		}
+	}
+	return false
+}
+
 type certificate struct {
 	Certificate, Issuer, ServerRoots []byte
 	TunnelServerName                 string `json:",omitempty"`

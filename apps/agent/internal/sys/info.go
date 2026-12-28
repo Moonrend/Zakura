@@ -105,8 +105,9 @@ func Collect(kind, storageRoot string) InfoResult {
 		Version: Version,
 		Kind:    kind,
 		Capabilities: map[string]any{
-			"host":   true,
-			"docker": d.OK,
+			"autoUpdate": InstanceService() != ServiceName && !envTruthy("ZAKURA_DISABLE_SELF_UPDATE"),
+			"host":       true,
+			"docker":     d.OK,
 			// Windows and Unix both provide a real interactive terminal.
 			"pty":                          true,
 			"privateAtomicFS":              true,

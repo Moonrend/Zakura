@@ -5,10 +5,9 @@ import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { RunnerDetails } from "@/components/runner-details";
+import { RunnerInstall, RunnerDetails } from "@/components/runner-details";
 import { toast } from "sonner";
 import { createRuntimeNode, kindLabel, listRuntimeNodes, type RuntimeNode } from "@/lib/runners";
-import { RunnerInstallPanel } from "@/components/runner-install-panel";
 import { RunnerError, RunnerPage, runnerDialog, runnerStatus, runnerSystem, useCanManageRunners, useRunnerEvents } from "@/components/runner-page";
 import { TailscaleMeshPanel, type TailscaleMeshReady } from "@/components/tailscale-mesh-panel";
 import { Button } from "@/components/ui/button";
@@ -55,6 +54,15 @@ export default function RunnersPage() {
   }, []);
   useEffect(() => { void load(); }, [load]);
   useRunnerEvents(load);
+  // A socket disconnect may have no corresponding platform event.
+  useEffect(() => {
+    if (!deviceId) return;
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [deviceId, load]);
 
   return (
     <RunnerPage title="设备" actions={
@@ -118,25 +126,24 @@ function AddDevice({ rows, reload, close }: { rows: RuntimeNode[] | null; reload
   const [created, setCreated] = useState<Awaited<ReturnType<typeof createRuntimeNode>> | null>(null);
   const canSubmit = name.trim() && (tailscale ? mesh?.ready : !mesh?.platformMode);
 
-  const connected = created && rows?.some((row) => row.id === created.node.id && row.status === "online");
+  const current = created && rows?.find(row => row.id === created.node.id);
+  const connected = current?.status === "online" || current?.executable;
   // The installer may finish while the browser's event stream is offline.
   useEffect(() => {
     if (!created || connected) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") reload();
     }, 5000);
-    const limit = window.setTimeout(() => window.clearInterval(timer), 15 * 60_000);
-    return () => { window.clearInterval(timer); window.clearTimeout(limit); };
+    return () => window.clearInterval(timer);
   }, [created, connected, reload]);
 
   if (created) {
-    const install = tailscale ? created.installTailscale : created.install;
     return (
       <>
         <DialogHeader><DialogTitle className="pr-8">{created.node.name}</DialogTitle></DialogHeader>
-        {connected ? <p role="status">已连接</p> : install ? <RunnerInstallPanel install={install} /> : (
-          <p role="alert">未生成{tailscale ? " Tailscale " : ""}安装命令，请从列表打开设备重试。</p>
-        )}
+        {connected ? <p role="status">已连接</p> : <RunnerInstall node={created.node} mesh={tailscale} initial={created.install && !current?.lastSeenAt ? {
+          node: created.node, install: created.install, installTailscale: created.installTailscale ?? null,
+        } : undefined} />}
         <DialogFooter>
           <Button onClick={close}>完成</Button>
         </DialogFooter>

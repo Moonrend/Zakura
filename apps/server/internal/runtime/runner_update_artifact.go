@@ -5,12 +5,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +27,42 @@ func validRunnerUpdate(target, digest string) bool {
 }
 
 var runnerPlatformPart = regexp.MustCompile(`^[a-z0-9]+$`)
+
+// Only per-server services opt in. Compose and foreground binaries retain
+// their own lifecycle. Use the same authenticated update and digest check as
+// manual upgrades, and throttle failures across reconnects.
+func (h *handler) autoUpdateRunner(s *runnerSession) {
+	info := s.info.Load()
+	var caps struct {
+		AutoUpdate bool `json:"autoUpdate"`
+	}
+	if s.installation != "" || info == nil || info.Version == "" || json.Unmarshal(info.Capabilities, &caps) != nil || !caps.AutoUpdate {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(runnerBinaryDir(), "VERSION"))
+	version := strings.TrimSpace(string(raw))
+	if err != nil || version == "" || version == "dev" || version == info.Version || len(version) == 7 && len(info.Version) == 40 && strings.HasPrefix(info.Version, version) {
+		return
+	}
+	now := h.store.now().UnixMilli()
+	job := runnerUpdateJob{ID: h.store.id(), NodeID: s.nodeID, Phase: "queued", StartedAt: now, UpdatedAt: now, Version: version}
+	runnerUpdateJobs.Lock()
+	defer runnerUpdateJobs.Unlock()
+	for id, previous := range runnerUpdateJobs.values {
+		if previous.NodeID != s.nodeID {
+			continue
+		}
+		if previous.FinishedAt == nil || now-previous.UpdatedAt < (15*time.Minute).Milliseconds() {
+			return
+		}
+		if previous.automatic {
+			delete(runnerUpdateJobs.values, id)
+		}
+	}
+	job.automatic = true
+	runnerUpdateJobs.values[job.ID] = job
+	go h.runRunnerUpdate(h.deps.RunContext(), s, job, "", "", "", 0)
+}
 
 func (h *handler) binaryTicket(platform, arch, expires string) string {
 	mac := hmac.New(sha256.New, h.deps.Secret)

@@ -23,7 +23,7 @@ func restartSelf(bin, staged string) error {
 	}
 	script := staged + ".ps1"
 	content := windowsUpdateScript(windowsUpdateConfig{
-		Bin: bin, Staged: staged, PID: os.Getpid(), Service: service,
+		Bin: bin, Staged: staged, PID: os.Getpid(), Service: service, Name: InstanceService(),
 		Args: windows.ComposeCommandLine(os.Args[1:]), WorkingDir: workingDir,
 	})
 	if err := os.WriteFile(script, []byte(content), 0o600); err != nil {

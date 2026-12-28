@@ -10,6 +10,7 @@ type windowsUpdateConfig struct {
 	Staged     string `json:"staged"`
 	PID        int    `json:"pid"`
 	Service    bool   `json:"service"`
+	Name       string `json:"name"`
 	Args       string `json:"args"`
 	WorkingDir string `json:"workingDir"`
 }
@@ -28,7 +29,7 @@ $exitCode = 0
 
 function Stop-Agent {
   if ($config.service) {
-    $service = Get-Service -Name 'zakura-agent' -ErrorAction Stop
+    $service = Get-Service -Name $config.name -ErrorAction Stop
     if ($service.Status -ne 'Stopped') {
       $service.Stop()
       $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
@@ -47,7 +48,7 @@ function Stop-Agent {
 
 function Start-Agent {
   if ($config.service) {
-    $service = Get-Service -Name 'zakura-agent' -ErrorAction Stop
+    $service = Get-Service -Name $config.name -ErrorAction Stop
     $service.Start()
     $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
   } elseif ($task) {
@@ -64,8 +65,9 @@ function Start-Agent {
 
 try {
   if (-not $config.service) {
-    $task = Get-ScheduledTask -TaskName 'zakura-agent' -ErrorAction SilentlyContinue |
-      Where-Object { $_.Actions.Execute.Trim('"') -eq $config.bin } | Select-Object -First 1
+    $task = Get-ScheduledTask -TaskName $config.name -TaskPath '\' -ErrorAction SilentlyContinue |
+      Where-Object { $_.Actions.Execute.Trim('"') -eq $config.bin -or
+        ($_.Actions.WorkingDirectory -eq (Split-Path $config.bin) -and $_.Actions.Arguments -like '*zakura-agent.exe*') } | Select-Object -First 1
   }
   # Stop and wait BEFORE touching the locked executable.
   Stop-Agent

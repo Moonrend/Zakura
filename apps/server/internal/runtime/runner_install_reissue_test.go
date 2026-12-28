@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
 	"github.com/go-chi/chi/v5"
@@ -30,9 +31,12 @@ type reissueFixture struct {
 }
 
 func newReissueFixture(t *testing.T) *reissueFixture {
+	return reissueFixtureWithDB(t, testDeps(t))
+}
+
+func reissueFixtureWithDB(t *testing.T, d *appdeps.Dependencies) *reissueFixture {
 	t.Helper()
 	t.Setenv("ZAKURA_RUNNER_REVOKED_SERIALS", "")
-	d := testDeps(t)
 	d.DevHTTP = false
 	d.RunnerURL = "https://hub.example.test"
 	p := newNodePKI(t)
@@ -46,12 +50,13 @@ func newReissueFixture(t *testing.T) *reissueFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,kind,name,slug,storage_root,labels_json,token_hash,status,incarnation,connection_generation,last_seen_at,created_at,updated_at)
- VALUES('original','tenant','computer','Office','office','/keep','{"zone":"west"}',?,'offline','keep-storage',7,'before','before','before')`, hash)
+	now := runtimeTimeString(d.Clock())
+	_, err = d.DB.Exec(d.Rebind(`INSERT INTO runtime_nodes(id,tenant_id,kind,name,slug,storage_root,labels_json,token_hash,status,incarnation,connection_generation,last_seen_at,created_at,updated_at)
+ VALUES('original','tenant','computer','Office','office','/keep','{"zone":"west"}',?,'offline','keep-storage',7,?,?,?)`), hash, now, now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = d.DB.Exec(`INSERT INTO spaces(id,tenant_id,name,slug,runtime_node_id,created_at,updated_at) VALUES('space','tenant','Space','space','original','before','before')`); err != nil {
+	if _, err = d.DB.Exec(d.Rebind(`INSERT INTO spaces(id,tenant_id,name,slug,runtime_node_id,created_at,updated_at) VALUES('space','tenant','Space','space','original',?,?)`), now, now); err != nil {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
@@ -78,9 +83,10 @@ func (f *reissueFixture) request(p httpx.Principal, body string) *httptest.Respo
 func (f *reissueFixture) confirmation(t *testing.T) string {
 	t.Helper()
 	w := f.request(f.owner, "")
-	var result struct{ Code, Revision string }
-	if w.Code != 409 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != "runner_install_expired" || len(result.Revision) != 64 || strings.Contains(w.Body.String(), "rnr_") {
-		t.Fatalf("expected a read-only expiry response: %d (%s)", w.Code, result.Code)
+	var result struct{ Revision string }
+	readReissue(t, w)
+	if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Revision) != 64 || strings.Contains(w.Body.String(), f.oldToken) {
+		t.Fatalf("expected a read-only offline grant: %d", w.Code)
 	}
 	return `{"confirm":true,"revision":"` + result.Revision + `"}`
 }
@@ -97,7 +103,12 @@ func readReissue(t *testing.T, w *httptest.ResponseRecorder) string {
 		t.Fatalf("no installation bundle: %d", w.Code)
 	}
 	pkg := out.Install
-	if pkg.NodeID != "original" || !strings.HasPrefix(pkg.InstallToken, "ins_") || pkg.InstallExpires <= time.Now().Unix() || pkg.InstallCurl == "" || pkg.InstallPs1 == "" || strings.Contains(pkg.InstallCurl+pkg.InstallPs1, pkg.InstallToken) || strings.Contains(w.Body.String(), `"token_hash"`) || strings.Contains(w.Body.String(), `"token":"rnr_`) {
+	for _, cmd := range []string{pkg.InstallCurl, pkg.InstallPs1} {
+		if strings.Count(cmd, pkg.InstallToken) != 1 || strings.ContainsAny(cmd, "\r\n") || strings.Contains(cmd, "?token=") {
+			t.Fatal("expected one self-contained command")
+		}
+	}
+	if pkg.NodeID != "original" || !strings.HasPrefix(pkg.InstallToken, "ins_") || pkg.InstallExpires <= time.Now().Unix() || strings.Contains(w.Body.String(), `"token_hash"`) || strings.Contains(w.Body.String(), `"token":"rnr_`) {
 		t.Fatal("wrong identity, missing commands, or exposed runtime material")
 	}
 	return pkg.InstallToken
@@ -179,6 +190,34 @@ func TestRunnerInstallReissueConcurrent(t *testing.T) {
 	}
 }
 
+func TestOfflineGrantTracksActualConnection(t *testing.T) {
+	f := newReissueFixture(t)
+	for _, status := range []string{"online", "offline", "draining"} {
+		if _, err := f.h.deps.DB.Exec(`UPDATE runtime_nodes SET status=?,kind='runner',install_nonce='old',install_expires=1 WHERE id='original'`, status); err != nil {
+			t.Fatal(err)
+		}
+		grant := readReissue(t, f.request(f.owner, ""))
+		r := httptest.NewRequest("GET", "https://example.test/api/runtime-nodes/original/install.sh?kind=computer", nil)
+		r.Header.Set("Authorization", "Bearer "+grant)
+		if _, ok := f.h.validGrant(r, "original"); !ok {
+			t.Fatal("offline grant unusable", status)
+		}
+		if _, err := f.h.deps.DB.Exec(`UPDATE runtime_nodes SET connection_generation=connection_generation+1 WHERE id='original'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f.h.validGrant(r, "original"); ok {
+			t.Fatal("grant survived reconnect")
+		}
+	}
+	s := &runnerSession{nodeID: "original", generation: 10, done: make(chan struct{})}
+	s.ready.Store(true)
+	s.lastSeen.Store(time.Now().UnixMilli())
+	f.h.hub.install(s)
+	if w := f.request(f.owner, ""); w.Code != 409 || strings.Contains(w.Body.String(), "ins_") {
+		t.Fatal("live session exposed a grant", w.Code)
+	}
+}
+
 func TestRunnerInstallReissueScope(t *testing.T) {
 	f := newReissueFixture(t)
 	body := f.confirmation(t)
@@ -224,7 +263,14 @@ func TestRunnerInstallReissueScope(t *testing.T) {
 }
 
 func TestRunnerInstallReissueRegistration(t *testing.T) {
-	f := newReissueFixture(t)
+	testOfflineRegistration(t, newReissueFixture(t))
+}
+
+func TestPostgresOfflineRegistration(t *testing.T) {
+	testOfflineRegistration(t, reissueFixtureWithDB(t, runtimePostgresDeps(t)))
+}
+
+func testOfflineRegistration(t *testing.T, f *reissueFixture) {
 	p := f.pki
 	p.hub.ClientCAs.AddCert(f.h.deps.DeviceIssuer.Authority())
 	server := testTLSServer(t, http.HandlerFunc(f.h.registerRuntimeNode), p.hub)
@@ -251,10 +297,7 @@ func TestRunnerInstallReissueRegistration(t *testing.T) {
 	if register(oldCert, f.oldToken) != 200 {
 		t.Fatal("read invalidated the working device")
 	}
-	grant := readReissue(t, f.request(f.owner, f.confirmation(t)))
-	if register(oldCert, f.oldToken) == 200 {
-		t.Fatal("old credential still registered")
-	}
+	grant := readReissue(t, f.request(f.owner, ""))
 	download := func(file, token string) int {
 		req := httptest.NewRequest("GET", "https://example.test/api/runtime-nodes/original/"+file+"?kind=computer", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -263,7 +306,7 @@ func TestRunnerInstallReissueRegistration(t *testing.T) {
 		return w.Code
 	}
 	for _, name := range []string{"install.sh", "install.ps1"} {
-		if download(name, grant) != 200 || download(name, f.oldToken) != 401 {
+		if download(name, grant) != 200 {
 			t.Fatal("installer authorization mismatch")
 		}
 	}
@@ -293,7 +336,7 @@ func TestRunnerInstallReissueRegistration(t *testing.T) {
 		t.Fatalf("one-time grant exchange: %d", w.Code)
 	}
 	cert := tls.Certificate{Certificate: [][]byte{result.Certificate}, PrivateKey: key}
-	if register(cert, token) != 200 || register(oldCert, token) == 200 {
+	if register(cert, token) != 200 || register(oldCert, token) == 200 || register(oldCert, f.oldToken) == 200 || download("install.sh", f.oldToken) != 401 {
 		t.Fatal("new mTLS binding not enforced")
 	}
 	var count int

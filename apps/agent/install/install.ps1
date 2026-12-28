@@ -1,5 +1,5 @@
 # zakura-agent Windows 安装：管理员走 Windows 服务，否则走登录计划任务。
-# 控制面在文件头注入配置，令牌则来自交互提示或本地环境。
+# 控制面在文件头注入配置，安装授权来自一次性命令。
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
@@ -35,7 +35,14 @@ if ($Version -ne 'latest') { $url += "?version=$Version" }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $local = if ($isAdmin) { $env:PROGRAMDATA } elseif ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
-$destDir = Join-Path $local 'zakura\bin'
+$oldDir = Join-Path $local 'zakura\bin'
+$oldExe = Join-Path $oldDir 'zakura-agent.exe'
+$svc = 'zakura-agent'
+if ($InstallInstance) {
+  if ($InstallInstance -cnotmatch '\A[a-z0-9.-]{1,65}\z') { throw '无效的服务器标识' }
+  $svc = "zakura-agent-$InstallInstance"
+} elseif ($auto) { throw '缺少服务器标识' }
+$destDir = if ($InstallInstance) { Join-Path $local "zakura\bin-$InstallInstance" } else { $oldDir }
 $exe = Join-Path $destDir 'zakura-agent.exe'
 $tokenFile = Join-Path $destDir 'agent.token'
 
@@ -61,7 +68,31 @@ $handler.AllowAutoRedirect = $false
 $client = [Net.Http.HttpClient]::new($handler)
 $stage = Join-Path $destDir ([IO.Path]::GetRandomFileName() + '.exe')
 $deviceDir = Join-Path $destDir 'device'
-$svc = 'zakura-agent'
+$legacyData = Join-Path $destDir 'legacy-data'
+function Test-LegacyAgent {
+  if (!$auto -or !$LegacyProof -or !(Test-Path -LiteralPath $oldDir -PathType Container)) { return $false }
+  if ((Get-Item -LiteralPath $oldDir).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+  if ($isAdmin) {
+    $reg = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\zakura-agent' -ErrorAction SilentlyContinue
+    if (!$reg -or $reg.ImagePath -notmatch ('^"?' + [regex]::Escape($oldExe) + '"?( |$)')) { return $false }
+    $metadata = @($reg.ImagePath) + @($reg.Environment)
+  } else {
+    $task = Get-ScheduledTask -TaskName 'zakura-agent' -TaskPath '\' -ErrorAction SilentlyContinue
+    if (!$task -or $task.Actions.Count -ne 1) { return $false }
+    $action = $task.Actions[0]
+    if ($action.Execute.Trim('"') -ne $oldExe -and !($action.WorkingDirectory -eq $oldDir -and $action.Arguments -like '*zakura-agent.exe*')) { return $false }
+    $metadata = @($action.Arguments)
+    if ($action.WorkingDirectory -eq $oldDir -and (Test-Path -LiteralPath "$oldDir\agent.env")) { $metadata += Get-Content -LiteralPath "$oldDir\agent.env" }
+  }
+  if ($metadata -contains "ZAKURA_AGENT_TOKEN_FILE=$oldDir\agent.token") {
+    $metadata += [IO.File]::ReadAllText("$oldDir\agent.token")
+  } elseif ($metadata -contains "ZAKURA_AGENT_DEVICE_DIR=$oldDir\device") {
+    $metadata += [IO.File]::ReadAllText("$oldDir\device\identity.json")
+  }
+  $metadata | & $stage -match-legacy $LegacyProof -node-id $InstallNode -control $InstallControl -server $Server -kind $Kind
+  return $LASTEXITCODE -eq 0
+}
+$migrate = $false
 try {
   $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Token)
   if ($auto) { $client.DefaultRequestHeaders.Add('X-Zakura-Node', $InstallNode) }
@@ -82,6 +113,8 @@ try {
     Set-Acl -LiteralPath $deviceDir -AclObject $acl
     $Token | & $stage -prepare-device $deviceDir -node-id $InstallNode -control $InstallControl -server $Server -kind $Kind
     if ($LASTEXITCODE -ne 0) { throw '设备身份初始化失败' }
+    $migrate = Test-LegacyAgent
+    if ($migrate) { [IO.File]::WriteAllText($legacyData, '1') }
   } elseif ((Test-Path -LiteralPath $deviceDir) -or ((Test-Path -LiteralPath $tokenFile) -and [IO.File]::ReadAllText($tokenFile) -cne $Token)) { throw '已有其他设备身份' }
   if ($isAdmin) {
     if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
@@ -102,14 +135,15 @@ try {
   Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
 }
 
-$serviceEnv = @("ZAKURA_AGENT_SERVER=$Server", "ZAKURA_AGENT_KIND=$Kind")
+$serviceEnv = @("ZAKURA_AGENT_SERVER=$Server", "ZAKURA_AGENT_KIND=$Kind", "ZAKURA_AGENT_INSTANCE=$InstallInstance")
+if (Test-Path -LiteralPath $legacyData) { $serviceEnv += 'ZAKURA_AGENT_LEGACY_DATA=1' }
 if ($auto) { $serviceEnv += "ZAKURA_AGENT_DEVICE_DIR=$deviceDir" } else { $serviceEnv += "ZAKURA_AGENT_TOKEN_FILE=$tokenFile" }
 foreach ($name in 'ZAKURA_AGENT_CA_FILE','ZAKURA_AGENT_CERT_FILE','ZAKURA_AGENT_KEY_FILE') {
   $value = [Environment]::GetEnvironmentVariable($name)
   if ($value) { $serviceEnv += "$name=$value" }
 }
 if ($isAdmin) {
-  New-Service -Name $svc -DisplayName 'Zakura Agent' -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
+  New-Service -Name $svc -DisplayName "Zakura Agent $InstallInstance" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
   New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name Environment -PropertyType MultiString -Value $serviceEnv -Force | Out-Null
   Start-Service -Name $svc
   Write-Host "已安装并启动 Windows 服务 $svc"
@@ -123,4 +157,21 @@ if ($isAdmin) {
   Register-ScheduledTask -TaskName $svc -Action $action -Trigger $trigger -Settings $settings -User $identity.Name -RunLevel Limited -Force | Out-Null
   Start-ScheduledTask -TaskName $svc
   Write-Host "无管理员权限：已注册登录计划任务 $svc"
+}
+if ($migrate) {
+  $stage = $exe
+  if (Test-LegacyAgent) {
+    if ($isAdmin) {
+      Stop-Service -Name 'zakura-agent' -Force
+      sc.exe delete zakura-agent | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw '无法移除旧版服务' }
+    } else {
+      Stop-ScheduledTask -TaskName 'zakura-agent' -TaskPath '\'
+      Unregister-ScheduledTask -TaskName 'zakura-agent' -TaskPath '\' -Confirm:$false
+    }
+    foreach ($path in @($oldExe, "$oldExe.bak")) {
+      if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+    }
+    Write-Host '已移除此设备的旧版服务，保留工作区数据。'
+  }
 }

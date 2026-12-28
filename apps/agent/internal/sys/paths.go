@@ -3,8 +3,18 @@ package sys
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 )
+
+var instanceName = regexp.MustCompile(`^[a-z0-9.-]{1,65}$`)
+
+func InstanceService() string {
+	if instance := os.Getenv("ZAKURA_AGENT_INSTANCE"); instanceName.MatchString(instance) {
+		return ServiceName + "-" + instance
+	}
+	return ServiceName
+}
 
 const (
 	// ServiceName 三端服务名（systemd / launchd / Windows 服务）
@@ -22,6 +32,14 @@ func DefaultDataDir() string {
 	if override := os.Getenv("ZAKURA_AGENT_DATA_DIR"); override != "" {
 		return override
 	}
+	base := platformDataDir()
+	if name := InstanceService(); name != ServiceName && os.Getenv("ZAKURA_AGENT_LEGACY_DATA") != "1" {
+		return filepath.Join(filepath.Dir(base), name)
+	}
+	return base
+}
+
+func platformDataDir() string {
 	home, _ := os.UserHomeDir()
 	switch runtime.GOOS {
 	case "windows":

@@ -12,9 +12,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { ApiError } from "@/lib/api";
-import { deleteRuntimeNode, fetchRunnerInstall, patchRuntimeNode, reissueRunnerInstall, type RunnerInstallBundle, type RuntimeNode } from "@/lib/runners";
+import { deleteRuntimeNode, fetchRunnerInstall, patchRuntimeNode, pickInstallPackage, type RunnerInstallBundle, type RuntimeNode } from "@/lib/runners";
 
-type View = "details" | "rename" | "delete" | "install" | "update";
+type View = "details" | "rename" | "delete" | "update";
 
 export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; close: () => void; reload: () => void }) {
   const { isPlatformAdmin } = useMe();
@@ -26,7 +26,7 @@ export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; clos
   const shared = node.access === "shared" || node.isShared;
   const editable = canManage && !shared && node.kind !== "local";
   const online = node.status === "online";
-  const firstConnection = node.status === "offline" && !node.lastSeenAt;
+  const canInstall = editable || (isPlatformAdmin && shared && node.kind !== "local");
   const reinstall = node.needsReinstall || node.kind === "runner";
   const summary = [runnerSystem(node), runnerStatus(node), shared && "共享"].filter(Boolean).join(" · ");
 
@@ -91,21 +91,18 @@ export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; clos
         <DialogTitle className="text-[28px] leading-9 font-normal tracking-tight md:text-[32px] md:leading-10">{node.name}</DialogTitle>
         <DialogDescription>{summary}</DialogDescription>
       </DialogHeader>
+      {canInstall && !online && !node.executable && <RunnerInstall node={node} />}
       {editable && <>
-        {(firstConnection || (view === "install" && (!online || reinstall))) && <Install node={node} />}
         <div className="flex flex-wrap items-center gap-2">
           {isPlatformAdmin && !reinstall && (online || view === "update") && (
             <DeviceUpdates node={node} expanded={view === "update"} expand={() => setView("update")} back={back} />
           )}
-          {view === "details" ? (
+          {view === "details" && (
             <>
-              {!firstConnection && (reinstall || node.status === "offline") && (
-                <Button onClick={() => setView("install")}>{reinstall ? "重新安装" : "重新连接"}</Button>
-              )}
               <Button variant="outline" onClick={() => { setName(node.name); setView("rename"); }}>重命名</Button>
               <Button variant="ghost" onClick={() => setView("delete")}>删除</Button>
             </>
-          ) : view === "install" && <Button variant="ghost" onClick={back}>返回</Button>}
+          )}
         </div>
       </>}
     </>
@@ -114,37 +111,32 @@ export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; clos
 
 type InstallState =
   | { kind: "loading" }
-  | { kind: "expired"; revision: string; manual: boolean; pending: boolean }
   | { kind: "error"; message: string; retry: boolean }
   | { kind: "ready"; bundle: RunnerInstallBundle };
 
-function Install({ node }: { node: RuntimeNode }) {
-  const [state, setState] = useState<InstallState>({ kind: "loading" });
-  const [tailscale, setTailscale] = useState(Boolean(node.labels?.enableTailscale));
+export function RunnerInstall({ node, initial, mesh, compact }: { node: RuntimeNode; initial?: RunnerInstallBundle; mesh?: boolean; compact?: boolean }) {
+  const [state, setState] = useState<InstallState>(initial ? { kind: "ready", bundle: initial } : { kind: "loading" });
+  const [tailscale, setTailscale] = useState(mesh ?? Boolean(node.labels?.enableTailscale));
   const pending = useRef(false);
-  const request = useCallback(async (revision?: string, manual = false) => {
+  const request = useCallback(async () => {
     if (pending.current) return;
     pending.current = true;
-    setState(revision ? { kind: "expired", revision, manual, pending: true } : { kind: "loading" });
+    setState({ kind: "loading" });
     try {
-      const bundle = revision ? await reissueRunnerInstall(node.id, revision) : await fetchRunnerInstall(node.id);
+      const bundle = await fetchRunnerInstall(node.id);
       if (bundle.node?.id !== node.id || !bundle.install) throw new Error("Invalid install response");
       setState({ kind: "ready", bundle });
     } catch (err) {
       const failure = err instanceof ApiError ? err : null;
       const code = failure?.body.code;
-      const version = failure?.body.revision;
-      if (!revision && failure?.status === 409 && code === "runner_install_expired" && typeof version === "string" && version) {
-        setState({ kind: "expired", revision: version, manual: failure.body.mayHaveManualInstall === true, pending: false });
-      } else if (failure?.status === 403 || failure?.status === 404) {
+      if (failure?.status === 403 || failure?.status === 404) {
         const message = code === "runner_install_disabled" ? "此设备已禁用或凭据已撤销，请联系管理员。" :
           code === "runner_install_managed" ? "请通过原 Compose 部署重新连接此设备。" : "设备不存在或无权管理此设备。";
         setState({ kind: "error", message, retry: false });
       } else {
-        // A lost POST response may already have committed. Retry only the read.
         const message = code === "runner_install_unconfigured" ? "请管理员检查 Zakura Server 的设备证书和 HTTPS 地址。" :
           failure?.status === 409 ? "设备状态已变化，请重新获取安装命令。" :
-          revision ? "未能确认生成结果，请重试以获取当前命令。" : "未能获取安装命令，请检查网络后重试。";
+          "未能获取安装命令，请检查网络后重试。";
         setState({ kind: "error", message, retry: true });
       }
     } finally {
@@ -152,7 +144,7 @@ function Install({ node }: { node: RuntimeNode }) {
     }
   }, [node.id]);
   const load = useCallback(() => { void request(); }, [request]);
-  useEffect(load, [load]);
+  useEffect(() => { if (!initial) load(); }, [initial, load]);
   const expires = state.kind === "ready" ? state.bundle.install.installExpires : undefined;
   useEffect(() => {
     if (!expires) return;
@@ -167,31 +159,18 @@ function Install({ node }: { node: RuntimeNode }) {
   }, [expires, load]);
   if (state.kind === "loading") return <PageLoading />;
   if (state.kind === "error") return state.retry ? <RunnerError error={state.message} retry={load} /> : <p role="alert">{state.message}</p>;
-  if (state.kind === "expired") return (
-    <div className="space-y-3 text-sm">
-      <div id="runner-reissue-note" className="space-y-2">
-        <p>安装命令已失效。生成新命令会停用旧连接凭据，保留设备配置和关联。</p>
-        {state.manual && <p className="text-muted-foreground">新命令不会覆盖旧版手动安装。如有，请先联系管理员迁移。</p>}
-      </div>
-      <Button type="button" aria-describedby="runner-reissue-note" disabled={state.pending || node.status !== "offline"}
-        onClick={() => void request(state.revision, state.manual)}>
-        {state.pending ? "正在生成…" : "生成新安装命令"}
-      </Button>
-    </div>
-  );
   const { bundle } = state;
-  const install = tailscale ? bundle.installTailscale : bundle.install;
+  const install = pickInstallPackage(bundle, tailscale);
   return (
     <div className="space-y-4">
-      {(bundle.installTailscale || tailscale || bundle.tailscaleError) && (
+      {bundle.installTailscale && (
         <Label className="w-fit cursor-pointer gap-2 py-2">
           <Checkbox checked={tailscale} onCheckedChange={setTailscale} className="motion-reduce:transition-none" />
           使用 Tailscale 组网
         </Label>
       )}
-      {install ? <RunnerInstallPanel key={String(tailscale)} install={install} /> : (
-        <RunnerError error={bundle.tailscaleError || "未生成安装命令，请检查组网配置。"} retry={load} />
-      )}
+      {tailscale && !bundle.installTailscale && <p role="status" className="text-sm text-muted-foreground">Tailscale 不可用，以下命令将直接连接服务器。</p>}
+      <RunnerInstallPanel key={String(tailscale)} install={install} compact={compact} />
     </div>
   );
 }

@@ -31,6 +31,7 @@ type runnerGrant struct {
 	ID, Tenant, Kind, TokenHash, Nonce string
 	Shared                             bool
 	Until                              int64
+	snapshot                           *runnerInstallSnapshot
 }
 
 func (h *handler) grantToken(g runnerGrant) string {
@@ -84,7 +85,11 @@ func (h *handler) validGrant(r *http.Request, id string) (runnerGrant, bool) {
 		return runnerGrant{}, false
 	}
 	g, err := h.pendingGrant(r.Context(), id)
-	return g, err == nil && hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.grantToken(g)))
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if err == sql.ErrNoRows {
+		return h.offlineGrant(r.Context(), id, token)
+	}
+	return g, err == nil && hmac.Equal([]byte(token), []byte(h.grantToken(g)))
 }
 
 func runnerCertificateRevoked(encoded string) bool {
@@ -165,6 +170,23 @@ func (h *handler) deviceCertificate(w http.ResponseWriter, r *http.Request) {
 	// Sign before the CAS so a signer failure cannot burn the authorization.
 	// Only the database winner can ever return a certificate to the client.
 
+	if s := grant.snapshot; s != nil {
+		if grant.Until <= h.deps.Clock().Unix() || h.hub.current(id, s.ConnectionGeneration) != nil {
+			httpx.Error(w, 403, "authorization no longer valid")
+			return
+		}
+		update := s.match(h.deps.Gorm.WithContext(r.Context())).UpdateColumns(map[string]any{
+			"device_certificate": encoded, "token_hash": input.TokenHash, "install_nonce": "", "install_expires": 0,
+		})
+		if update.Error != nil {
+			httpx.Error(w, 503, "certificate storage unavailable")
+		} else if update.RowsAffected != 1 {
+			httpx.Error(w, 403, "authorization no longer valid")
+		} else {
+			h.writeDeviceCertificate(w, encoded)
+		}
+		return
+	}
 	if renewal {
 		sum := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
 		result, err = h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`UPDATE runtime_nodes SET device_certificate=? WHERE id=? AND token_hash=? AND device_certificate=? AND status IN ('online','offline','draining') AND `+unmanagedDevice), encoded, id, hex.EncodeToString(sum[:]), base64.StdEncoding.EncodeToString(previous.Raw))

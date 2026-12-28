@@ -42,6 +42,7 @@ export type RuntimeNode = {
   slug: string;
   kind: "computer" | "server" | "local" | "runner" | string;
   status: "online" | "offline" | "draining" | string;
+  executable?: boolean;
   endpoint: string | null;
   capabilities: Record<string, unknown>;
   hostInfo: RunnerHostInfo | Record<string, unknown>;

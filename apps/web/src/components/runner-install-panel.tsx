@@ -9,22 +9,24 @@ export function RunnerInstallPanel({ install, compact }: {
   compact?: boolean;
 }) {
   const [feedback, setFeedback] = useState("");
+  const [windows, setWindows] = useState(false);
   const shell = install.installCurl?.trim();
   const powershell = install.installPs1?.trim();
   const token = install.installToken;
   const nodeId = install.nodeId;
-  // Older packages embed the token in the URL. Never copy those commands.
-  if (!token?.startsWith("ins_") || !nodeId || !shell || !powershell || shell.includes(token) || powershell.includes(token)) {
+  if (!token || !/^ins_\d+_[\w-]{43}$/.test(token) || !nodeId || !shell || !powershell ||
+      [shell, powershell].some(command => !command.includes(`'${token}'`) || /[\r\n]|[?&](?:access_)?token=/i.test(command))) {
     const message = token?.startsWith("rnr_")
       ? "服务器返回了旧版设备令牌。请管理员核对前后端版本，并在 Zakura Server 启用设备证书签发。"
       : "无法生成安全安装命令。请管理员检查 Zakura Server 的设备证书和 HTTPS 地址。";
     return <p role="status" className="text-sm text-destructive">{message}</p>;
   }
 
-  async function copy(value: string, message: string) {
+  const command = windows ? powershell : shell;
+  async function copy() {
     try {
-      await navigator.clipboard.writeText(value);
-      setFeedback(message);
+      await navigator.clipboard.writeText(command);
+      setFeedback(`已复制，请在目标设备的${windows ? " PowerShell " : "终端"}中运行。`);
     } catch {
       setFeedback("复制失败，请允许浏览器访问剪贴板后重试。");
     }
@@ -32,23 +34,23 @@ export function RunnerInstallPanel({ install, compact }: {
 
   return (
     <div className={compact ? "space-y-2" : "space-y-3"}>
-      <p className="text-sm">{install.needsReinstall ? "复制重装命令" : "复制安装命令"}</p>
-      <p className="text-sm text-muted-foreground">
-        在目标设备运行命令，看到 <code>Runner token</code> 后再粘贴一次性授权码。授权码自生成起 15 分钟有效，仅限此设备使用。输入时不会显示字符。
-      </p>
+      <div className="flex items-center gap-1" role="group" aria-label="安装平台">
+        {([false, true] as const).map(win => <Button key={String(win)} type="button" size="sm" aria-pressed={windows === win}
+          variant={windows === win ? "secondary" : "ghost"} onClick={() => { setWindows(win); setFeedback(""); }}>
+          {win ? "Windows" : "Linux / macOS"}
+        </Button>)}
+      </div>
+      <input aria-label="安装命令" readOnly spellCheck={false} value={command} onFocus={e => e.currentTarget.select()}
+        className="w-full min-w-0 rounded-md border bg-muted/50 px-3 py-2 font-mono text-xs focus-visible:ring-2 focus-visible:ring-ring" />
       {install.enableTailscale && (
         <p className="text-sm text-muted-foreground">组网需预装 Tailscale 命令行工具。Windows 请先加入网络。</p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" aria-label="复制 Linux / macOS 安装命令"
-          onClick={() => void copy(shell, "已复制，请在目标设备的终端中运行。看到 Runner token 提示后再复制授权码。")}>Linux / macOS</Button>
-        <Button type="button" variant="outline" aria-label="复制 Windows 安装命令"
-          onClick={() => void copy(powershell, "已复制，请在目标设备的 PowerShell 中运行。看到 Runner token 提示后再复制授权码。")}>Windows</Button>
-        <Button type="button" variant="outline"
-          onClick={() => void copy(token, "授权码已复制。请仅粘贴到 Runner token 提示处，用完后清空剪贴板。")}>复制一次性授权码</Button>
+        <Button type="button" onClick={() => void copy()}>复制安装命令</Button>
+        <span role="status" className="self-center text-xs text-muted-foreground">{feedback || (install.installExpires && `${new Date(install.installExpires * 1000).toLocaleTimeString()} 前有效`)}</span>
       </div>
-      <p role="status" className="text-sm text-muted-foreground">
-        {feedback || "请勿分享授权码。安装完成后，设备会自动连接并续期。"}
+      <p className="text-sm text-muted-foreground">
+        命令含一次性令牌，终端历史可能保留它。请勿分享。安装后设备会自动连接并升级。
       </p>
     </div>
   );

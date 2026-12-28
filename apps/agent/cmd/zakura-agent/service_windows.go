@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 
-	"golang.org/x/sys/windows/svc"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
+	"golang.org/x/sys/windows/svc"
 )
 
 // The installer registers a real SCM service. A plain console main does not
@@ -14,7 +14,7 @@ func runService(run func(context.Context)) (bool, error) {
 	if err != nil || !isService {
 		return false, err
 	}
-	return true, svc.Run(sys.WindowsService, &agentService{run: run})
+	return true, svc.Run(sys.InstanceService(), &agentService{run: run})
 }
 
 type agentService struct{ run func(context.Context) }

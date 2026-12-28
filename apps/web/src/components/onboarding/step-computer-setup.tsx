@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { RunnerInstallPanel } from "@/components/runner-install-panel";
+import { RunnerInstall } from "@/components/runner-details";
 import { Button } from "@/components/ui/button";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
@@ -27,7 +27,7 @@ import { api } from "@/lib/api";
 import {
   createRuntimeNode,
   listRuntimeNodes,
-  type RunnerInstallPackage,
+  type RunnerInstallBundle,
   type RuntimeNode,
 } from "@/lib/runners";
 import { validateSaaSSSHHost } from "@/lib/saas-policy";
@@ -175,11 +175,7 @@ export function StepComputerSetup({
   const [runnerName, setRunnerName] = useState(
     isSaaS ? "远程云工作站" : "工作区节点",
   );
-  const [createdRunner, setCreatedRunner] = useState<{
-    nodeId: string;
-    name: string;
-    install: RunnerInstallPackage;
-  } | null>(null);
+  const [createdRunner, setCreatedRunner] = useState<RunnerInstallBundle | null>(null);
 
   // 云沙箱 / SSH 附加电脑状态
   const [sandboxProvider, setSandboxProvider] =
@@ -268,7 +264,7 @@ export function StepComputerSetup({
   const createdRunnerNode = useMemo(
     () =>
       createdRunner
-        ? (nodes.find((n) => n.id === createdRunner.nodeId) ?? null)
+        ? (nodes.find((n) => n.id === createdRunner.node.id) ?? null)
         : null,
     [createdRunner, nodes],
   );
@@ -380,9 +376,9 @@ export function StepComputerSetup({
         throw new Error("未能生成节点安装脚本，请前往运行节点页面查看");
       }
       setCreatedRunner({
-        nodeId: res.node.id,
-        name: res.node.name,
+        node: res.node,
         install: res.install,
+        installTailscale: res.installTailscale ?? null,
       });
       await refreshAll(true);
       toast.success("已生成节点安装命令，在目标机器执行后将自动连线");
@@ -884,7 +880,7 @@ export function StepComputerSetup({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-sm font-medium text-foreground">
-                        {createdRunner.name}
+                        {createdRunner.node.name}
                       </p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {createdRunnerNode?.status === "online"
@@ -922,7 +918,9 @@ export function StepComputerSetup({
                     )}
                   </div>
 
-                  <RunnerInstallPanel install={createdRunner.install} compact />
+                  {createdRunnerNode?.status !== "online" && !createdRunnerNode?.executable && (
+                    <RunnerInstall node={createdRunner.node} initial={createdRunnerNode?.lastSeenAt ? undefined : createdRunner} compact />
+                  )}
                 </div>
               )}
             </SettingsSection>

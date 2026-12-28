@@ -188,6 +188,8 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	// The credential remains node authentication material, but it is no longer
 	// retained as retrievable installation material after successful enrollment.
 	runnerTokenCache.Delete(nodeID)
+	h.autoUpdateRunner(s)
+	nextUpdate := time.Now().Add(15 * time.Minute)
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -205,6 +207,10 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 			// updates liveness, including when only pong succeeds.
 			if !s.online() {
 				return
+			}
+			if refreshErr == nil && time.Now().After(nextUpdate) {
+				h.autoUpdateRunner(s)
+				nextUpdate = time.Now().Add(15 * time.Minute)
 			}
 			if err := s.writeJSON(runnerFrame{Type: "ping", ID: "beat"}); err != nil {
 				return

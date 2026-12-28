@@ -66,26 +66,63 @@ status=$(printf 'Authorization: Bearer %s\nX-Zakura-Node: %s\n' "$TOKEN" "${ZAKU
 
 config_dir=/etc/zakura
 if [ "$(id -u)" -ne 0 ]; then config_dir="$HOME/.config/zakura"; fi
+old_config=$config_dir
+instance=${ZAKURA_INSTALL_INSTANCE:-}
+service=zakura-agent
+label=dev.zakura.agent
+legacy_data=0
+legacy_service=''
+legacy_sudo=''
+# ZAKURA_AGENT_LEGACY_PROOF
+if [ -n "$instance" ]; then
+  case "$instance" in *[!a-z0-9.-]*) fail '无效的服务器标识' ;; esac
+  service="zakura-agent-$instance"
+  label="dev.zakura.agent.$instance"
+  config_dir="$config_dir/$service"
+fi
+if [ -L "$config_dir" ]; then fail '安装目录不可信'; fi
 mkdir -p -m 0711 "$config_dir"
 token_file="$config_dir/agent.token"
 device_dir="$config_dir/device"
+if [ -f "$config_dir/legacy-data" ]; then legacy_data=1; fi
+match_legacy() {
+  [ -n "${ZAKURA_LEGACY_PROOF:-}" ] && [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  grep -Fq "$2" "$1" || return 1
+  {
+    cat "$1"
+    if grep -Fq "$old_config/device" "$1" && [ -f "$old_config/device/identity.json" ]; then cat "$old_config/device/identity.json"; fi
+    if grep -Fq "$old_config/agent.token" "$1" && [ -f "$old_config/agent.token" ]; then cat "$old_config/agent.token"; fi
+  } | "$tmp/zakura-agent" -match-legacy "$ZAKURA_LEGACY_PROOF" -node-id "$ZAKURA_INSTALL_NODE" -control "$ZAKURA_INSTALL_CONTROL" -server "$SERVER" -kind "$KIND"
+}
 case "$TOKEN" in
   ins_*)
+    [ -n "$instance" ] || fail '缺少服务器标识'
     [ ! -e "$token_file" ] && [ ! -L "$token_file" ] || fail '已有手动安装，未修改设备身份'
-    if [ "$os" = darwin ] && [ "$(id -u)" -ne 0 ] && [ -e /Library/LaunchDaemons/dev.zakura.agent.plist ]; then fail '已有系统服务，未修改设备身份'; fi
     if [ "$os" = darwin ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then fail '请以登录用户执行安装命令'; fi
-    if [ ! -f "$device_dir/identity.json" ]; then
-      case "$os:$(id -u)" in
-        linux:0) service=/etc/systemd/system/zakura-agent.service ;;
-        linux:*) service="$HOME/.config/systemd/user/zakura-agent.service" ;;
-        darwin:0) service=/Library/LaunchDaemons/dev.zakura.agent.plist ;;
-        darwin:*) service="$HOME/Library/LaunchAgents/dev.zakura.agent.plist" ;;
-      esac
-      [ ! -e "$service" ] || fail '已存在其他服务配置，未修改设备身份'
+    chmod 0700 "$tmp/zakura-agent"
+    old_bin=/usr/local/bin/zakura-agent
+    if [ "$(id -u)" -ne 0 ]; then old_bin="$HOME/.local/bin/zakura-agent"; fi
+    case "$os:$(id -u)" in
+      linux:0) old_unit=/etc/systemd/system/zakura-agent.service ;;
+      linux:*) old_unit="$HOME/.config/systemd/user/zakura-agent.service" ;;
+      darwin:0) old_unit=/Library/LaunchDaemons/dev.zakura.agent.plist ;;
+      darwin:*) old_unit="$HOME/Library/LaunchAgents/dev.zakura.agent.plist" ;;
+    esac
+    if match_legacy "$old_unit" "$old_bin"; then
+      legacy_service=$old_unit
+    elif [ "$os" = darwin ] && [ "$(id -u)" -ne 0 ] && match_legacy /Library/LaunchDaemons/dev.zakura.agent.plist /usr/local/libexec/zakura/zakura-agent; then
+      # Older sudo installations ran a LaunchDaemon as the login user.
+      legacy_service=/Library/LaunchDaemons/dev.zakura.agent.plist
+      old_bin=/usr/local/libexec/zakura/zakura-agent
+      legacy_sudo=sudo
+      sudo -v
     fi
     mkdir -p -m 0700 "$device_dir"
-    chmod 0700 "$tmp/zakura-agent"
     printf '%s\n' "$TOKEN" | "$tmp/zakura-agent" -prepare-device "$device_dir" -node-id "$ZAKURA_INSTALL_NODE" -control "$ZAKURA_INSTALL_CONTROL" -server "$SERVER" -kind "$KIND"
+    if [ -n "$legacy_service" ]; then
+      legacy_data=1
+      : > "$config_dir/legacy-data"
+    fi
     token_file='' ;;
   *)
     [ ! -e "$device_dir" ] && [ ! -L "$device_dir" ] || fail '已有自动安装，未修改设备身份'
@@ -109,14 +146,14 @@ if [ "$os" = "darwin" ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ 
   fi
 fi
 
-bin=/usr/local/bin/zakura-agent
+bin="/usr/local/bin/$service"
 if [ "$(id -u)" -ne 0 ]; then
   mkdir -p "$HOME/.local/bin"
-  bin="$HOME/.local/bin/zakura-agent"
+  bin="$HOME/.local/bin/$service"
 elif [ -n "$darwin_user" ]; then
   mkdir -p /usr/local/libexec/zakura /usr/local/bin
   chown "$darwin_user" /usr/local/libexec/zakura
-  bin=/usr/local/libexec/zakura/zakura-agent
+  bin="/usr/local/libexec/zakura/$service"
 fi
 mkdir -p "$(dirname "$bin")"
 staged=$(mktemp "$(dirname "$bin")/.zakura-agent.new.XXXXXXXX")
@@ -128,7 +165,7 @@ fi
 # Atomic rename avoids overwriting a running Mach-O inode on Apple Silicon.
 mv -f "$staged" "$bin"
 if [ -n "$darwin_user" ]; then
-  ln -sf "$bin" /usr/local/bin/zakura-agent
+  ln -sf "$bin" "/usr/local/bin/$service"
 fi
 
 # Only the agent account reads this file. Unit files and launchd plists hold paths.
@@ -147,7 +184,7 @@ if [ "$os" = "linux" ]; then
   target=multi-user.target
   if [ "$(id -u)" -ne 0 ]; then target=default.target; fi
   unit="[Unit]
-Description=Zakura Agent
+Description=Zakura Agent $instance
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -155,6 +192,8 @@ Wants=network-online.target
 Type=simple
 Environment=\"ZAKURA_AGENT_SERVER=$(systemd_value "$SERVER")\"
 Environment=\"ZAKURA_AGENT_KIND=$KIND\"
+Environment=\"ZAKURA_AGENT_INSTANCE=$instance\"
+Environment=\"ZAKURA_AGENT_LEGACY_DATA=$legacy_data\"
 Environment=\"ZAKURA_AGENT_DEVICE_DIR=$(systemd_value "$device_dir")\"
 Environment=\"ZAKURA_AGENT_TOKEN_FILE=$(systemd_value "$token_file")\"
 Environment=\"ZAKURA_AGENT_CA_FILE=$(systemd_value "$CA_FILE")\"
@@ -168,21 +207,20 @@ RestartSec=3
 WantedBy=$target
 "
   if [ "$(id -u)" -eq 0 ]; then
-    printf '%s' "$unit" > /etc/systemd/system/zakura-agent.service
+    printf '%s' "$unit" > "/etc/systemd/system/$service.service"
     systemctl daemon-reload
-    systemctl enable zakura-agent
-    systemctl restart zakura-agent
+    systemctl enable "$service.service"
+    systemctl restart "$service.service"
   else
     mkdir -p "$HOME/.config/systemd/user"
-    printf '%s' "$unit" > "$HOME/.config/systemd/user/zakura-agent.service"
+    printf '%s' "$unit" > "$HOME/.config/systemd/user/$service.service"
     systemctl --user daemon-reload
-    systemctl --user enable zakura-agent
-    systemctl --user restart zakura-agent
+    systemctl --user enable "$service.service"
+    systemctl --user restart "$service.service"
   fi
-  echo "已安装 systemd 服务 zakura-agent"
+  echo "已安装 systemd 服务 $service"
 else
   xml_value() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-  label=dev.zakura.agent
   target_home="${HOME:-/var/root}"
   user_block=""
   log_dir="/Library/Logs"
@@ -201,7 +239,7 @@ else
     mkdir -p "$log_dir"
   fi
   agent_path="$target_home/.local/bin:$target_home/.orbstack/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/Applications/OrbStack.app/Contents/MacOS/xbin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-  log_file="$log_dir/zakura-agent.log"
+  log_file="$log_dir/$service.log"
   plist="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
@@ -214,6 +252,8 @@ ${user_block}  <key>ProgramArguments</key>
   <dict>
     <key>ZAKURA_AGENT_SERVER</key><string>$(xml_value "$SERVER")</string>
     <key>ZAKURA_AGENT_KIND</key><string>$KIND</string>
+    <key>ZAKURA_AGENT_INSTANCE</key><string>$instance</string>
+    <key>ZAKURA_AGENT_LEGACY_DATA</key><string>$legacy_data</string>
     <key>ZAKURA_AGENT_DEVICE_DIR</key><string>$(xml_value "$device_dir")</string>
     <key>ZAKURA_AGENT_TOKEN_FILE</key><string>$(xml_value "$token_file")</string>
     <key>ZAKURA_AGENT_CA_FILE</key><string>$(xml_value "$CA_FILE")</string>
@@ -265,4 +305,24 @@ ${user_block}  <key>ProgramArguments</key>
     launchctl kickstart -k "$gui_domain/$label" 2>/dev/null || true
   fi
   echo "已安装 launchd ${label} (日志: ${log_file})"
+fi
+
+# Retire only a verified pre-coexistence installation, after the new manager
+# accepted its replacement. Keep the workspace pool at its original path.
+if [ -n "$legacy_service" ] && match_legacy "$legacy_service" "$old_bin"; then
+  if [ "$os" = linux ]; then
+    scope=''
+    if [ "$(id -u)" -ne 0 ]; then scope=--user; fi
+    systemctl $scope disable --now zakura-agent.service
+  else
+    scope=system
+    if [ -z "$legacy_sudo" ] && [ "$(id -u)" -ne 0 ]; then scope="gui/$(id -u)"; fi
+    if $legacy_sudo launchctl print "$scope/dev.zakura.agent" >/dev/null 2>&1; then
+      $legacy_sudo launchctl bootout "$scope/dev.zakura.agent"
+    fi
+  fi
+  if [ -n "$legacy_sudo" ] && [ "$(readlink /usr/local/bin/zakura-agent || true)" = "$old_bin" ]; then sudo rm -f /usr/local/bin/zakura-agent; fi
+  $legacy_sudo rm -f "$legacy_service" "$old_bin" "$old_bin.bak"
+  if [ "$os" = linux ]; then systemctl $scope daemon-reload; fi
+  echo '已移除此设备的旧版服务，保留工作区数据。'
 fi

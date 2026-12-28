@@ -112,7 +112,7 @@ func TestDeviceTunnelBehindProxy(t *testing.T) {
 	pkg := h.runnerInstallPackage(map[string]any{"id": "fixture"}, grant, "")
 	for _, field := range []string{"installCurl", "installPs1", "script"} {
 		value, _ := pkg[field].(string)
-		if !strings.Contains(value, endpoint) || strings.Contains(value, "server:8788") || strings.Contains(value, grant) {
+		if !strings.Contains(value, public.URL) || strings.Contains(value, "server:8788") || strings.Contains(value, grant) != (field != "script") || field == "script" && !strings.Contains(value, endpoint) {
 			t.Fatalf("incorrect %s target", field)
 		}
 	}

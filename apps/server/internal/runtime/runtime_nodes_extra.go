@@ -213,7 +213,7 @@ func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 	}
 	http.ServeFile(w, r, runnerBinaryPath(osName, arch))
 }
-func runnerBinaryPath(osName, arch string) string {
+func runnerBinaryDir() string {
 	base := os.Getenv("ZAKURA_AGENT_BINARIES_DIR")
 	if base == "" {
 		base = os.Getenv("ZAKURA_AGENT_BINARY_DIR")
@@ -221,6 +221,11 @@ func runnerBinaryPath(osName, arch string) string {
 	if base == "" {
 		base = "../agent/dist"
 	}
+	return base
+}
+
+func runnerBinaryPath(osName, arch string) string {
+	base := runnerBinaryDir()
 	name := "zakura-agent_" + osName + "_" + arch
 	legacyName := "zakura-agent"
 	if osName == "windows" {
@@ -235,6 +240,7 @@ func runnerBinaryPath(osName, arch string) string {
 	return file
 }
 func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if err := h.authorizeRuntimeNodeInstall(r.Context(), principal(r), chi.URLParam(r, "id")); err != nil {
 		if errors.Is(err, errRuntimeNodeInstallForbidden) {
 			httpx.Error(w, http.StatusForbidden, err.Error())
@@ -248,14 +254,23 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
-	if token == "" {
-		h.runnerInstallExpired(w, r)
+	if node["status"] == "online" || node["executable"] == true {
+		installChanged(w)
 		return
 	}
-	h.writeRunnerInstallInfo(w, r, node, token)
+	var revision string
+	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
+	if token == "" {
+		s, ok := h.installSnapshot(w, r)
+		if !ok {
+			return
+		}
+		token = h.grantToken(s.offlineGrant(h.deps.Clock().Add(15 * time.Minute).Unix()))
+		revision = h.installRevision(principal(r), s)
+	}
+	h.writeRunnerInstallInfo(w, r, node, token, revision)
 }
-func (h *handler) writeRunnerInstallInfo(w http.ResponseWriter, r *http.Request, node map[string]any, token string) {
+func (h *handler) writeRunnerInstallInfo(w http.ResponseWriter, r *http.Request, node map[string]any, token, revision string) {
 	loginServer, tsAvailable := h.runnerTailscaleMeta(r.Context(), principal(r).TenantID)
 	install := h.runnerInstallPackage(node, token, "")
 	installTailscale := any(nil)
@@ -267,7 +282,7 @@ func (h *handler) writeRunnerInstallInfo(w http.ResponseWriter, r *http.Request,
 		meshProvider = "headscale-platform"
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.JSON(w, http.StatusOK, map[string]any{"node": node, "install": install, "installTailscale": installTailscale, "meshConnected": tsAvailable, "hostJoinsTailscale": tsAvailable, "meshProvider": meshProvider, "tokenHint": nil})
+	httpx.JSON(w, http.StatusOK, map[string]any{"node": node, "revision": revision, "install": install, "installTailscale": installTailscale, "meshConnected": tsAvailable, "hostJoinsTailscale": tsAvailable, "meshProvider": meshProvider, "tokenHint": nil})
 }
 
 func (h *handler) runtimeNodeDetail(w http.ResponseWriter, r *http.Request) {
@@ -328,8 +343,7 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	}
 	pkg["bootstrapUrl"] = base + "/bootstrap.sh" + query
 	pkg["installShUrl"], pkg["installPs1Url"] = shURL, psURL
-	target := install.Target{Control: control, Server: server, ID: id, Kind: kind, Automatic: strings.HasPrefix(token, "ins_")}
-	pkg["installCurl"], pkg["installPs1"] = target.ShellCommand(shURL), target.PowerShellCommand(psURL)
+	pkg["installCurl"], pkg["installPs1"] = install.ShellCommand(shURL, token), install.PowerShellCommand(psURL, token)
 	pkg["script"] = runnerShellInstaller(control, server, id, kind, "")
 	return pkg
 }
@@ -446,6 +460,7 @@ func (h *handler) projectRuntimeNode(record runnerRecord) map[string]any {
 func runnerShellInstaller(control, server, id, kind, prelude string) string {
 	return "#!/bin/sh\nset +x\nset -eu\nexport ZAKURA_AGENT_SERVER=" + shellQuote(server) +
 		"\nZAKURA_INSTALL_NODE=" + shellQuote(id) + "\nZAKURA_INSTALL_CONTROL=" + shellQuote(control) +
+		"\nZAKURA_INSTALL_INSTANCE=" + shellQuote(install.Instance(control)) +
 		"\nexport ZAKURA_AGENT_DOWNLOAD_BASE=" + shellQuote(control+"/api/runtime-nodes/agent-binaries") +
 		"\nexport ZAKURA_AGENT_KIND=" + shellQuote(kind) + "\n" + strings.Replace(install.Shell, "# ZAKURA_AGENT_MESH_SETUP", prelude, 1)
 }
@@ -508,11 +523,12 @@ func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 	return node, nil
 }
 
-func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request) (control, server, kind string, ok bool) {
+func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request) (control, server, kind, proof string, ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	id := chi.URLParam(r, "id")
 	if g, valid := h.validGrant(r, id); valid {
+		proof = install.LegacyProof(id, g.TokenHash)
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(q["kind"]) != 1 || q.Get("kind") != installKind(g.Kind) || len(q) != 1 && !(len(q) == 2 && len(q["tailscale"]) == 1 && q.Get("tailscale") == "1") {
 			http.Error(w, "Unauthorized", 401)
@@ -535,7 +551,7 @@ func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
-	control, server, kind, ok := h.runnerInstallerRequest(w, r)
+	control, server, kind, proof, ok := h.runnerInstallerRequest(w, r)
 	if !ok {
 		return
 	}
@@ -548,15 +564,18 @@ func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = io.WriteString(w, runnerShellInstaller(control, server, chi.URLParam(r, "id"), kind, tailscalePrelude))
+	script := runnerShellInstaller(control, server, chi.URLParam(r, "id"), kind, tailscalePrelude)
+	_, _ = io.WriteString(w, strings.Replace(script, "# ZAKURA_AGENT_LEGACY_PROOF", "ZAKURA_LEGACY_PROOF="+shellQuote(proof), 1))
 }
 
 func (h *handler) runtimeInstallPS(w http.ResponseWriter, r *http.Request) {
-	control, server, kind, ok := h.runnerInstallerRequest(w, r)
+	control, server, kind, proof, ok := h.runnerInstallerRequest(w, r)
 	if !ok {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintf(w, "$InstallInstance = '%s'\n", install.Instance(control))
+	fmt.Fprintf(w, "$LegacyProof = '%s'\n", proof)
 	fmt.Fprintf(w, "$InstallNode = '%s'\n$InstallControl = '%s'\n", strings.ReplaceAll(chi.URLParam(r, "id"), "'", "''"), strings.ReplaceAll(control, "'", "''"))
 	fmt.Fprintf(w, "$env:ZAKURA_AGENT_SERVER = '%s'\n$env:ZAKURA_AGENT_DOWNLOAD_BASE = '%s/api/runtime-nodes/agent-binaries'\n$env:ZAKURA_AGENT_KIND = '%s'\n", strings.ReplaceAll(server, "'", "''"), strings.ReplaceAll(control, "'", "''"), kind)
 	_, _ = io.WriteString(w, install.PowerShell)
@@ -567,6 +586,7 @@ func (h *handler) runtimeBootstrapSh(w http.ResponseWriter, r *http.Request) {
 }
 
 type runnerUpdateJob struct {
+	automatic       bool
 	ID              string `json:"id"`
 	NodeID          string `json:"nodeId"`
 	Phase           string `json:"phase"`

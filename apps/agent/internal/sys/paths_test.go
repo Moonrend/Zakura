@@ -3,10 +3,27 @@ package sys
 import (
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestServerScopedDataAndService(t *testing.T) {
+	t.Setenv("ZAKURA_AGENT_DATA_DIR", "")
+	t.Setenv("ZAKURA_AGENT_LEGACY_DATA", "")
+	legacy := platformDataDir()
+	for _, host := range []string{"one.example", "two.example"} {
+		t.Setenv("ZAKURA_AGENT_INSTANCE", host)
+		if InstanceService() != "zakura-agent-"+host || DefaultDataDir() != filepath.Join(filepath.Dir(legacy), InstanceService()) {
+			t.Fatal("missing instance isolation", host)
+		}
+	}
+	t.Setenv("ZAKURA_AGENT_LEGACY_DATA", "1")
+	if DefaultDataDir() != legacy || InstanceService() != "zakura-agent-two.example" {
+		t.Fatal("migration changed storage or service name")
+	}
+}
 
 func TestDefaultDataDirNotHardcodedVarZakura(t *testing.T) {
 	d := DefaultDataDir()

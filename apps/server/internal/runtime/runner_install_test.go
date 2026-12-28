@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Moonrend/Zakura/apps/agent/install"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -87,7 +88,7 @@ func TestRunnerInstallerCommands(t *testing.T) {
 	}
 	for field, required := range map[string][]string{
 		"script":      {"ZAKURA_AGENT_SERVER='https://runner.test:9443'", "ZAKURA_AGENT_DOWNLOAD_BASE='https://control.test/api/runtime-nodes/agent-binaries'", "ZAKURA_AGENT_TOKEN_FILE", "systemctl restart", "launchctl bootstrap"},
-		"installCurl": {"Authorization: Bearer %s", "--proto '=https'", "--header @-", `"$status" = 200`},
+		"installCurl": {"Authorization: Bearer %s", "--proto '=https'", "--header @-", `"$status_code" = 200`},
 		"installPs1":  {`Authorization="Bearer $RunnerInstallToken"`, "-MaximumRedirection 0", "StatusCode -ne 200"},
 	} {
 		for _, text := range required {
@@ -172,7 +173,7 @@ func TestRunnerInstallerUnix(t *testing.T) {
 	pkg := h.runnerInstallPackage(map[string]any{"id": "node"}, "rnr_fixture", "")
 	bin := t.TempDir()
 	// Isolate PATH so the test cannot invoke sudo, use a real downloader or start a service.
-	for _, name := range []string{"bash", "sh", "env", "mkdir", "mktemp", "rm", "cp", "mv", "chmod", "tr", "dirname", "sed", "grep"} {
+	for _, name := range []string{"bash", "sh", "env", "mkdir", "mktemp", "rm", "cp", "mv", "chmod", "tr", "dirname", "sed", "grep", "cat"} {
 		path, err := exec.LookPath(name)
 		if err != nil || os.Symlink(path, filepath.Join(bin, name)) != nil {
 			t.Fatalf("cannot provide %s utility", name)
@@ -191,8 +192,8 @@ while [ "$#" -gt 1 ]; do
   shift
 done
 case "$1" in
-  https://control.test/api/runtime-nodes/node/install.sh*) cp "$HOME/installer" "$out"; printf '%s' "$SCRIPT_STATUS" ;;
-  https://control.test/api/runtime-nodes/agent-binaries/*/amd64)
+  https://*.test/api/runtime-nodes/node/install.sh*) cp "$HOME/installer" "$out"; printf '%s' "$SCRIPT_STATUS" ;;
+  https://*.test/api/runtime-nodes/agent-binaries/*/amd64)
     if [ -n "${AGENT_FIXTURE:-}" ]; then
       IFS= read -r target
       [ "$target" = 'X-Zakura-Node: node' ] || exit 14
@@ -225,7 +226,7 @@ esac`,
 		if strings.Contains(string(out), "rnr_fixture") {
 			t.Fatal("installer logged a credential")
 		}
-		file := filepath.Join(home, ".config/zakura/agent.token")
+		file := filepath.Join(home, ".config/zakura/zakura-agent-control.test/agent.token")
 		if tc.script != "200" || tc.binary != "200" {
 			if _, statErr := os.Stat(file); err == nil || !os.IsNotExist(statErr) {
 				t.Fatalf("redirect accepted: %+v", tc)
@@ -242,9 +243,9 @@ esac`,
 		if key, err := os.ReadFile(file); err != nil || string(key) != "rnr_fixture" {
 			t.Fatal("wrong credential persisted")
 		}
-		service := ".config/systemd/user/zakura-agent.service"
+		service := ".config/systemd/user/zakura-agent-control.test.service"
 		if tc.system == "Darwin" {
-			service = "Library/LaunchAgents/dev.zakura.agent.plist"
+			service = "Library/LaunchAgents/dev.zakura.agent.control.test.plist"
 		}
 		body, err := os.ReadFile(filepath.Join(home, service))
 		if err != nil || strings.Contains(string(body), "rnr_fixture") {
@@ -278,12 +279,12 @@ esac`,
 		}
 		cmd := exec.Command("bash")
 		cmd.Stdin = strings.NewReader(pkg["installCurl"].(string) + "\n")
-		cmd.Env = []string{"HOME=" + home, "PATH=" + bin, "TMPDIR=" + home, "SYSTEM=" + system, "SCRIPT_STATUS=200", "BINARY_STATUS=200", "ZAKURA_AGENT_TOKEN=" + grant, "AGENT_FIXTURE=" + agent}
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin, "TMPDIR=" + home, "SYSTEM=" + system, "SCRIPT_STATUS=200", "BINARY_STATUS=200", "AGENT_FIXTURE=" + agent}
 		out, err := cmd.CombinedOutput()
 		if err != nil || strings.Contains(string(out), grant) {
 			t.Fatalf("%s auto installer: %v %s", system, err, strings.ReplaceAll(string(out), grant, "[redacted]"))
 		}
-		dir := filepath.Join(home, ".config/zakura/device")
+		dir := filepath.Join(home, ".config/zakura/zakura-agent-control.test/device")
 		identity, err := os.ReadFile(filepath.Join(dir, "identity.json"))
 		var got struct {
 			ID, Server, Control, Grant string
@@ -292,13 +293,69 @@ esac`,
 		if err != nil || json.Unmarshal(identity, &got) != nil || got.ID != "node" || got.Grant != grant || len(got.PrivateKey) == 0 || got.Server != d.RunnerURL || got.Control != d.PublicURL {
 			t.Fatal("missing bound private device state")
 		}
-		service := ".config/systemd/user/zakura-agent.service"
+		service := ".config/systemd/user/zakura-agent-control.test.service"
 		if system == "Darwin" {
-			service = "Library/LaunchAgents/dev.zakura.agent.plist"
+			service = "Library/LaunchAgents/dev.zakura.agent.control.test.plist"
 		}
 		raw, err := os.ReadFile(filepath.Join(home, service))
 		if err != nil || strings.Contains(string(raw), grant) || !strings.Contains(string(raw), dir) {
 			t.Fatal("invalid automatic service definition")
+		}
+		// Exercise two actual one-liners in the same account. An unrelated
+		// legacy installation must survive until its own replacement installs.
+		oldService := filepath.Join(home, ".config/systemd/user/zakura-agent.service")
+		oldBin := filepath.Join(home, ".local/bin/zakura-agent")
+		definition := "ExecStart=" + oldBin + " -server https://second.test -token rnr_old -kind computer\n"
+		if system == "Darwin" {
+			oldService = filepath.Join(home, "Library/LaunchAgents/dev.zakura.agent.plist")
+			definition = "<string>" + oldBin + "</string><string>-token</string><string>rnr_old</string>"
+		}
+		for path, content := range map[string]string{oldService: definition, oldBin: "old"} {
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, control := range []string{"control.test", "second.test", "second.test"} {
+			target := "https://" + control
+			hash := sha256.Sum256([]byte("rnr_old"))
+			if control == "control.test" {
+				hash = sha256.Sum256([]byte("rnr_other"))
+			}
+			proof := install.LegacyProof("node", hex.EncodeToString(hash[:]))
+			script := runnerShellInstaller(target, d.RunnerURL, "node", "computer", "")
+			script = strings.ReplaceAll(script, "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
+			script = strings.Replace(script, "# ZAKURA_AGENT_LEGACY_PROOF", "ZAKURA_LEGACY_PROOF="+proof, 1)
+			if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			shell := "bash"
+			if _, err := exec.LookPath("zsh"); system == "Darwin" && err == nil {
+				shell = "zsh"
+			}
+			run := exec.Command(shell, "-f")
+			run.Env = cmd.Env
+			run.Stdin = strings.NewReader(install.ShellCommand(target+"/api/runtime-nodes/node/install.sh?kind=computer", grant) + "\n")
+			if out, err := run.CombinedOutput(); err != nil || strings.Contains(string(out), grant) {
+				t.Fatalf("%s %s: %v %s", system, control, err, strings.ReplaceAll(string(out), grant, "[redacted]"))
+			}
+			for _, path := range []string{oldService, oldBin} {
+				if _, err := os.Stat(path); os.IsNotExist(err) != (control == "second.test") {
+					t.Fatal("incorrect migration", path)
+				}
+			}
+		}
+		if first, err := os.ReadFile(filepath.Join(dir, "identity.json")); err != nil || string(first) != string(identity) {
+			t.Fatal("other server identity was changed")
+		}
+		for _, host := range []string{"control.test", "second.test"} {
+			unit, err := os.ReadFile(filepath.Join(home, strings.Replace(service, "control.test", host, 1)))
+			if err != nil || !strings.Contains(string(unit), "zakura-agent-"+host) || !strings.Contains(string(unit), "ZAKURA_AGENT_INSTANCE") {
+				t.Fatal("missing scoped service", host)
+			}
+			_, err = os.Stat(filepath.Join(home, ".config/zakura/zakura-agent-"+host, "legacy-data"))
+			if (err == nil) != (host == "second.test") {
+				t.Fatal("lost legacy workspace association")
+			}
 		}
 	}
 }

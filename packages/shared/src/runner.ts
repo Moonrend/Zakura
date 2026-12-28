@@ -225,38 +225,28 @@ export function buildGoAgentInstall(opts: {
   if (!/^https:\/\/(?:\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(?::\d+)?(?:\/[a-zA-Z0-9._~%/-]*)?$/.test(opts.publicBaseUrl)) {
     throw new Error("An HTTPS control URL without credentials, query or fragment is required");
   }
-  if (!/^rnr_[a-zA-Z0-9_-]+$/.test(opts.token)) throw new Error("Invalid Runner token");
+  const automatic = /^ins_\d+_[\w-]{43}$/.test(opts.token);
+  if (!automatic && !/^rnr_[a-zA-Z0-9_-]+$/.test(opts.token)) throw new Error("Invalid Runner token");
   const base = opts.publicBaseUrl.replace(/\/+$/, "");
   const path = `${base}/api/runtime-nodes/${encodeURIComponent(opts.nodeId)}`;
   const query = `kind=${encodeURIComponent(opts.kind)}`;
   const installShUrl = `${path}/install.sh?${query}`;
   const installPs1Url = `${path}/install.ps1?${query}`;
-  // Keep in sync with apps/agent/install/install.go. Neither pasted command includes the token.
-  const installCurl = String.raw`bash <<'ZAKURA_INSTALL'
-set +x
-set -e
-token=$ZAKURA_AGENT_TOKEN
-unset ZAKURA_AGENT_TOKEN
-if [ -z "$token" ]; then read -rsp 'Runner token: ' token </dev/tty; printf '\n'; fi
-[[ $token =~ ^rnr_[a-zA-Z0-9_-]+$ ]] || exit 1
-file=$(mktemp)
-trap 'rm -f "$file"' EXIT
-status=$(printf 'Authorization: Bearer %s\n' "$token" | curl -q -fgsS --proto '=https' --tlsv1.2 --noproxy 'localhost,127.0.0.1,::1' --header @- --output "$file" --write-out '%{http_code}' ${shQuote(installShUrl)})
-[ "$status" = 200 ] || { printf 'Install failed (HTTP %s)\n' "$status" >&2; exit 1; }
-as_root=
-if (( EUID )) && command -v sudo >/dev/null; then as_root=sudo; fi
-printf '%s\n' "$token" | $as_root env ZAKURA_AGENT_TOKEN_STDIN=1 ZAKURA_AGENT_CA_FILE="$ZAKURA_AGENT_CA_FILE" ZAKURA_AGENT_CERT_FILE="$ZAKURA_AGENT_CERT_FILE" ZAKURA_AGENT_KEY_FILE="$ZAKURA_AGENT_KEY_FILE" sh "$file"
-ZAKURA_INSTALL`;
-  const installPs1 = String.raw`& {
-  $ErrorActionPreference = 'Stop'
-  $RunnerInstallToken = $env:ZAKURA_AGENT_TOKEN
-  $env:ZAKURA_AGENT_TOKEN = $null
-  if (!$RunnerInstallToken) { $RunnerInstallToken = [Net.NetworkCredential]::new('', (Read-Host 'Runner token' -AsSecureString)).Password }
-  if ($RunnerInstallToken -cnotmatch '\Arnr_[a-zA-Z0-9_-]+\z') { throw 'Invalid Runner token' }
-  $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{Authorization="Bearer $RunnerInstallToken"} -Uri '${installPs1Url.replaceAll("'", "''")}'
-  if ($response.StatusCode -ne 200) { throw 'Install download failed' }
-  & ([ScriptBlock]::Create($response.Content))
-}`;
+  // Keep in sync with apps/agent/install/install.go. Only embed short-lived grants.
+  const installCurl = [
+    `(set +x`, `set -e`, `unset token`, `token=${automatic ? shQuote(opts.token) : "$ZAKURA_AGENT_TOKEN"}`,
+    `unset ZAKURA_AGENT_TOKEN`, `test -n "$token"`, `file=$(mktemp)`, `trap 'rm -f "$file"' EXIT`,
+    String.raw`status_code=$(printf 'Authorization: Bearer %s\n' "$token" | curl -q -fgsS --proto '=https' --tlsv1.2 --noproxy 'localhost,127.0.0.1,::1' --header @- --output "$file" --write-out '%{http_code}' ${shQuote(installShUrl)})`,
+    `[ "$status_code" = 200 ] || exit 1`,
+    `if [ "$(id -u)" != 0 ] && [ "$(uname -s)" = Linux ] && command -v sudo >/dev/null; then set -- sudo; else set --; fi`,
+    String.raw`printf '%s\n' "$token" | "$@" env ZAKURA_AGENT_TOKEN_STDIN=1 ZAKURA_AGENT_CA_FILE="$ZAKURA_AGENT_CA_FILE" ZAKURA_AGENT_CERT_FILE="$ZAKURA_AGENT_CERT_FILE" ZAKURA_AGENT_KEY_FILE="$ZAKURA_AGENT_KEY_FILE" sh "$file")`,
+  ].join("; ");
+  const installPs1 = [
+    `& { $ErrorActionPreference='Stop'`, `$RunnerInstallToken=${automatic ? `'${opts.token}'` : "$env:ZAKURA_AGENT_TOKEN"}`,
+    `$env:ZAKURA_AGENT_TOKEN=$null`, `if (!$RunnerInstallToken) { throw 'Missing install token' }`,
+    `$response=Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{Authorization="Bearer $RunnerInstallToken"} -Uri '${installPs1Url.replaceAll("'", "''")}'`,
+    `if ($response.StatusCode -ne 200) { throw 'Install download failed' }`, `& ([ScriptBlock]::Create($response.Content)) }`,
+  ].join("; ");
   return { nodeId: opts.nodeId, installToken: opts.token, installCurl, installShUrl, installPs1, installPs1Url, script: installCurl };
 }
 

@@ -25,7 +25,17 @@ describe("buildGoAgentInstall", () => {
     assert.match(got.installPs1, /StatusCode -ne 200/);
     assert.match(got.installCurl, /Authorization: Bearer %s/);
     assert.match(got.installCurl, /--proto '=https'.*--header @-/);
-    assert.match(got.installCurl, /"\$status" = 200/);
+    assert.match(got.installCurl, /"\$status_code" = 200/);
+  });
+
+  it("embeds one short-lived grant in each one-line command, never in a URL", () => {
+    const token = `ins_123_${"a".repeat(43)}`;
+    const pkg = buildGoAgentInstall({ ...opts, token });
+    for (const cmd of [pkg.installCurl, pkg.installPs1]) {
+      assert.equal(cmd.split(token).length, 2);
+      assert.doesNotMatch(cmd, /[\r\n]|Read-Host|\/dev\/tty|[?&]token=/);
+    }
+    assert.ok(!pkg.installShUrl.includes(token) && !pkg.installPs1Url.includes(token));
   });
 
   it("refuses HTTP even for localhost and rejects credentials or queries in the control URL", () => {
