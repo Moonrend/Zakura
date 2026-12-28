@@ -110,7 +110,7 @@ export default function SpacesListPage() {
                   {space.isDefault && <span className="shrink-0 text-xs text-muted-foreground">默认</span>}
                 </span>
                 <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
-                  {space.agentCount} 个 Agent
+                  {space.agentCount} 个 Bot
                 </span>
                 <span className="flex w-12 shrink-0">
                   <WorkspaceStatus status={space.workspaceStatus} />

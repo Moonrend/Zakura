@@ -1,38 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useId } from "react";
 import Link from "next/link";
-import { MessageSquare, Settings2 } from "lucide-react";
-import { AgentCharacter } from "@/components/chat/agent-character";
-import type { Mood } from "@/components/chat/agent-character/state";
+import { MessageSquare, Pencil } from "lucide-react";
 import { BotAvatar } from "@/components/chat/bot-avatar";
-import { type AgentListItem } from "@/lib/agents";
+import type { AgentListItem } from "@/lib/agents";
 import { chatAgentHref } from "@/lib/nav";
-import { cn } from "@/lib/utils";
-import { FluidItem } from "@/components/ui/fluid-hover";
 
-const ACTION_BTN = cn(
-  "inline-flex size-10 md:size-9 items-center justify-center rounded-lg text-muted-foreground",
-  "transition-[background-color,color,transform] duration-150 ease-fluid",
-  "hover:bg-hover hover:text-foreground",
-  "focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-  "press",
-);
+// 只在预览中隐藏重复字段和引导页的两版默认简介，不修改编辑数据。
+function previewDescription(agent: AgentListItem) {
+  const text = agent.description?.trim();
+  if (
+    !text ||
+    text === agent.name ||
+    text === agent.slug ||
+    text === agent.spaceName ||
+    text === "日常智能助手，协助对话、检索与调用工具" ||
+    text === "引导自动创建的默认 Agent"
+  ) {
+    return null;
+  }
+  return text;
+}
 
 export function AgentCard({
   agent,
   onSelect,
 }: {
   agent: AgentListItem;
-  onSelect: (agent: AgentListItem) => void;
+  onSelect: () => void;
 }) {
-  const [hovered, setHovered] = useState(false);
-  const hasError = Boolean(agent.lastError);
-  const effectiveMood: Mood = hasError
-    ? "sad"
-    : hovered
-      ? "listening"
-      : "idle";
+  const workspaceUnavailable = agent.workspaceStatus === "error" || agent.workspace?.status === "error";
+  const descriptionId = useId();
+  const description = workspaceUnavailable ? "工作区不可用" : previewDescription(agent);
   const avatarColor =
     agent.avatarColor ||
     (typeof agent.config?.avatarColor === "string"
@@ -45,63 +45,44 @@ export function AgentCard({
       : null);
 
   return (
-    <FluidItem className="h-full">
-      <div
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onFocus={() => setHovered(true)}
-        onBlur={() => setHovered(false)}
-        className="agent-row relative flex h-full items-center gap-3 border-b px-1 py-4 sm:px-3"
+    <div className="flex items-center rounded-xl border bg-card pr-1">
+      <Link
+        href={chatAgentHref(agent.id)}
+        aria-label={`与 ${agent.name} 对话`}
+        aria-describedby={description ? descriptionId : undefined}
+        title={`与 ${agent.name} 对话`}
+        className="group flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <button
-          type="button"
-          onClick={() => onSelect(agent)}
-          className="absolute inset-0 z-[1] cursor-pointer rounded-lg"
-          aria-label={`编辑 ${agent.name}`}
+        <BotAvatar
+          name={agent.name}
+          url={agent.avatarUrl}
+          color={avatarColor}
+          shape={avatarShape}
+          className="size-10 shrink-0"
         />
-        <span className="flex size-9 shrink-0 items-center justify-center">
-          {agent.avatarUrl && !hasError && !hovered ? (
-            <BotAvatar
-              name={agent.name}
-              url={agent.avatarUrl}
-              color={avatarColor}
-              shape={avatarShape}
-              className="size-8"
-            />
-          ) : (
-            <AgentCharacter
-              mood={effectiveMood}
-              name={agent.name}
-              color={avatarColor}
-              shape={avatarShape}
-            />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium sm:text-[15px]">{agent.name}</span>
+          {description && (
+            <span
+              id={descriptionId}
+              role={workspaceUnavailable ? "status" : undefined}
+              className={`block truncate text-xs ${workspaceUnavailable ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {description}
+            </span>
           )}
         </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-base font-semibold">{agent.name}</h3>
-          <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
-            {agent.description || agent.slug}
-          </p>
-          {agent.spaceName && <p className="mt-1 text-xs text-muted-foreground">{agent.spaceName}</p>}
-          {hasError && (
-            <p role="status" className="mt-1 text-xs">异常，{agent.lastError}</p>
-          )}
-        </div>
-        <div className="relative z-[2] flex items-center gap-1">
-          <Link href={chatAgentHref(agent.id)} className={ACTION_BTN} title="开始对话" aria-label={`与 ${agent.name} 对话`}>
-            <MessageSquare className="size-4" />
-          </Link>
-          <button
-            type="button"
-            onClick={() => onSelect(agent)}
-            className={ACTION_BTN}
-            title="编辑 Agent"
-            aria-label={`编辑 ${agent.name} 的设置`}
-          >
-            <Settings2 className="size-4" />
-          </button>
-        </div>
-      </div>
-    </FluidItem>
+        <MessageSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
+      </Link>
+      <button
+        type="button"
+        onClick={onSelect}
+        title="编辑 Bot"
+        aria-label={`编辑 ${agent.name}`}
+        className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:size-11"
+      >
+        <Pencil aria-hidden="true" className="size-4" />
+      </button>
+    </div>
   );
 }

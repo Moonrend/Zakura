@@ -1,8 +1,10 @@
 function workspaceStatusView(status: string) {
   switch (status) {
     case "running":
-    case "ready":
       return { label: "运行中", dot: "bg-success" };
+    case "ready":
+    case "idle":
+      return { label: "未启动", dot: "bg-muted-foreground" };
     case "starting":
     case "provisioning":
       return { label: "启动中", dot: "bg-warning" };
@@ -11,8 +13,12 @@ function workspaceStatusView(status: string) {
     case "error":
     case "failed":
       return { label: "异常", dot: "bg-destructive" };
-    default:
+    case "stopped":
+    case "exited":
+    case "removed":
       return { label: "已停止", dot: "bg-muted-foreground" };
+    default:
+      return { label: "未知", dot: "bg-muted-foreground" };
   }
 }
 

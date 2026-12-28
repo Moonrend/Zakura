@@ -3,12 +3,10 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { Loader2, Plus, Settings, Trash2 } from "lucide-react";
 import { AgentCard } from "@/components/agent-card";
 import { AgentEditSheet } from "@/components/agent-edit-sheet";
-import { SettingsHeader } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,9 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Empty, EmptyContent, EmptyDescription, EmptyTitle } from "@/components/ui/empty";
-import { FluidList } from "@/components/ui/fluid-hover";
-import { NoSearchResult, SearchField } from "@/components/ui/search-field";
+import { SearchField } from "@/components/ui/search-field";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
 import { api } from "@/lib/api";
 import { fetchAgents, type AgentListItem } from "@/lib/agents";
@@ -33,34 +29,13 @@ import {
   updateSpace,
   type SpaceItem,
 } from "@/lib/spaces";
-import { cn } from "@/lib/utils";
-
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
+import { WorkspaceStatus } from "../workspace-status";
 
 const AGENT_KEYS = [
   { name: "name", weight: 3 },
   { name: "slug", weight: 2 },
   { name: "description", weight: 1 },
 ];
-
-function spaceWorkspaceView(status: string): {
-  label: "运行中" | "启动中" | "已停止" | "异常";
-  toneClass: string;
-} {
-  switch (status) {
-    case "running":
-    case "ready":
-      return { label: "运行中", toneClass: "text-success" };
-    case "starting":
-    case "provisioning":
-      return { label: "启动中", toneClass: "text-warning" };
-    case "error":
-    case "failed":
-      return { label: "异常", toneClass: "text-destructive" };
-    default:
-      return { label: "已停止", toneClass: "text-muted-foreground" };
-  }
-}
 
 function SpaceDetailPageContent() {
   const { id } = useParams<{ id: string }>();
@@ -195,122 +170,71 @@ function SpaceDetailPageContent() {
   if (loading) return <PageLoading />;
   if (notFound || !space) {
     return (
-      <div className="settings-page">
-        <SettingsHeader title="Space" />
-        <Empty title="未找到该空间">
-          <EmptyTitle>未找到该空间</EmptyTitle>
-          <EmptyDescription>可能已被删除</EmptyDescription>
-        </Empty>
+      <div className="space-y-3">
+        <h1 className="text-xl font-semibold">{notFound ? "未找到该空间" : "空间加载失败"}</h1>
+        <Link href="/dashboard/spaces" className="text-sm underline underline-offset-4">
+          返回空间列表
+        </Link>
       </div>
     );
   }
 
-  const workspaceView = spaceWorkspaceView(space.workspaceStatus);
-
   return (
-    <div className="settings-page">
-      <SettingsHeader
-        title={space.name}
-        description={
-          <>
-            {space.description ? (
-              <>
-                <span>{space.description}</span>
-                <span aria-hidden="true" className="mx-1.5 text-muted-foreground/50">
-                  ·
-                </span>
-              </>
-            ) : null}
-            <Link
-              href={`/dashboard/spaces/${encodeURIComponent(id)}/settings/computer`}
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
-            >
-              <span>工作区：</span>
-              <span className={workspaceView.toneClass}>
-                {workspaceView.label}
-              </span>
-            </Link>
-          </>
-        }
-        actions={
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" onClick={openSettings}>
-              空间设置
-            </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus />
-              添加 Agent
-            </Button>
-          </div>
-        }
-      />
-
-      {agents.length === 0 ? (
-        <Empty className="py-16">
-          <EmptyTitle>还没有 Agent</EmptyTitle>
-          <EmptyDescription>
-            创建第一个 Agent，共享本空间的工具、技能与工作区。
-          </EmptyDescription>
-          <EmptyContent>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus />
-              添加 Agent
-            </Button>
-          </EmptyContent>
-        </Empty>
-      ) : (
-        <div className="space-y-5">
-          {agents.length > 4 ? (
-            <SearchField
-              value={q}
-              onValueChange={setQ}
-              placeholder="搜索名称、slug 或描述"
-              className="max-w-sm"
-            />
-          ) : null}
-          {filtered.length === 0 ? (
-            <NoSearchResult query={q} />
-          ) : (
-            <FluidList
-              axis="xy"
-              gapClick={false}
-              className="grid grid-cols-1 gap-x-8 xl:grid-cols-2"
-              highlightClassName="rounded-lg"
-            >
-              <AnimatePresence initial={false}>
-                {filtered.map((a) => (
-                  <motion.div
-                    key={a.id}
-                    layout
-                    initial={{ opacity: 0, scale: 0.96, y: 6 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{
-                      opacity: 0,
-                      scale: 0.96,
-                      transition: { duration: 0.14 },
-                    }}
-                    transition={{
-                      duration: 0.2,
-                      ease: FLUID_EASE,
-                      layout: {
-                        type: "spring",
-                        stiffness: 460,
-                        damping: 36,
-                        mass: 0.7,
-                      },
-                    }}
-                    className="h-full"
-                  >
-                    <AgentCard
-                      agent={a}
-                      onSelect={(item) => openAgent(item.id)}
-                    />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </FluidList>
-          )}
+    <div className="@container space-y-4">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @2xl:flex">
+        <div className="flex min-w-0 flex-1 flex-col items-start @2xl:flex-row @2xl:items-center @2xl:gap-3">
+          <h1
+            className="max-w-full truncate font-heading text-xl font-semibold tracking-tight @2xl:text-2xl"
+            title={space.name}
+          >
+            {space.name}
+          </h1>
+          <Link
+            href={`/dashboard/spaces/${encodeURIComponent(id)}/settings/computer`}
+            title="工作区设置"
+            className="inline-flex min-h-7 shrink-0 items-center rounded hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <WorkspaceStatus status={space.workspaceStatus} />
+          </Link>
         </div>
+        {agents.length > 0 && (
+          <SearchField
+            value={q}
+            onValueChange={setQ}
+            placeholder="搜索 Bot"
+            className="col-span-2 row-start-2 @2xl:w-48 pointer-coarse:[&_input]:h-10"
+          />
+        )}
+        <div className="flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="text-muted-foreground pointer-coarse:size-11"
+            aria-label="空间设置"
+            title="空间设置"
+            onClick={openSettings}
+          >
+            <Settings />
+          </Button>
+          <Button className="pointer-coarse:h-11" onClick={() => setCreateOpen(true)}>
+            <Plus />
+            添加 Bot
+          </Button>
+        </div>
+      </header>
+
+      {filtered.length === 0 ? (
+        <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+          {agents.length === 0 ? "还没有 Bot" : "没有匹配的 Bot"}
+        </p>
+      ) : (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3">
+          {filtered.map((agent) => (
+            <li key={agent.id} className="min-w-0">
+              <AgentCard agent={agent} onSelect={() => openAgent(agent.id)} />
+            </li>
+          ))}
+        </ul>
       )}
 
       <AgentEditSheet
@@ -381,7 +305,7 @@ function SpaceDetailPageContent() {
             <DialogTitle>删除空间？</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            将级联删除空间内的所有 Agent 及其数据，此操作不可撤销。
+            空间内的所有 Bot 和数据都将永久删除。
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>
@@ -395,11 +319,11 @@ function SpaceDetailPageContent() {
         </DialogContent>
       </Dialog>
 
-      {/* 添加 Agent */}
+      {/* 添加 Bot */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>添加 Agent</DialogTitle>
+            <DialogTitle>添加 Bot</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
