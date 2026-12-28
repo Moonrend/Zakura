@@ -6,6 +6,7 @@ import { RunnerInstallPanel } from "@/components/runner-install-panel";
 import { RunnerError, runnerStatus, runnerSystem, useCanManageRunners } from "@/components/runner-page";
 import { DeviceUpdates } from "@/components/runner-updates";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -130,10 +131,10 @@ function Install({ node }: { node: RuntimeNode }) {
   return (
     <div className="space-y-4">
       {(bundle.installTailscale || tailscale || bundle.tailscaleError) && (
-        <label className="flex items-center gap-2">
-          <input type="checkbox" className="size-4 accent-foreground" checked={tailscale} onChange={(event) => setTailscale(event.target.checked)} />
+        <Label className="w-fit cursor-pointer gap-2 py-2">
+          <Checkbox checked={tailscale} onCheckedChange={setTailscale} className="motion-reduce:transition-none" />
           使用 Tailscale 组网
-        </label>
+        </Label>
       )}
       {install ? <RunnerInstallPanel key={String(tailscale)} install={install} /> : (
         <RunnerError error={bundle.tailscaleError || "未生成安装命令，请检查组网配置。"} retry={load} />
