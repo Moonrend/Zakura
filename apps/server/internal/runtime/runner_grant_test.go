@@ -52,6 +52,7 @@ func testDeviceGrant(t *testing.T, d *appdeps.Dependencies) {
 	router.Post("/api/runtime-nodes/{id}/heartbeat", h.runtimeHeartbeat)
 	router.Get("/api/runtime-nodes/{id}/install.sh", h.runtimeInstallSh)
 	router.Get("/api/runtime-nodes/{id}/install.ps1", h.runtimeInstallPS)
+	router.Get("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
 	pub := testTLSServer(t, router, p.public)
 	d.PublicURL = pub.URL
 	p.hub.ClientCAs.AddCert(issuer.Authority())
@@ -200,6 +201,9 @@ func testDeviceGrant(t *testing.T, d *appdeps.Dependencies) {
 	}
 	live := client(issued.Certificate)
 	runtimeAuth := "Bearer " + token
+	for _, path := range []string{base + "/install.sh?kind=computer", base + "/install.ps1?kind=computer", "/api/runtime-nodes/agent-binaries/linux/arm64"} {
+		call(c, pub.URL+path, runtimeAuth, nil, http.StatusUnauthorized)
+	}
 	call(live, hub.URL+"/api/runtime-nodes/register", runtimeAuth, map[string]any{"id": "fixture", "endpoint": "hub"}, 200)
 	call(live, hub.URL+base+"/heartbeat", runtimeAuth, map[string]any{}, 200)
 	renew := hub.URL + base + "/certificate/renew"

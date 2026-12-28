@@ -60,7 +60,13 @@ func (h *handler) authorizeRunnerNode(r *http.Request, nodeID string) bool {
 	var expectedRow struct {
 		TokenHash string `gorm:"column:token_hash"`
 	}
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("token_hash").Where("id = ? AND token_hash IS NOT NULL AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", nodeID).Take(&expectedRow).Error; err != nil {
+	q := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("token_hash").Where("id = ? AND token_hash IS NOT NULL AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", nodeID)
+	// Public script downloads may use historical manual credentials only.
+	// A device's runtime bearer is scoped to the authenticated mTLS listener.
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		q = q.Where("device_certificate='' AND install_nonce=''")
+	}
+	if err := q.Take(&expectedRow).Error; err != nil {
 		return false
 	}
 	expected := expectedRow.TokenHash
@@ -168,6 +174,7 @@ func (h *handler) runtimeMeshStatus(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"meshConnected": connected, "hasAuthKey": cfg["authKeyEnc"] != nil, "tags": tags, "hostJoinsTailscale": false, "meshProvider": cfg["provider"]})
 }
 func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	osName, arch := chi.URLParam(r, "os"), chi.URLParam(r, "arch")
 	if !runnerPlatformPart.MatchString(osName) || !runnerPlatformPart.MatchString(arch) {
 		httpx.Error(w, 400, "invalid platform")
@@ -198,7 +205,7 @@ func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").
-			Where("token_hash = ? AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", hex.EncodeToString(sum[:])).Count(&count).Error
+			Where("token_hash = ? AND device_certificate='' AND install_nonce='' AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", hex.EncodeToString(sum[:])).Count(&count).Error
 		if err != nil || count == 0 {
 			httpx.Error(w, 401, "unauthorized")
 			return
