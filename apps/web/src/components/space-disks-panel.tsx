@@ -1,8 +1,11 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -90,7 +93,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
       })
       .catch((err) => {
         if (alive) {
-          setError(err instanceof Error ? err.message : "加载数据盘失败");
+          setError(err instanceof Error ? safeConnectionText(err) : "加载数据盘失败");
         }
       });
     return () => {
@@ -117,7 +120,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
       await action();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "操作失败");
+      setError(err instanceof Error ? safeConnectionText(err) : "操作失败");
       await load().catch(() => {});
     } finally {
       lock.current = false;
@@ -157,9 +160,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
 
   return (
     <>
-      <SettingsSection
-        title="数据盘"
-        description="文件保存在盘中。删除工作区后，释放完成的数据盘可以用于重建。"
+      <SpaceSettingsSection
         action={
           <div className="flex items-center gap-2">
             <Button
@@ -194,11 +195,11 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
             {error ? "点击刷新重试。" : "正在加载…"}
           </p>
         ) : data.disks.length === 0 ? (
-          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-            还没有数据盘。新建一个数据盘，然后在「主工作区」中选择它。
+          <p className="text-sm text-muted-foreground">
+            暂无数据盘
           </p>
         ) : (
-          <ul className="space-y-2.5">
+          <ul className="divide-y border-y">
             {data.disks.map((disk) => {
               const node = nodes.find((item) => item.id === disk.nodeId);
               const online = node?.status === "online";
@@ -206,10 +207,10 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
               return (
                 <li
                   key={disk.id}
-                  className="space-y-2 rounded-xl bg-surface-2/60 p-3.5 ring-1 ring-border/65"
+                  className="space-y-2 py-3"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-1">
+                    <div className="min-w-0 flex-1 basis-52 space-y-1">
                       <p className="break-words text-sm font-medium">
                         {disk.name}
                       </p>
@@ -329,7 +330,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
             })}
           </ul>
         )}
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <Dialog
         open={creating}
@@ -337,11 +338,11 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
           if (!busy) setCreating(open);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>新建数据盘</DialogTitle>
             <DialogDescription>
-              数据盘绑定在选定节点上，用于持久化保存工作区文件。
+              数据盘绑定到所选节点。
             </DialogDescription>
           </DialogHeader>
           <form
@@ -356,7 +357,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
               });
             }}
           >
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="disk-name">名称</Label>
               <Input
                 id="disk-name"
@@ -368,7 +369,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
                 required
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="disk-node">存放节点</Label>
               <Select
                 value={nodeId || null}
@@ -434,7 +435,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
           if (!open && !busy) setEditing(null);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
           <DialogHeader>
             <DialogTitle>重命名数据盘</DialogTitle>
             <DialogDescription className="sr-only">
@@ -453,7 +454,7 @@ export function SpaceDisksPanel({ spaceId }: { spaceId: string }) {
               });
             }}
           >
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="rename-disk-name">名称</Label>
               <Input
                 id="rename-disk-name"

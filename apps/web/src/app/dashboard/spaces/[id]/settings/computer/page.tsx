@@ -4,7 +4,6 @@ import { Suspense, useCallback, useEffect } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ComputerCatalog } from "@/components/computer-catalog";
 import { ServerComputerControls } from "@/components/server-computer-controls";
-import { SettingsHeader } from "@/components/settings-shell";
 import { SpaceDisksPanel } from "@/components/space-disks-panel";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -47,11 +46,11 @@ function SpaceComputerPageContent() {
   }
 
   return (
-    <div className="settings-page">
-      <SettingsHeader title="工作区" />
+    <div className="settings-page min-w-0 [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+      <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">工作区</h1>
 
       <Tabs value={tab} onValueChange={handleTabChange}>
-        <TabsList variant="line" className="w-full justify-start overflow-x-auto">
+        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start">
           <TabsTrigger value="workspace">主工作区</TabsTrigger>
           <TabsTrigger value="computers">其他电脑</TabsTrigger>
           <TabsTrigger value="disks">数据盘</TabsTrigger>

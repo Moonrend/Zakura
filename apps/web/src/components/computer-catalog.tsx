@@ -1,5 +1,9 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
+import { SpaceSettingsSection } from "@/components/space-settings-section";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Clock,
@@ -21,7 +25,6 @@ import {
   statusLabel,
   type RuntimeNode,
 } from "@/lib/runners";
-import { SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -95,9 +98,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
 
   return (
     <>
-      <SettingsSection
-        title="其他电脑"
-        description="在对话中选用的附加电脑，不改变主工作区节点。"
+      <SpaceSettingsSection
         action={
           <Button size="sm" onClick={() => setOpen(true)}>
             <Plus className="size-4" />
@@ -108,7 +109,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
         {error ? (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3.5 text-sm text-destructive"
+            className="flex flex-wrap items-center justify-between gap-3 text-sm text-destructive"
           >
             <span className="min-w-0 break-words">{error}</span>
             <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -116,25 +117,19 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
             </Button>
           </div>
         ) : loading ? (
-          <p className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             正在加载电脑…
           </p>
         ) : attached.length === 0 ? (
-          <div className="flex flex-col items-start justify-center gap-2 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-            <p>还没有附加电脑。需要隔离环境、外部主机或云端沙箱时再添加。</p>
-            <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-              <Plus className="size-4" />
-              添加电脑
-            </Button>
-          </div>
+          <p className="text-sm text-muted-foreground">暂无其他电脑</p>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="divide-y border-y">
             {attached.map((c) => (
               <ComputerCard key={c.id} computer={c} spaceId={spaceId} base={base} onChanged={load} />
             ))}
           </div>
         )}
-      </SettingsSection>
+      </SpaceSettingsSection>
 
       <AddComputerDialog
         open={open}
@@ -166,11 +161,7 @@ function ComputerCard({
     ? `本 Space 的工作区：默认文件系统、ACP 与技能都在这里；未指定电脑的对话都在此运行。${workspaceKindLabel(c.workspaceKind)}。`
     : c.provider === "temporary" || c.provider === "e2b"
       ? `按对话隔离 · 空闲 ${Math.round(c.idleSeconds / 60)} 分钟 · 最长 ${Math.round(c.maxLifetimeSeconds / 60)} 分钟；到期文件不保留。`
-      : c.provider === "ssh"
-        ? "通过 SSH 密钥连接；主机指纹在首次连接时锁定。"
-        : c.provider === "remote_agent"
-          ? "经远程代理接入的节点。"
-          : "自动生成的 SSH 密钥即身份；预览与认领链接见运行环境状态。";
+      : c.provider === "ssh" ? "首次连接时锁定主机指纹。" : null;
 
   async function remove() {
     const ok = await confirm({
@@ -188,14 +179,14 @@ function ComputerCard({
       toast.success("电脑已移除");
       await onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "移除失败");
+      toast.error(err instanceof Error ? safeConnectionText(err) : "移除失败");
     } finally {
       setRemoving(false);
     }
   }
 
   return (
-    <article className="flex flex-col rounded-xl bg-surface-2/60 p-4 ring-1 ring-border/65">
+    <article className="flex flex-col py-4">
       <div className="flex items-start gap-2.5">
         <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
@@ -223,7 +214,7 @@ function ComputerCard({
         )}
       </div>
       <AddComputerDialog open={editing} onOpenChange={setEditing} spaceId={spaceId} computer={c} onCreated={onChanged} />
-      <p className="mt-3 text-xs text-muted-foreground">{note}</p>
+      {note && <p className="mt-2 text-sm text-muted-foreground">{note}</p>}
       {!isServer && (c.provider === "remote_agent" || c.provider === "ssh" || c.provider === "railway") && (
         <ComputerRuntimeControls
           key={`${spaceId}:${c.id}`}
@@ -298,8 +289,8 @@ function AddComputerDialog({
     let cancelled = false;
     setConfigLoading(true);
     api<{ config: Record<string, string> }>(`${base}/${encodeURIComponent(computer.id)}/config`, { cacheTtlMs: false })
-      .then(result => { if (!cancelled) setConfig(result.config); })
-      .catch(err => { if (!cancelled) setConfigError(err instanceof Error ? err.message : "加载配置失败"); })
+      .then(result => { if (!cancelled) setConfig({ ...result.config, privateKey: "", apiKey: "" }); })
+      .catch(err => { if (!cancelled) setConfigError(err instanceof Error ? safeConnectionText(err) : "加载配置失败"); })
       .finally(() => { if (!cancelled) setConfigLoading(false); });
     return () => { cancelled = true; };
   }, [open, computer?.id, base]);
@@ -355,7 +346,7 @@ function AddComputerDialog({
       await onCreated();
       onOpenChange(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : computer ? "更新失败" : "添加失败");
+      toast.error(err instanceof Error ? safeConnectionText(err, [config.apiKey ?? "", config.privateKey ?? ""]) : computer ? "更新失败" : "添加失败");
     } finally {
       setBusy(false);
     }
@@ -363,11 +354,11 @@ function AddComputerDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="rounded-[6px] shadow-none [overflow-wrap:anywhere] max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{computer ? `编辑 ${computer.name}` : "添加电脑"}</DialogTitle>
           <DialogDescription>
-            {computer ? "修改连接与环境配置。模板和最长存活时长用于后续创建的环境；密钥留空时保留原值。" : "选择类型并填写连接信息。添加后不会立即启动环境或产生费用。"}
+            {computer ? "模板和最长存活时长仅影响新环境。密钥留空不变。" : "保存后不会立即启动或计费。"}
           </DialogDescription>
         </DialogHeader>
 
@@ -380,12 +371,11 @@ function AddComputerDialog({
             <FluidList
               axis="xy"
               gapClick={{ maxDistance: 16 }}
-              className="grid gap-2 sm:grid-cols-3"
-              highlightClassName="rounded-xl"
+              className="flex flex-wrap gap-1"
+              highlightClassName="rounded-[6px]"
             >
               {PROVIDERS.map((p) => {
                 const selected = provider === p.id;
-                const Icon = p.icon;
                 return (
                   <FluidItem key={p.id}>
                     <button
@@ -394,15 +384,11 @@ function AddComputerDialog({
                       disabled={busy}
                       onClick={() => pick(p.id)}
                       className={cn(
-                        "flex h-full w-full flex-col items-start gap-1 rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
-                        selected ? "bg-selected/50" : "hover:bg-hover",
+                        "rounded-[6px] border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                        selected ? "border-foreground bg-muted" : "hover:bg-muted",
                       )}
                     >
-                      <Icon className="size-4 text-muted-foreground" />
-                      <span className="text-sm font-medium">{p.label}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {p.description}
-                      </span>
+                      {p.label}
                     </button>
                   </FluidItem>
                 );
@@ -410,7 +396,7 @@ function AddComputerDialog({
             </FluidList>
           </div>}
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="computer-name">名称</Label>
             <Input
               id="computer-name"
@@ -425,9 +411,9 @@ function AddComputerDialog({
           </div>
 
           {provider === "ssh" && (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="ssh-host">主机</Label>
                   <Input
                     id="ssh-host"
@@ -439,7 +425,7 @@ function AddComputerDialog({
                     placeholder={isSaaS ? "host.example.com" : "10.0.0.5 或 host.example.com"}
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="ssh-user">SSH 用户</Label>
                   <Input
                     id="ssh-user"
@@ -451,7 +437,7 @@ function AddComputerDialog({
                     placeholder="root"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="ssh-port">端口（可选）</Label>
                   <Input
                     id="ssh-port"
@@ -463,7 +449,7 @@ function AddComputerDialog({
                     placeholder="22"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <Label htmlFor="ssh-fingerprint">主机指纹（SHA256）</Label>
                   <Input
                     id="ssh-fingerprint"
@@ -476,7 +462,7 @@ function AddComputerDialog({
                   />
                 </div>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="ssh-key">SSH 私钥</Label>
                 <Textarea
                   id="ssh-key"
@@ -484,10 +470,10 @@ function AddComputerDialog({
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
-                  className="min-h-28 font-mono text-xs"
+                  className="min-h-28 font-mono text-xs [-webkit-text-security:disc]"
                   value={config.privateKey ?? ""}
                   onChange={(e) => setField("privateKey", e.target.value)}
-                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                  placeholder={computer ? "留空保留现有私钥" : "-----BEGIN OPENSSH PRIVATE KEY-----"}
                 />
               </div>
             </div>
@@ -495,7 +481,7 @@ function AddComputerDialog({
 
           {provider === "e2b" && (
             <div className="space-y-4">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="e2b-key">API Key</Label>
                 <Input
                   id="e2b-key"
@@ -508,7 +494,7 @@ function AddComputerDialog({
                   onChange={(e) => setField("apiKey", e.target.value)}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="e2b-template">模板</Label>
                 <Input
                   id="e2b-template"
@@ -523,18 +509,18 @@ function AddComputerDialog({
           )}
 
           {(provider === "e2b" || provider === "temporary") && <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="computer-idle">空闲回收（分钟）</Label>
               <Input id="computer-idle" type="number" min={1} step={1} max={lifetimeMinutes} required disabled={busy} value={idleMinutes} onChange={event => setIdleMinutes(Number(event.target.value))} />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="computer-lifetime">最长存活（分钟）</Label>
               <Input id="computer-lifetime" type="number" min={idleMinutes || 1} step={1} required disabled={busy} value={lifetimeMinutes} onChange={event => setLifetimeMinutes(Number(event.target.value))} />
             </div>
           </div>}
 
           {provider === "railway" && (
-            <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               系统将自动生成 SSH 密钥；首次连接时记录主机指纹，之后自动校验。
             </p>
           )}
@@ -543,13 +529,13 @@ function AddComputerDialog({
             <div className="space-y-2">
               <p className="text-sm font-medium">运行设备</p>
               {nodesLoading ? (
-                <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   正在加载设备…
                 </p>
               ) : nodesError ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 text-sm text-destructive"
+                  className="flex flex-wrap items-center justify-between gap-3 text-sm text-destructive"
                 >
                   <span className="min-w-0 break-words">{nodesError}</span>
                   <Button variant="outline" size="sm" onClick={() => void loadNodes()}>
@@ -557,7 +543,7 @@ function AddComputerDialog({
                   </Button>
                 </div>
               ) : available.length === 0 ? (
-                <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   {provider === "remote_agent"
                     ? "没有可用节点，请先在电脑与服务器页注册。"
                     : "没有可承载的服务器或电脑节点。"}
@@ -567,7 +553,7 @@ function AddComputerDialog({
                   axis="xy"
                   gapClick={{ maxDistance: 16 }}
                   className="grid gap-2 sm:grid-cols-2"
-                  highlightClassName="rounded-xl"
+                  highlightClassName="rounded-[6px]"
                 >
                   {available.map((n) => {
                     const online = n.status === "online";
@@ -582,7 +568,7 @@ function AddComputerDialog({
                           aria-pressed={selected}
                           onClick={() => setNode(n.id)}
                           className={cn(
-                            "flex h-full w-full flex-col gap-2 rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            "flex h-full w-full flex-col gap-2 rounded-[6px] p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                             selected ? "bg-selected/50" : "hover:bg-hover",
                             !usable && "cursor-not-allowed opacity-60",
                           )}
@@ -606,7 +592,7 @@ function AddComputerDialog({
           )}
 
           <p className="text-xs text-muted-foreground">
-            凭据加密保存且不会回显。{computer ? "正在使用的环境会保留原连接凭据。" : provider === "e2b" ? "E2B 环境在选用它的对话中确认创建，每个对话独立计费和回收。" : "当前仅保存配置，不表示环境已就绪。"}
+            {computer ? "运行中的环境保留原连接凭据。" : provider === "e2b" ? "每个对话单独确认创建、计费和回收。" : PROVIDERS.find(p => p.id === provider)?.description}
           </p>
 
           <DialogFooter>

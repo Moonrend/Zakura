@@ -1,5 +1,7 @@
 "use client";
 
+import { safeConnectionText } from "@/lib/connection-text";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -91,7 +93,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
         if (!alive) return;
         setState(next);
         if (job) setMigration(job.migration);
-      }).catch(err => { if (alive) setError(err instanceof Error ? err.message : "刷新失败"); });
+      }).catch(err => { if (alive) setError(err instanceof Error ? safeConnectionText(err) : "刷新失败"); });
     }, 2500);
     return () => { alive = false; window.clearInterval(timer); };
   }, [base, state?.workspaceOperation, state?.space.workspaceStatus, state?.workspaceCleanups, migration]);
@@ -149,7 +151,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
       }
       await api(`${base}/computer/${kind === "create" ? "start" : kind}`, { method: "POST", json: {} });
       await load(); await onChanged?.();
-    } catch (err) { setError(err instanceof Error ? err.message : "操作失败"); await load().catch(() => {}); }
+    } catch (err) { setError(err instanceof Error ? safeConnectionText(err) : "操作失败"); await load().catch(() => {}); }
     finally { lock.current = false; setBusy(false); }
   }
   async function retire() {
@@ -159,7 +161,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
       await api(`${base}/computer`, { method: "DELETE", json: { expectedInstanceId: deletion.instanceId, requestId: deletion.requestId, deleteDisk } });
       setDeletion(null); setTerminal(false); setDiskId("new");
       await load(); await onChanged?.();
-    } catch (err) { setError(err instanceof Error ? err.message : "删除请求失败"); await load().catch(() => {}); }
+    } catch (err) { setError(err instanceof Error ? safeConnectionText(err) : "删除请求失败"); await load().catch(() => {}); }
     finally { lock.current = false; setBusy(false); }
   }
   async function migrate() {
@@ -168,15 +170,11 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
     try {
       const result = await api<{ migration: Migration }>(`${base}/migrations`, { method: "POST", json: { targetNodeId: target } });
       setMigration(result.migration); setMigrating(false); toast.success("迁移已开始");
-    } catch (err) { setError(err instanceof Error ? err.message : "迁移失败"); }
+    } catch (err) { setError(err instanceof Error ? safeConnectionText(err) : "迁移失败"); }
     finally { lock.current = false; setBusy(false); }
   }
   return <section className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-xs text-muted-foreground">空间主工作区容器，承载代码执行、文件系统与远程桌面。</p>
-      <Button size="sm" variant="ghost" nativeButton={false} render={<Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=disks`} />}>管理数据盘</Button>
-    </div>
-    <Dialog open={Boolean(deletion)} onOpenChange={open => { if (!open && !busy) setDeletion(null); }}><DialogContent><DialogHeader><DialogTitle>删除工作区？</DialogTitle><DialogDescription>立即停止平台访问。节点离线时，远端容器可能仍在运行，后台会在节点上线后清理。可以先在其他在线节点用新盘创建工作区。</DialogDescription></DialogHeader>
+    <Dialog open={Boolean(deletion)} onOpenChange={open => { if (!open && !busy) setDeletion(null); }}><DialogContent className="rounded-[6px] shadow-none overflow-y-auto"><DialogHeader><DialogTitle>删除工作区？</DialogTitle><DialogDescription>立即停止平台访问。节点离线时，远端容器可能仍在运行，后台会在节点上线后清理。可以先在其他在线节点用新盘创建工作区。</DialogDescription></DialogHeader>
       {!deletion?.legacy ? (
         <div className="flex items-center gap-2">
           <Checkbox
@@ -195,7 +193,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
       <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setDeletion(null)}>取消</Button><Button variant="destructive" disabled={busy} onClick={() => void retire()}>{busy ? "正在提交…" : deleteDisk ? "删除工作区和数据盘" : "删除工作区，保留盘"}</Button></DialogFooter>
     </DialogContent></Dialog>
     <Dialog open={migrating} onOpenChange={(open) => { if (!busy) setMigrating(open); }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="rounded-[6px] shadow-none overflow-y-auto [overflow-wrap:anywhere] sm:max-w-md">
         <DialogHeader>
           <DialogTitle>迁移节点</DialogTitle>
           <DialogDescription>
@@ -234,10 +232,10 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
       </DialogContent>
     </Dialog>
     {state ? <>
-      <div className="space-y-3 rounded-2xl bg-card p-5 shadow-surface-2">
+      <div className="space-y-4">
         {initialized ? <>
           <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium">{pending ? "正在检查工作区" : statusText[state.space.workspaceStatus] ?? "状态待确认"}</p><p className="mt-1 break-words text-xs text-muted-foreground">{nodes.find(node => node.id === state.space.runtimeNodeId)?.name ?? "当前节点不可用"}</p></div>
-            <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void load().catch(err => setError(String(err)))}>刷新</Button><Button size="sm" variant="outline" disabled={busy || pending || loading} onClick={() => void action(running ? "stop" : "start")}>{busy ? "处理中…" : running ? "停止" : state.space.workspaceStatus === "error" ? "重试" : "启动"}</Button>{!state.workspaceInstance ? <Button size="sm" variant="outline" disabled={busy || pending || loading} onClick={() => { setError(""); setMigrating(true); }}>迁移节点</Button> : null}</div>
+            <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void load().catch(err => setError(String(err)))}>刷新</Button><Button size="sm" variant="default" disabled={busy || pending || loading} onClick={() => void action(running ? "stop" : "start")}>{busy ? "处理中…" : running ? "停止" : state.space.workspaceStatus === "error" ? "重试" : "启动"}</Button>{!state.workspaceInstance ? <Button size="sm" variant="outline" disabled={busy || pending || loading} onClick={() => { setError(""); setMigrating(true); }}>迁移节点</Button> : null}</div>
           </div>
         </> : <>
           <div className="space-y-2">
@@ -284,7 +282,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
         </>}
         {nodeIssue ? <p role="status" className="break-words text-xs text-muted-foreground">{nodeIssue}</p> : null}
         {!initialized && unavailable.length > 0 ? (
-          <div className="space-y-1.5 text-xs text-muted-foreground">
+          <div className="space-y-2 text-xs text-muted-foreground">
             <ul className="space-y-1">
               {unavailable.map(node => (
                 <li key={node.id} className="break-words">
@@ -294,7 +292,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
             </ul>
             {unavailable.some(node => node.status === "online" && node.capabilities.docker !== true) ? (
               <p className="break-words">
-                主工作区为容器隔离环境，需先启动节点上的 Docker（如 OrbStack / Docker Desktop）；如需免 Docker 直接接入宿主机，可前往
+                请先启动节点上的 Docker。要直接连接宿主机，请在
                 <Link className="mx-1 underline" href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=computers`}>
                   其他电脑
                 </Link>
@@ -304,7 +302,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
           </div>
         ) : null}
         {migration ? <p role="status" className="break-words text-xs text-muted-foreground">{phaseText[migration.phase ?? ""] ?? (activeMigration(migration) ? "迁移中" : migration.status === "failed" ? "迁移失败" : "迁移已结束")}{migration.message ? ` · ${migration.message}` : ""}{migration.error ? ` · ${migration.error}` : ""}</p> : null}
-        {error || state.space.lastError ? <p role="alert" className="break-words text-xs text-destructive">{error || state.space.lastError}</p> : null}
+        {error || state.space.lastError ? <p role="alert" className="break-words text-sm text-destructive">{error || state.space.lastError}</p> : null}
       </div>
       {state.workspaceDisk ? <p className="text-xs text-muted-foreground">数据盘：{state.workspaceDisk.name}，{diskStateText[state.workspaceDisk.state] ?? "状态待确认"}</p> : null}
       {state.workspaceCleanups?.map(job => <div key={job.id} role="status" className="space-y-1 text-sm"><p>旧工作区等待清理{job.deleteDisk ? "，随后删除数据盘" : "，保留数据盘"}。</p><p className="text-xs text-muted-foreground">节点离线时，远端容器可能仍在运行。新工作区可以使用另一块盘。{job.lastError ? ` ${job.lastError}` : ""}</p></div>)}
@@ -314,10 +312,10 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
         <WorkspaceTerminalDialog open={terminal} onOpenChange={setTerminal} ticketPath={`${base}/computers/${encodeURIComponent(state.computer.id)}/terminal-ticket`} />
       </> : null}
     </> : error ? <div className="space-y-3"><p role="alert" className="text-sm text-destructive">{error}</p><Button size="sm" variant="outline" onClick={() => setReload(value => value + 1)}>重试</Button></div> : <p className="text-sm text-muted-foreground">正在加载…</p>}
-    <div className="flex justify-end border-t pt-4"><Button variant="destructive" disabled={!deletionTarget || busy || loading || activeMigration(migration)} onClick={() => {
+    {deletionTarget && <div className="flex justify-end border-t pt-4"><Button variant="destructive" disabled={!deletionTarget || busy || loading || activeMigration(migration)} onClick={() => {
       if (!deletionTarget) return;
       setDeleteDisk(false); setError("");
       setDeletion({ instanceId: deletionTarget, requestId: crypto.randomUUID(), legacy: Boolean(state?.legacyDeletionTarget), base });
-    }}>删除工作区</Button></div>
+    }}>删除工作区</Button></div>}
   </section>;
 }

@@ -89,11 +89,11 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
   const manifest = runtime?.manifest;
   const deadline = manifest?.deadline ? remainingLabel(manifest.deadline) : "";
   const terminal = runtime?.state === "ready" && TERMINAL_PROVIDERS.has(provider);
-  return <div className="mt-3 space-y-3 border-t pt-3">
-    {runtime && <p role="status" className="text-xs text-muted-foreground"><span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground">{uncertain ? "状态未确认，请刷新" : states[runtime.state] ?? runtime.state}</span>{!runtime.executionAvailable && <span className="ml-2">执行通道尚未接通</span>}</p>}
+  return <div className="mt-3 space-y-3">
+    {runtime && <p role="status" className="text-xs text-muted-foreground"><span className="text-foreground">{uncertain ? "状态未确认，请刷新" : states[runtime.state] ?? "状态待确认"}</span>{!runtime.executionAvailable && <span className="ml-2">执行通道尚未接通</span>}</p>}
     {manifest && (manifest.preview || manifest.claim || deadline) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-      {manifest.preview && <a href={manifest.preview} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">预览：{manifest.preview}</a>}
-      {manifest.claim && <a href={manifest.claim} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">认领：{manifest.claim}</a>}
+      {manifest.preview && <a href={manifest.preview} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">预览</a>}
+      {manifest.claim && <a href={manifest.claim} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">认领</a>}
       {deadline && <span>{deadline}</span>}
     </p>}
     {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
@@ -106,7 +106,7 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
       </>}
     </div>
     <Dialog open={confirm} onOpenChange={value => { if (!busy) setConfirm(value); }}>
-      <DialogContent><DialogHeader><DialogTitle>创建 {name} 的运行环境？</DialogTitle><DialogDescription>{provider === "railway" || provider === "e2b" ? "将在云服务中创建环境，可能产生费用。" : "将连接这台电脑并准备执行环境。"}</DialogDescription></DialogHeader>
+      <DialogContent className="rounded-[6px] shadow-none overflow-y-auto"><DialogHeader><DialogTitle>创建 {name} 的运行环境？</DialogTitle><DialogDescription>{provider === "railway" || provider === "e2b" ? "将在云服务中创建环境，可能产生费用。" : "将连接这台电脑并准备执行环境。"}</DialogDescription></DialogHeader>
         <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>取消</Button><Button disabled={busy || uncertain || runtime?.state !== "pending_approval"} onClick={() => void act("approve")}>确认创建</Button></div>
       </DialogContent>
     </Dialog>
