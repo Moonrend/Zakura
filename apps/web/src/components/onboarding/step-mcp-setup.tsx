@@ -38,7 +38,7 @@ type OnboardingSpace = {
 
 type Props = {
   space: OnboardingSpace | null;
-  isSaaS?: boolean;
+  isSaaS: boolean;
   busy?: boolean;
   onBack: () => void;
   onContinue: () => void;
@@ -69,7 +69,7 @@ function isInstalled(mcp: UnifiedMcpConfig, list: InstalledRow[]) {
 
 export function StepMcpSetup({
   space,
-  isSaaS = false,
+  isSaaS,
   busy,
   onBack,
   onContinue,
@@ -80,6 +80,7 @@ export function StepMcpSetup({
   const [installed, setInstalled] = useState<InstalledRow[]>([]);
   const [binding, setBinding] = useState(false);
   const [gatewayOpen, setGatewayOpen] = useState(false);
+  const [importVisited, setImportVisited] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -116,7 +117,13 @@ export function StepMcpSetup({
   return (
     <div className="space-y-6">
       <p className="text-sm text-muted-foreground">添加后，「{space?.name ?? "默认空间"}」将获得工具使用权限。</p>
-      <Tabs defaultValue="featured" className="space-y-4">
+      <Tabs
+        defaultValue="featured"
+        className="space-y-4"
+        onValueChange={(value) => {
+          if (value === "upstream") setImportVisited(true);
+        }}
+      >
         <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
           <TabsTrigger value="featured">精选服务</TabsTrigger>
           <TabsTrigger value="upstream">导入配置</TabsTrigger>
@@ -136,7 +143,7 @@ export function StepMcpSetup({
           </div>
         </TabsContent>
 
-        <TabsContent value="upstream" className="mt-0">
+        <TabsContent value="upstream" keepMounted={importVisited} className="mt-0">
           <McpImportPanel
             embedded
             isSaaS={isSaaS}
@@ -162,7 +169,7 @@ export function StepMcpSetup({
             />
           </button>
 
-          <div className="disclosure" data-open={gatewayOpen ? "" : undefined}>
+          <div className="disclosure" inert={!gatewayOpen} data-open={gatewayOpen ? "" : undefined}>
             <div className="disclosure-inner">
               <div className="border-t border-border/60 py-4">
                 <SpaceConnectPanel

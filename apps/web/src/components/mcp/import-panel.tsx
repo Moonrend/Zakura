@@ -5,8 +5,7 @@ import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useMe } from "@/components/me-context";
-import { isSaaSEdition, validateSaaSEndpointUrl } from "@/lib/saas-policy";
+import { validateSaaSEndpointUrl } from "@/lib/saas-policy";
 import { fromStdioPackage } from "@/lib/mcp-config";
 import {
   listenMcpOauthCallback,
@@ -25,7 +24,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 
 type Mode = "url" | "vscode" | "stdio";
@@ -76,23 +74,33 @@ function guessNameFromUrl(url: string): string {
 type McpImportPanelProps = {
   /** 嵌入 onboarding 时不跳出当前流程。 */
   embedded?: boolean;
-  isSaaS?: boolean;
+  isSaaS: boolean;
   onComplete?: (result: { instanceIds: string[] }) => void;
 };
 
 export function McpImportPanel({
   embedded = false,
-  isSaaS: isSaaSProp,
+  isSaaS,
   onComplete,
-}: McpImportPanelProps = {}) {
-  const me = useMe();
-  const isSaaS = isSaaSProp ?? isSaaSEdition(me);
+}: McpImportPanelProps) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("url");
   const [busy, setBusy] = useState(false);
-  const [spaces, setSpaces] = useState<SpaceItem[]>([]);
+  const [spaces, setSpaces] = useState<SpaceItem[] | null>(null);
+  const [spaceError, setSpaceError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [spaceId, setSpaceId] = useState("");
-  useEffect(() => { void fetchSpaces().then(setSpaces).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err))); }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setSpaceError(null);
+    void fetchSpaces().then(
+      (rows) => { if (!cancelled) setSpaces(rows); },
+      (err: unknown) => {
+        if (!cancelled) setSpaceError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => { cancelled = true; };
+  }, [retry]);
   function owningSpace() {
     if (!spaceId) throw new Error("请选择所属空间");
     return spaceId;
@@ -109,13 +117,21 @@ export function McpImportPanel({
   const [parsed, setParsed] = useState<ParsedEntry[] | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
-  const [stdioPkg, setStdioPkg] = useState("@modelcontextprotocol/server-filesystem");
   const [stdioManager, setStdioManager] = useState<"npm" | "pypi">("npm");
-  const [stdioExtraArgs, setStdioExtraArgs] = useState("/data");
-  const [stdioName, setStdioName] = useState("");
+  const [packages, setPackages] = useState({
+    npm: { pkg: "@modelcontextprotocol/server-filesystem", args: "/data", name: "" },
+    pypi: { pkg: "markitdown-mcp", args: "", name: "" },
+  });
+  const { pkg: stdioPkg, args: stdioExtraArgs, name: stdioName } = packages[stdioManager];
+  function updatePackage(change: Partial<typeof packages.npm>) {
+    setPackages((prev) => ({
+      ...prev,
+      [stdioManager]: { ...prev[stdioManager], ...change },
+    }));
+  }
 
   const spaceItems = useMemo(
-    () => spaces.map((space) => ({ value: space.id, label: space.name })),
+    () => (spaces ?? []).map((space) => ({ value: space.id, label: space.name })),
     [spaces],
   );
 
@@ -213,7 +229,6 @@ export function McpImportPanel({
       });
       setParsed(res.entries);
       setSelectedKeys(new Set(res.entries.map((e) => e.key)));
-      toast.success(`识别到 ${res.entries.length} 个服务器`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
       setParsed(null);
@@ -224,7 +239,6 @@ export function McpImportPanel({
 
   async function importVscode() {
     if (!parsed?.length) {
-      await parseVscode();
       return;
     }
     const keys = [...selectedKeys];
@@ -317,18 +331,25 @@ export function McpImportPanel({
     }
   }
 
+  const startSwitch = (
+    <div className="flex items-center justify-between pr-3">
+      <Label htmlFor="mcp-start">导入后启动</Label>
+      <Switch id="mcp-start" checked={startAfter} onCheckedChange={setStartAfter} />
+    </div>
+  );
+
   return (
-    <div className="space-y-5">
-      <div className="space-y-1.5">
+    <div className="space-y-4">
+      <div className="space-y-2">
         <Label htmlFor="mcp-owner-space">所属空间</Label>
         <Select
           value={spaceId || null}
           onValueChange={(value) => setSpaceId(value ?? "")}
           items={spaceItems}
-          disabled={busy}
+          disabled={busy || !spaceItems.length}
         >
           <SelectTrigger id="mcp-owner-space" className="w-full">
-            <SelectValue placeholder="选择空间" />
+            <SelectValue placeholder={spaces || spaceError ? "选择空间" : "正在加载空间…"} />
           </SelectTrigger>
           <SelectContent>
             {spaceItems.map((space) => (
@@ -338,7 +359,17 @@ export function McpImportPanel({
             ))}
           </SelectContent>
         </Select>
-        <p className="text-xs text-muted-foreground">Stdio MCP 安装在所属空间的服务器电脑，不随聊天电脑选择改变。</p>
+        {spaceError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2">
+            <span>无法加载空间。{spaceError}</span>
+            <Button variant="outline" onClick={() => setRetry((count) => count + 1)}>重试</Button>
+          </div>
+        ) : spaces?.length === 0 ? (
+          <p role="status">没有可用空间，请联系管理员。</p>
+        ) : null}
+        {mode !== "url" && (
+          <p className="text-sm text-muted-foreground">Stdio 服务在所属空间的服务器上运行，不随聊天电脑切换。</p>
+        )}
       </div>
       <div className="flex flex-wrap gap-1">
         {(
@@ -352,6 +383,7 @@ export function McpImportPanel({
             key={id}
             size="sm"
             variant={mode === id ? "default" : "outline"}
+            aria-pressed={mode === id}
             onClick={() => setMode(id)}
           >
             {label}
@@ -360,10 +392,11 @@ export function McpImportPanel({
       </div>
 
       {mode === "url" ? (
-        <div className="space-y-3 rounded-lg bg-card shadow-surface-2 p-4">
-          <div className="space-y-1.5">
-            <Label>MCP URL</Label>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="mcp-url">MCP URL</Label>
             <Input
+              id="mcp-url"
               required
               type="url"
               placeholder="https://api.example.com/mcp"
@@ -372,16 +405,17 @@ export function McpImportPanel({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label>显示名称（可选）</Label>
+          <div className="space-y-2">
+            <Label htmlFor="mcp-name">显示名称（可选）</Label>
             <Input
+              id="mcp-name"
               placeholder={autoName || "自动取自域名"}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
             />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label>认证方式</Label>
             <div className="flex flex-wrap gap-1">
               {(
@@ -395,6 +429,7 @@ export function McpImportPanel({
                   key={id}
                   size="sm"
                   variant={authMode === id ? "default" : "outline"}
+                  aria-pressed={authMode === id}
                   onClick={() => setAuthMode(id)}
                 >
                   {label}
@@ -405,17 +440,19 @@ export function McpImportPanel({
 
           {authMode === "apiKey" ? (
             <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1.5">
-                <Label>API Key</Label>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-key">API Key</Label>
                 <Input
+                  id="mcp-key"
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                 />
               </div>
-              <div className="space-y-1.5">
-                <Label>Header</Label>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-header">Header</Label>
                 <Input
+                  id="mcp-header"
                   value={headerName}
                   onChange={(e) => setHeaderName(e.target.value)}
                 />
@@ -423,14 +460,9 @@ export function McpImportPanel({
             </div>
           ) : null}
 
-          {authMode !== "oauth" ? (
-            <div className="flex items-center justify-between">
-              <Label>导入后启动</Label>
-              <Switch checked={startAfter} onCheckedChange={setStartAfter} />
-            </div>
-          ) : null}
+          {authMode !== "oauth" && startSwitch}
 
-          <Button className="w-full" disabled={busy} onClick={() => void importUrl()}>
+          <Button className="w-full" disabled={busy || !spaceId || !mcpUrl.trim()} onClick={() => void importUrl()}>
             {busy
               ? "处理中…"
               : authMode === "oauth"
@@ -441,19 +473,22 @@ export function McpImportPanel({
       ) : null}
 
       {mode === "vscode" ? (
-        <div className="space-y-3 rounded-lg bg-card shadow-surface-2 p-4">
-          <div className="space-y-1.5">
+        <div className="space-y-4">
+          <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <Label>粘贴 mcp.json</Label>
+              <Label htmlFor="mcp-json">粘贴 mcp.json</Label>
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={busy || !!vscodeJson.trim()}
                 onClick={() => setVscodeJson(VSCODE_EXAMPLE)}
               >
                 填入示例
               </Button>
             </div>
             <Textarea
+              id="mcp-json"
+              readOnly={busy}
               className="font-mono text-xs"
               rows={12}
               placeholder='{ "mcpServers": { ... } } 或 VS Code { "servers": { ... } }'
@@ -463,18 +498,19 @@ export function McpImportPanel({
                 setParsed(null);
               }}
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               支持 Cursor / VS Code 格式
             </p>
           </div>
 
-          {parsed ? (
+          {parsed?.length === 0 && <p role="status">未找到服务器，请检查配置。</p>}
+          {parsed?.length ? (
             <div className="space-y-2">
               <Label>将导入</Label>
               {parsed.map((e) => (
                 <label
                   key={e.key}
-                  className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 border border-border"
+                  className="flex cursor-pointer items-start gap-2 border-b py-2"
                 >
                   <Checkbox
                     className="mt-0.5"
@@ -491,18 +527,15 @@ export function McpImportPanel({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="text-sm font-medium">{e.name}</span>
-                      <Badge variant="secondary" className="text-[10px]">
+                      <span className="text-xs text-muted-foreground">
                         {e.kind === "http"
                           ? "HTTP"
                           : e.packageManager === "pypi"
                             ? "uvx"
                             : "npx"}
-                      </Badge>
-                      <code className="text-[10px] text-muted-foreground">
-                        → {e.importPreview.slug}
-                      </code>
+                      </span>
                     </div>
-                    <code className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                    <code className="mt-1 block whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">
                       {e.kind === "http"
                         ? e.mcpUrl
                         : `${e.command} ${(e.args ?? []).join(" ")}`}
@@ -513,90 +546,84 @@ export function McpImportPanel({
             </div>
           ) : null}
 
-          <div className="flex items-center justify-between">
-            <Label>导入后启动</Label>
-            <Switch checked={startAfter} onCheckedChange={setStartAfter} />
-          </div>
+          {startSwitch}
 
-          <div className="flex gap-2">
+          {parsed?.length ? (
             <Button
-              variant="outline"
-              className="flex-1"
+              className="w-full"
+              disabled={busy || !spaceId || !selectedKeys.size}
+              onClick={() => void importVscode()}
+            >
+              {busy ? "导入中…" : `确认导入（${selectedKeys.size}）`}
+            </Button>
+          ) : (
+            <Button
+              className="w-full"
               disabled={busy || !vscodeJson.trim()}
               onClick={() => void parseVscode()}
             >
-              预览解析
+              {busy ? "解析中…" : "预览配置"}
             </Button>
-            <Button
-              className="flex-1"
-              disabled={busy || !vscodeJson.trim()}
-              onClick={() => void importVscode()}
-            >
-              {busy ? "导入中…" : parsed ? "确认导入" : "解析并导入"}
-            </Button>
-          </div>
+          )}
         </div>
       ) : null}
 
       {mode === "stdio" ? (
-        <div className="space-y-3 rounded-lg bg-card shadow-surface-2 p-4">
-          <div className="space-y-1.5">
+        <div className="space-y-4">
+          <div className="space-y-2">
             <Label>包管理器</Label>
             <div className="flex gap-1">
               <Button
                 size="sm"
+                aria-pressed={stdioManager === "npm"}
                 variant={stdioManager === "npm" ? "default" : "outline"}
-                onClick={() => {
-                  setStdioManager("npm");
-                  setStdioPkg("@modelcontextprotocol/server-filesystem");
-                  setStdioExtraArgs("/data");
-                }}
+                onClick={() => setStdioManager("npm")}
               >
                 npm / npx
               </Button>
               <Button
                 size="sm"
+                aria-pressed={stdioManager === "pypi"}
                 variant={stdioManager === "pypi" ? "default" : "outline"}
-                onClick={() => {
-                  setStdioManager("pypi");
-                  setStdioPkg("markitdown-mcp");
-                  setStdioExtraArgs("");
-                }}
+                onClick={() => setStdioManager("pypi")}
               >
                 PyPI / uvx
               </Button>
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label>{stdioManager === "pypi" ? "PyPI 包名" : "npm 包名"}</Label>
+          <div className="space-y-2">
+            <Label htmlFor="mcp-package">{stdioManager === "pypi" ? "PyPI 包名" : "npm 包名"}</Label>
             <Input
+              id="mcp-package"
               value={stdioPkg}
-              onChange={(e) => setStdioPkg(e.target.value)}
+              onChange={(e) => updatePackage({ pkg: e.target.value })}
               placeholder={stdioManager === "pypi" ? "markitdown-mcp" : "@scope/package"}
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label>额外参数（空格分隔，可选）</Label>
+          <div className="space-y-2">
+            <Label htmlFor="mcp-args">额外参数（空格分隔，可选）</Label>
             <Input
+              id="mcp-args"
               value={stdioExtraArgs}
-              onChange={(e) => setStdioExtraArgs(e.target.value)}
+              onChange={(e) => updatePackage({ args: e.target.value })}
               placeholder={stdioManager === "npm" ? "/data" : ""}
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label>显示名称（可选）</Label>
+          <div className="space-y-2">
+            <Label htmlFor="mcp-stdio-name">显示名称（可选）</Label>
             <Input
+              id="mcp-stdio-name"
               value={stdioName}
-              onChange={(e) => setStdioName(e.target.value)}
+              onChange={(e) => updatePackage({ name: e.target.value })}
               placeholder="自动取自包名"
             />
           </div>
 
-          <div className="rounded-lg bg-muted/50 px-3 py-2">
-            <div className="text-[11px] text-muted-foreground">将执行</div>
+          <div className="space-y-1 border-l pl-3">
+            <div className="text-xs text-muted-foreground">将执行</div>
             <code className="text-xs">
               {stdioManager === "pypi"
                 ? `uvx ${stdioPkg}${stdioExtraArgs.trim() ? ` ${stdioExtraArgs.trim()}` : ""}`
@@ -604,12 +631,9 @@ export function McpImportPanel({
             </code>
           </div>
 
-          <div className="flex items-center justify-between">
-            <Label>导入后启动</Label>
-            <Switch checked={startAfter} onCheckedChange={setStartAfter} />
-          </div>
+          {startSwitch}
 
-          <Button className="w-full" disabled={busy} onClick={() => void importStdio()}>
+          <Button className="w-full" disabled={busy || !spaceId || !stdioPkg.trim()} onClick={() => void importStdio()}>
             {busy ? "创建中…" : "创建 Stdio MCP"}
           </Button>
         </div>

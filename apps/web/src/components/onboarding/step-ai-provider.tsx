@@ -701,6 +701,7 @@ export function StepAiProvider({
                 ) : (
                   <div
                     className="disclosure"
+                    inert={!showAdvancedUrl}
                     data-open={showAdvancedUrl ? "" : undefined}
                   >
                     <div className="disclosure-inner">

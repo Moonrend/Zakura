@@ -8,9 +8,8 @@ import { createSpaceKey } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
-  DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -57,14 +56,13 @@ function CopyBlock({ title, value }: { title: string; value: string }) {
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-foreground">{title}</p>
+      <div className="flex justify-end">
         <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={() => void copy()}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           {copied ? "已复制" : "复制"}
         </Button>
       </div>
-      <pre className="max-h-72 overflow-auto rounded-xl bg-surface-2 p-3 font-mono text-[11px] leading-relaxed">
+      <pre className="max-h-72 overflow-auto rounded-[6px] border p-3 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere">
         <code>{value}</code>
       </pre>
     </div>
@@ -192,7 +190,7 @@ export function SpaceConnectPanel({
             高级配置与示例
           </Button>
         </div>
-        <div className="flex items-center gap-2 rounded-xl bg-surface-2/60 p-2 pl-3 ring-1 ring-border/65">
+        <div className="flex items-center gap-2 rounded-[6px] border p-2 pl-3">
           <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs text-foreground sm:text-sm">
             {mcpUrl}
           </code>
@@ -220,7 +218,7 @@ export function SpaceConnectPanel({
         </div>
 
         {rawKey ? (
-          <div className="mt-3 rounded-xl bg-surface-2/60 p-3 ring-1 ring-border/65">
+          <div className="mt-3 rounded-[6px] border p-3">
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs">
                 {rawKey}
@@ -230,7 +228,7 @@ export function SpaceConnectPanel({
                 {keyCopied ? "已复制" : "复制 Key"}
               </Button>
             </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
               这个 Key 只显示一次，但可以随时生成新的。
             </p>
           </div>
@@ -238,15 +236,13 @@ export function SpaceConnectPanel({
       </section>
 
       <Dialog open={showAdvanced} onOpenChange={setShowAdvanced}>
-        <DialogContent className="sm:max-w-xl">
-          <DialogHeader>
+        <DialogContent showCloseButton={false} className="grid-cols-1 overflow-y-auto rounded-[6px] p-4 sm:max-w-xl">
+          <DialogHeader className="flex-row items-center justify-between">
             <DialogTitle>高级配置与示例</DialogTitle>
-            <DialogDescription>
-              选择客户端配置格式复制片段，或查看下方 OAuth 端点。
-            </DialogDescription>
+            <DialogClose render={<Button variant="ghost" />}>关闭</DialogClose>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
+          <div className="min-w-0 space-y-4">
+            <div className="space-y-2">
               <Label htmlFor={`connect-format-${spaceId}`}>配置格式</Label>
               <Select
                 value={format}
@@ -271,6 +267,7 @@ export function SpaceConnectPanel({
             </div>
 
             <CopyBlock
+              key={format}
               title={FORMATS.find((item) => item.value === format)?.label ?? "配置"}
               value={snippets[format]}
             />
@@ -278,7 +275,7 @@ export function SpaceConnectPanel({
             {meta?.authorizationServer ? (
               <div className="space-y-2 border-t border-border/60 pt-3">
                 <p className="text-xs font-medium text-foreground">OAuth 端点</p>
-                <dl className="grid gap-2 break-all rounded-xl bg-surface-2 p-3 font-mono text-[11px]">
+                <dl className="grid grid-cols-1 gap-3 wrap-anywhere font-mono text-xs">
                   <div>
                     <dt className="font-sans text-xs text-muted-foreground">Authorization</dt>
                     <dd className="mt-0.5 text-foreground">
@@ -301,11 +298,6 @@ export function SpaceConnectPanel({
               </div>
             ) : null}
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setShowAdvanced(false)}>
-              关闭
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
