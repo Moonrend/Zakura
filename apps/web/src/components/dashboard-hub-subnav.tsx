@@ -210,7 +210,7 @@ export function DashboardHubSubnav({ hub }: { hub: DashboardHub }) {
               <DropdownMenuItem
                 key={tab.id}
                 render={<Link href={tab.href} aria-current={i === hub.activeIndex ? "page" : undefined} />}
-                className="min-h-10 px-3 aria-current:bg-muted"
+                className="min-h-10 px-3 aria-[current=page]:bg-muted"
               >
                 {label(tab)}
               </DropdownMenuItem>
@@ -224,7 +224,7 @@ export function DashboardHubSubnav({ hub }: { hub: DashboardHub }) {
               <Link
                 href={tab.href}
                 aria-current={i === hub.activeIndex ? "page" : undefined}
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors duration-150 ease-fluid hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:bg-selected aria-current:bg-selected aria-current:font-medium aria-current:text-foreground pointer-coarse:min-h-11"
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors duration-150 ease-fluid hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:bg-selected aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-foreground pointer-coarse:min-h-11"
               >
                 {label(tab)}
               </Link>

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resolveDashboardHub } from "@/components/dashboard-hub-subnav";
+import { SpaceSettingsSection } from "@/components/space-settings-section";
 import { SettingsHeader, SettingsRow, SettingsSection } from "@/components/settings-shell";
 
 const member = { multiTenant: true, isPlatformAdmin: false, role: "member" };
@@ -55,4 +56,31 @@ test("settings preserve the heading, action, form association and editable text 
   assert.match(html, /<label[^>]*for="person"[^>]*>姓名/);
   assert.match(html, /<input[^>]*id="person"[^>]*value="江宁"/);
   assert.doesNotMatch(html, /<p[ >]/);
+});
+
+test("Space and dashboard group related rows once and omit an empty heading", () => {
+  for (const Group of [SettingsSection, SpaceSettingsSection]) {
+    const html = renderToStaticMarkup(createElement(Group, {
+      "aria-label": "访问控制",
+      children: ["read", "write"].map((id) => createElement(SettingsRow, {
+        key: id, label: id, htmlFor: id,
+        children: createElement("input", { type: "checkbox", id }),
+      })),
+    }));
+    assert.match(html, /<section[^>]+aria-label="访问控制"/);
+    assert.equal(html.match(/data-slot="card"/g)?.length, 1);
+    assert.equal(html.match(/data-slot="label"/g)?.length, 2);
+    assert.doesNotMatch(html, /card-header|<h2|divide-y|border-t\b/);
+  }
+});
+
+test("a table with its own surface keeps its heading and action without another card", () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, {
+    plain: true, title: "成员", id: "members",
+    action: createElement("button", { type: "button" }, "添加成员"),
+    children: createElement("table"),
+  }));
+  assert.match(html, /id="members"/);
+  assert.match(html, /<h2>成员<\/h2>.*添加成员.*<table/);
+  assert.doesNotMatch(html, /data-slot="card"/);
 });

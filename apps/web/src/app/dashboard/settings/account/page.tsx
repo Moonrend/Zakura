@@ -314,31 +314,7 @@ export default function AccountSettingsPage() {
             </div>
           </SettingsSection>
 
-          <SettingsSection>
-            <SettingsRow label="默认对话模式">
-              <Tabs
-                value={defaultChatMode}
-                onValueChange={(value) => {
-                  const next: DefaultChatMode = value === "bot" ? "bot" : "agent";
-                  setDefaultChatMode(next);
-                  writeDefaultChatMode(next);
-                  window.dispatchEvent(new Event(DEFAULT_CHAT_MODE_KEY));
-                  void api("/api/tenant/onboarding", {
-                    method: "PATCH",
-                    json: { steps: { defaultChatMode: next } },
-                  }).catch(() => undefined);
-                  toast.success(
-                    next === "bot" ? "已设为默认打开 Bot 模式" : "已设为默认打开 Agent 模式",
-                  );
-                }}
-              >
-                <TabsList>
-                  <TabsTrigger value="agent">Agent</TabsTrigger>
-                  <TabsTrigger value="bot">Bot</TabsTrigger>
-                </TabsList>
-              </Tabs>
-            </SettingsRow>
-
+          <SettingsSection contentClassName="space-y-1">
             <SettingsRow
               label={me.user.email}
               description={me.user.emailVerified ? "已验证" : "验证后才能接收通知邮件。"}
@@ -370,11 +346,35 @@ export default function AccountSettingsPage() {
                 </Button>
               </div>
             </SettingsRow>
+
+            <SettingsRow label="默认对话模式">
+              <Tabs
+                value={defaultChatMode}
+                onValueChange={(value) => {
+                  const next: DefaultChatMode = value === "bot" ? "bot" : "agent";
+                  setDefaultChatMode(next);
+                  writeDefaultChatMode(next);
+                  window.dispatchEvent(new Event(DEFAULT_CHAT_MODE_KEY));
+                  void api("/api/tenant/onboarding", {
+                    method: "PATCH",
+                    json: { steps: { defaultChatMode: next } },
+                  }).catch(() => undefined);
+                  toast.success(
+                    next === "bot" ? "已设为默认打开 Bot 模式" : "已设为默认打开 Agent 模式",
+                  );
+                }}
+              >
+                <TabsList>
+                  <TabsTrigger value="agent">Agent</TabsTrigger>
+                  <TabsTrigger value="bot">Bot</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </SettingsRow>
           </SettingsSection>
         </TabsContent>
 
         <TabsContent value="security" className="mt-5 space-y-5">
-          <SettingsSection>
+          <SettingsSection contentClassName="space-y-1">
             {me.user.hasPassword === false ? (
               <p className="text-sm text-muted-foreground">这个账号通过单点登录接入，没有登录密码。</p>
             ) : (

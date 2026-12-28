@@ -291,7 +291,7 @@ export function PlatformConnectorProvisionPanel() {
           if (!o) setOpenKey(null);
         }}
       >
-        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 [&_[data-slot=input]]:rounded-[6px] sm:max-w-lg">
+        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 sm:max-w-lg">
           <SheetHeader className="p-0 pr-8">
             <SheetTitle>
               {selected ? `${selected.label} · 整站配置` : "认证档案配置"}

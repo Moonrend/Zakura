@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,7 @@ export function ConnectorOauthForm({
 }: ConnectorOauthFormProps) {
   const resolvedTitle = title ?? (plain ? undefined : "OAuth 客户端");
 
+  const enabledId = useId();
   return (
     <section
       className={cn(
@@ -90,12 +92,13 @@ export function ConnectorOauthForm({
 
       <div className="flex items-center justify-between gap-4">
         <div>
-          <div className="text-sm font-medium">{enableLabel}</div>
+          <Label htmlFor={enabledId} className="leading-5">{enableLabel}</Label>
           {enableHint ? (
             <p className="text-xs text-muted-foreground">{enableHint}</p>
           ) : null}
         </div>
         <Switch
+          id={enabledId}
           checked={enabled}
           onCheckedChange={onEnabledChange}
           disabled={!canManage}
@@ -206,7 +209,7 @@ export function ConnectorOauthForm({
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between border-t border-border pt-4">
+      <div className="flex items-center justify-between gap-3 pt-2">
         {!canManage ? (
           <p className="text-xs text-muted-foreground">
             {lockedHint ?? "仅管理员可修改"}

@@ -182,7 +182,7 @@ export function SettingsSection({
       {plain ? (
         <div className="space-y-3">{header}{children}</div>
       ) : (
-        <Card className="settings-section min-w-0 overflow-visible">
+        <Card className="settings-section min-w-0 overflow-visible motion-reduce:transition-none">
           {header}
           <CardContent className={cn("min-w-0 space-y-4 wrap-anywhere", contentClassName)}>
             {children}
@@ -260,7 +260,7 @@ export function SettingsCategoryNav({
             onSelect?.(item.id);
             document.getElementById(`settings-${item.id}`)?.scrollIntoView({ block: "start" });
           }}
-          className="min-h-10 rounded-lg px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-hover hover:text-foreground active:bg-selected focus-visible:ring-2 focus-visible:ring-ring aria-current:bg-muted aria-current:text-foreground"
+          className="min-h-10 rounded-lg px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-hover hover:text-foreground active:bg-selected focus-visible:ring-2 focus-visible:ring-ring aria-[current=location]:bg-muted aria-[current=location]:text-foreground"
         >
           {item.label}
           {item.description ? <span className="mt-1 block text-xs">{item.description}</span> : null}

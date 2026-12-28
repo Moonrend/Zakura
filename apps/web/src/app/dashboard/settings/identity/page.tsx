@@ -277,7 +277,7 @@ export default function IdentitySettingsPage() {
         )}
       </SettingsSection>
 
-      <SettingsSection title="SSO" contentClassName="space-y-4 [&>div]:py-0">
+      <SettingsSection title="SSO" contentClassName="space-y-4 [&>div.flex]:py-0">
         <SettingsRow htmlFor="sso-enabled" label="启用 SSO">
           <Switch id="sso-enabled"
             checked={sso.enabled}
@@ -305,21 +305,21 @@ export default function IdentitySettingsPage() {
           </div>
         </SettingsRow>
         {sso.protocol === "oidc" ? (
-          <>
-            <SettingsRow label="Issuer" stacked>
-              <Input aria-label="Issuer"
+          <div className="space-y-2 rounded-xl bg-surface-2 p-4">
+            <SettingsRow label="Issuer" htmlFor="sso-issuer" stacked>
+              <Input id="sso-issuer"
                 value={sso.issuer}
                 onChange={(e) => setSso({ ...sso, issuer: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="Client ID" stacked>
-              <Input aria-label="Client ID"
+            <SettingsRow label="Client ID" htmlFor="sso-client-id" stacked>
+              <Input id="sso-client-id"
                 value={sso.clientId}
                 onChange={(e) => setSso({ ...sso, clientId: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="Client Secret" stacked>
-              <Input aria-label="Client Secret"
+            <SettingsRow label="Client Secret" htmlFor="sso-client-secret" stacked>
+              <Input id="sso-client-secret"
                 type="password"
                 placeholder={sso.hasClientSecret ? "已配置" : ""}
                 value={clientSecret}
@@ -327,17 +327,17 @@ export default function IdentitySettingsPage() {
               />
             </SettingsRow>
             <p className="text-[13px] text-muted-foreground">回调 {sso.redirectUri}</p>
-          </>
+          </div>
         ) : (
-          <>
-            <SettingsRow label="IdP SSO URL" stacked>
-              <Input aria-label="IdP SSO URL"
+          <div className="space-y-2 rounded-xl bg-surface-2 p-4">
+            <SettingsRow label="IdP SSO URL" htmlFor="sso-idp-url" stacked>
+              <Input id="sso-idp-url"
                 value={sso.idpSsoUrl ?? ""}
                 onChange={(e) => setSso({ ...sso, idpSsoUrl: e.target.value })}
               />
             </SettingsRow>
-            <SettingsRow label="IdP 证书" stacked>
-              <Input aria-label="IdP 证书"
+            <SettingsRow label="IdP 证书" htmlFor="sso-idp-cert" stacked>
+              <Input id="sso-idp-cert"
                 value={idpCert}
                 onChange={(e) => setIdpCert(e.target.value)}
                 placeholder="已配置则留空"
@@ -348,7 +348,7 @@ export default function IdentitySettingsPage() {
               <br />
               Entity ID {sso.spEntityId}
             </p>
-          </>
+          </div>
         )}
         <SettingsRow htmlFor="sso-jit" label="首次登录自动创建账号">
           <Switch id="sso-jit"
