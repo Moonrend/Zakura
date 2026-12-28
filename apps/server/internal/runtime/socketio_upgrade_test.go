@@ -147,3 +147,125 @@ func TestSocketIOUpgradeRejectsInvalidSIDAndPreservesPolling(t *testing.T) {
 	enginePost(t, poll, "41")
 	openProbe(t, base, "&sid="+sid, socketWebOrigin, 400)
 }
+
+func TestSocketIOUpgradeOriginAndIdentity(t *testing.T) {
+	base, token := socketUpgradeFixture(t)
+	sid, poll := engineOpen(t, base)
+	// Same-origin GET without Origin, followed by a browser POST with Origin.
+	req, _ := http.NewRequest("POST", poll, strings.NewReader(`40{"token":"`+token+`"}`))
+	req.Header.Set("Origin", socketWebOrigin)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Access-Control-Allow-Origin") != socketWebOrigin {
+		t.Fatal("missing polling CORS")
+	}
+	if !strings.Contains(enginePoll(t, poll), "presence:state") {
+		t.Fatal("not authenticated")
+	}
+	// A different origin is allowed by the router, but does not own this SID.
+	openProbe(t, base, "&sid="+sid, "https://localhost:25787", 400)
+	t.Run("other handler", func(t *testing.T) {
+		other, _ := socketUpgradeFixture(t)
+		openProbe(t, other, "&sid="+sid, socketWebOrigin, 400)
+	})
+	conn, r := openProbe(t, base, "&sid="+sid, socketWebOrigin, 101)
+	writeMaskedText(t, conn, "2probe")
+	if readServerText(t, r) != "3probe" {
+		t.Fatal("probe failed")
+	}
+	writeMaskedText(t, conn, "5")
+	writeMaskedText(t, conn, `40{"token":"`+token+`"}`)
+	if !strings.HasPrefix(readServerText(t, r), "44") {
+		t.Fatal("second CONNECT replaced the principal")
+	}
+	writeMaskedText(t, conn, `421["sync:unsub",{}]`)
+	if got := readServerText(t, r); got != `431[{"ok":true}]` {
+		t.Fatal(got)
+	}
+}
+
+func TestSocketIOUpgradeCannotAuthenticateBySID(t *testing.T) {
+	base, token := socketUpgradeFixture(t)
+	sid, _ := engineOpen(t, base)
+	conn, r := openProbe(t, base, "&sid="+sid, socketWebOrigin, 101)
+	writeMaskedText(t, conn, "2probe")
+	if readServerText(t, r) != "3probe" {
+		t.Fatal("probe failed")
+	}
+	writeMaskedText(t, conn, "5")
+	writeMaskedText(t, conn, `421["sync:unsub",{}]`)
+	writeMaskedText(t, conn, `40{"token":"invalid"}`)
+	if got := readServerText(t, r); got != `44{"message":"unauthorized"}` {
+		t.Fatal(got)
+	}
+	writeMaskedText(t, conn, `40{"token":"`+token+`"}`)
+	if got := readServerText(t, r); got != `40{"sid":"`+sid+`"}` {
+		t.Fatal(got)
+	}
+}
+
+func TestSocketIOUpgradeFencesInflightPollingWrite(t *testing.T) {
+	base, _ := socketUpgradeFixture(t)
+	sid, poll := engineOpen(t, base)
+	realtimeHub.Lock()
+	c := realtimeHub.clients[sid]
+	realtimeHub.Unlock()
+	body, writer := io.Pipe()
+	defer writer.Close()
+	defer body.Close()
+	request := httptest.NewRequest("POST", poll, body)
+	response := httptest.NewRecorder()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		c.h.socketIO(response, request)
+	}()
+	// An incomplete body has already passed the first SID check.
+	if _, err := io.WriteString(writer, "1"); err != nil {
+		t.Fatal(err)
+	}
+	conn, r := openProbe(t, base, "&sid="+sid, socketWebOrigin, 101)
+	writeMaskedText(t, conn, "2probe")
+	if readServerText(t, r) != "3probe" {
+		t.Fatal("probe failed")
+	}
+	writeMaskedText(t, conn, "5")
+	writeMaskedText(t, conn, "2")
+	if readServerText(t, r) != "3" {
+		t.Fatal("upgrade failed")
+	}
+	writer.Close()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked stale POST")
+	}
+	if response.Code != 400 {
+		t.Fatalf("late close packet returned %d", response.Code)
+	}
+	writeMaskedText(t, conn, "2")
+	if readServerText(t, r) != "3" {
+		t.Fatal("stale POST closed the WebSocket")
+	}
+}
+
+func TestSocketIOHeartbeatTimeout(t *testing.T) {
+	d := testDeps(t)
+	h := &handler{deps: d, store: NewStore(d)}
+	c := h.newRealtimeClient(true)
+	defer c.close()
+	go c.heartbeat(5*time.Millisecond, 100*time.Millisecond)
+	select {
+	case <-c.wake:
+	case <-time.After(time.Second):
+		t.Fatal("missing heartbeat")
+	}
+	select {
+	case <-c.done:
+	case <-time.After(time.Second):
+		t.Fatal("missing pong did not close the connection")
+	}
+}
