@@ -61,7 +61,7 @@ func (h *handler) sweepWorkspaceCleanup(ctx context.Context, limit int) error {
 	h.hub.mu.RLock()
 	var nodes []string
 	for id, session := range h.hub.sessions {
-		if session.ready.Load() && time.Since(time.UnixMilli(session.lastSeen.Load())) <= 60*time.Second {
+		if session.online() {
 			nodes = append(nodes, id)
 		}
 	}

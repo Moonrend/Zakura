@@ -140,8 +140,13 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 		case <-tick.C:
 		}
 	}
-	if err := h.hub.persistHeartbeat(session); err != nil {
+	record, err := h.runnerRecord(ctx, "fixture", session.tokenHash)
+	if err != nil {
 		t.Fatal(err)
+	}
+	node := h.projectRuntimeNode(record)
+	if node["status"] != "online" || node["lastSeenAt"] != runtimeTimeString(time.UnixMilli(session.lastSeen.Load())) {
+		t.Fatalf("pong not visible: %v", node)
 	}
 	command := []string{"/bin/sh", "-c", "printf downloaded-exec"}
 	if goruntime.GOOS == "windows" {

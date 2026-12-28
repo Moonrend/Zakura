@@ -198,6 +198,7 @@ var ordered = []migration{
 	{42, "peer_bot_messaging", "", peerBotMessagingPostgresSQL},
 	{43, "bot_work", botWorkSQL, ""},
 	{44, "acp_tasks", acpTasksSQL, ""},
+	{45, "runner_connection_generation", "ALTER TABLE runtime_nodes ADD COLUMN connection_generation BIGINT NOT NULL DEFAULT 0;", ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {

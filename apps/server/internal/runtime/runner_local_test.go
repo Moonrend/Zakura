@@ -31,38 +31,28 @@ func TestRunnerLegacyAndRemoteNeverExecuteInsideServer(t *testing.T) {
 	}
 }
 
-func TestRunnerReconnectOwnershipAndDurableHeartbeat(t *testing.T) {
+func TestRunnerReconnectOwnershipAndDisconnectCheckpoint(t *testing.T) {
 	d := testDeps(t)
-	seedTenant(t, d, "tenant")
-	if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES('remote','tenant','remote','remote','computer','online','/tmp','before','before')`).Error; err != nil {
-		t.Fatal(err)
+	seedPresenceNode(t, d)
+	h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
+	call := func(string, map[string]any) (any, error) { return codemodeInfo(), nil }
+	old, stopOld := connectPresenceRunner(t, h, call)
+	current, stop := connectPresenceRunner(t, h, call)
+	stopOld()
+	if err := h.refreshRunnerSession(t.Context(), old); !errors.Is(err, errInstallationRevoked) {
+		t.Fatalf("replaced socket: %v", err)
 	}
-	hub := newRunnerHub(d)
-	makeSession := func() *runnerSession {
-		return &runnerSession{hub: hub, nodeID: "remote", done: make(chan struct{}), pending: map[string]chan runnerReply{}}
-	}
-	old, current := makeSession(), makeSession()
-	hub.install(old)
-	hub.install(current)
-	defer current.close(errors.New("test done"))
-	hub.remove(old)
 	var status, seen string
-	if err := d.Gorm.Raw(`SELECT status FROM runtime_nodes WHERE id='remote'`).Row().Scan(&status); err != nil || status != "online" {
-		t.Fatalf("old connection overwrote new: %s %v", status, err)
+	if err := d.DB.QueryRow(`SELECT status,last_seen_at FROM runtime_nodes WHERE id='node'`).Scan(&status, &seen); err != nil || status != "online" {
+		t.Fatalf("old disconnect overwrote replacement: %s %v", status, err)
 	}
-	now := time.Now().UnixMilli()
-	current.lastSeen.Store(now)
-	if err := hub.persistHeartbeat(current); err != nil {
-		t.Fatal(err)
+	current.lastSeen.Store(time.Now().Add(-61 * time.Second).UnixMilli())
+	if _, err := h.hub.get("node"); err == nil {
+		t.Fatal("stale socket still dispatchable")
 	}
-	if err := d.Gorm.Raw(`SELECT last_seen_at FROM runtime_nodes WHERE id='remote'`).Row().Scan(&seen); err != nil || seen != runtimeTimeString(time.UnixMilli(now).UTC()) {
-		t.Fatalf("heartbeat not durable: %s %v", seen, err)
-	}
-	if err := hub.persistHeartbeat(old); err == nil {
-		t.Fatal("replaced connection wrote heartbeat")
-	}
-	hub.remove(current)
-	if err := d.Gorm.Raw(`SELECT status FROM runtime_nodes WHERE id='remote'`).Row().Scan(&status); err != nil || status != "offline" {
-		t.Fatalf("current disconnect not offline: %s %v", status, err)
+	current.lastSeen.Store(time.Now().UnixMilli())
+	stop()
+	if err := d.DB.QueryRow(`SELECT status,last_seen_at FROM runtime_nodes WHERE id='node'`).Scan(&status, &seen); err != nil || status != "offline" || seen != runtimeTimeString(time.UnixMilli(current.lastSeen.Load())) {
+		t.Fatalf("disconnect checkpoint: %s %s %v", status, seen, err)
 	}
 }

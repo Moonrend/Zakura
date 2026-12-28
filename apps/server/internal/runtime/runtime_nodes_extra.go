@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/install"
-	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -79,40 +78,56 @@ func (h *handler) registerRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "endpoint is required")
 		return
 	}
-	sum := sha256.Sum256([]byte(b.Token))
+	h.reportRuntimeNode(w, r, b.ID, b.Token, b.Endpoint, runnerInfo{Version: b.AgentVersion, HostInfo: b.HostInfo, Capabilities: b.Capabilities})
+}
+
+// Legacy POSTs never establish an execution channel or replace a hub's report.
+func (h *handler) reportRuntimeNode(w http.ResponseWriter, r *http.Request, id, token, endpoint string, info runnerInfo) {
+	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
-	var nodeRow struct {
-		ID string `gorm:"column:id"`
-	}
-	var e error
-	if b.ID != "" {
-		e = h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id").Where("id = ? AND token_hash = ? AND kind<>'local'", b.ID, hash).Take(&nodeRow).Error
-	} else {
-		e = h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id").Where("token_hash = ? AND kind<>'local'", hash).Take(&nodeRow).Error
-	}
-	if e != nil {
-		httpx.Error(w, 401, "unauthorized")
+	record, err := h.runnerRecord(r.Context(), id, hash)
+	if err != nil {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	nodeID := nodeRow.ID
-	installationIncarnation, err := h.cacheRuntimeNodeToken(r.Context(), nodeID, b.Token)
-	if err != nil || installationIncarnation != "" {
+	id = *record.ID
+	installation, err := h.cacheRuntimeNodeToken(r.Context(), id, token)
+	if err != nil || installation != "" {
 		httpx.Error(w, http.StatusForbidden, "Compose nodes must connect through the runtime hub")
 		return
 	}
-	now := runtimeTimeString(h.store.now())
-	e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ?", nodeID).Updates(map[string]any{"endpoint": b.Endpoint, "capabilities_json": validJSON(b.Capabilities, "{}"), "host_info_json": validJSON(b.HostInfo, "{}"), "agent_version": nullString(b.AgentVersion), "last_seen_at": now, "updated_at": now}).Error
-	if e != nil {
-		statusErr(w, e)
-		return
+	if record.Status == "offline" {
+		now := runtimeTimeString(h.store.now())
+		updates := record.reportChanges(info, endpoint, now)
+		if len(updates) > 0 {
+			updates["updated_at"] = now
+			res := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").
+				Where(`id=? AND kind<>'local' AND token_hash=? AND connection_generation=? AND incarnation=? AND status='offline' AND updated_at=? AND NOT EXISTS (SELECT 1 FROM node_installations i WHERE i.node_id=runtime_nodes.id)`, id, hash, record.Generation, record.Incarnation, record.UpdatedAt).
+				Where(map[string]any{"host_info_json": record.HostInfoJSON, "capabilities_json": record.CapabilitiesJSON, "agent_version": record.AgentVersion, "endpoint": record.Endpoint, "last_seen_at": record.LastSeenAt}).
+				UpdateColumns(updates)
+			if res.Error != nil {
+				statusErr(w, res.Error)
+				return
+			}
+			record, err = h.runnerRecord(r.Context(), id, hash)
+			if err != nil {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if res.RowsAffected == 0 && record.Status == "offline" {
+				// A concurrent identical report is already satisfied. Never replay
+				// a losing update against a newer generation or unrelated change.
+				if len(record.reportChanges(info, endpoint, now)) != 0 {
+					httpx.Error(w, http.StatusConflict, "runtime node changed while reporting")
+					return
+				}
+			}
+		}
 	}
-	runnerTokenCache.Delete(nodeID)
-	node, e := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE id=?`, nodeID).Row())
-	if e != nil {
-		statusErr(w, e)
-		return
+	if endpoint != "" {
+		runnerTokenCache.Delete(id)
 	}
-	h.projectRuntimeNode(node)
+	node := h.projectRuntimeNode(record)
 	httpx.JSON(w, http.StatusOK, map[string]any{"node": node})
 }
 func (h *handler) runtimeMeshStatus(w http.ResponseWriter, r *http.Request) {
@@ -204,13 +219,6 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) runtimeNodeDetail(w http.ResponseWriter, r *http.Request) {
-	if h.hub != nil {
-		if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
-			refreshCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			_ = h.refreshRunnerSession(refreshCtx, session)
-			cancel()
-		}
-	}
 	node, err := h.getRuntimeNodeMap(r)
 	if err != nil {
 		statusErr(w, err)
@@ -324,21 +332,27 @@ func (h *handler) runnerTailscalePrelude(ctx context.Context, nodeID string) str
 
 // projectRuntimeNode derives reachability from the actual execution channel,
 // never the historical persisted status. Draining remains an operator state.
-func (h *handler) projectRuntimeNode(node map[string]any) {
-	id, _ := node["id"].(string)
-	session, err := h.hub.get(id)
-	node["executable"] = err == nil
-	if node["status"] != "draining" {
-		if err == nil {
-			node["status"] = "online"
-		} else {
-			node["status"] = "offline"
+func (h *handler) projectRuntimeNode(record runnerRecord) map[string]any {
+	node := runtimeNodeFromModel(record.RuntimeNode)
+	s := h.hub.current(*record.ID, record.Generation)
+	node["executable"] = s != nil
+	node["status"] = runnerStatus(record.Status, s)
+	if s != nil {
+		node["lastSeenAt"] = runtimeTimeString(time.UnixMilli(s.lastSeen.Load()))
+		if info := s.info.Load(); info != nil {
+			node["hostInfo"] = json.RawMessage(validJSON(info.HostInfo, info.stable.host))
+			node["capabilities"] = json.RawMessage(validJSON(info.Capabilities, info.stable.capabilities))
+			if info.Version != "" {
+				node["agentVersion"] = info.Version
+			}
 		}
+	} else {
+		// Old rows may still contain probes. Never display them as current.
+		stable := record.metadata()
+		node["hostInfo"] = json.RawMessage(stable.host)
+		node["capabilities"] = json.RawMessage(stable.capabilities)
 	}
-	if err == nil {
-		node["lastSeenAt"] = runtimeTimeString(time.UnixMilli(session.lastSeen.Load()).UTC())
-
-	}
+	return node
 }
 
 func runnerShellInstaller(server, token, kind, prelude string) string {
@@ -386,17 +400,21 @@ func (h *handler) authorizeRuntimeNodeUpdate(ctx context.Context, actor httpx.Pr
 
 func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 	p := principal(r)
-	node, err := scanRuntimeNode(h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT id,name,slug,kind,status,endpoint,capabilities_json,host_info_json,storage_root,agent_version,last_seen_at,labels_json,is_shared,created_at,updated_at FROM runtime_nodes WHERE (tenant_id=? OR is_shared=true) AND id=? AND kind<>'local'`, p.TenantID, chi.URLParam(r, "id")).Row())
-	if err == nil {
-		if shared, _ := node["isShared"].(bool); shared {
-			node["access"] = "shared"
-		} else {
-			node["access"] = "owned"
-		}
-		h.projectRuntimeNode(node)
-		h.redactRuntimeNode(p, node)
+	var record runnerRecord
+	err := h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id=? OR is_shared=TRUE) AND id=? AND kind<>'local'", p.TenantID, chi.URLParam(r, "id")).Take(&record).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
 	}
-	return node, err
+	if err != nil {
+		return nil, err
+	}
+	node := h.projectRuntimeNode(record)
+	node["access"] = "owned"
+	if record.IsShared {
+		node["access"] = "shared"
+	}
+	h.redactRuntimeNode(p, node)
+	return node, nil
 }
 func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
 	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id"), true) {
@@ -469,13 +487,6 @@ var runnerUpdateJobs = struct {
 }{values: map[string]runnerUpdateJob{}}
 
 func (h *handler) runtimeNodeVersion(w http.ResponseWriter, r *http.Request) {
-	if h.hub != nil {
-		if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
-			refreshCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			_ = h.refreshRunnerSession(refreshCtx, session)
-			cancel()
-		}
-	}
 	node, err := h.getRuntimeNodeMap(r)
 	if err != nil {
 		statusErr(w, err)
@@ -483,10 +494,12 @@ func (h *handler) runtimeNodeVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	reported, _ := node["agentVersion"]
 	result := map[string]any{"version": reported, "image": nil, "containerId": nil, "live": false, "reportedVersion": reported}
-	if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
-		var info struct{ Version, BinPath string }
-		if session.call(r.Context(), "sys.info", map[string]any{"light": true}, &info) == nil {
-			result["version"], result["image"], result["live"] = info.Version, info.BinPath, true
+	if session, err := h.hub.get(chi.URLParam(r, "id")); err == nil && node["executable"] == true {
+		if info := session.info.Load(); info != nil && info.Version != "" {
+			result["version"], result["live"] = info.Version, true
+			if node["access"] != "shared" || principal(r).IsPlatformAdmin {
+				result["image"] = info.BinPath
+			}
 		}
 	}
 	httpx.JSON(w, http.StatusOK, result)

@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"gorm.io/gorm"
@@ -29,10 +28,11 @@ import (
 // runnerHub is the native Go control plane for the existing zakura-agent. Agents
 // dial this endpoint, so nodes behind NAT never need to expose an inbound port.
 type runnerHub struct {
-	deps     *appdeps.Dependencies
-	mu       sync.RWMutex
-	sessions map[string]*runnerSession
-	seq      atomic.Uint64
+	deps        *appdeps.Dependencies
+	mu          sync.RWMutex
+	sessions    map[string]*runnerSession
+	seq         atomic.Uint64
+	admissionMu sync.Mutex // serialize claims without blocking lookups during SQL
 }
 
 type runnerFrame struct {
@@ -92,10 +92,31 @@ type runnerSession struct {
 	closeOne       sync.Once
 	ready          atomic.Bool
 	lastSeen       atomic.Int64
+	// Immutable after admission. Generation fences other hubs with the same DB.
+	tokenHash, installation string
+	generation              int64
+	refreshMu               sync.Mutex
+	info                    atomic.Pointer[runnerInfo]
 }
 
 func newRunnerHub(deps *appdeps.Dependencies) *runnerHub {
-	return &runnerHub{deps: deps, sessions: map[string]*runnerSession{}}
+	hub := &runnerHub{deps: deps, sessions: map[string]*runnerSession{}}
+	if deps != nil {
+		deps.LiveRunners = hub.presence
+	}
+	return hub
+}
+
+func (h *runnerHub) presence() []appdeps.RunnerPresence {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	live := make([]appdeps.RunnerPresence, 0, len(h.sessions))
+	for id, s := range h.sessions {
+		if s.online() {
+			live = append(live, appdeps.RunnerPresence{ID: id, Generation: s.generation, LastSeenAt: runtimeTimeString(time.UnixMilli(s.lastSeen.Load()))})
+		}
+	}
+	return live
 }
 
 func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,12 +133,9 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sum := sha256.Sum256([]byte(token))
-	var nodeID string
-	var node struct {
-		ID          string `gorm:"column:id"`
-		Incarnation string `gorm:"column:incarnation"`
-	}
-	err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id,incarnation").Where("token_hash=? AND kind<>'local'", hex.EncodeToString(sum[:])).Take(&node).Error
+	hash := hex.EncodeToString(sum[:])
+	var node runnerRecord
+	err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("id,kind,incarnation,connection_generation").Where("token_hash=? AND kind<>'local'", hash).Take(&node).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -126,7 +144,7 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	nodeID = node.ID
+	nodeID := *node.ID
 	installationIncarnation, err := h.cacheRuntimeNodeToken(r.Context(), nodeID, token)
 	if err != nil {
 		httpx.Error(w, http.StatusForbidden, "node enrollment is unavailable")
@@ -150,8 +168,9 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &runnerSession{writeGate: make(chan struct{}, 1), hub: h.hub, nodeID: nodeID, conn: conn, rw: rw, pending: map[string]chan runnerReply{}, streamQueues: map[string]*runnerStream{}, done: make(chan struct{})}
+	s.tokenHash, s.installation = hash, installationIncarnation
+	s.generation = node.Generation + 1
 	s.lastSeen.Store(time.Now().UnixMilli())
-	h.hub.install(s)
 	stopShutdown := context.AfterFunc(h.deps.RunContext(), func() { s.close(errors.New("server stopped")) })
 	defer stopShutdown()
 	defer func() {
@@ -162,52 +181,9 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.writeJSON(runnerFrame{Type: "welcome", ID: nodeID}); err != nil {
 		return
 	}
-	var info struct {
-		Version      string          `json:"version"`
-		StorageRoot  string          `json:"storageRoot"`
-		Kind         string          `json:"kind"`
-		HostInfo     json.RawMessage `json:"hostInfo"`
-		Capabilities json.RawMessage `json:"capabilities"`
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	err = s.call(ctx, "sys.info", map[string]any{}, &info)
-	incarnation := node.Incarnation
-	managed := supportsWorkspaceProtocol(string(info.Capabilities))
-	if err == nil && (installationIncarnation != "" || managed && !strings.HasPrefix(incarnation, "legacy:")) {
-		var identity struct {
-			Version     int    `json:"version"`
-			Incarnation string `json:"incarnation"`
-		}
-		err = s.call(ctx, "workspace.identity", map[string]any{}, &identity)
-		if err == nil && (identity.Version != 1 || !protocol.ValidIdentity(identity.Incarnation) || strings.HasPrefix(identity.Incarnation, "legacy:") || incarnation != "" && identity.Incarnation != incarnation || installationIncarnation != "" && (identity.Incarnation != installationIncarnation || info.Kind != "server")) {
-			err = errInstallationRevoked
-		}
-		if err == nil {
-			incarnation = identity.Incarnation
-		}
-	}
-	if err == nil {
-		err = h.syncWorkspaceRevocations(ctx, s)
-	}
+	err = h.admitRunner(ctx, s, node)
 	cancel()
-	if err != nil {
-		return
-	}
-	now := h.store.now()
-	h.hub.mu.Lock()
-	if h.hub.sessions[nodeID] != s {
-		h.hub.mu.Unlock()
-		return
-	}
-	result := h.deps.Gorm.WithContext(r.Context()).Exec(`UPDATE runtime_nodes SET incarnation=?,status=CASE WHEN status='draining' THEN status ELSE 'online' END,kind=CASE WHEN kind='runner' AND ? IN ('computer','server') THEN ? ELSE kind END,endpoint=NULL,host_info_json=?,capabilities_json=?,agent_version=?,storage_root=?,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND token_hash=? AND incarnation=?`, incarnation, info.Kind, info.Kind, validJSON(info.HostInfo, "{}"), validJSON(info.Capabilities, `{"host":true}`), nullString(info.Version), nullString(info.StorageRoot), runtimeTimeString(now), runtimeTimeString(now), nodeID, hex.EncodeToString(sum[:]), node.Incarnation)
-	err = result.Error
-	if err == nil && result.RowsAffected != 1 {
-		err = errInstallationRevoked
-	}
-	if err == nil {
-		s.ready.Store(true)
-	}
-	h.hub.mu.Unlock()
 	if err != nil {
 		return
 	}
@@ -227,12 +203,9 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(refreshErr, errInstallationRevoked) {
 				return
 			}
-			if refreshErr != nil {
-				if err := h.hub.persistHeartbeat(s); err != nil {
-					return
-				}
-			}
-			if time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second {
+			// Failed probes do not advance a checkpoint. The read loop alone
+			// updates liveness, including when only pong succeeds.
+			if !s.online() {
 				return
 			}
 			if err := s.writeJSON(runnerFrame{Type: "ping", ID: "beat"}); err != nil {
@@ -252,117 +225,67 @@ func (h *runnerHub) install(session *runnerSession) {
 	}
 }
 
-func (h *runnerHub) remove(session *runnerSession) {
+func (h *runnerHub) remove(s *runnerSession) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sessions[session.nodeID] != session {
+	if h.sessions[s.nodeID] != s {
+		h.mu.Unlock()
 		return
 	}
-	delete(h.sessions, session.nodeID)
-	// Serialize ownership changes and their persistent writes. An older socket
-	// must never mark its replacement offline, including during handshake.
-	if h.deps != nil && h.deps.Gorm != nil {
-		_ = h.deps.Gorm.WithContext(h.deps.RunContext()).Exec(`UPDATE runtime_nodes SET status=CASE WHEN status='draining' THEN status ELSE 'offline' END,updated_at=? WHERE id=?`, runtimeTimeString(time.Now().UTC()), session.nodeID).Error
+	delete(h.sessions, s.nodeID)
+	h.mu.Unlock()
+	if s.generation == 0 || h.deps == nil || h.deps.Gorm == nil {
+		return
 	}
+	// A reconnect may have already claimed this node on another server.
+	// Checkpoint the last received frame, even on orderly server shutdown.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.deps.RunContext()), 3*time.Second)
+	defer cancel()
+	_ = h.deps.Gorm.WithContext(ctx).Exec(`UPDATE runtime_nodes SET status=CASE WHEN status='draining' THEN status ELSE 'offline' END,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND token_hash=? AND connection_generation=?`,
+		runtimeTimeString(time.UnixMilli(s.lastSeen.Load())), runtimeTimeString(time.Now()), s.nodeID, s.tokenHash, s.generation).Error
 }
 
-func (h *runnerHub) persistHeartbeat(s *runnerSession) error {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.sessions[s.nodeID] != s {
-		return errors.New("runner connection replaced")
+func (s *runnerSession) online() bool {
+	if s == nil || !s.ready.Load() || time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second {
+		return false
 	}
-	if h.deps == nil || h.deps.Gorm == nil {
-		return nil
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
 	}
-	seen := runtimeTimeString(time.UnixMilli(s.lastSeen.Load()).UTC())
-	result := h.deps.Gorm.WithContext(h.deps.RunContext()).Exec(`UPDATE runtime_nodes SET last_seen_at=?,updated_at=? WHERE id=?`, seen, seen, s.nodeID)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return errInstallationRevoked
-	}
-	return nil
-}
-
-// refreshRunnerSession re-probes sys.info on an active runner connection so
-// capabilities (such as Docker starting after boot) and an unpinned incarnation
-// converge without requiring an agent restart, while enforcing pinned identity.
-func (h *handler) refreshRunnerSession(ctx context.Context, s *runnerSession) error {
-	if h.hub == nil || s == nil || h.deps == nil || h.deps.Gorm == nil {
-		return errors.New("runtime node agent is offline")
-	}
-	var row struct {
-		Incarnation             string `gorm:"column:incarnation"`
-		InstallationIncarnation string `gorm:"column:installation_incarnation"`
-	}
-	err := h.deps.Gorm.WithContext(ctx).Raw(`SELECT n.incarnation AS incarnation, COALESCE(i.node_incarnation,'') AS installation_incarnation FROM runtime_nodes n LEFT JOIN node_installations i ON i.node_id=n.id WHERE n.id=? AND n.kind<>'local'`, s.nodeID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errInstallationRevoked
-	}
-	if err != nil {
-		return err
-	}
-	var info struct {
-		Version      string          `json:"version"`
-		StorageRoot  string          `json:"storageRoot"`
-		Kind         string          `json:"kind"`
-		HostInfo     json.RawMessage `json:"hostInfo"`
-		Capabilities json.RawMessage `json:"capabilities"`
-	}
-	if err := s.call(ctx, "sys.info", map[string]any{}, &info); err != nil {
-		return err
-	}
-	incarnation := row.Incarnation
-	managed := supportsWorkspaceProtocol(string(info.Capabilities))
-	if row.InstallationIncarnation != "" || (managed && !strings.HasPrefix(incarnation, "legacy:")) {
-		var identity struct {
-			Version     int    `json:"version"`
-			Incarnation string `json:"incarnation"`
-		}
-		if err := s.call(ctx, "workspace.identity", map[string]any{}, &identity); err != nil {
-			return err
-		}
-		if identity.Version != 1 || !protocol.ValidIdentity(identity.Incarnation) || strings.HasPrefix(identity.Incarnation, "legacy:") ||
-			(incarnation != "" && identity.Incarnation != incarnation) ||
-			(row.InstallationIncarnation != "" && (identity.Incarnation != row.InstallationIncarnation || info.Kind != "server")) {
-			return errInstallationRevoked
-		}
-		if incarnation == "" {
-			if err := h.syncWorkspaceRevocations(ctx, s); err != nil {
-				return err
-			}
-		}
-		incarnation = identity.Incarnation
-	}
-	h.hub.mu.RLock()
-	if h.hub.sessions[s.nodeID] != s {
-		h.hub.mu.RUnlock()
-		return errors.New("runner connection replaced")
-	}
-	now := runtimeTimeString(h.store.now())
-	seen := runtimeTimeString(time.UnixMilli(s.lastSeen.Load()).UTC())
-	result := h.deps.Gorm.WithContext(ctx).Exec(`UPDATE runtime_nodes SET incarnation=?,kind=CASE WHEN kind='runner' AND ? IN ('computer','server') THEN ? ELSE kind END,host_info_json=?,capabilities_json=?,agent_version=?,storage_root=?,last_seen_at=?,updated_at=? WHERE id=? AND kind<>'local' AND incarnation=?`,
-		incarnation, info.Kind, info.Kind, validJSON(info.HostInfo, "{}"), validJSON(info.Capabilities, `{"host":true}`), nullString(info.Version), nullString(info.StorageRoot), seen, now, s.nodeID, row.Incarnation)
-	h.hub.mu.RUnlock()
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return errInstallationRevoked
-	}
-	return nil
 }
 
 func (h *runnerHub) get(nodeID string) (*runnerSession, error) {
-	h.mu.RLock()
-	s := h.sessions[nodeID]
-	h.mu.RUnlock()
-	if s == nil || !s.ready.Load() || time.Since(time.UnixMilli(s.lastSeen.Load())) > 60*time.Second {
-		return nil, errors.New("runtime node agent is offline")
+	if h != nil {
+		h.mu.RLock()
+		s := h.sessions[nodeID]
+		h.mu.RUnlock()
+		if s.online() {
+			return s, nil
+		}
 	}
-	return s, nil
+	return nil, errors.New("runtime node agent is offline")
+}
+
+// Read paths already holding the row can reject a replaced connection even
+// before this hub's next authorization check.
+func (h *runnerHub) current(id string, generation int64) *runnerSession {
+	s, err := h.get(id)
+	if err != nil || s.generation != generation {
+		return nil
+	}
+	return s
+}
+
+func runnerStatus(stored string, s *runnerSession) string {
+	if stored == "draining" {
+		return stored
+	}
+	if s != nil {
+		return "online"
+	}
+	return "offline"
 }
 
 func (s *runnerSession) close(reason error) {
@@ -534,6 +457,13 @@ func (s *runnerSession) call(ctx context.Context, method string, params any, out
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// A caller may retain this socket across a takeover on another replica.
+	// Admission and periodic probes perform their own binding checks.
+	if s.ready.Load() && s.generation != 0 && method != "sys.info" && method != "workspace.identity" {
+		if err := s.checkOwner(ctx); err != nil {
+			return err
+		}
 	}
 	id := fmt.Sprintf("%d", s.hub.seq.Add(1))
 	raw, err := json.Marshal(params)

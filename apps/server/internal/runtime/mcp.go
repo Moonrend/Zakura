@@ -1280,17 +1280,18 @@ func (h *handler) provisionStdioMCPWithLease(ctx context.Context, tenant, instan
 	dataSpaceID := owner
 	dataPath := "/.zakura/components/" + instanceID
 	var nodeRow struct {
-		HostInfoJSON     string `gorm:"column:host_info_json"`
-		CapabilitiesJSON string `gorm:"column:capabilities_json"`
+		HostInfoJSON string `gorm:"column:host_info_json"`
 	}
-	if err = h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("host_info_json,capabilities_json").Where("tenant_id=? AND id=?", tenant, nodeID).Take(&nodeRow).Error; err != nil {
+	if err = runner.binding(ctx, runner.generation).Select("host_info_json").Where("tenant_id=?", tenant).Take(&nodeRow).Error; err != nil {
 		return err
 	}
-	hostInfo, capabilitiesRaw := nodeRow.HostInfoJSON, nodeRow.CapabilitiesJSON
 	host := map[string]any{}
 	capabilities := map[string]any{}
-	_ = json.Unmarshal([]byte(hostInfo), &host)
-	_ = json.Unmarshal([]byte(capabilitiesRaw), &capabilities)
+	_ = json.Unmarshal([]byte(nodeRow.HostInfoJSON), &host)
+	if info := runner.info.Load(); info != nil {
+		// The Docker daemon can come and go during a single connection.
+		_ = json.Unmarshal(info.Capabilities, &capabilities)
+	}
 	primary, _ := host["primaryIp"].(string)
 	primaryIP, parseErr := netip.ParseAddr(strings.Trim(strings.TrimSpace(primary), "[]"))
 	if parseErr != nil || primaryIP.Zone() != "" || !primaryIP.IsValid() || primaryIP.IsUnspecified() || primaryIP.IsMulticast() {

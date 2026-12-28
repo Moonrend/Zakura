@@ -94,8 +94,15 @@ func TestWorkspaceDiskPinsUnpinnedNodeAndRefreshesCapabilities(t *testing.T) {
 		t.Fatalf("expected pinned incarnation 'incarnation-late', got %q (err=%v)", incarnation, err)
 	}
 
-	// Now Docker starts on the node without restarting zakura-agent; detail probe refreshes capabilities.
+	// A periodic refresh observes Docker starting without an agent restart.
 	dockerOK.Store(true)
+	runner, err := h.hub.get("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.refreshRunnerSession(t.Context(), runner); err != nil {
+		t.Fatal(err)
+	}
 	w = call(http.MethodGet, "/runtime-nodes/node/detail", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("node detail failed: %d %s", w.Code, w.Body.String())
@@ -103,8 +110,14 @@ func TestWorkspaceDiskPinsUnpinnedNodeAndRefreshesCapabilities(t *testing.T) {
 	if err := d.DB.QueryRow(`SELECT incarnation, capabilities_json FROM runtime_nodes WHERE id='node'`).Scan(&incarnation, &caps); err != nil {
 		t.Fatal(err)
 	}
-	if incarnation != "incarnation-late" || !strings.Contains(caps, `"docker":true`) || !strings.Contains(caps, `"workspaceProtocolV2":true`) {
-		t.Fatalf("expected refreshed capabilities with pinned incarnation, got incarnation=%q caps=%s", incarnation, caps)
+	var detail struct {
+		Node struct{ Capabilities map[string]bool }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || !detail.Node.Capabilities["docker"] || !detail.Node.Capabilities["workspaceProtocolV2"] {
+		t.Fatalf("missing live capabilities: %s", w.Body.String())
+	}
+	if incarnation != "incarnation-late" || strings.Contains(caps, `"docker"`) || strings.Contains(caps, `"workspaceProtocolV2"`) {
+		t.Fatalf("expected only a durable identity and stable capabilities, got incarnation=%q caps=%s", incarnation, caps)
 	}
 }
 

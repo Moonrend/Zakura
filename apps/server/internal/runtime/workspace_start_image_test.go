@@ -116,8 +116,11 @@ func TestRetiredLocalNodeIsNeverExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
-	node := map[string]any{"id": "local", "status": "online"}
-	h.projectRuntimeNode(node)
+	var record runnerRecord
+	if err := d.Gorm.Where("id=?", "local").Take(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	node := h.projectRuntimeNode(record)
 	if node["status"] != "offline" || node["executable"] != false {
 		t.Fatal(node)
 	}

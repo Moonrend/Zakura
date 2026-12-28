@@ -42,6 +42,7 @@ type Dependencies struct {
 	OAuthPublicKey         func(context.Context) (*rsa.PublicKey, error)
 	HTTPClient             *http.Client
 	ResolveIPs             func(context.Context, string) ([]net.IP, error)
+	LiveRunners            func() []RunnerPresence
 	BeforeTenantDelete     func(context.Context, string) error
 	AfterMemberRemoved     func(context.Context, string, string) error
 	OnTenantCreated        func(context.Context, string)

@@ -4,7 +4,6 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -881,37 +880,14 @@ func (h *handler) putProjectInstructions(w http.ResponseWriter, r *http.Request)
 
 func (h *handler) listRuntimeNodes(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	var ms []models.RuntimeNode
+	var ms []runnerRecord
 	if e := h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND kind<>'local'", p.TenantID).Order("is_shared, name").Find(&ms).Error; e != nil {
 		statusErr(w, e)
 		return
 	}
-	if h.hub != nil {
-		refreshed := false
-		now := h.store.now()
-		for _, m := range ms {
-			if m.ID == nil || (supportsWorkspaceProtocol(m.CapabilitiesJSON) && strings.Contains(m.CapabilitiesJSON, `"docker":true`)) {
-				continue
-			}
-			if updated := parseTime(m.UpdatedAt); !updated.IsZero() && now.Sub(updated) < 3*time.Second {
-				continue
-			}
-			if session, err := h.hub.get(*m.ID); err == nil {
-				refreshCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				if h.refreshRunnerSession(refreshCtx, session) == nil {
-					refreshed = true
-				}
-				cancel()
-			}
-		}
-		if refreshed {
-			_ = h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND kind<>'local'", p.TenantID).Order("is_shared, name").Find(&ms).Error
-		}
-	}
 	out := make([]map[string]any, 0, len(ms))
 	for _, m := range ms {
-		x := runtimeNodeFromModel(m)
-		h.projectRuntimeNode(x)
+		x := h.projectRuntimeNode(m)
 		h.redactRuntimeNode(p, x)
 		if m.IsShared {
 			x["access"] = "shared"
@@ -933,28 +909,12 @@ func runtimeNodeFromModel(m models.RuntimeNode) map[string]any {
 	}
 	return map[string]any{"id": id, "name": m.Name, "slug": m.Slug, "kind": m.Kind, "status": m.Status, "endpoint": m.Endpoint, "capabilities": json.RawMessage(m.CapabilitiesJSON), "hostInfo": json.RawMessage(m.HostInfoJSON), "storageRoot": m.StorageRoot, "agentVersion": m.AgentVersion, "lastSeenAt": lastSeen, "labels": json.RawMessage(m.LabelsJSON), "isShared": m.IsShared, "createdAt": parseTime(m.CreatedAt), "updatedAt": parseTime(m.UpdatedAt)}
 }
-func scanRuntimeNode(row interface{ Scan(...any) error }) (map[string]any, error) {
-	var id, name, slug, kind, status, storage, caps, host, labels string
-	var endpoint, version *string
-	var seen sql.NullString
-	var shared bool
-	var c, u flexibleTime
-	e := row.Scan(&id, &name, &slug, &kind, &status, &endpoint, &caps, &host, &storage, &version, &seen, &labels, &shared, &c, &u)
-	return map[string]any{"id": id, "name": name, "slug": slug, "kind": kind, "status": status, "endpoint": endpoint, "capabilities": json.RawMessage(caps), "hostInfo": json.RawMessage(host), "storageRoot": storage, "agentVersion": version, "lastSeenAt": seen.String, "labels": json.RawMessage(labels), "isShared": shared, "createdAt": c.Time, "updatedAt": u.Time}, e
-}
 func (h *handler) getRuntimeNode(w http.ResponseWriter, r *http.Request) {
-	var m models.RuntimeNode
-	e := h.deps.Gorm.WithContext(r.Context()).Where("(tenant_id = ? OR is_shared = true) AND id = ?", principal(r).TenantID, chi.URLParam(r, "id")).Take(&m).Error
-	if errors.Is(e, gorm.ErrRecordNotFound) {
-		e = ErrNotFound
-	}
-	if e != nil {
-		statusErr(w, e)
+	node, err := h.getRuntimeNodeMap(r)
+	if err != nil {
+		statusErr(w, err)
 		return
 	}
-	node := runtimeNodeFromModel(m)
-	h.projectRuntimeNode(node)
-	h.redactRuntimeNode(principal(r), node)
 	httpx.JSON(w, 200, map[string]any{"node": node})
 }
 func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
@@ -1002,7 +962,7 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		createdBy = &p.UserID
 	}
 	nowStr := runtimeTimeString(now)
-	rn := models.RuntimeNode{ID: &id, TenantID: p.TenantID, Name: b.Name, Slug: b.Slug, Kind: b.Kind, Status: "offline", CapabilitiesJSON: validJSON(b.Capabilities, "{}"), HostInfoJSON: "{}", StorageRoot: b.StorageRoot, TokenHash: &hash, LabelsJSON: validJSON(b.Labels, "{}"), IsShared: b.IsShared, CreatedByUserID: createdBy, CreatedAt: nowStr, UpdatedAt: nowStr}
+	rn := models.RuntimeNode{ID: &id, TenantID: p.TenantID, Name: b.Name, Slug: b.Slug, Kind: b.Kind, Status: "offline", CapabilitiesJSON: runnerFields(b.Capabilities, runnerCapabilityFields), HostInfoJSON: "{}", StorageRoot: b.StorageRoot, TokenHash: &hash, LabelsJSON: validJSON(b.Labels, "{}"), IsShared: b.IsShared, CreatedByUserID: createdBy, CreatedAt: nowStr, UpdatedAt: nowStr}
 	if b.Endpoint != "" {
 		rn.Endpoint = &b.Endpoint
 	}
@@ -1080,22 +1040,8 @@ func (h *handler) runtimeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	now := runtimeTimeString(h.store.now())
-	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ?", chi.URLParam(r, "id")).Updates(map[string]any{"agent_version": b.AgentVersion, "capabilities_json": validJSON(b.Capabilities, "{}"), "host_info_json": validJSON(b.HostInfo, "{}"), "last_seen_at": now, "updated_at": now})
-	if res.Error != nil {
-		statusErr(w, res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		statusErr(w, ErrNotFound)
-		return
-	}
-	var node models.RuntimeNode
-	if e := h.deps.Gorm.WithContext(r.Context()).Where("id = ?", chi.URLParam(r, "id")).Take(&node).Error; e != nil {
-		statusErr(w, e)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"node": runtimeNodeFromModel(node)})
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	h.reportRuntimeNode(w, r, chi.URLParam(r, "id"), token, "", runnerInfo{Version: b.AgentVersion, Capabilities: b.Capabilities, HostInfo: b.HostInfo})
 }
 
 var _ = fmt.Sprintf

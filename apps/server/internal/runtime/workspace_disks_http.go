@@ -12,6 +12,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
 	"github.com/go-chi/chi/v5"
+	"gorm.io/gorm"
 )
 
 func (h *handler) workspaceStore() workspaces.Store {
@@ -63,18 +64,16 @@ func (h *handler) listWorkspaceDisks(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) workspaceDiskNode(ctx context.Context, tenant, node string) (*runnerSession, string, error) {
 	var incarnation string
-	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT incarnation FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer')`), node, tenant).Scan(&incarnation); err != nil {
+	var generation int64
+	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT incarnation,connection_generation FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE) AND kind IN ('server','computer')`), node, tenant).Scan(&incarnation, &generation); err != nil {
 		return nil, "", err
 	}
 	if strings.HasPrefix(incarnation, "legacy:") || (incarnation != "" && !protocol.ValidIdentity(incarnation)) {
 		return nil, "", workspaces.ErrUnverified
 	}
-	if h.hub == nil {
+	runner := h.hub.current(node, generation)
+	if runner == nil {
 		return nil, "", errors.New("runtime node agent is offline")
-	}
-	runner, err := h.hub.get(node)
-	if err != nil {
-		return nil, "", err
 	}
 	var info struct {
 		Capabilities struct {
@@ -122,19 +121,31 @@ func (h *handler) pinEmptyWorkspaceNodeIncarnation(ctx context.Context, runner *
 	if err := h.syncWorkspaceRevocations(ctx, runner); err != nil {
 		return "", err
 	}
-	now := runtimeTimeString(h.store.now())
-	res, err := h.deps.DB.ExecContext(ctx, h.deps.Rebind(`UPDATE runtime_nodes SET incarnation=?,updated_at=? WHERE id=? AND kind IN ('server','computer') AND incarnation=''`), identity.Incarnation, now, node)
-	if err != nil {
-		return "", err
+	// Recheck the live installation, token and socket generation at the write
+	// as well. A racing periodic probe may only pin the very same identity.
+	runner.refreshMu.Lock()
+	defer runner.refreshMu.Unlock()
+	if current, err := h.hub.get(node); err != nil || current != runner {
+		return "", workspaces.ErrTargetRevoked
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		var current string
-		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT incarnation FROM runtime_nodes WHERE id=? AND kind IN ('server','computer')`), node).Scan(&current); err != nil {
+	bound := runner.binding(ctx, runner.generation).Where("kind IN ('server','computer')")
+	res := bound.Session(&gorm.Session{}).Where("incarnation=''").UpdateColumns(map[string]any{"incarnation": identity.Incarnation, "updated_at": runtimeTimeString(h.store.now())})
+	if res.Error != nil {
+		return "", res.Error
+	}
+	if res.RowsAffected == 0 {
+		var matches int64
+		if err := bound.Where("incarnation=?", identity.Incarnation).Count(&matches).Error; err != nil {
 			return "", err
 		}
-		if current != identity.Incarnation {
+		if matches != 1 {
 			return "", workspaces.ErrUnverified
 		}
+	}
+	if previous := runner.info.Load(); previous != nil {
+		pinned := *previous
+		pinned.incarnation = identity.Incarnation
+		runner.info.Store(&pinned)
 	}
 	return identity.Incarnation, nil
 }
