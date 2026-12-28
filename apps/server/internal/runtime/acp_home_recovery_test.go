@@ -2,9 +2,11 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +62,7 @@ func TestACPHomeLegacyConflictReleasesDevice(t *testing.T) {
 	if !errors.Is(err, errACPManagedConflict) {
 		t.Fatal("known conflict stranded the device lock")
 	}
+	assertACPHomeReleased(t, r)
 }
 
 func TestACPHomeRecoverySeparation(t *testing.T) {
@@ -173,4 +176,64 @@ func TestACPHomeConcurrentChangeAfterIntent(t *testing.T) {
 	if !errors.Is(err, errACPManagedConflict) || pending || fixture.files[path] != "custom" {
 		t.Fatal("racing edit lost or confirmed operation quarantined", err)
 	}
+}
+
+func assertACPHomeReleased(t *testing.T, r *deviceTestRig) {
+	t.Helper()
+	var n int
+	err := r.h.deps.DB.QueryRow(`SELECT (SELECT count(*) FROM acp_profile_auth_locks WHERE space_id=? AND profile_id='codex')+(SELECT count(*) FROM computer_workspace_shared_leases WHERE space_id=?)`, r.space.ID, r.space.ID).Scan(&n)
+	if err != nil || n != 0 {
+		t.Fatal("unexpected auth or infrastructure claim", n, err)
+	}
+}
+
+func TestACPHomeManualBridgeReleasesOnConflict(t *testing.T) {
+	r := newDeviceTestRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	target, err := r.h.resolveACPLogin(ctx, "tenant", r.space.ID, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.ticket.Nonce = "manual-fixture"
+	if err := r.h.acquireACPAuthLock(ctx, "tenant", r.space.ID, "codex", "terminal-pending", target.ticket.Nonce, time.Minute, target.exec); err != nil {
+		t.Fatal(err)
+	}
+	r.fs.put("/.zakura/acp/codex/home/.codex/config.toml", `model_provider="private-fixture"`)
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	bridge := &workspaceBridge{conn: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))}
+	done := make(chan struct{})
+	go func() { defer close(done); r.h.bridgeACPLogin(ctx, bridge, target) }()
+	text, err := readRunnerServerText(bufio.NewReader(client))
+	if err != nil || !strings.Contains(text, ".codex/config.toml") || strings.Contains(text, "private-fixture") {
+		t.Fatal("unsafe terminal conflict", err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("bridge did not finish")
+	}
+	assertACPHomeReleased(t, r)
+}
+
+func TestACPHomeExclusiveCreateRequiredAndRacingLogin(t *testing.T) {
+	r := newDeviceTestRig(t)
+	ctx := context.Background()
+	r.noCreate.Store(true)
+	if _, err := r.h.startACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex"); !errors.Is(err, errACPPrivateCreateRequired) {
+		t.Fatal("old Runner accepted", err)
+	}
+	assertACPHomeReleased(t, r)
+	r.noCreate.Store(false)
+	a := r.start(t)
+	r.racingLogin.Store(true)
+	r.advance(6 * time.Second)
+	a, err := r.h.pollACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
+	if err != nil || a.Status != "error" || !strings.Contains(a.Error, ".codex/auth.json") || r.fs.files["/.zakura/acp/codex/home/.codex/auth.json"] != "concurrent-login" {
+		t.Fatal("concurrent account not preserved", err)
+	}
+	assertACPHomeReleased(t, r)
 }

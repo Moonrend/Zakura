@@ -25,18 +25,19 @@ func deviceResponse(status int, body string) *http.Response {
 }
 
 type deviceTestRig struct {
-	h         *handler
-	space     Space
-	tick      atomic.Int64
-	writes    atomic.Int64
-	polls     atomic.Int64
-	exchanges atomic.Int64
-	private   atomic.Bool
-	failWrite atomic.Bool
-	mu        sync.Mutex
-	auth      map[string]any
-	poll      func(*http.Request) (*http.Response, error)
-	fs        *acpHomeFixture
+	noCreate, racingLogin atomic.Bool
+	h                     *handler
+	space                 Space
+	tick                  atomic.Int64
+	writes                atomic.Int64
+	polls                 atomic.Int64
+	exchanges             atomic.Int64
+	private               atomic.Bool
+	failWrite             atomic.Bool
+	mu                    sync.Mutex
+	auth                  map[string]any
+	poll                  func(*http.Request) (*http.Response, error)
+	fs                    *acpHomeFixture
 }
 
 func newDeviceTestRig(t *testing.T) *deviceTestRig {
@@ -56,7 +57,7 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 	rig.h = builtinToolHarness(t, d, "rnr_device-codex", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateCreateV1": true, "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateCreateV1": !rig.noCreate.Load(), "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
 		case "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.mkdir", "host.fs.remove":
 			return rig.fs.run(method, params)
 		case "host.fs.write":
@@ -77,6 +78,9 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 			rig.mu.Unlock()
 			if rig.failWrite.Load() {
 				return nil, fmt.Errorf("unconfirmed fixture write")
+			}
+			if rig.racingLogin.Load() {
+				rig.fs.put(params["path"].(string), "concurrent-login")
 			}
 			if _, exists := rig.fs.files[params["path"].(string)]; exists {
 				return map[string]any{"created": false}, nil
