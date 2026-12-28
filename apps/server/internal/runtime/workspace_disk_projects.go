@@ -8,10 +8,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// Project metadata belongs to the Space; directory presence belongs to a disk.
-// Read the accepted instance once, then record only a successful node inventory.
-// Offline and failed inventories must not turn unknown files into absent files.
-func (h *handler) projectDiskPresence(ctx context.Context, tenant, space string, projects []models.SpaceProject) (map[string]bool, error) {
+type projectInventory struct {
+	diskID  string
+	present map[string]bool
+}
+
+// Directory presence is a live view of the accepted disk. Only explicit project
+// mutations record associations, never a listing or a failed probe.
+func (h *handler) projectDiskPresence(ctx context.Context, tenant, space string, projects []models.SpaceProject) (*projectInventory, error) {
 	accepted, ok := ctx.Value(workspaceRequestTargetKey{}).(Space)
 	if !ok || accepted.TenantID != tenant || accepted.ID != space {
 		var err error
@@ -25,7 +29,7 @@ func (h *handler) projectDiskPresence(ctx context.Context, tenant, space string,
 		for _, project := range projects {
 			present[project.Slug] = accepted.WorkspaceGeneration == 0 && project.HasWorkspace
 		}
-		return present, nil
+		return &projectInventory{present: present}, nil
 	}
 	ctx = context.WithValue(ctx, workspaceRequestTargetKey{}, accepted)
 	exec, err := h.resolveServerComputer(ctx, tenant, space)
@@ -51,31 +55,31 @@ func (h *handler) projectDiskPresence(ctx context.Context, tenant, space string,
 			present[entry.Name] = true
 		}
 	}
-	err = h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockWorkspaceInstance(tx, tenant, space, accepted.CurrentWorkspaceInstanceID, accepted.WorkspaceGeneration); err != nil {
-			return err
-		}
-		for _, project := range projects {
-			if project.ID == nil {
-				continue
-			}
-			if err := h.saveProjectDiskPresence(tx, tenant, space, exec.workspace.Target.DiskID, *project.ID, project.Slug, present[project.Slug]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return present, err
+	// Recheck the target after the RPC. Read-only callers need the same
+	// generation fence as mutations, without taking a write lock on the space.
+	var matches int64
+	q := matchingWorkspaceInstance(h.deps.Gorm.WithContext(ctx), tenant, space, accepted.CurrentWorkspaceInstanceID, accepted.WorkspaceGeneration)
+	if err := q.Count(&matches).Error; err != nil {
+		return nil, err
+	}
+	if matches != 1 {
+		return nil, workspaces.ErrTargetRevoked
+	}
+	return &projectInventory{diskID: exec.workspace.Target.DiskID, present: present}, nil
 }
 
-func lockWorkspaceInstance(tx *gorm.DB, tenant, space string, instance *string, generation int64) error {
+func matchingWorkspaceInstance(tx *gorm.DB, tenant, space string, instance *string, generation int64) *gorm.DB {
 	q := tx.Table("spaces").Where("tenant_id=? AND id=? AND deletion_pending=FALSE AND workspace_generation=?", tenant, space, generation)
 	if instance == nil {
 		q = q.Where("current_workspace_instance_id IS NULL")
 	} else {
 		q = q.Where("current_workspace_instance_id=?", *instance)
 	}
-	result := q.UpdateColumn("workspace_generation", generation)
+	return q
+}
+
+func lockWorkspaceInstance(tx *gorm.DB, tenant, space string, instance *string, generation int64) error {
+	result := matchingWorkspaceInstance(tx, tenant, space, instance, generation).UpdateColumn("workspace_generation", generation)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -86,13 +90,14 @@ func lockWorkspaceInstance(tx *gorm.DB, tenant, space string, instance *string, 
 }
 
 func (h *handler) saveProjectDiskPresence(tx *gorm.DB, tenant, space, disk, project, slug string, present bool) error {
-	if err := tx.Exec("DELETE FROM workspace_disk_projects WHERE tenant_id=? AND space_id=? AND disk_id=? AND project_id=?", tenant, space, disk, project).Error; err != nil {
-		return err
-	}
 	if !present {
-		return nil
+		return tx.Exec("DELETE FROM workspace_disk_projects WHERE tenant_id=? AND space_id=? AND disk_id=? AND project_id=?", tenant, space, disk, project).Error
 	}
-	return tx.Exec("INSERT INTO workspace_disk_projects(tenant_id,space_id,disk_id,project_id,path,verified_at) VALUES(?,?,?,?,?,?)", tenant, space, disk, project, projectRemotePath(slug), runtimeTimeString(h.store.now())).Error
+	return tx.Exec(`INSERT INTO workspace_disk_projects(tenant_id,space_id,disk_id,project_id,path,verified_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(disk_id,project_id) DO UPDATE SET path=excluded.path,verified_at=excluded.verified_at
+		WHERE workspace_disk_projects.tenant_id=excluded.tenant_id AND workspace_disk_projects.space_id=excluded.space_id
+		AND (workspace_disk_projects.path<>excluded.path OR workspace_disk_projects.verified_at IS NULL)`,
+		tenant, space, disk, project, projectRemotePath(slug), runtimeTimeString(h.store.now())).Error
 }
 
 func projectIntentMatches(in projectIntent, instance *string, generation int64) bool {

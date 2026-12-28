@@ -714,14 +714,14 @@ func (h *handler) listProjects(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	presence, e := h.projectDiskPresence(r.Context(), p.TenantID, space, ms)
+	inventory, e := h.projectDiskPresence(r.Context(), p.TenantID, space, ms)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	out := make([]map[string]any, 0, len(ms))
 	for _, m := range ms {
-		m.HasWorkspace = presence[m.Slug]
+		m.HasWorkspace = inventory.present[m.Slug]
 		item := projectDTO(m)
 		item["createdAt"], item["updatedAt"] = parseTime(m.CreatedAt), parseTime(m.UpdatedAt)
 		out = append(out, item)
@@ -800,12 +800,25 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	presence, e := h.projectDiskPresence(r.Context(), p.TenantID, space, []models.SpaceProject{sp})
+	ctx := context.WithValue(r.Context(), workspaceRequestTargetKey{}, accepted)
+	inventory, e := h.projectDiskPresence(ctx, p.TenantID, space, []models.SpaceProject{sp})
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
-	sp.HasWorkspace = presence[sp.Slug]
+	sp.HasWorkspace = inventory.present[sp.Slug]
+	if sp.HasWorkspace && inventory.diskID != "" {
+		e = h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockWorkspaceInstance(tx, p.TenantID, space, accepted.CurrentWorkspaceInstanceID, accepted.WorkspaceGeneration); err != nil {
+				return err
+			}
+			return h.saveProjectDiskPresence(tx, p.TenantID, space, inventory.diskID, id, sp.Slug, true)
+		})
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"project": projectDTO(sp)})
 }
 func (h *handler) patchProject(w http.ResponseWriter, r *http.Request) {

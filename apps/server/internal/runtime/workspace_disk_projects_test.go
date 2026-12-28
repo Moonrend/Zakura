@@ -99,7 +99,33 @@ func TestWorkspaceDiskProjectsFollowDiskAndFenceOldIntents(t *testing.T) {
 			t.Fatalf("incorrect disk presence: %#v", project)
 		}
 	}
-	assertPresence(true)
+	// The SQLite fixture has a single connection. Count all modified rows,
+	// including the no-op space lock, even for writes outside GORM.
+	changes := func() int64 {
+		t.Helper()
+		var n int64
+		if err := d.DB.QueryRow(`SELECT total_changes()`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := changes()
+	for range 10 {
+		assertPresence(true)
+	}
+	if delta := changes() - before; delta != 0 {
+		t.Fatalf("project list x10 modified %d rows", delta)
+	}
+	mu.Lock()
+	delete(directories[old.DiskID], "demo")
+	mu.Unlock()
+	assertPresence(false)
+	if delta := changes() - before; delta != 0 {
+		t.Fatalf("observing an absent directory modified %d rows", delta)
+	}
+	mu.Lock()
+	directories[old.DiskID]["demo"] = true
+	mu.Unlock()
 	oldSpace, _ := h.store.GetSpace(ctx, "tenant", space.ID)
 	oldCtx := context.WithValue(ctx, workspaceRequestTargetKey{}, oldSpace)
 	oldIntent, err := h.reserveProjectIntent(oldCtx, "tenant", space.ID, projectIntent{ID: "old-rename", Kind: "update", Slug: "demo", Next: "renamed", HasWorkspace: true, WantWorkspace: true, Updates: map[string]any{"slug": "renamed"}})

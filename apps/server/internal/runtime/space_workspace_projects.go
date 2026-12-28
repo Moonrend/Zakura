@@ -367,12 +367,12 @@ func (h *handler) mutateProject(w http.ResponseWriter, r *http.Request, remove b
 		statusErr(w, err)
 		return
 	}
-	presence, err := h.projectDiskPresence(r.Context(), tenant, space, []models.SpaceProject{existing})
+	inventory, err := h.projectDiskPresence(r.Context(), tenant, space, []models.SpaceProject{existing})
 	if err != nil {
 		statusErr(w, err)
 		return
 	}
-	existing.HasWorkspace = presence[slug]
+	existing.HasWorkspace = inventory.present[slug]
 	in := projectIntent{ID: h.store.id(), Kind: "update", Slug: slug, Next: slug, HasWorkspace: existing.HasWorkspace, WantWorkspace: existing.HasWorkspace, Updates: map[string]any{}}
 	if remove {
 		in.Kind = "delete"
