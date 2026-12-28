@@ -3,15 +3,16 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 // A real binary and temporary control plane exercise the generated CLI contract
 // without installing a service, binding a real node or contacting Docker.
 func TestRunnerDownloadedAgentConnects(t *testing.T) {
+	t.Setenv("ZAKURA_DEV_HTTP", "")
 	d := testDeps(t)
+	d.DevHTTP = false
 	seedTenant(t, d, "tenant")
 	token := "rnr_downloaded-fixture"
 	sum := sha256.Sum256([]byte(token))
@@ -44,8 +47,18 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/api/runtime-nodes/hub", h.runnerHubHTTP)
 	router.Get("/api/runtime-nodes/agent-binaries/{os}/{arch}", h.runtimeAgentBinary)
-	server := httptest.NewServer(router)
-	defer server.Close()
+	pki := newNodePKI(t)
+	_, clientPath := pki.client(t, "fixture", time.Now().Add(time.Hour))
+	server := testTLSServer(t, router, pki.public)
+	var upgrades atomic.Int32
+	hub := testTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS.Version != tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 {
+			t.Error("unverified connection")
+			return
+		}
+		upgrades.Add(1)
+		router.ServeHTTP(w, r)
+	}), pki.hub)
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/runtime-nodes/agent-binaries/%s/%s", server.URL, goruntime.GOOS, goruntime.GOARCH), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	response, err := server.Client().Do(req)
@@ -69,8 +82,8 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root := t.TempDir()
-	process := exec.CommandContext(ctx, dest, "-server", server.URL, "-token", token, "-kind", "computer", "-data", root)
-	process.Env = append(os.Environ(), "ZAKURA_SANDBOX_ENABLED=0", "ZAKURA_DOCKER="+filepath.Join(t.TempDir(), "no-docker"))
+	process := exec.CommandContext(ctx, dest, "-server", hub.URL, "-kind", "computer", "-data", root)
+	process.Env = append(os.Environ(), "ZAKURA_AGENT_TOKEN="+token, "ZAKURA_AGENT_CA_FILE="+pki.trust, "ZAKURA_AGENT_CERT_FILE="+clientPath, "ZAKURA_AGENT_KEY_FILE="+clientPath, "ZAKURA_SANDBOX_ENABLED=0", "ZAKURA_DOCKER="+filepath.Join(t.TempDir(), "no-docker"))
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +169,26 @@ func TestRunnerDownloadedAgentConnects(t *testing.T) {
 	if err := session.call(context.Background(), "host.exec", map[string]any{"command": command}, &result); err != nil || result.Stdout == "" {
 		t.Fatalf("exec: %#v %v", result, err)
 	}
-	cancel()
+	if upgrades.Load() != 1 {
+		t.Fatal("RPC opened extra connections")
+	}
+	start := time.Now()
+	session.close(fmt.Errorf("test disconnection"))
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatal("no reconnect after TLS close")
+		case <-tick.C:
+			next, err := h.hub.get("fixture")
+			if err != nil || next == session {
+				continue
+			}
+			if err = next.call(ctx, "sys.info", map[string]any{}, &info); err != nil || upgrades.Load() != 2 {
+				t.Fatalf("reconnect: %d upgrades, %v", upgrades.Load(), err)
+			}
+			t.Logf("TLS 1.3 mTLS: %d upgrades; reconnect to successful RPC: %s", upgrades.Load(), time.Since(start))
+			cancel()
+			return
+		}
+	}
 }

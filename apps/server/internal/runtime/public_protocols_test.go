@@ -218,22 +218,13 @@ func TestPublicRunnerTokenRoutes(t *testing.T) {
 	if response.StatusCode != http.StatusOK || body["node"] == nil {
 		t.Fatalf("heartbeat: %d %#v", response.StatusCode, body)
 	}
-	install, err := http.Get(server.URL + "/api/runtime-nodes/node/install.sh?token=" + url.QueryEscape(token) + "&kind=server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	installBody, _ := io.ReadAll(install.Body)
-	install.Body.Close()
-	if install.StatusCode != http.StatusOK || !bytes.Contains(installBody, []byte("ZAKURA_AGENT_TOKEN")) || !bytes.Contains(installBody, []byte(token)) {
-		t.Fatalf("install: %d %s", install.StatusCode, installBody)
-	}
-	invalid, err := http.Get(server.URL + "/api/runtime-nodes/node/install.sh?token=rnr_wrong")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer invalid.Body.Close()
-	if invalid.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("invalid install status %d", invalid.StatusCode)
+	for _, script := range []string{"install.sh", "install.ps1", "bootstrap.sh"} {
+		req := httptest.NewRequest(http.MethodGet, "https://example.test/api/runtime-nodes/node/"+script+"?token="+url.QueryEscape(token)+"&kind=server", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), token) || w.Header().Get("Location") != "" {
+			t.Fatalf("%s accepted or reflected a URL credential: %d", script, w.Code)
+		}
 	}
 }
 

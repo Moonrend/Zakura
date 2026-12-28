@@ -40,19 +40,25 @@ func newRunnerToken() (string, string, error) {
 	return token, hex.EncodeToString(sum[:]), nil
 }
 
-func (h *handler) authorizeRunnerNode(r *http.Request, nodeID string, allowQuery bool) bool {
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if allowQuery && token == "" {
-		token = strings.TrimSpace(r.URL.Query().Get("token"))
+func (h *handler) authorizeRunnerNode(r *http.Request, nodeID string) bool {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(r.Header.Values("Authorization")) != 1 {
+		return false
 	}
-	if !strings.HasPrefix(token, "rnr_") || len(token) > 4096 {
+	for key := range query {
+		if strings.EqualFold(key, "token") {
+			return false
+		}
+	}
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || !strings.HasPrefix(token, "rnr_") || len(token) > 4096 {
 		return false
 	}
 	sum := sha256.Sum256([]byte(token))
 	var expectedRow struct {
 		TokenHash string `gorm:"column:token_hash"`
 	}
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("token_hash").Where("id = ? AND token_hash IS NOT NULL AND kind<>'local'", nodeID).Take(&expectedRow).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Select("token_hash").Where("id = ? AND token_hash IS NOT NULL AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", nodeID).Take(&expectedRow).Error; err != nil {
 		return false
 	}
 	expected := expectedRow.TokenHash
@@ -67,11 +73,24 @@ func (h *handler) registerRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	if b.Token == "" {
-		b.Token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if auth := r.Header.Values("Authorization"); len(auth) != 0 {
+		if len(auth) != 1 || b.Token != "" || !strings.HasPrefix(auth[0], "Bearer ") {
+			httpx.Error(w, 400, "ambiguous node authorization")
+			return
+		}
+		b.Token = strings.TrimPrefix(auth[0], "Bearer ")
 	}
 	if !strings.HasPrefix(b.Token, "rnr_") || len(b.Token) > 4096 {
 		httpx.Error(w, 400, "token (rnr_*) is required")
+		return
+	}
+	// Constrain the existing token lookup to the authenticated node, including
+	// legacy requests without an explicit ID.
+	if b.ID == "" && r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && len(r.TLS.PeerCertificates[0].URIs) == 1 {
+		b.ID = strings.TrimPrefix(r.TLS.PeerCertificates[0].URIs[0].String(), "spiffe://zakura/node/")
+	}
+	if !h.runnerIdentity(r, "node", b.ID) || r.URL.RawQuery != "" {
+		httpx.Error(w, http.StatusForbidden, "node registration denied")
 		return
 	}
 	if strings.TrimSpace(b.Endpoint) == "" {
@@ -152,11 +171,28 @@ func (h *handler) runtimeAgentBinary(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid platform")
 		return
 	}
-	if !h.authorizedBinaryTicket(r, osName, arch) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		httpx.Error(w, 401, "unauthorized")
+		return
+	}
+	if query.Has("ticket") {
+		if len(r.Header.Values("Authorization")) != 0 || len(query) != 2 || len(query["ticket"]) != 1 || len(query["expires"]) != 1 || !h.authorizedBinaryTicket(r, osName, arch) {
+			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	} else {
+		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		sum := sha256.Sum256([]byte(token))
 		var count int64
-		if !strings.HasPrefix(token, "rnr_") || len(token) > 4096 || h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("token_hash = ? AND kind<>'local'", hex.EncodeToString(sum[:])).Count(&count).Error != nil || count == 0 {
+		validQuery := len(query) == 0 || len(query) == 1 && len(query["version"]) == 1
+		if !validQuery || !bearer || len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(token, "rnr_") || len(token) > 4096 {
+			httpx.Error(w, 401, "unauthorized")
+			return
+		}
+		err = h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").
+			Where("token_hash = ? AND kind<>'local' AND NOT EXISTS (SELECT 1 FROM node_installations WHERE node_id=runtime_nodes.id)", hex.EncodeToString(sum[:])).Count(&count).Error
+		if err != nil || count == 0 {
 			httpx.Error(w, 401, "unauthorized")
 			return
 		}
@@ -257,27 +293,42 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	if kind != "server" {
 		kind = "computer"
 	}
-	base := strings.TrimRight(h.deps.PublicURL, "/")
-	query := "?token=" + url.QueryEscape(token) + "&kind=" + kind
+	query := "?kind=" + kind
 	enableTailscale := tailscaleLoginServer != ""
 	var tsHostname any
-	tailscaleSetup := ""
 	if enableTailscale {
 		tsHostname = runnerTailscaleHostname(slug)
 		query += "&tailscale=1"
 	}
-	bootstrap := base + "/api/runtime-nodes/" + url.PathEscape(id) + "/bootstrap.sh" + query
-	script := runnerShellInstaller(base, token, kind, tailscaleSetup)
-	curlCmd := "curl -fsSL "
-	if u, err := url.Parse(base); err == nil && (strings.EqualFold(u.Hostname(), "localhost") || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
-		curlCmd = "curl --noproxy 'localhost,127.0.0.1,::1' -fsSL "
+	pkg := map[string]any{"compose": "", "filename": "install.sh", "script": "", "dockerRun": "", "enableTailscale": enableTailscale, "tsHostname": tsHostname, "slug": slug, "hasAuthKey": enableTailscale, "meshConnected": enableTailscale, "needsReinstall": false}
+	control, server, ok := h.runnerInstallURLs()
+	if !ok {
+		return pkg // No legacy HTTP command, even in local development.
 	}
-	return map[string]any{"compose": "", "filename": "install.sh", "script": script, "dockerRun": "", "enableTailscale": enableTailscale, "tsHostname": tsHostname, "slug": slug, "hasAuthKey": enableTailscale, "meshConnected": enableTailscale, "bootstrapUrl": bootstrap, "installCurl": curlCmd + shellQuote(bootstrap) + " | sudo sh", "installShUrl": bootstrap, "installPs1Url": base + "/api/runtime-nodes/" + url.PathEscape(id) + "/install.ps1?token=" + url.QueryEscape(token) + "&kind=" + kind, "needsReinstall": false}
+	base := control + "/api/runtime-nodes/" + url.PathEscape(id)
+	shURL, psURL := base+"/install.sh"+query, base+"/install.ps1?kind="+kind
+	pkg["nodeId"], pkg["installToken"] = id, token
+	pkg["bootstrapUrl"] = base + "/bootstrap.sh" + query
+	pkg["installShUrl"], pkg["installPs1Url"] = shURL, psURL
+	pkg["installCurl"], pkg["installPs1"] = install.ShellCommand(shURL), install.PowerShellCommand(psURL)
+	pkg["script"] = runnerShellInstaller(control, server, kind, "")
+	return pkg
+}
+
+func validRunnerInstallURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\ \t\r\n")
+}
+
+func (h *handler) runnerInstallURLs() (control, server string, ok bool) {
+	control = strings.TrimRight(h.deps.PublicURL, "/")
+	server = strings.TrimRight(h.runnerServerURL(), "/")
+	return control, server, validRunnerInstallURL(control) && validRunnerInstallURL(server)
 }
 
 func (h *handler) runnerTailscaleMeta(ctx context.Context, tenantID string) (string, bool) {
 	resolved := h.loadPlatformHeadscaleResolved(ctx)
-	if !resolved.Enabled {
+	if !resolved.Enabled || !validRunnerInstallURL(resolved.URL) {
 		return "", false
 	}
 	integration := h.loadPlatformIntegration(ctx, tenantID)
@@ -316,6 +367,9 @@ func (h *handler) runnerTailscalePrelude(ctx context.Context, nodeID string) str
 		return ""
 	}
 	resolved := h.loadPlatformHeadscaleResolved(ctx)
+	if !validRunnerInstallURL(resolved.URL) {
+		return ""
+	}
 	client := h.headscaleClientFor(resolved)
 	if client == nil {
 		return ""
@@ -327,7 +381,9 @@ func (h *handler) runnerTailscalePrelude(ctx context.Context, nodeID string) str
 	if e != nil {
 		return ""
 	}
-	return fmt.Sprintf("if ! command -v tailscale >/dev/null 2>&1; then\n  curl -fsSL https://tailscale.com/install.sh | sh\nfi\ntailscale up --login-server=%q --authkey=%q --hostname=%q --accept-routes || true\n", resolved.URL, created.Key, runnerTailscaleHostname(row.Slug))
+	return fmt.Sprintf(`command -v tailscale >/dev/null 2>&1 || { echo 'Install Tailscale first' >&2; exit 1; }
+printf '%%s\n' %s > "$tmp/ts-key"
+tailscale up --login-server=%s --auth-key="file:$tmp/ts-key" --hostname=%s --accept-routes`, shellQuote(created.Key), shellQuote(resolved.URL), shellQuote(runnerTailscaleHostname(row.Slug)))
 }
 
 // projectRuntimeNode derives reachability from the actual execution channel,
@@ -355,8 +411,10 @@ func (h *handler) projectRuntimeNode(record runnerRecord) map[string]any {
 	return node
 }
 
-func runnerShellInstaller(server, token, kind, prelude string) string {
-	return "#!/bin/sh\nset -eu\nexport ZAKURA_AGENT_SERVER=" + shellQuote(server) + "\nexport ZAKURA_AGENT_TOKEN=" + shellQuote(token) + "\nexport ZAKURA_AGENT_KIND=" + shellQuote(kind) + "\n" + prelude + install.Shell
+func runnerShellInstaller(control, server, kind, prelude string) string {
+	return "#!/bin/sh\nset +x\nset -eu\nexport ZAKURA_AGENT_SERVER=" + shellQuote(server) +
+		"\nexport ZAKURA_AGENT_DOWNLOAD_BASE=" + shellQuote(control+"/api/runtime-nodes/agent-binaries") +
+		"\nexport ZAKURA_AGENT_KIND=" + shellQuote(kind) + "\n" + strings.Replace(install.Shell, "# ZAKURA_AGENT_MESH_SETUP", prelude, 1)
 }
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
@@ -416,55 +474,55 @@ func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 	h.redactRuntimeNode(p, node)
 	return node, nil
 }
-func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
-	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id"), true) {
+
+func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request) (control, server, kind string, ok bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.TLS == nil || !h.authorizeRunnerNode(r, chi.URLParam(r, "id")) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	token := strings.TrimSpace(r.URL.Query().Get("token"))
-	if token == "" {
-		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	control, server, ok = h.runnerInstallURLs()
+	if !ok {
+		http.Error(w, "HTTPS installation URLs required", http.StatusServiceUnavailable)
+		return
 	}
-	kind := "computer"
+	kind = "computer"
 	if r.URL.Query().Get("kind") == "server" {
 		kind = "server"
+	}
+	return
+}
+
+func (h *handler) runtimeInstallSh(w http.ResponseWriter, r *http.Request) {
+	control, server, kind, ok := h.runnerInstallerRequest(w, r)
+	if !ok {
+		return
 	}
 	tailscalePrelude := ""
 	if r.URL.Query().Get("tailscale") == "1" {
 		tailscalePrelude = h.runnerTailscalePrelude(r.Context(), chi.URLParam(r, "id"))
+		if tailscalePrelude == "" {
+			http.Error(w, "HTTPS mesh installation unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = io.WriteString(w, runnerShellInstaller(strings.TrimRight(h.deps.PublicURL, "/"), token, kind, tailscalePrelude))
+	_, _ = io.WriteString(w, runnerShellInstaller(control, server, kind, tailscalePrelude))
 }
+
 func (h *handler) runtimeInstallPS(w http.ResponseWriter, r *http.Request) {
-	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id"), true) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	control, server, kind, ok := h.runnerInstallerRequest(w, r)
+	if !ok {
 		return
 	}
-	token := strings.TrimSpace(r.URL.Query().Get("token"))
-	if token == "" {
-		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	}
-	kind := "computer"
-	if r.URL.Query().Get("kind") == "server" {
-		kind = "server"
-	}
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	fmt.Fprintf(w, "$env:ZAKURA_AGENT_SERVER = '%s'\n$env:ZAKURA_AGENT_TOKEN = '%s'\n$env:ZAKURA_AGENT_KIND = '%s'\n", strings.ReplaceAll(strings.TrimRight(h.deps.PublicURL, "/"), "'", "''"), strings.ReplaceAll(token, "'", "''"), kind)
+	fmt.Fprintf(w, "$env:ZAKURA_AGENT_SERVER = '%s'\n$env:ZAKURA_AGENT_DOWNLOAD_BASE = '%s/api/runtime-nodes/agent-binaries'\n$env:ZAKURA_AGENT_KIND = '%s'\n", strings.ReplaceAll(server, "'", "''"), strings.ReplaceAll(control, "'", "''"), kind)
 	_, _ = io.WriteString(w, install.PowerShell)
 }
 
 func (h *handler) runtimeBootstrapSh(w http.ResponseWriter, r *http.Request) {
-	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id"), true) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	target := "/api/runtime-nodes/" + url.PathEscape(chi.URLParam(r, "id")) + "/install.sh?" + r.URL.Query().Encode()
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, target, http.StatusFound)
+	h.runtimeInstallSh(w, r)
 }
 
 type runnerUpdateJob struct {
@@ -550,10 +608,8 @@ func (h *handler) runtimeUpdateRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.URL != "" || body.Image != "" || body.SHA256 != "" {
-		target, err := url.Parse(gwOr(body.URL, body.Image))
-		digest, decodeErr := hex.DecodeString(strings.TrimSpace(body.SHA256))
-		if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") || decodeErr != nil || len(digest) != sha256.Size {
-			httpx.Error(w, 400, "自定义升级需要 HTTP(S) 二进制地址和对应文件的 SHA-256")
+		if !validRunnerUpdate(gwOr(body.URL, body.Image), body.SHA256) {
+			httpx.Error(w, 400, "自定义升级需要 HTTPS 二进制地址和对应文件的 SHA-256")
 			return
 		}
 		body.SHA256 = strings.TrimSpace(body.SHA256)

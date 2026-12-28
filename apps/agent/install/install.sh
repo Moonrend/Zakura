@@ -1,17 +1,39 @@
 #!/bin/sh
 # zakura-agent 一键安装：Linux systemd / macOS launchd
+set +x
 set -eu
 
 SERVER="${ZAKURA_AGENT_SERVER:-}"
 TOKEN="${ZAKURA_AGENT_TOKEN:-}"
+unset ZAKURA_AGENT_TOKEN
+if [ "${ZAKURA_AGENT_TOKEN_STDIN:-}" = 1 ]; then IFS= read -r TOKEN; fi
 KIND="${ZAKURA_AGENT_KIND:-computer}"
 VERSION="${ZAKURA_AGENT_VERSION:-latest}"
-BASE="${ZAKURA_AGENT_DOWNLOAD_BASE:-}"
+BASE="${ZAKURA_AGENT_DOWNLOAD_BASE:-${SERVER%/}/api/runtime-nodes/agent-binaries}"
+CA_FILE="${ZAKURA_AGENT_CA_FILE:-}"
+CERT_FILE="${ZAKURA_AGENT_CERT_FILE:-}"
+KEY_FILE="${ZAKURA_AGENT_KEY_FILE:-}"
 
-if [ -z "$SERVER" ] || [ -z "$TOKEN" ]; then
-  echo "需要 ZAKURA_AGENT_SERVER 与 ZAKURA_AGENT_TOKEN" >&2
-  exit 2
+fail() { printf '%s\n' "$1" >&2; exit 2; }
+for endpoint in "$SERVER" "$BASE"; do
+  case "$endpoint" in *[[:space:]]*) fail '需要 HTTPS 地址' ;; esac
+  printf '%s\n' "$endpoint" | LC_ALL=C grep -Eq '^https://(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(:[0-9]+)?(/[a-zA-Z0-9._~%/-]*)?$' || fail '需要 HTTPS 地址'
+done
+case "$TOKEN" in rnr_?*) ;; *) fail '需要节点令牌' ;; esac
+case "$TOKEN" in *[!a-zA-Z0-9_-]*) fail '无效的节点令牌' ;; esac
+case "$VERSION" in *[!a-zA-Z0-9._+-]*) fail '无效的版本' ;; esac
+case "$KIND" in computer|server) ;; *) fail '无效的节点类型' ;; esac
+if [ -z "$CERT_FILE" ] || [ -z "$KEY_FILE" ]; then
+  fail '客户端证书与私钥必须成对提供'
 fi
+for path in "$CA_FILE" "$CERT_FILE" "$KEY_FILE"; do
+  case "$path" in
+    '') continue ;;
+    *[[:cntrl:]]*) fail '无效的 TLS 文件路径' ;;
+    /*) [ -f "$path" ] && [ -r "$path" ] || fail '无法读取 TLS 文件' ;;
+    *) fail 'TLS 文件需要绝对路径' ;;
+  esac
+done
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m)
@@ -25,23 +47,19 @@ case "$os" in
   *) echo "请在 Windows 上使用 install.ps1" >&2; exit 1 ;;
 esac
 
-if [ -z "$BASE" ]; then
-  BASE="${SERVER%/}/api/runtime-nodes/agent-binaries"
-fi
-
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-url="$BASE/$os/$arch"
+pending_token=''
+trap 'rm -rf "$tmp"; if [ -n "$pending_token" ]; then rm -f "$pending_token"; fi' EXIT
+url="${BASE%/}/$os/$arch"
 if [ "$VERSION" != "latest" ]; then
   url="$url?version=$VERSION"
 fi
-echo "下载 $url"
-if command -v curl >/dev/null 2>&1; then
-  curl --noproxy 'localhost,127.0.0.1,::1' -fsSL -H "Authorization: Bearer $TOKEN" "$url" -o "$tmp/zakura-agent"
-else
-  NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1" wget --header="Authorization: Bearer $TOKEN" -qO "$tmp/zakura-agent" "$url"
-fi
-chmod +x "$tmp/zakura-agent"
+# Public downloads use host trust, never a CA fetched during installation.
+status=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -q -fgsS --proto '=https' --tlsv1.2 \
+  --noproxy 'localhost,127.0.0.1,::1' --header @- --write-out '%{http_code}' --output "$tmp/zakura-agent" "$url")
+[ "$status" = 200 ] && [ -s "$tmp/zakura-agent" ] || fail '下载代理失败；不允许重定向'
+
+# ZAKURA_AGENT_MESH_SETUP
 
 darwin_user=""
 darwin_home=""
@@ -77,7 +95,21 @@ if [ -n "$darwin_user" ]; then
   ln -sf "$bin" /usr/local/bin/zakura-agent
 fi
 
+# Only the agent account reads this file. Unit files and launchd plists hold paths.
+config_dir=/etc/zakura
+if [ "$(id -u)" -ne 0 ]; then config_dir="$HOME/.config/zakura"; fi
+mkdir -p -m 0711 "$config_dir"
+token_file="$config_dir/agent.token"
+pending_token=$(mktemp "$config_dir/.agent-token.XXXXXXXX")
+printf '%s' "$TOKEN" > "$pending_token"
+unset TOKEN
+chmod 0600 "$pending_token"
+if [ -n "$darwin_user" ]; then chown "$darwin_user" "$pending_token"; fi
+mv -f "$pending_token" "$token_file"
+pending_token=''
+
 if [ "$os" = "linux" ]; then
+  systemd_value() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }
   unit="[Unit]
 Description=Zakura Agent
 After=network-online.target docker.service
@@ -85,7 +117,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$bin -server $SERVER -token $TOKEN -kind $KIND
+Environment=\"ZAKURA_AGENT_SERVER=$(systemd_value "$SERVER")\"
+Environment=\"ZAKURA_AGENT_KIND=$KIND\"
+Environment=\"ZAKURA_AGENT_TOKEN_FILE=$(systemd_value "$token_file")\"
+Environment=\"ZAKURA_AGENT_CA_FILE=$(systemd_value "$CA_FILE")\"
+Environment=\"ZAKURA_AGENT_CERT_FILE=$(systemd_value "$CERT_FILE")\"
+Environment=\"ZAKURA_AGENT_KEY_FILE=$(systemd_value "$KEY_FILE")\"
+ExecStart=\"$(systemd_value "$bin")\"
 Restart=always
 RestartSec=3
 
@@ -93,17 +131,20 @@ RestartSec=3
 WantedBy=multi-user.target
 "
   if [ "$(id -u)" -eq 0 ]; then
-    echo "$unit" > /etc/systemd/system/zakura-agent.service
+    printf '%s' "$unit" > /etc/systemd/system/zakura-agent.service
     systemctl daemon-reload
-    systemctl enable --now zakura-agent
+    systemctl enable zakura-agent
+    systemctl restart zakura-agent
   else
     mkdir -p "$HOME/.config/systemd/user"
-    echo "$unit" > "$HOME/.config/systemd/user/zakura-agent.service"
+    printf '%s' "$unit" > "$HOME/.config/systemd/user/zakura-agent.service"
     systemctl --user daemon-reload
-    systemctl --user enable --now zakura-agent
+    systemctl --user enable zakura-agent
+    systemctl --user restart zakura-agent
   fi
   echo "已安装 systemd 服务 zakura-agent"
 else
+  xml_value() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
   label=dev.zakura.agent
   target_home="${HOME:-/var/root}"
   user_block=""
@@ -130,20 +171,23 @@ else
   <key>Label</key><string>$label</string>
 ${user_block}  <key>ProgramArguments</key>
   <array>
-    <string>$bin</string>
-    <string>-server</string><string>$SERVER</string>
-    <string>-token</string><string>$TOKEN</string>
-    <string>-kind</string><string>$KIND</string>
+    <string>$(xml_value "$bin")</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>HOME</key><string>$target_home</string>
-    <key>PATH</key><string>$agent_path</string>
+    <key>ZAKURA_AGENT_SERVER</key><string>$(xml_value "$SERVER")</string>
+    <key>ZAKURA_AGENT_KIND</key><string>$KIND</string>
+    <key>ZAKURA_AGENT_TOKEN_FILE</key><string>$(xml_value "$token_file")</string>
+    <key>ZAKURA_AGENT_CA_FILE</key><string>$(xml_value "$CA_FILE")</string>
+    <key>ZAKURA_AGENT_CERT_FILE</key><string>$(xml_value "$CERT_FILE")</string>
+    <key>ZAKURA_AGENT_KEY_FILE</key><string>$(xml_value "$KEY_FILE")</string>
+    <key>HOME</key><string>$(xml_value "$target_home")</string>
+    <key>PATH</key><string>$(xml_value "$agent_path")</string>
     <key>NO_PROXY</key><string>localhost,127.0.0.1,::1</string>
     <key>no_proxy</key><string>localhost,127.0.0.1,::1</string>
   </dict>
-  <key>StandardOutPath</key><string>$log_file</string>
-  <key>StandardErrorPath</key><string>$log_file</string>
+  <key>StandardOutPath</key><string>$(xml_value "$log_file")</string>
+  <key>StandardErrorPath</key><string>$(xml_value "$log_file")</string>
   <key>ThrottleInterval</key><integer>3</integer>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

@@ -2,19 +2,36 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildGoAgentInstall } from "../src/runner.js";
 
+const opts = {
+  publicBaseUrl: "https://preview.example/",
+  nodeId: "n1",
+  token: "rnr_abc",
+  kind: "computer",
+} as const;
+
 describe("buildGoAgentInstall", () => {
-  it("Windows 安装命令不用 irm | iex", () => {
-    const got = buildGoAgentInstall({
-      publicBaseUrl: "https://preview.example",
-      nodeId: "n1",
-      token: "rnr_abc",
-      kind: "computer",
-    });
-    assert.equal(
-      got.installPs1,
-      'iex (iwr -UseBasicParsing "https://preview.example/api/runtime-nodes/n1/install.ps1?token=rnr_abc&kind=computer").Content',
-    );
-    assert.doesNotMatch(got.installPs1, /\birm\b/);
-    assert.match(got.installCurl, /curl -fsSL/);
+  it("keeps credentials out of commands and URLs and rejects redirects", () => {
+    const { installToken, ...got } = buildGoAgentInstall(opts);
+    assert.equal(installToken, opts.token);
+    assert.equal(got.nodeId, opts.nodeId);
+    assert.equal(got.installShUrl, "https://preview.example/api/runtime-nodes/n1/install.sh?kind=computer");
+    assert.equal(got.installPs1Url, "https://preview.example/api/runtime-nodes/n1/install.ps1?kind=computer");
+    for (const value of Object.values(got)) {
+      assert.ok(!value.includes(opts.token));
+      assert.doesNotMatch(value, /[?&]token=|--location|--insecure|SkipCertificateCheck/i);
+    }
+    assert.match(got.installPs1, /-MaximumRedirection 0/);
+    assert.match(got.installPs1, /Authorization="Bearer \$RunnerInstallToken"/);
+    assert.match(got.installPs1, /StatusCode -ne 200/);
+    assert.match(got.installCurl, /Authorization: Bearer %s/);
+    assert.match(got.installCurl, /--proto '=https'.*--header @-/);
+    assert.match(got.installCurl, /"\$status" = 200/);
+  });
+
+  it("refuses HTTP even for localhost and rejects credentials or queries in the control URL", () => {
+    for (const publicBaseUrl of ["http://localhost:8787", "https://user:pwd@example.test", "https://example.test?token=x", "https://example.test#fragment"]) {
+      assert.throws(() => buildGoAgentInstall({ ...opts, publicBaseUrl }), /HTTPS/);
+    }
+    assert.throws(() => buildGoAgentInstall({ ...opts, token: "rnr_a\nX-Test: header" }), /token/);
   });
 });

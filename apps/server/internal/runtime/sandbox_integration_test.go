@@ -71,7 +71,7 @@ func TestSandboxServerRunnerDockerIntegration(t *testing.T) {
 	t.Cleanup(server.Close)
 	runctx, stop := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(runctx, binary, "-server", server.URL, "-token", token, "-data", storage)
-	cmd.Env = append(os.Environ(), "ZAKURA_SANDBOX_ENABLED=true")
+	cmd.Env = append(os.Environ(), "ZAKURA_DEV_HTTP=1", "ZAKURA_SANDBOX_ENABLED=true")
 	logFile, e := os.CreateTemp(t.TempDir(), "runner-log-")
 	if e != nil {
 		t.Fatal(e)

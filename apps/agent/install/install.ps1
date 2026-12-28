@@ -1,57 +1,106 @@
 # zakura-agent Windows 安装：管理员走 Windows 服务，否则走登录计划任务。
-# 不要用 param()：控制面会在文件头注入 $env:...，param 必须是首条语句，
-# 否则 irm/iwr | iex 会报「param 只能作为脚本的第一句」。
+# 控制面在文件头注入配置，令牌则来自交互提示或本地环境。
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $Server = $env:ZAKURA_AGENT_SERVER
-$Token = $env:ZAKURA_AGENT_TOKEN
+$Token = if ($env:ZAKURA_AGENT_TOKEN) { $env:ZAKURA_AGENT_TOKEN } else { $RunnerInstallToken }
+$env:ZAKURA_AGENT_TOKEN = $null
 $Kind = if ($env:ZAKURA_AGENT_KIND) { $env:ZAKURA_AGENT_KIND } else { "computer" }
 $Version = if ($env:ZAKURA_AGENT_VERSION) { $env:ZAKURA_AGENT_VERSION } else { "latest" }
 $Base = $env:ZAKURA_AGENT_DOWNLOAD_BASE
-
-if (-not $Server -or -not $Token) {
-  Write-Error "需要 ZAKURA_AGENT_SERVER 与 ZAKURA_AGENT_TOKEN"
-}
-
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 if (-not $Base) { $Base = "$Server".TrimEnd("/") + "/api/runtime-nodes/agent-binaries" }
-$url = "$Base/windows/$arch"
-if ($Version -ne "latest") { $url += "?version=$Version" }
-
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-  [Security.Principal.WindowsBuiltInRole]::Administrator)
-
-if ($isAdmin -and $env:PROGRAMDATA) {
-  $destDir = Join-Path $env:PROGRAMDATA "zakura\bin"
-} else {
-  $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
-  $destDir = Join-Path $local "zakura\bin"
-}
-if (-not (Test-Path $destDir)) {
-  New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-}
-$exe = Join-Path $destDir "zakura-agent.exe"
-Write-Host "下载 $url"
-Invoke-WebRequest -Headers @{Authorization="Bearer $Token"} -Uri $url -OutFile $exe -UseBasicParsing
-
-$svc = "zakura-agent"
-$binPath = "`"$exe`" -server $Server -token $Token -kind $Kind"
-
-if ($isAdmin) {
-  $existing = Get-Service -Name $svc -ErrorAction SilentlyContinue
-  if ($existing) {
-    Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-    sc.exe delete $svc | Out-Null
-    Start-Sleep -Seconds 1
+foreach ($endpoint in @($Server, $Base)) {
+  $parsed = $null
+  if (![Uri]::TryCreate($endpoint, [UriKind]::Absolute, [ref]$parsed) -or $parsed.Scheme -ne 'https' -or !$parsed.Host -or $parsed.UserInfo -or $endpoint -match '[?#\\\s]') {
+    throw '需要 HTTPS 地址'
   }
-  sc.exe create $svc DisplayName= "Zakura Agent" binPath= $binPath start= auto | Out-Null
-  sc.exe description $svc "Zakura local agent" | Out-Null
+}
+if ($Token -cnotmatch '\Arnr_[a-zA-Z0-9_-]+\z') { throw '无效的节点令牌' }
+if ($Kind -notin 'computer','server' -or $Version -notmatch '\A[a-zA-Z0-9._+-]+\z') { throw '无效的节点类型或版本' }
+if (!$env:ZAKURA_AGENT_CERT_FILE -or !$env:ZAKURA_AGENT_KEY_FILE) { throw '客户端证书与私钥必须成对提供' }
+foreach ($path in @($env:ZAKURA_AGENT_CA_FILE, $env:ZAKURA_AGENT_CERT_FILE, $env:ZAKURA_AGENT_KEY_FILE)) {
+  if ($path -and ($path -notmatch '^[a-z]:[\\/]' -or $path -match '[\r\n]' -or !(Test-Path -LiteralPath $path -PathType Leaf))) {
+    throw 'TLS 文件需要可读的绝对路径'
+  }
+}
+
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+$url = $Base.TrimEnd('/') + "/windows/$arch"
+if ($Version -ne 'latest') { $url += "?version=$Version" }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$local = if ($isAdmin) { $env:PROGRAMDATA } elseif ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
+$destDir = Join-Path $local 'zakura\bin'
+$exe = Join-Path $destDir 'zakura-agent.exe'
+$tokenFile = Join-Path $destDir 'agent.token'
+
+# Protect both the credential and the executable before creating either.
+$sids = @($identity.User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+foreach ($dir in @((Split-Path $destDir), $destDir)) {
+  $entry = [IO.Directory]::CreateDirectory($dir)
+  if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]) -notin $sids) {
+    throw '安装目录不可信'
+  }
+}
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $sids) {
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+}
+Set-Acl -LiteralPath $destDir -AclObject $acl
+
+# Use Windows system trust. Do not follow even a same-host redirect.
+Add-Type -AssemblyName System.Net.Http
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$client = [Net.Http.HttpClient]::new($handler)
+$stage = Join-Path $destDir ([IO.Path]::GetRandomFileName())
+$svc = 'zakura-agent'
+try {
+  $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Token)
+  $response = $client.GetAsync($url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+  if ([int]$response.StatusCode -ne 200) { throw '下载代理失败；不允许重定向' }
+  $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+  try {
+    $response.Content.CopyToAsync($stream).GetAwaiter().GetResult()
+    if ($stream.Length -eq 0) { throw '代理文件为空' }
+  } finally { $stream.Dispose() }
+  if ($isAdmin) {
+    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
+      Stop-Service -Name $svc -Force
+      sc.exe delete $svc | Out-Null
+      Start-Sleep -Seconds 1
+    }
+  } else {
+    Stop-ScheduledTask -TaskName $svc -ErrorAction SilentlyContinue
+  }
+  Move-Item -LiteralPath $stage -Destination $exe -Force
+  [IO.File]::WriteAllText($stage, $Token, [Text.UTF8Encoding]::new($false))
+  Move-Item -LiteralPath $stage -Destination $tokenFile -Force
+} finally {
+  $client.Dispose()
+  Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+}
+
+$serviceEnv = @("ZAKURA_AGENT_SERVER=$Server", "ZAKURA_AGENT_KIND=$Kind", "ZAKURA_AGENT_TOKEN_FILE=$tokenFile")
+foreach ($name in 'ZAKURA_AGENT_CA_FILE','ZAKURA_AGENT_CERT_FILE','ZAKURA_AGENT_KEY_FILE') {
+  $value = [Environment]::GetEnvironmentVariable($name)
+  if ($value) { $serviceEnv += "$name=$value" }
+}
+if ($isAdmin) {
+  New-Service -Name $svc -DisplayName 'Zakura Agent' -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
+  New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name Environment -PropertyType MultiString -Value $serviceEnv -Force | Out-Null
   Start-Service -Name $svc
   Write-Host "已安装并启动 Windows 服务 $svc"
 } else {
-  schtasks /Delete /TN $svc /F 2>$null | Out-Null
-  schtasks /Create /TN $svc /SC ONLOGON /RL LIMITED /F /TR $binPath | Out-Null
-  schtasks /Run /TN $svc | Out-Null
-  Write-Host "无管理员权限：已注册登录计划任务 $svc（数据目录在 %LOCALAPPDATA%\zakura）"
+  # A logon task has no service Environment key. Only paths go in this file.
+  $serviceEnv | Set-Content -LiteralPath (Join-Path $destDir 'agent.env') -Encoding UTF8
+  $argsText = '-NoProfile -NonInteractive -Command "Get-Content -LiteralPath .\agent.env | ForEach-Object { $n,$v = $_ -split ''='',2; Set-Item -Path Env:$n -Value $v }; & .\zakura-agent.exe"'
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argsText -WorkingDirectory $destDir
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
+  Register-ScheduledTask -TaskName $svc -Action $action -Trigger $trigger -Settings $settings -User $identity.Name -RunLevel Limited -Force | Out-Null
+  Start-ScheduledTask -TaskName $svc
+  Write-Host "无管理员权限：已注册登录计划任务 $svc"
 }

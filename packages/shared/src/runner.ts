@@ -196,10 +196,12 @@ export type RunnerInstallPackage = {
   enableTailscale: boolean;
   tsHostname: string | null;
   slug: string;
-  /** Go 代理：curl | sh */
+  /** Offline certificate issuance uses the non-secret node ID. */
+  nodeId?: string;
+  /** Keep credentials separate from commands, URLs and shell history. */
+  installToken?: string;
   installCurl?: string;
   installShUrl?: string;
-  /** Go 代理：iwr | iex（不要用 irm | iex，脚本带 prelude） */
   installPs1?: string;
   installPs1Url?: string;
   needsReinstall?: boolean;
@@ -212,25 +214,50 @@ export function buildGoAgentInstall(opts: {
   token: string;
   kind: "computer" | "server";
 }): {
+  nodeId: string;
+  installToken: string;
   installCurl: string;
   installShUrl: string;
   installPs1: string;
   installPs1Url: string;
   script: string;
 } {
-  const base = opts.publicBaseUrl.replace(/\/$/, "");
-  const q = `token=${encodeURIComponent(opts.token)}&kind=${encodeURIComponent(opts.kind)}`;
-  const installShUrl = `${base}/api/runtime-nodes/${opts.nodeId}/install.sh?${q}`;
-  const installPs1Url = `${base}/api/runtime-nodes/${opts.nodeId}/install.ps1?${q}`;
-  const installCurl = `curl -fsSL ${JSON.stringify(installShUrl)} | sh`;
-  // irm | iex 会把 text/plain 当 JSON/XML 解析，且管道脚本不能有 param()。
-  const installPs1 = `iex (iwr -UseBasicParsing ${JSON.stringify(installPs1Url)}).Content`;
-  const script = `export ZAKURA_AGENT_SERVER=${JSON.stringify(base)}
-export ZAKURA_AGENT_TOKEN=${JSON.stringify(opts.token)}
-export ZAKURA_AGENT_KIND=${JSON.stringify(opts.kind)}
-curl -fsSL ${JSON.stringify(installShUrl)} | sh
-`;
-  return { installCurl, installShUrl, installPs1, installPs1Url, script };
+  if (!/^https:\/\/(?:\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(?::\d+)?(?:\/[a-zA-Z0-9._~%/-]*)?$/.test(opts.publicBaseUrl)) {
+    throw new Error("An HTTPS control URL without credentials, query or fragment is required");
+  }
+  if (!/^rnr_[a-zA-Z0-9_-]+$/.test(opts.token)) throw new Error("Invalid Runner token");
+  const base = opts.publicBaseUrl.replace(/\/+$/, "");
+  const path = `${base}/api/runtime-nodes/${encodeURIComponent(opts.nodeId)}`;
+  const query = `kind=${encodeURIComponent(opts.kind)}`;
+  const installShUrl = `${path}/install.sh?${query}`;
+  const installPs1Url = `${path}/install.ps1?${query}`;
+  // Keep in sync with apps/agent/install/install.go. Neither pasted command includes the token.
+  const installCurl = String.raw`bash <<'ZAKURA_INSTALL'
+set +x
+set -e
+token=$ZAKURA_AGENT_TOKEN
+unset ZAKURA_AGENT_TOKEN
+if [ -z "$token" ]; then read -rsp 'Runner token: ' token </dev/tty; printf '\n'; fi
+[[ $token =~ ^rnr_[a-zA-Z0-9_-]+$ ]] || exit 1
+file=$(mktemp)
+trap 'rm -f "$file"' EXIT
+status=$(printf 'Authorization: Bearer %s\n' "$token" | curl -q -fgsS --proto '=https' --tlsv1.2 --noproxy 'localhost,127.0.0.1,::1' --header @- --output "$file" --write-out '%{http_code}' ${shQuote(installShUrl)})
+[ "$status" = 200 ] || { printf 'Install failed (HTTP %s)\n' "$status" >&2; exit 1; }
+as_root=
+if (( EUID )) && command -v sudo >/dev/null; then as_root=sudo; fi
+printf '%s\n' "$token" | $as_root env ZAKURA_AGENT_TOKEN_STDIN=1 ZAKURA_AGENT_CA_FILE="$ZAKURA_AGENT_CA_FILE" ZAKURA_AGENT_CERT_FILE="$ZAKURA_AGENT_CERT_FILE" ZAKURA_AGENT_KEY_FILE="$ZAKURA_AGENT_KEY_FILE" sh "$file"
+ZAKURA_INSTALL`;
+  const installPs1 = String.raw`& {
+  $ErrorActionPreference = 'Stop'
+  $RunnerInstallToken = $env:ZAKURA_AGENT_TOKEN
+  $env:ZAKURA_AGENT_TOKEN = $null
+  if (!$RunnerInstallToken) { $RunnerInstallToken = [Net.NetworkCredential]::new('', (Read-Host 'Runner token' -AsSecureString)).Password }
+  if ($RunnerInstallToken -cnotmatch '\Arnr_[a-zA-Z0-9_-]+\z') { throw 'Invalid Runner token' }
+  $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{Authorization="Bearer $RunnerInstallToken"} -Uri '${installPs1Url.replaceAll("'", "''")}'
+  if ($response.StatusCode -ne 200) { throw 'Install download failed' }
+  & ([ScriptBlock]::Create($response.Content))
+}`;
+  return { nodeId: opts.nodeId, installToken: opts.token, installCurl, installShUrl, installPs1, installPs1Url, script: installCurl };
 }
 
 function sanitizeSlug(raw: string | undefined): string {

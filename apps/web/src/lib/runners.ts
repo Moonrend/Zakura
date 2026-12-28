@@ -71,6 +71,8 @@ export type RunnerInstallPackage = {
   meshConnected?: boolean;
   tags?: string[];
   bootstrapUrl?: string;
+  nodeId?: string;
+  installToken?: string;
   installCurl?: string;
   installShUrl?: string;
   installPs1?: string;

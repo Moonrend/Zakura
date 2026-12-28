@@ -52,7 +52,7 @@ func testDepsTB(t testing.TB) *appdeps.Dependencies {
 	if gerr != nil {
 		t.Fatal(gerr)
 	}
-	return &appdeps.Dependencies{Context: ctx, DB: db, Gorm: gdb, Dialect: "sqlite", Rebind: appdeps.IdentityRebind, Clock: func() time.Time { return time.Now().UTC() }, NewID: func() string { return fmt.Sprintf("id-%06d", n.Add(1)) }, Secret: bytes.Repeat([]byte("s"), 32), PublicURL: "http://example.test", ProviderTestPrivate: true}
+	return &appdeps.Dependencies{DevHTTP: true, Context: ctx, DB: db, Gorm: gdb, Dialect: "sqlite", Rebind: appdeps.IdentityRebind, Clock: func() time.Time { return time.Now().UTC() }, NewID: func() string { return fmt.Sprintf("id-%06d", n.Add(1)) }, Secret: bytes.Repeat([]byte("s"), 32), PublicURL: "https://example.test", ProviderTestPrivate: true}
 }
 func seedTenant(t testing.TB, d *appdeps.Dependencies, id string) string {
 	t.Helper()
@@ -356,7 +356,7 @@ func TestRunnerEnrollmentAndFileShare(t *testing.T) {
 	}
 	node := out["node"].(map[string]any)["id"].(string)
 	runnerToken := out["token"].(string)
-	code, out = doJSON(t, client, "POST", server.URL+"/api/runtime-nodes/register", "", map[string]any{"id": node, "token": runnerToken, "endpoint": "http://127.0.0.1:9000", "agentVersion": "test"})
+	code, out = doJSON(t, client, "POST", server.URL+"/api/runtime-nodes/register", runnerToken, map[string]any{"id": node, "endpoint": "https://127.0.0.1:9000", "agentVersion": "test"})
 	if code != 200 {
 		t.Fatalf("register: %d %#v", code, out)
 	}

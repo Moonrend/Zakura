@@ -124,11 +124,8 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUpgradeRequired, "websocket upgrade required")
 		return
 	}
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if token == "" {
-		token = r.URL.Query().Get("token")
-	}
-	if !strings.HasPrefix(token, "rnr_") || len(token) > 4096 {
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || len(r.Header.Values("Authorization")) != 1 || r.URL.RawQuery != "" || !strings.HasPrefix(token, "rnr_") || len(token) > 4096 {
 		httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -146,7 +143,7 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID := *node.ID
 	installationIncarnation, err := h.cacheRuntimeNodeToken(r.Context(), nodeID, token)
-	if err != nil {
+	if err != nil || !h.hubIdentity(r, nodeID, installationIncarnation) {
 		httpx.Error(w, http.StatusForbidden, "node enrollment is unavailable")
 		return
 	}
@@ -173,6 +170,7 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	s.lastSeen.Store(time.Now().UnixMilli())
 	stopShutdown := context.AfterFunc(h.deps.RunContext(), func() { s.close(errors.New("server stopped")) })
 	defer stopShutdown()
+	defer expireRunnerTLS(r, s)()
 	defer func() {
 		s.close(errors.New("runner disconnected"))
 		h.hub.remove(s)

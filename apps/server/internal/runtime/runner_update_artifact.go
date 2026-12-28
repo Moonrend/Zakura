@@ -15,7 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
+
+func validRunnerUpdate(target, digest string) bool {
+	decoded, err := hex.DecodeString(strings.TrimSpace(digest))
+	return err == nil && len(decoded) == sha256.Size && transport.ValidDownload(target)
+}
 
 var runnerPlatformPart = regexp.MustCompile(`^[a-z0-9]+$`)
 
@@ -49,7 +56,17 @@ func (h *handler) bundledRunnerUpdate(ctx context.Context, s *runnerSession) (st
 	}
 	expires := strconv.FormatInt(h.store.now().Add(15*time.Minute).Unix(), 10)
 	q := url.Values{"ticket": {h.binaryTicket(info.GOOS, info.GOARCH, expires)}, "expires": {expires}}
-	return strings.TrimRight(h.deps.PublicURL, "/") + "/api/runtime-nodes/agent-binaries/" + info.GOOS + "/" + info.GOARCH + "?" + q.Encode(), hex.EncodeToString(hash.Sum(nil)), nil
+	base := h.deps.PublicURL
+	if h.deps.NodeUpdateURL != "" && h.nodeInstallation != nil {
+		var managed bool
+		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT EXISTS(SELECT 1 FROM node_installations WHERE id=? AND node_id=? AND revoked=FALSE)`), h.nodeInstallation.ID, s.nodeID).Scan(&managed); err != nil {
+			return "", "", err
+		}
+		if managed {
+			base = h.deps.NodeUpdateURL
+		}
+	}
+	return strings.TrimRight(base, "/") + "/api/runtime-nodes/agent-binaries/" + info.GOOS + "/" + info.GOARCH + "?" + q.Encode(), hex.EncodeToString(hash.Sum(nil)), nil
 }
 func (h *handler) waitForRunnerDigest(ctx context.Context, id, sha string) error {
 	ticker := time.NewTicker(time.Second)

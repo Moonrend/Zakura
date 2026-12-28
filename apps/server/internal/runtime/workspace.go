@@ -1028,7 +1028,7 @@ func (h *handler) patchRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	h.getRuntimeNode(w, r)
 }
 func (h *handler) runtimeHeartbeat(w http.ResponseWriter, r *http.Request) {
-	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id"), false) {
+	if !h.authorizeRunnerNode(r, chi.URLParam(r, "id")) || !h.runnerIdentity(r, "node", chi.URLParam(r, "id")) {
 		httpx.Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
