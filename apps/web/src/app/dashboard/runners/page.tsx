@@ -7,7 +7,7 @@ import { RunnerDetails } from "@/components/runner-details";
 import { toast } from "sonner";
 import { createRuntimeNode, kindLabel, listRuntimeNodes, type RuntimeNode } from "@/lib/runners";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
-import { RunnerError, RunnerPage, runnerDialog, runnerStatus, runnerSystem, useCanManageRunners, useRunnerEvents } from "@/components/runner-page";
+import { RunnerCard, RunnerError, RunnerPage, runnerDialog, runnerStatus, runnerSystem, useCanManageRunners, useRunnerEvents } from "@/components/runner-page";
 import { TailscaleMeshPanel, type TailscaleMeshReady } from "@/components/tailscale-mesh-panel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -63,20 +63,22 @@ export default function RunnersPage() {
         <SearchField value={query} onValueChange={setQuery} placeholder="搜索设备名称、系统或 IP" className="max-w-sm" />
       )}
       {rows && (filtered.length ? (
-        <ul className="divide-y border-y">
+        <ul className="space-y-2">
           {filtered.map((node) => {
             const description = [node.kind !== "runner" && kindLabel(node.kind), runnerSystem(node),
               (node.access === "shared" || node.isShared) && "共享"].filter(Boolean).join(" · ");
             return (
               <li key={node.id}>
-                <button type="button" aria-haspopup="dialog" onClick={() => setSelected(node.id)}
-                  className="group flex w-full cursor-pointer items-center justify-between gap-4 py-4 text-left">
-                  <span className="min-w-0 space-y-1">
-                    <span className="block text-base group-hover:underline">{node.name}</span>
-                    {description && <span className="block text-muted-foreground">{description}</span>}
-                  </span>
-                  <span className={node.status === "online" ? "shrink-0" : "shrink-0 text-muted-foreground"}>{runnerStatus(node)}</span>
-                </button>
+                <RunnerCard className="p-0">
+                  <button type="button" aria-haspopup="dialog" onClick={() => setSelected(node.id)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-[inherit] px-4 py-3 text-left transition-colors duration-150 ease-fluid hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:bg-foreground/10 motion-reduce:transition-none">
+                    <span className="min-w-0 space-y-1">
+                      <span className="block text-base">{node.name}</span>
+                      {description && <span className="block text-muted-foreground">{description}</span>}
+                    </span>
+                    <span className={node.status === "online" ? "shrink-0" : "shrink-0 text-muted-foreground"}>{runnerStatus(node)}</span>
+                  </button>
+                </RunnerCard>
               </li>
             );
           })}

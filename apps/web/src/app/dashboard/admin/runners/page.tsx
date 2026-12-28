@@ -7,14 +7,14 @@ import { api } from "@/lib/api";
 import type { AdminRunnerRow } from "@/lib/admin";
 import { statusLabel } from "@/lib/runners";
 import { usePagedList } from "@/hooks/use-paged-list";
-import { RunnerError, RunnerPage, runnerDialog } from "@/components/runner-page";
+import { RunnerCard, RunnerError, RunnerPage, runnerDialog } from "@/components/runner-page";
 import { Button } from "@/components/ui/button";
 import { DataTablePagination } from "@/components/ui/data-table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { SearchField } from "@/components/ui/search-field";
 
-const filterStyle = "h-9 rounded-[6px] border bg-background px-2 text-sm";
+const filterStyle = "h-9 rounded-md border bg-background px-2 text-sm transition-colors duration-150 ease-fluid hover:bg-muted motion-reduce:transition-none";
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminRunnersPage() {
@@ -70,22 +70,26 @@ export default function AdminRunnersPage() {
         list.items.length === 0 ? (
           <p className="text-muted-foreground">{list.query || status !== "all" || shared !== "all" ? "没有匹配的设备" : "暂无设备"}</p>
         ) : (
-          <ul className="divide-y border-y">
+          <ul className="space-y-2">
             {list.items.map((row) => (
-              <li key={row.id} className="flex items-center gap-3 py-4">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-base">{row.name}</p>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
-                    <Link href={`/dashboard/admin/tenants/${row.tenantId}`} className="hover:underline">{row.tenantName || "查看团队"}</Link>
-                    {row.createdByUserId && <Link href={`/dashboard/admin/users/${row.createdByUserId}`} className="hover:underline">
-                      {row.createdByEmail || "查看创建者"}
-                    </Link>}
+              <li key={row.id}>
+                <RunnerCard>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      <p className="text-base">{row.name}</p>
+                      <span className="text-muted-foreground">{statusLabel(row.status)}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+                      <Link href={`/dashboard/admin/tenants/${row.tenantId}`} className="hover:underline">{row.tenantName || "查看团队"}</Link>
+                      {row.createdByUserId && <Link href={`/dashboard/admin/users/${row.createdByUserId}`} className="hover:underline">
+                        {row.createdByEmail || "查看创建者"}
+                      </Link>}
+                    </div>
                   </div>
-                </div>
-                <span className="shrink-0 text-muted-foreground">{statusLabel(row.status)}</span>
-                <Button variant="outline" aria-label={`${row.isShared ? "取消共享" : "共享"}${row.name}`} onClick={() => setSelected(row)}>
-                  {row.isShared ? "取消共享" : "共享"}
-                </Button>
+                  <Button variant="outline" aria-label={`${row.isShared ? "取消共享" : "共享"}${row.name}`} onClick={() => setSelected(row)}>
+                    {row.isShared ? "取消共享" : "共享"}
+                  </Button>
+                </RunnerCard>
               </li>
             ))}
           </ul>

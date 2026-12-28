@@ -3,10 +3,23 @@
 import { useEffect, type ReactNode } from "react";
 import { useMe } from "@/components/me-context";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import { statusLabel, type RuntimeNode } from "@/lib/runners";
 
-export const runnerDialog = "grid-cols-[minmax(0,1fr)] overflow-y-auto rounded-[6px] shadow-none [overflow-wrap:anywhere] sm:max-w-md [&_button]:rounded-[6px] [&_input]:rounded-[6px]";
+export const runnerDialog = "grid-cols-[minmax(0,1fr)] overflow-y-auto rounded-xl [overflow-wrap:anywhere] motion-reduce:transition-none sm:max-w-md [&_[data-slot=button]]:rounded-md [&_[data-slot=input]]:rounded-md";
+
+export function RunnerCard({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <Card className={cn(
+      "min-w-0 flex-row items-center gap-3 overflow-visible rounded-lg bg-card px-4 py-3 shadow-none motion-reduce:transition-none",
+      className,
+    )}>
+      {children}
+    </Card>
+  );
+}
 
 export function RunnerPage({ title, actions, children }: {
   title: string;
@@ -14,7 +27,7 @@ export function RunnerPage({ title, actions, children }: {
   children?: ReactNode;
 }) {
   return (
-    <div className="mx-auto max-w-3xl space-y-6 pb-8 text-sm [overflow-wrap:anywhere] [&_button]:rounded-[6px] [&_input]:rounded-[6px]">
+    <div className="mx-auto max-w-3xl space-y-4 pb-8 text-sm [overflow-wrap:anywhere] [&_[data-slot=button]]:rounded-md [&_[data-slot=input]]:rounded-md">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <h1 className="text-[28px] leading-9 font-normal tracking-tight md:text-[34px] md:leading-10">{title}</h1>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

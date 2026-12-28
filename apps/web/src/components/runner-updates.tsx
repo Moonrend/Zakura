@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { RunnerError, RunnerPage, runnerDialog, useRunnerEvents } from "@/components/runner-page";
+import { RunnerCard, RunnerError, RunnerPage, runnerDialog, useRunnerEvents } from "@/components/runner-page";
 import { api } from "@/lib/api";
 import {
   checkAllImageUpdates, checkNodeImageUpdates, fetchGlobalImageUpdates, listRuntimeNodes,
@@ -104,6 +104,7 @@ function UpdateList({ mode, targets, admin, error, reload, replaceCheck, back }:
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Record<string, Outcome>>({});
   const detail = mode === "detail";
+  const Surface = detail ? "div" : RunnerCard;
   const rows = targets
     .filter(({ id, check }) => mode !== "chat" || results[id]?.text || pendingEntries(check).length || checkError(check))
     .map((target) => ({ target, actions: updateActions(target, admin, detail) }));
@@ -179,7 +180,7 @@ function UpdateList({ mode, targets, admin, error, reload, replaceCheck, back }:
   const content = <>
     {error && (detail ? <p role="alert">{error}</p> : <RunnerError error={error} retry={checkAll} />)}
     {!rows.length && !error && <p className="text-muted-foreground">{!targets.length ? "暂无设备" : "未发现可用更新"}</p>}
-    <ul className="divide-y">
+    <ul className="space-y-2">
       {rows.map(({ target, actions }) => {
         const { id, name, status, shared, check: probe } = target;
         const canCheck = status === "online" && !shared;
@@ -190,23 +191,31 @@ function UpdateList({ mode, targets, admin, error, reload, replaceCheck, back }:
           probe?.entries?.length ? "未发现更新" : "暂无检查结果";
         const result = results[id];
         return (
-          <li key={id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-4 first:pt-0 last:pb-0">
-            {(!detail || state || problem || result?.text) && <div className="min-w-0 space-y-1">
-              {!detail && <Link className="block text-base hover:underline" href={`/dashboard/runners?device=${encodeURIComponent(id)}`}>{name}</Link>}
-              {state && !result?.text && <p className="text-muted-foreground">{state}</p>}
-              {problem && <p role="alert">检查失败，{problem}</p>}
-              {result?.text && <p role={result.failed ? "alert" : "status"}>{result.text}</p>}
-            </div>}
-            <div className={detail ? "grid w-full grid-cols-2 gap-2 [&>button]:min-w-0" : "flex min-w-0 flex-wrap items-center gap-2"}>
-              {actions.map((action) => (
-                <Button key={action.key} disabled={busy} variant={action.kind === "runner" ? "default" : "outline"}
-                  className={`h-auto min-h-8 max-w-full rounded-[6px] py-1 whitespace-normal ${detail && actions.length > 2 ? "col-span-2" : ""}`} onClick={() => setSelection([action])}>
-                  {action.label}
-                </Button>
-              ))}
-              {mode !== "chat" && canCheck && <Button variant="ghost" disabled={busy} aria-label={`检查更新，${name}`} onClick={() => void check(id)}>检查更新</Button>}
-              {back && <Button variant="ghost" onClick={back} disabled={busy}>返回</Button>}
-            </div>
+          <li key={id}>
+            <Surface className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 ${mode === "chat" ? "bg-muted/60" : ""}`}>
+              {(!detail || state || problem || result?.text) && <div className="min-w-0 space-y-1">
+                {!detail && <Link className="block text-base hover:underline" href={`/dashboard/runners?device=${encodeURIComponent(id)}`}>{name}</Link>}
+                {state && !result?.text && <p className="text-muted-foreground">{state}</p>}
+                {problem && <p role="alert">检查失败，{problem}</p>}
+                {result?.text && <p role={result.failed ? "alert" : "status"}>{result.text}</p>}
+              </div>}
+              {(actions.length > 0 || (mode !== "chat" && canCheck) || back) && (
+                <div className={detail ? "grid w-full grid-cols-2 gap-2 [&>button]:min-w-0" : "flex min-w-0 flex-wrap items-center gap-2"}>
+                  {actions.map((action) => (
+                    <Button key={action.key} disabled={busy} variant={action.kind === "runner" ? "default" : "outline"}
+                      className={`h-auto min-h-8 max-w-full py-1 whitespace-normal ${detail && actions.length > 2 ? "col-span-2" : ""}`} onClick={() => setSelection([action])}>
+                      {action.label}
+                    </Button>
+                  ))}
+                  {mode !== "chat" && canCheck && (
+                    <Button variant="ghost" disabled={busy} aria-label={`检查更新，${name}`} onClick={() => void check(id)}>
+                      {!detail && actions.length ? "检查" : "检查更新"}
+                    </Button>
+                  )}
+                  {back && <Button variant="ghost" onClick={back} disabled={busy}>返回</Button>}
+                </div>
+              )}
+            </Surface>
           </li>
         );
       })}
