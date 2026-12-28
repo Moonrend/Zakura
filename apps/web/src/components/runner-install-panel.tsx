@@ -1,105 +1,41 @@
 "use client";
 
 import { useState } from "react";
-import { toast } from "sonner";
-import { Check, Copy } from "lucide-react";
-import type { RunnerInstallPackage } from "@/lib/runners";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { RunnerInstallPackage } from "@/lib/runners";
 
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text);
-}
-
-function CopyBlock({
-  value,
-  compact,
-  label,
-}: {
-  value: string;
-  compact?: boolean;
-  label?: string;
-}) {
-  const [copied, setCopied] = useState(false);
-  if (!value.trim()) return null;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            void copyText(value).then(() => {
-              setCopied(true);
-              toast.success("已复制");
-              setTimeout(() => setCopied(false), 1500);
-            });
-          }}
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-          {label ?? "复制"}
-        </Button>
-      </div>
-      <pre
-        className={`overflow-auto rounded-lg border border-border bg-muted px-3 py-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all ${
-          compact ? "max-h-40" : "max-h-72"
-        }`}
-      >
-        {value}
-      </pre>
-    </div>
-  );
-}
-
-type TabId = "unix" | "windows";
-
-export function RunnerInstallPanel({
-  install,
-  compact,
-}: {
+export function RunnerInstallPanel({ install, compact }: {
   install: RunnerInstallPackage;
   compact?: boolean;
 }) {
-  const [tab, setTab] = useState<TabId>("unix");
-  const installCurl =
-    install.installCurl?.trim() ||
-    (install.installShUrl
-      ? `curl -fsSL ${JSON.stringify(install.installShUrl)} | sh`
-      : "");
-  const ps1 =
-    install.installPs1?.trim() ||
-    (install.installPs1Url
-      ? `iex (iwr -UseBasicParsing ${JSON.stringify(install.installPs1Url)}).Content`
-      : "");
+  const [feedback, setFeedback] = useState("");
+  const shell = install.installCurl?.trim() || (install.installShUrl
+    ? `curl -fsSL ${JSON.stringify(install.installShUrl)} | sh` : "");
+  const powershell = install.installPs1?.trim() || (install.installPs1Url
+    ? `iex (iwr -UseBasicParsing ${JSON.stringify(install.installPs1Url)}).Content` : "");
+
+  // Installation URLs contain credentials. Only put the chosen command on the clipboard.
+  async function copy(command: string, terminal: string) {
+    try {
+      await navigator.clipboard.writeText(command);
+      setFeedback(`已复制，请在目标设备的${terminal}中运行。`);
+    } catch {
+      setFeedback("复制失败，请允许浏览器访问剪贴板后重试。");
+    }
+  }
 
   return (
-    <div className="space-y-3">
-      {install.needsReinstall ? (
-        <p className="text-xs text-destructive">旧协议节点，请按下方脚本重装 Go 代理。</p>
-      ) : null}
-
-      <Tabs
-        value={tab}
-        onValueChange={(v) => {
-          if (v === "unix" || v === "windows") setTab(v);
-        }}
-      >
-        <TabsList
-          variant="line"
-          className="scrollbar-subtle scrollbar-x-compact scrollbar-edge-pad -mx-1 w-[calc(100%+0.5rem)] justify-start overflow-x-auto px-1"
-        >
-          <TabsTrigger value="unix">Linux / macOS</TabsTrigger>
-          <TabsTrigger value="windows">Windows</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="unix" className="mt-3 space-y-2">
-          <CopyBlock value={installCurl} compact={compact} label="复制" />
-        </TabsContent>
-
-        <TabsContent value="windows" className="mt-3 space-y-2">
-          <CopyBlock value={ps1} compact={compact} label="复制" />
-        </TabsContent>
-      </Tabs>
+    <div className={compact ? "space-y-2" : "space-y-3"}>
+      <p className="text-sm">{install.needsReinstall ? "复制重装命令" : "复制安装命令"}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" className="rounded-[6px]" variant="outline" disabled={!shell}
+          aria-label="复制 Linux / macOS 安装命令" onClick={() => void copy(shell, "终端")}>Linux / macOS</Button>
+        <Button type="button" className="rounded-[6px]" variant="outline" disabled={!powershell}
+          aria-label="复制 Windows 安装命令" onClick={() => void copy(powershell, " PowerShell ")}>Windows</Button>
+      </div>
+      <p role="status" className="text-sm text-muted-foreground">
+        {!shell && !powershell ? "无法生成安装命令，请重新获取。" : feedback || "命令含连接凭据，请勿分享。"}
+      </p>
     </div>
   );
 }
