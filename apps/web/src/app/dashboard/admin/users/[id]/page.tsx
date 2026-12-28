@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -19,7 +20,6 @@ import { UserUsagePanel } from "@/components/usage/user-usage-panel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -169,7 +169,7 @@ export default function AdminUserDetailPage() {
           <div className="font-medium text-destructive">
             该账号已于 {formatAbsolute(user.suspendedAt)} 被封禁
           </div>
-          <div className="mt-0.5 text-muted-foreground">
+          <div className="mt-1 text-muted-foreground">
             原因：{user.suspendedReason || "未填写"}
             {user.suspendedBy ? ` · 操作人 ${user.suspendedBy.email}` : ""}
           </div>
@@ -356,12 +356,12 @@ function EditUserDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>编辑用户</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="detail-edit-email">邮箱</Label>
             <Input
               id="detail-edit-email"
@@ -370,7 +370,7 @@ function EditUserDetailDialog({
               onChange={(e) => setEmail(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="detail-edit-name">姓名</Label>
             <Input
               id="detail-edit-name"
@@ -378,7 +378,7 @@ function EditUserDetailDialog({
               onChange={(e) => setName(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="detail-edit-password">重置密码（留空不改）</Label>
             <Input
               id="detail-edit-password"
@@ -399,7 +399,7 @@ function EditUserDetailDialog({
             保存
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

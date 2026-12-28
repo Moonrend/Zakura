@@ -330,7 +330,7 @@ export default function AdminAuthPage() {
           if (!open && !saving) setSelectedOpen(null);
         }}
       >
-        <SheetContent className="w-full overflow-y-auto p-5 sm:max-w-xl">
+        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 [&_[data-slot=input]]:rounded-[6px] sm:max-w-xl">
           <SheetHeader className="p-0 pr-8">
             <SheetTitle>
               {selected ? `${selected.name} 登录配置` : "提供商配置"}
@@ -382,7 +382,7 @@ export default function AdminAuthPage() {
                     Client Secret
                     {selected.hasClientSecret ? (
                       <span className="font-normal text-muted-foreground">
-                        （留空保持不变）
+                        （留空不改）
                       </span>
                     ) : null}
                   </Label>

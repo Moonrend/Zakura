@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -19,7 +20,6 @@ import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -198,7 +198,7 @@ export default function AdminTenantDetailPage() {
           <div className="font-medium text-destructive">
             该团队已于 {formatAbsolute(tenant.suspendedAt)} 被封禁
           </div>
-          <div className="mt-0.5 text-muted-foreground">
+          <div className="mt-1 text-muted-foreground">
             原因：{tenant.suspendedReason || "未填写"}
             {tenant.suspendedBy ? ` · 操作人 ${tenant.suspendedBy.email}` : ""}
           </div>
@@ -352,14 +352,14 @@ export default function AdminTenantDetailPage() {
           if (!busy) setRenameOpen(next);
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <SettingsDialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>重命名团队</DialogTitle>
             <DialogDescription className="sr-only">
               修改当前团队显示名称
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="detail-rename-tenant">团队名称</Label>
             <Input
               id="detail-rename-tenant"
@@ -396,7 +396,7 @@ export default function AdminTenantDetailPage() {
               保存
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <AddMemberDialog
@@ -449,7 +449,7 @@ function AddMemberDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-sm">
+      <SettingsDialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>添加成员</DialogTitle>
           <DialogDescription className="sr-only">
@@ -457,7 +457,7 @@ function AddMemberDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="add-member-email">用户邮箱（须已注册）</Label>
             <Input
               id="add-member-email"
@@ -466,7 +466,7 @@ function AddMemberDialog({
               onChange={(e) => setEmail(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="add-member-role">角色</Label>
             <Select
               value={role}
@@ -497,7 +497,7 @@ function AddMemberDialog({
             添加
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

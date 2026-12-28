@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Trash2 } from "lucide-react";
-import { SettingsSection } from "@/components/settings-shell";
+import { SettingsLoadError, SettingsSection } from "@/components/settings-shell";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,12 +23,14 @@ export function PlatformSkillTokenPanel() {
   const [value, setValue] = useState("");
   const [label, setLabel] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [forbidden, setForbidden] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const res = await listSkillTokens();
       if (!res.canManagePlatform) {
@@ -39,7 +41,7 @@ export function PlatformSkillTokenPanel() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/403|平台管理员|权限/i.test(msg)) setForbidden(true);
-      else toast.error(msg);
+      else setLoadError(msg);
     } finally {
       setLoading(false);
     }
@@ -89,6 +91,8 @@ export function PlatformSkillTokenPanel() {
   }
 
   if (forbidden) return null;
+
+  if (loadError) return <SettingsLoadError label="技能来源" error={loadError} onRetry={() => void load()} />;
 
   if (loading) {
     return (

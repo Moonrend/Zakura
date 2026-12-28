@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -34,7 +35,6 @@ import {
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -86,7 +86,7 @@ function FilterSelect({
     label: o.label,
   }));
   return (
-    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
       <span className="shrink-0">{label}</span>
       <Select
         value={value === "" ? EMPTY_OPTION_SENTINEL : value}
@@ -233,7 +233,7 @@ export default function AdminUsersPage() {
         }
       />
 
-      <ListToolbar>
+      <ListToolbar className="rounded-none bg-transparent p-0 shadow-none">
         <SearchField
           value={list.query}
           onValueChange={list.setQuery}
@@ -264,144 +264,145 @@ export default function AdminUsersPage() {
       </ListToolbar>
 
       {list.error ? (
-        <p className="text-sm text-destructive">
-          {list.error}
-        </p>
-      ) : null}
-
-      <Table data-records data-actions>
-        <TableHeader>
-          <TableRow>
-            <SortableTableHead
-              columnKey="email"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              用户
-            </SortableTableHead>
-            <TableHead>状态</TableHead>
-            <TableHead>团队</TableHead>
-            <TableHead className="w-24">平台管理员</TableHead>
-            <SortableTableHead
-              columnKey="createdAt"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              注册时间
-            </SortableTableHead>
-            <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.loading || !list.items.length ? (
-            <TableEmpty
-              colSpan={COL_COUNT}
-              loading={list.loading}
-              message={list.query ? `没有匹配「${list.query}」的用户` : "暂无用户"}
-            />
-          ) : (
-            list.items.map((u) => {
-              const busy = busyId === u.id;
-              return (
-                <TableRow key={u.id}>
-                  <TableCell>
-                    <Link
-                      href={`/dashboard/admin/users/${u.id}`}
-                      className="font-medium hover:underline"
-                    >
-                      {u.name || u.email}
-                    </Link>
-                    {u.name && <div className="text-[13px] text-muted-foreground">{u.email}</div>}
-                  </TableCell>
-                  <TableCell data-label="状态">
-                    {u.suspended ? (
-                      <span className="text-destructive" title={u.suspendedReason ?? undefined}>已封禁</span>
-                    ) : <span className="text-[13px] text-muted-foreground">正常</span>}
-                  </TableCell>
-                  <TableCell data-label="团队" className="max-w-56 text-xs text-muted-foreground">
-                    {u.tenants.length ? (
-                      <span className="wrap-anywhere">
-                        {u.tenants
-                          .map((t) => `${t.name}(${ROLE_LABEL[t.role] ?? t.role})`)
-                          .join("、")}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </TableCell>
-                  <TableCell data-label="平台管理员">
-                    <Switch
-                      aria-label={`${u.email} 的平台管理员权限`}
-                      checked={u.isPlatformAdmin}
-                      disabled={busy || u.suspended}
-                      onCheckedChange={(v) =>
-                        void togglePermission(u, { isPlatformAdmin: v })
-                      }
-                    />
-                  </TableCell>
-                  <TableCell data-label="注册时间"
-                    className="text-xs text-muted-foreground"
-                    title={formatAbsolute(u.createdAt)}
-                  >
-                    {formatRelative(u.createdAt)}
-                  </TableCell>
-                  <TableCell>
-                    <TableActions>
-                      {busy ? (
-                        <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-sm text-destructive">{list.error}</p>
+          <Button size="sm" variant="outline" onClick={() => list.reload()}>重试</Button>
+        </div>
+      ) : (
+        <Table data-records data-actions>
+          <TableHeader>
+            <TableRow>
+              <SortableTableHead
+                columnKey="email"
+                state={list.sortState}
+                onSortChange={list.setSortState}
+              >
+                用户
+              </SortableTableHead>
+              <TableHead>状态</TableHead>
+              <TableHead>团队</TableHead>
+              <TableHead className="w-24">平台管理员</TableHead>
+              <SortableTableHead
+                columnKey="createdAt"
+                state={list.sortState}
+                onSortChange={list.setSortState}
+              >
+                注册时间
+              </SortableTableHead>
+              <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {list.loading || !list.items.length ? (
+              <TableEmpty
+                colSpan={COL_COUNT}
+                loading={list.loading}
+                message={list.query ? `没有匹配「${list.query}」的用户` : "暂无用户"}
+              />
+            ) : (
+              list.items.map((u) => {
+                const busy = busyId === u.id;
+                return (
+                  <TableRow key={u.id}>
+                    <TableCell>
+                      <Link
+                        href={`/dashboard/admin/users/${u.id}`}
+                        className="font-medium hover:underline"
+                      >
+                        {u.name || u.email}
+                      </Link>
+                      {u.name && <div className="text-[13px] text-muted-foreground">{u.email}</div>}
+                    </TableCell>
+                    <TableCell data-label="状态">
+                      {u.suspended ? (
+                        <span className="text-destructive" title={u.suspendedReason ?? undefined}>已封禁</span>
+                      ) : <span className="text-[13px] text-muted-foreground">正常</span>}
+                    </TableCell>
+                    <TableCell data-label="团队" className="max-w-56 text-xs text-muted-foreground">
+                      {u.tenants.length ? (
+                        <span className="wrap-anywhere">
+                          {u.tenants
+                            .map((t) => `${t.name}(${ROLE_LABEL[t.role] ?? t.role})`)
+                            .join("、")}
+                        </span>
                       ) : (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            render={
-                              <Button size="icon-sm" variant="ghost" aria-label={`${u.email} 的用户操作`} />
-                            }
-                          >
-                            <MoreHorizontal />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem onClick={() => setEditTarget(u)}>
-                              <Settings2 />
-                              编辑资料
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => void applyAgentDefaults(u)}>
-                              <RotateCcw />
-                              回溯启用网页
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            {u.suspended ? (
-                              <DropdownMenuItem onClick={() => void handleUnsuspend(u)}>
-                                <CircleCheck />
-                                解除封禁
+                        "—"
+                      )}
+                    </TableCell>
+                    <TableCell data-label="平台管理员">
+                      <Switch
+                        aria-label={`${u.email} 的平台管理员权限`}
+                        checked={u.isPlatformAdmin}
+                        disabled={busy || u.suspended}
+                        onCheckedChange={(v) =>
+                          void togglePermission(u, { isPlatformAdmin: v })
+                        }
+                      />
+                    </TableCell>
+                    <TableCell data-label="注册时间"
+                      className="text-xs text-muted-foreground"
+                      title={formatAbsolute(u.createdAt)}
+                    >
+                      {formatRelative(u.createdAt)}
+                    </TableCell>
+                    <TableCell>
+                      <TableActions>
+                        {busy ? (
+                          <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                        ) : (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              render={
+                                <Button size="icon-sm" variant="ghost" aria-label={`${u.email} 的用户操作`} />
+                              }
+                            >
+                              <MoreHorizontal />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem onClick={() => setEditTarget(u)}>
+                                <Settings2 />
+                                编辑资料
                               </DropdownMenuItem>
-                            ) : (
+                              <DropdownMenuItem onClick={() => void applyAgentDefaults(u)}>
+                                <RotateCcw />
+                                回溯启用网页
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              {u.suspended ? (
+                                <DropdownMenuItem onClick={() => void handleUnsuspend(u)}>
+                                  <CircleCheck />
+                                  解除封禁
+                                </DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onClick={() => setSuspendTarget(u)}
+                                >
+                                  <Ban />
+                                  封禁用户
+                                </DropdownMenuItem>
+                              )}
                               <DropdownMenuItem
                                 variant="destructive"
-                                onClick={() => setSuspendTarget(u)}
+                                onClick={() => void handleDelete(u)}
                               >
-                                <Ban />
-                                封禁用户
+                                <Trash2 />
+                                删除用户
                               </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onClick={() => void handleDelete(u)}
-                            >
-                              <Trash2 />
-                              删除用户
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
-                    </TableActions>
-                  </TableCell>
-                </TableRow>
-              );
-            })
-          )}
-        </TableBody>
-      </Table>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </TableActions>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
+      )}
 
-      {list.total > list.pageSize || list.page > 1 ? (
+      {!list.error && (list.total > list.pageSize || list.page > 1) ? (
         <DataTablePagination
           page={list.page}
           pageSize={list.pageSize}
@@ -504,7 +505,7 @@ function CreateUserDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建用户</DialogTitle>
           <DialogDescription className="sr-only">
@@ -512,7 +513,7 @@ function CreateUserDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-user-email">邮箱</Label>
             <Input
               id="new-user-email"
@@ -522,7 +523,7 @@ function CreateUserDialog({
               autoComplete="off"
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-user-password">初始密码（至少 8 位）</Label>
             <Input
               id="new-user-password"
@@ -532,7 +533,7 @@ function CreateUserDialog({
               autoComplete="new-password"
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-user-name">姓名（可选）</Label>
             <Input
               id="new-user-name"
@@ -540,7 +541,7 @@ function CreateUserDialog({
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-user-tenant">初始团队名（可选）</Label>
             <Input
               id="new-user-tenant"
@@ -567,7 +568,7 @@ function CreateUserDialog({
             创建
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -627,7 +628,7 @@ function EditUserDialog({
 
   return (
     <Dialog open={!!user} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>编辑用户</DialogTitle>
           <DialogDescription className="sr-only">
@@ -635,7 +636,7 @@ function EditUserDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="edit-user-email">邮箱</Label>
             <Input
               id="edit-user-email"
@@ -644,7 +645,7 @@ function EditUserDialog({
               onChange={(e) => setEmail(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="edit-user-name">姓名</Label>
             <Input
               id="edit-user-name"
@@ -652,7 +653,7 @@ function EditUserDialog({
               onChange={(e) => setName(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="edit-user-password">重置密码（留空不改）</Label>
             <Input
               id="edit-user-password"
@@ -673,7 +674,7 @@ function EditUserDialog({
             保存
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

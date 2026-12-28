@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -20,7 +21,6 @@ import { PlatformTransactionalEmailPanel } from "@/components/platform-transacti
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -88,6 +88,8 @@ export default function PlatformServicesPage() {
   const [drafts, setDrafts] = useState<
     Record<string, { hostPort: string; image: string }>
   >({});
+  const editing = useRef<string | null>(null);
+  editing.current = configKey;
   const logPreRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -106,6 +108,7 @@ export default function PlatformServicesPage() {
       setDrafts((prev) => {
         const next = { ...prev };
         for (const s of res.services) {
+          if (s.key === editing.current && prev[s.key]) continue;
           next[s.key] = {
             hostPort:
               s.config.hostPort != null
@@ -214,8 +217,8 @@ export default function PlatformServicesPage() {
 
   async function runAction(key: string, path: string, body?: unknown) {
     if (!data?.canManage) return;
-    if (path === "disable" || path === "stop") {
-      const action = path === "disable" ? "停用" : "停止";
+    if (path === "disable" || path === "stop" || path === "restart") {
+      const action = path === "disable" ? "停用" : path === "restart" ? "重启" : "停止";
       const name = data.services.find((service) => service.key === key)?.name;
       if (!(await confirm({ title: `${action}${name || "服务"}？`, description: "依赖此服务的请求将中断。", confirmLabel: action }))) return;
     }
@@ -469,7 +472,7 @@ export default function PlatformServicesPage() {
           if (!open && !configBusy) setConfigKey(null);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <SettingsDialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
               {configService?.name} 镜像与端口
@@ -481,7 +484,7 @@ export default function PlatformServicesPage() {
 
           {configService ? (
             <div className="space-y-3">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="platform-service-image">镜像</Label>
                 <Input
                   id="platform-service-image"
@@ -499,7 +502,7 @@ export default function PlatformServicesPage() {
                   }
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <Label htmlFor="platform-service-port">主机端口</Label>
                 <Input
                   id="platform-service-port"
@@ -543,7 +546,7 @@ export default function PlatformServicesPage() {
               保存
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <Dialog
@@ -552,7 +555,7 @@ export default function PlatformServicesPage() {
           if (!open) setLogKey(null);
         }}
       >
-        <DialogContent className="sm:max-w-2xl">
+        <SettingsDialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{logService?.name} 运行日志</DialogTitle>
             <DialogDescription className="sr-only">
@@ -590,7 +593,7 @@ export default function PlatformServicesPage() {
               刷新
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
     </div>
   );

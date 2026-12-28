@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ChevronRight } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AdminStats } from "@/lib/admin";
 import { SettingsHeader } from "@/components/settings-shell";
 import { PageLoading } from "@/components/ui/progress-linear";
+
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminOverviewPage() {
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -51,20 +51,19 @@ export default function AdminOverviewPage() {
       <SettingsHeader title="概览" />
       <ul className="divide-y border-y">
         {rows.map(({ path, label, count, detail, suspended }) => (
-          <li key={path} className="flex flex-wrap items-center justify-between gap-2 py-4">
-            <Link href={`/dashboard/admin/${path}`} className="group flex min-w-0 flex-1 basis-56 items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <span className="text-base group-hover:underline">{label}</span>
-                <p className="mt-1 text-[13px] text-muted-foreground">{detail}</p>
+          <li key={path} className="relative flex items-center gap-4 py-4">
+            <div className="min-w-0 flex-1">
+              <Link href={`/dashboard/admin/${path}`} className="text-base after:absolute after:inset-0 hover:underline">{label}</Link>
+              <div className="mt-1 flex flex-wrap gap-x-3 text-[13px] text-muted-foreground">
+                {detail}
+                {suspended ? (
+                  <Link className="relative underline underline-offset-4" href={`/dashboard/admin/${path}?status=suspended`}>
+                    已封禁 {suspended}
+                  </Link>
+                ) : null}
               </div>
-              <span className="text-xl tabular-nums">{count}</span>
-              <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
-            </Link>
-            {suspended ? (
-              <Link className="text-sm underline underline-offset-4" href={`/dashboard/admin/${path}?status=suspended`}>
-                已封禁 {suspended}
-              </Link>
-            ) : null}
+            </div>
+            <span className="text-xl tabular-nums">{count}</span>
           </li>
         ))}
       </ul>

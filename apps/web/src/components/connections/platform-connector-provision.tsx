@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -10,7 +11,6 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -33,7 +33,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { SettingsSection } from "@/components/settings-shell";
+import { SettingsLoadError, SettingsSection } from "@/components/settings-shell";
 import { api } from "@/lib/api";
 
 type AuthKind = "none" | "oauth2" | "oauth2_dynamic" | "token" | "custom";
@@ -69,6 +69,7 @@ export function PlatformConnectorProvisionPanel() {
     typeof window === "undefined" ? "" : window.location.origin + "/console/connectors/oauth/callback",
   );
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [q, setQ] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -82,6 +83,7 @@ export function PlatformConnectorProvisionPanel() {
 
   const load = useCallback(async (selectKey?: string) => {
     setLoading(true);
+    setLoadError("");
     try {
       const profileRes = await api<{ profiles?: Array<Profile & { profileKey?: string }> }>(
         "/api/connectors/profiles?scope=platform",
@@ -94,7 +96,7 @@ export function PlatformConnectorProvisionPanel() {
       );
       if (selectKey) setOpenKey(selectKey);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -162,6 +164,8 @@ export function PlatformConnectorProvisionPanel() {
     }
   }
 
+  if (loadError) return <SettingsLoadError label="认证档案" error={loadError} onRetry={() => void load()} />;
+
   return (
     <SettingsSection
       id="connector-oauth"
@@ -219,7 +223,7 @@ export function PlatformConnectorProvisionPanel() {
       </div>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-md">
+        <SettingsDialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>新建认证档案</DialogTitle>
             <DialogDescription className="sr-only">
@@ -278,7 +282,7 @@ export function PlatformConnectorProvisionPanel() {
               创建
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </SettingsDialogContent>
       </Dialog>
 
       <Sheet
@@ -287,7 +291,7 @@ export function PlatformConnectorProvisionPanel() {
           if (!o) setOpenKey(null);
         }}
       >
-        <SheetContent className="w-full overflow-y-auto p-5 sm:max-w-lg">
+        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 [&_[data-slot=input]]:rounded-[6px] sm:max-w-lg">
           <SheetHeader className="p-0 pr-8">
             <SheetTitle>
               {selected ? `${selected.label} · 整站配置` : "认证档案配置"}

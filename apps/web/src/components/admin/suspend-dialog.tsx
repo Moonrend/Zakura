@@ -1,11 +1,11 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -50,7 +50,7 @@ export function SuspendDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>封禁{label}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
@@ -103,7 +103,7 @@ export function SuspendDialog({
             确认封禁
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

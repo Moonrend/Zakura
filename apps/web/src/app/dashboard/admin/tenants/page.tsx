@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -28,7 +29,6 @@ import {
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -142,7 +142,7 @@ export default function AdminTenantsPage() {
         }
       />
 
-      <ListToolbar>
+      <ListToolbar className="rounded-none bg-transparent p-0 shadow-none">
         <SearchField
           value={list.query}
           onValueChange={list.setQuery}
@@ -150,7 +150,7 @@ export default function AdminTenantsPage() {
           className="w-full sm:w-64"
           aria-label="搜索团队"
         />
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>状态</span>
           <Select
             value={status}
@@ -174,7 +174,7 @@ export default function AdminTenantsPage() {
             </SelectContent>
           </Select>
         </div>
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>引导</span>
           <Select
             value={onboarding}
@@ -201,129 +201,130 @@ export default function AdminTenantsPage() {
       </ListToolbar>
 
       {list.error ? (
-        <p className="text-sm text-destructive">
-          {list.error}
-        </p>
-      ) : null}
-
-      <Table data-records data-actions>
-        <TableHeader>
-          <TableRow>
-            <SortableTableHead
-              columnKey="name"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              团队
-            </SortableTableHead>
-            <TableHead>状态</TableHead>
-            <TableHead className="w-20">成员</TableHead>
-            <TableHead className="w-24">引导</TableHead>
-            <SortableTableHead
-              columnKey="createdAt"
-              state={list.sortState}
-              onSortChange={list.setSortState}
-            >
-              创建时间
-            </SortableTableHead>
-            <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.loading || !list.items.length ? (
-            <TableEmpty
-              colSpan={COL_COUNT}
-              loading={list.loading}
-              message={list.query ? `没有匹配「${list.query}」的团队` : "暂无团队"}
-            />
-          ) : (
-            list.items.map((t) => (
-              <TableRow key={t.id}>
-                <TableCell>
-                  <Link
-                    href={`/dashboard/admin/tenants/${t.id}`}
-                    className="font-medium hover:underline"
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-sm text-destructive">{list.error}</p>
+          <Button size="sm" variant="outline" onClick={() => list.reload()}>重试</Button>
+        </div>
+      ) : (
+        <Table data-records data-actions>
+          <TableHeader>
+            <TableRow>
+              <SortableTableHead
+                columnKey="name"
+                state={list.sortState}
+                onSortChange={list.setSortState}
+              >
+                团队
+              </SortableTableHead>
+              <TableHead>状态</TableHead>
+              <TableHead className="w-20">成员</TableHead>
+              <TableHead className="w-24">引导</TableHead>
+              <SortableTableHead
+                columnKey="createdAt"
+                state={list.sortState}
+                onSortChange={list.setSortState}
+              >
+                创建时间
+              </SortableTableHead>
+              <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {list.loading || !list.items.length ? (
+              <TableEmpty
+                colSpan={COL_COUNT}
+                loading={list.loading}
+                message={list.query ? `没有匹配「${list.query}」的团队` : "暂无团队"}
+              />
+            ) : (
+              list.items.map((t) => (
+                <TableRow key={t.id}>
+                  <TableCell>
+                    <Link
+                      href={`/dashboard/admin/tenants/${t.id}`}
+                      className="font-medium hover:underline"
+                    >
+                      {t.name}
+                    </Link>
+                    <div className="font-mono text-[13px] text-muted-foreground">{t.slug}</div>
+                  </TableCell>
+                  <TableCell data-label="状态">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {t.suspended ? (
+                        <span className="text-destructive" title={t.suspendedReason ?? undefined}>
+                          已封禁
+                        </span>
+                      ) : (
+                        <span className="text-[13px] text-muted-foreground">正常</span>
+                      )}
+                      {t.isDefault ? <span className="text-[13px]">默认</span> : null}
+                    </div>
+                  </TableCell>
+                  <TableCell data-label="成员" className="tabular-nums">{t.memberCount}</TableCell>
+                  <TableCell data-label="引导" className="text-xs text-muted-foreground">
+                    {t.onboardingCompleted ? "完成" : "未完成"}
+                  </TableCell>
+                  <TableCell data-label="创建时间"
+                    className="text-xs text-muted-foreground"
+                    title={formatAbsolute(t.createdAt)}
                   >
-                    {t.name}
-                  </Link>
-                  <div className="font-mono text-[13px] text-muted-foreground">{t.slug}</div>
-                </TableCell>
-                <TableCell data-label="状态">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {t.suspended ? (
-                      <span className="text-destructive" title={t.suspendedReason ?? undefined}>
-                        已封禁
-                      </span>
-                    ) : (
-                      <span className="text-[13px] text-muted-foreground">正常</span>
-                    )}
-                    {t.isDefault ? <span className="text-[13px]">默认</span> : null}
-                  </div>
-                </TableCell>
-                <TableCell data-label="成员" className="tabular-nums">{t.memberCount}</TableCell>
-                <TableCell data-label="引导" className="text-xs text-muted-foreground">
-                  {t.onboardingCompleted ? "完成" : "未完成"}
-                </TableCell>
-                <TableCell data-label="创建时间"
-                  className="text-xs text-muted-foreground"
-                  title={formatAbsolute(t.createdAt)}
-                >
-                  {formatRelative(t.createdAt)}
-                </TableCell>
-                <TableCell>
-                  <TableActions>
-                    {busyId === t.id ? (
-                      <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-                    ) : (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button size="icon-sm" variant="ghost" aria-label={`${t.name} 的团队操作`} />
-                          }
-                        >
-                          <MoreHorizontal />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-40">
-                          <DropdownMenuItem onClick={() => setRenameTarget(t)}>
-                            <Pencil />
-                            重命名
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          {t.suspended ? (
-                            <DropdownMenuItem onClick={() => void handleUnsuspend(t)}>
-                              <CircleCheck />
-                              解除封禁
+                    {formatRelative(t.createdAt)}
+                  </TableCell>
+                  <TableCell>
+                    <TableActions>
+                      {busyId === t.id ? (
+                        <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                      ) : (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            render={
+                              <Button size="icon-sm" variant="ghost" aria-label={`${t.name} 的团队操作`} />
+                            }
+                          >
+                            <MoreHorizontal />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-40">
+                            <DropdownMenuItem onClick={() => setRenameTarget(t)}>
+                              <Pencil />
+                              重命名
                             </DropdownMenuItem>
-                          ) : (
+                            <DropdownMenuSeparator />
+                            {t.suspended ? (
+                              <DropdownMenuItem onClick={() => void handleUnsuspend(t)}>
+                                <CircleCheck />
+                                解除封禁
+                              </DropdownMenuItem>
+                            ) : (
+                              <DropdownMenuItem
+                                variant="destructive"
+                                disabled={t.isDefault}
+                                onClick={() => setSuspendTarget(t)}
+                              >
+                                <Ban />
+                                封禁团队
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem
                               variant="destructive"
                               disabled={t.isDefault}
-                              onClick={() => setSuspendTarget(t)}
+                              onClick={() => void handleDelete(t)}
                             >
-                              <Ban />
-                              封禁团队
+                              <Trash2 />
+                              删除团队
                             </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem
-                            variant="destructive"
-                            disabled={t.isDefault}
-                            onClick={() => void handleDelete(t)}
-                          >
-                            <Trash2 />
-                            删除团队
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
-                  </TableActions>
-                </TableCell>
-              </TableRow>
-            ))
-          )}
-        </TableBody>
-      </Table>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                    </TableActions>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      )}
 
-      {list.total > list.pageSize || list.page > 1 ? (
+      {!list.error && (list.total > list.pageSize || list.page > 1) ? (
         <DataTablePagination
           page={list.page}
           pageSize={list.pageSize}
@@ -418,7 +419,7 @@ function CreateTenantDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <SettingsDialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建团队</DialogTitle>
           <DialogDescription className="sr-only">
@@ -426,7 +427,7 @@ function CreateTenantDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-tenant-name">团队名称</Label>
             <Input
               id="new-tenant-name"
@@ -434,7 +435,7 @@ function CreateTenantDialog({
               onChange={(e) => setName(e.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-tenant-slug">标识（可选）</Label>
             <Input
               id="new-tenant-slug"
@@ -444,7 +445,7 @@ function CreateTenantDialog({
               className="font-mono text-xs"
             />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Label htmlFor="new-tenant-owner">所有者邮箱（可选）</Label>
             <Input
               id="new-tenant-owner"
@@ -464,7 +465,7 @@ function CreateTenantDialog({
             创建
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
@@ -507,14 +508,14 @@ function RenameTenantDialog({
 
   return (
     <Dialog open={!!tenant} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-sm">
+      <SettingsDialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>重命名团队</DialogTitle>
           <DialogDescription className="sr-only">
             修改团队显示名称
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <Label htmlFor="rename-tenant">团队名称</Label>
           <Input
             id="rename-tenant"
@@ -531,7 +532,7 @@ function RenameTenantDialog({
             保存
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

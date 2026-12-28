@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SettingsRow, SettingsSection } from "@/components/settings-shell";
+import { SettingsLoadError, SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,11 +41,13 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
     apiToken: "",
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [forbidden, setForbidden] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     setForbidden(false);
     try {
       const res = await api<TransactionalEmailConfig>("/api/settings/email/transactional");
@@ -62,7 +64,7 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
       if (/403|平台管理员|Admin|权限/i.test(msg)) {
         setForbidden(true);
       } else {
-        toast.error(msg);
+        setLoadError(msg);
       }
     } finally {
       setLoading(false);
@@ -112,6 +114,7 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
   }
 
   if (forbidden) return null;
+  if (loadError) return <SettingsLoadError label="发信设置" error={loadError} onRetry={() => void load()} />;
 
   if (loading) {
     return (
