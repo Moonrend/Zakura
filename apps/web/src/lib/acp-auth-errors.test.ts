@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ACP_PROTOCOL_AUTH_TIMEOUT_MS,
+  ACP_ACCOUNT_TIMEOUT_MS,
+  describeAcpRouteWarning,
   classifyAcpAuthError,
   describeAcpDeviceAttemptError,
   describeAcpRuntimeError,
@@ -35,8 +36,24 @@ test("legacy messages without codes and browser timeouts are classified", () => 
   assert.equal(classifyAcpAuthError(new Error("something else")).message, "something else");
 });
 
-test("client waits longer than the server's protocol auth bound", () => {
-  assert.ok(ACP_PROTOCOL_AUTH_TIMEOUT_MS > 120_000);
+test("account checks allow a full initialization and auth_failed always offers retry", () => {
+  assert.ok(ACP_ACCOUNT_TIMEOUT_MS > 60_000);
+  const failed = classifyAcpAuthError(apiError("authenticate: timed out at provider", 409, { code: "auth_failed" }));
+  assert.equal(failed.kind, "failed");
+  assert.ok(failed.retryable);
+  assert.match(failed.message, /重试登录/);
+  assert.match(classifyAcpAuthError(apiError("session/new: denied", 409, { code: "auth_failed" })).message, /打开 Agent 会话/);
+  assert.doesNotMatch(classifyAcpAuthError(new DOMException("", "TimeoutError")).message, /已结束/);
+});
+
+test("route warnings explain account bypass and preserve both model choices", () => {
+  assert.match(describeAcpRouteWarning("Zakura route did not take effect: the agent still requires its own sign-in")!, /绕过 Zakura/);
+  assert.match(describeAcpRouteWarning('Zakura gateway model "abc" is not offered by this agent; it is using its own model "xyz"')!, /不支持.*abc.*xyz/);
+  const warning = describeAcpRouteWarning('could not select Zakura gateway model "abc"; the agent is using "xyz": detail')!;
+  assert.match(warning, /无法切换.*abc.*xyz/);
+  assert.doesNotMatch(warning, /detail/);
+  assert.equal(describeAcpRouteWarning("new warning"), "new warning");
+  assert.equal(describeAcpRouteWarning("  "), undefined);
 });
 
 test("runtime errors are rewritten only when they are about authentication", () => {
@@ -47,5 +64,7 @@ test("runtime errors are rewritten only when they are about authentication", () 
 test("device attempt errors name the cause", () => {
   assert.match(describeAcpDeviceAttemptError("Space infrastructure is not available for authentication"), /节点离线/);
   assert.match(describeAcpDeviceAttemptError("Device authentication expired"), /过期/);
+  assert.match(describeAcpDeviceAttemptError("Invalid Codex identity token"), /重新开始设备登录/);
+  assert.match(describeAcpDeviceAttemptError("Runtime node requires secure credential write support"), /升级节点/);
   assert.equal(describeAcpDeviceAttemptError(undefined), "设备登录失败");
 });

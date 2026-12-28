@@ -60,6 +60,7 @@ import {
   type AcpDeviceAttempt,
 } from "@/lib/acp";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
+import { expiredLogin, loginFailure, loginNeedsAccountCheck, loginPollDelay } from "@/lib/acp-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
@@ -1278,34 +1279,31 @@ function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
   );
 }
 
-export function CodexDevicePanel({
-  agentId,
-  onCompleted,
-}: {
-  agentId: AcpSettingsTarget;
-  onCompleted?: () => void;
-}) {
+type DevicePanelOptions = {
+  disabled?: boolean;
+  onCheckAccount?: (reason: "success" | "unknown") => void;
+};
+
+export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
   // Parent settings renders a fresh target object on every render. Key by its
   // identity so polling is stable, and switching Spaces unmounts all old work.
   const targetKey = typeof agentId === "string" ? `agent:${agentId}` : `space:${agentId.spaceId}`;
-  return <CodexDeviceAttemptPanel key={targetKey} targetKey={targetKey} onCompleted={onCompleted} />;
+  return <CodexDeviceAttemptPanel key={targetKey} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({
-  targetKey,
-  onCompleted,
-}: {
-  targetKey: string;
-  onCompleted?: () => void;
-}) {
+function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"load" | "start" | "cancel" | null>(null);
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const onCompletedRef = useRef(onCompleted);
-  onCompletedRef.current = onCompleted;
+  const checked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!snap || disabled || !onCheckAccount || !loginNeedsAccountCheck(snap) || checked.current === snap.attemptId) return;
+    checked.current = snap.attemptId;
+    onCheckAccount(snap.status === "success" ? "success" : "unknown");
+  }, [snap, onCheckAccount, disabled]);
   const target = useCallback((): AcpSettingsTarget => targetKey.startsWith("space:")
     ? { spaceId: targetKey.slice(6) }
     : targetKey.slice(6), [targetKey]);
@@ -1340,11 +1338,11 @@ function CodexDeviceAttemptPanel({
     const attemptId = snap.attemptId;
     const current = generation.current;
     const controller = new AbortController();
-    const interval = Number.isFinite(snap.interval) && snap.interval > 0 ? snap.interval : 5;
-    const nextPoll = snap.nextPollAt ? Date.parse(snap.nextPollAt) : NaN;
-    const delay = Number.isFinite(nextPoll)
-      ? Math.max(1000, nextPoll - Date.now())
-      : Math.max(1, interval) * 1000;
+    const delay = loginPollDelay(snap);
+    if (delay === null) {
+      setSnap(expiredLogin(snap));
+      return;
+    }
     const timer = window.setTimeout(() => {
       request.current = controller;
       void pollAcpDeviceLogin(target(), "codex", attemptId, controller.signal)
@@ -1352,22 +1350,14 @@ function CodexDeviceAttemptPanel({
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
           if (next.attemptId !== attemptId) throw new Error("设备登录尝试不匹配，请重试查询");
           setSnap((previous) => previous?.attemptId === attemptId ? next : previous);
-          if (next.status === "complete") {
-            onCompletedRef.current?.();
-          }
         })
         .catch((err) => {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
           const failure = classifyAcpAuthError(err);
-          const expiresAt = Date.parse(snap.expiresAt);
-          // The server polls in the background too; a concurrent poll returns a
-          // version conflict and a dropped request may still finish server-side.
-          // Neither is a failure: re-read later, until the code's own expiry.
-          if ((failure.kind === "conflict" || failure.kind === "timeout")
-            && (!Number.isFinite(expiresAt) || Date.now() < expiresAt + 60_000)) {
-            setSnap((previous) => previous?.attemptId === attemptId
-              ? { ...previous, nextPollAt: new Date(Date.now() + interval * 1000).toISOString() }
-              : previous);
+          // A concurrent background poll may win the CAS or finish after the
+          // browser times out. Re-read the same attempt only until its expiry.
+          if (failure.kind === "conflict" || failure.kind === "timeout") {
+            setSnap(loginPollDelay(snap) === null ? expiredLogin(snap) : { ...snap, nextPollAt: undefined });
             return;
           }
           setError(failure.message);
@@ -1398,7 +1388,7 @@ function CodexDeviceAttemptPanel({
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
         const existing = await fetchAcpDeviceLogin(target(), "codex", controller.signal).catch(() => null);
         if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-        if (existing && (existing.status === "pending" || existing.status === "unknown")) {
+        if (existing) {
           setSnap(existing);
           setError(null);
         } else {
@@ -1423,15 +1413,12 @@ function CodexDeviceAttemptPanel({
     try {
       const result = await cancelAcpDeviceLogin(target(), "codex", attemptId, controller.signal);
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-      if (!result.cancelled) throw new Error("服务端尚未确认取消");
-      // The attempt may have completed before cancel reached the server. The
-      // acknowledgement alone is not proof that cancellation beat persistence.
-      const confirmed = await pollAcpDeviceLogin(target(), "codex", attemptId, controller.signal);
-      if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-      if (confirmed.attemptId !== attemptId || confirmed.status === "pending") {
-        throw new Error("服务端尚未确认取消");
-      }
-      setSnap((previous) => previous?.attemptId === attemptId ? confirmed : previous);
+      const confirmed = result.device;
+      if (confirmed?.attemptId !== attemptId) throw new Error("服务端尚未确认取消");
+      // A late cancellation can observe success or a write still in progress.
+      // Only the latter may schedule one more status read.
+      setSnap(confirmed);
+      if (confirmed.status === "pending") toast.info("凭据正在保存，无法取消。正在等待保存结果。");
     } catch (err) {
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
         // Keep the attempt, its code and retry controls until cancellation is
@@ -1445,17 +1432,15 @@ function CodexDeviceAttemptPanel({
   };
 
   const pending = snap?.status === "pending";
-  const unknown = snap?.status === "unknown";
+  const quarantined = snap?.code === "auth_outcome_unknown";
   const expiry = snap ? Date.parse(snap.expiresAt) : NaN;
   const verificationUri = snap?.verificationUri === "https://auth.openai.com/codex/device"
     ? snap.verificationUri : null;
   const statusText = !snap ? null
-    : unknown ? "凭据写入结果未知。请管理员确认操作已停止，并恢复此配置的认证状态后再登录；不要直接重试登录。"
     : pending ? `等待确认${Number.isFinite(expiry) ? `（代码有效至 ${new Date(expiry).toLocaleTimeString()}）` : "…"}`
-    : snap.status === "complete" ? "已安全写入 Space 工作区 auth.json"
-    : snap.status === "cancelled" ? "设备登录已取消"
-    : snap.status === "expired" ? "设备码已过期，请重新开始"
-    : describeAcpDeviceAttemptError(snap.error);
+    : snap.status === "success" ? "已安全写入 Space 工作区 auth.json"
+    : snap.code === "auth_failed" ? describeAcpDeviceAttemptError(snap.error)
+    : loginFailure(snap).message;
 
   return (
     <div className="space-y-2 px-1">
@@ -1475,8 +1460,8 @@ function CodexDeviceAttemptPanel({
           <Button type="button" variant="ghost" size="sm" disabled={!!busy} onClick={() => void cancel()}>
             {busy === "cancel" ? "正在取消…" : "取消登录"}
           </Button>
-        </> : !unknown ? (
-          <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => void start()}>
+        </> : !quarantined ? (
+          <Button type="button" variant="outline" size="sm" disabled={!!busy || disabled} onClick={() => void start()}>
             {busy === "start" ? "正在获取设备码…" : busy === "load" ? "正在检查登录状态…" : snap ? "重新开始设备登录" : "开始设备码登录"}
           </Button>
         ) : null}

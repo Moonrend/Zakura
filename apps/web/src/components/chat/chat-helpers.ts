@@ -426,6 +426,7 @@ export type ChatAcpRuntimeView = {
   state?: ChatAcpAuthStatus["state"];
   authMethods?: ChatAcpAuthMethod[];
   authRequired?: boolean;
+  routeWarning?: string;
   mcpReconnectRequired?: boolean;
   error?: string;
   modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
@@ -553,6 +554,9 @@ export function mergeAcpRuntime(
     error,
     ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
     ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
+    routeWarning: next.routeWarning !== undefined || opts?.authoritative
+      ? next.routeWarning?.trim() || undefined
+      : prev?.routeWarning,
     ...(next.mcpReconnectRequired !== undefined
       ? { mcpReconnectRequired: next.mcpReconnectRequired }
       : {}),

@@ -24,7 +24,7 @@ func TestACPDeviceSwitchClearsManagedKeyThenPreservesOAuthOnRestart(t *testing.T
 	a := rig.start(t)
 	rig.advance(6 * time.Second)
 	a, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "complete" {
+	if err != nil || a.Status != "success" {
 		t.Fatalf("device mode switch: %+v %v", a, err)
 	}
 	if _, exists := rig.fs.files[root+"/.codex/config.toml"]; exists {
@@ -83,7 +83,7 @@ func TestACPDeviceReauthReplacesOwnedOAuthAndSettlesCompletedPendingAttempt(t *t
 	}
 	rig.advance(6 * time.Second)
 	first, err = rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", first.AttemptID)
-	if err != nil || first.Status != "complete" {
+	if err != nil || first.Status != "success" {
 		t.Fatalf("initial device login failed: %+v %v", first, err)
 	}
 	cur, err = rig.h.currentACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")

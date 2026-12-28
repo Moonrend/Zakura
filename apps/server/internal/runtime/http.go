@@ -35,6 +35,7 @@ type handler struct {
 	service          *Service
 	hub              *runnerHub
 	acp              *acpRuntimeManager
+	logins           acpLoginRegistry
 	mcpMu            sync.Mutex
 	mcpSessions      map[string]spaceMCPSession
 	agentToolMu      sync.Mutex
@@ -219,6 +220,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Get("/agents/{id}/tool-calls/stats", h.toolCallStats)
 	h.registerInstances(r)
 	h.registerACP(r)
+	h.registerACPLogin(r)
 	h.registerNetwork(r)
 	h.registerPlatformServices(r)
 	h.registerMisc(r)

@@ -63,20 +63,35 @@ type acpDevicePublic struct {
 	NextPollAt      string `json:"nextPollAt,omitempty"`
 	Interval        int    `json:"interval"`
 	Error           string `json:"error,omitempty"`
+	Code            string `json:"code,omitempty"`
 }
 
+// Keep the durable write/CAS phases private. Losing track of a login is not
+// the same as an unconfirmed credential write, even though both stop polling.
 func (a acpDeviceAttempt) public() acpDevicePublic {
-	status := a.Status
-	switch status {
-	case "starting", "polling", "persisting":
-		status = "pending"
+	out := acpDevicePublic{AttemptID: a.ID, ExpiresAt: a.ExpiresAt, Error: a.Error}
+	switch a.Status {
+	case "starting", "pending", "polling", "persisting":
+		out.Status, out.Interval = acpLoginPending, a.IntervalSeconds
+		// In-flight NextPollAt is a crash watchdog, not a UI poll delay.
+		if a.Status != "persisting" {
+			out.UserCode, out.VerificationURI = a.UserCode, a.VerificationURI
+		}
+		if a.Status == "pending" {
+			out.NextPollAt = a.NextPollAt
+		}
 	case "succeeded":
-		status = "complete"
-	}
-	out := acpDevicePublic{AttemptID: a.ID, Status: status, ExpiresAt: a.ExpiresAt, NextPollAt: a.NextPollAt, Interval: a.IntervalSeconds, Error: a.Error}
-	if status == "pending" {
-		out.UserCode = a.UserCode
-		out.VerificationURI = a.VerificationURI
+		out.Status = acpLoginSuccess
+	case "cancelled":
+		out.Status, out.Code = acpLoginError, "auth_cancelled"
+	case "failed":
+		out.Status, out.Code = acpLoginError, acpAuthCodeFailed
+	case "expired":
+		out.Status, out.Code = acpLoginUnknown, acpAuthCodeTimeout
+	case "unknown":
+		out.Status, out.Code = acpLoginUnknown, acpAuthCodeUnknown
+	default:
+		out.Status = acpLoginUnknown
 	}
 	return out
 }
@@ -259,7 +274,10 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 		return empty, err
 	}
 	defer unblock()
-	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
+	// A concurrent current/poll during the user-code request must not abort
+	// this start as an orphan before the HTTP timeout has even elapsed.
+	now = h.store.now()
+	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now.Add(acpLoginURLWait)), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
 	if target.exec.workspace != nil {
 		a.WorkspaceInstanceID, a.WorkspaceGeneration = target.exec.workspace.Target.InstanceID, target.exec.workspace.Target.Generation
 	}
@@ -286,10 +304,10 @@ func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, 
 		return empty, errors.New("unable to start Codex device authentication")
 	}
 	interval := 5
-	var seconds string
+	var seconds json.Number
 	if json.Unmarshal(response.Interval, &seconds) == nil {
-		if parsed, parseErr := time.ParseDuration(strings.TrimSpace(seconds) + "s"); parseErr == nil && parsed > 0 && parsed <= time.Minute {
-			interval = int(parsed / time.Second)
+		if parsed, parseErr := seconds.Int64(); parseErr == nil && parsed > 0 && parsed <= 60 {
+			interval = int(parsed)
 		}
 	}
 	payload, _ := json.Marshal(acpDevicePayload{DeviceAuthID: response.DeviceAuthID, UserCode: response.UserCode})
@@ -374,7 +392,7 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Stored device authentication is invalid")
 		return a.public(), nil
 	}
-	if err = h.acpDeviceCAS(ctx, &a, map[string]any{"status": "polling", "next_poll_at": runtimeTimeString(now.Add(time.Minute))}); err != nil {
+	if err = h.acpDeviceCAS(ctx, &a, map[string]any{"status": "polling", "next_poll_at": runtimeTimeString(now.Add(acpDevicePollTimeout))}); err != nil {
 		return acpDevicePublic{}, err
 	}
 	body, _ := json.Marshal(map[string]any{"device_auth_id": secret.DeviceAuthID, "user_code": secret.UserCode})
@@ -396,7 +414,7 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 	}
 	// Recheck cancellation/version before redeeming the one-use authorization
 	// code. A stale in-flight poll must not consume another attempt's grant.
-	if err = h.acpDeviceCAS(ctx, &a, map[string]any{"status": "polling", "next_poll_at": runtimeTimeString(h.store.now().Add(time.Minute))}); err != nil {
+	if err = h.acpDeviceCAS(ctx, &a, map[string]any{"status": "polling", "next_poll_at": runtimeTimeString(h.store.now().Add(acpDevicePollTimeout))}); err != nil {
 		return acpDevicePublic{}, err
 	}
 	// PKCE material is server-only; token exchange is never returned to the UI.
@@ -467,6 +485,8 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		_ = h.acpDeviceUnknown(context.WithoutCancel(ctx), &a)
 		return a.public(), nil
 	}
+	// Invalidate processes that cached credentials before releasing the writer.
+	h.acp.retireProfileProcesses(tenant, space, profile, errors.New("Codex device login completed"))
 	if err = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "succeeded", ""); err != nil {
 		return acpDevicePublic{}, err
 	}
@@ -498,6 +518,11 @@ func (h *handler) cancelACPDeviceAttempt(ctx context.Context, principal, tenant,
 	a, err := h.acpDeviceLoad(ctx, principal, tenant, space, profile, id)
 	if err != nil {
 		return err
+	}
+	if a.Status == "cancelled" {
+		// The cancellation CAS can succeed even if releasing its claim fails.
+		// Repeating it must never delete a newer attempt's lock.
+		return h.releaseACPAuthLock(ctx, tenant, space, profile, a.ID)
 	}
 	if !acpDeviceActive(a.Status) {
 		return nil
@@ -531,7 +556,7 @@ func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
 		return
 	}
 	sanitized := errors.New("Codex device authentication operation failed")
-	if errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || errors.Is(err, errACPRuntimeBusy) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
 		writeACPAuthError(w, err, sanitized.Error())
 		return
 	}
@@ -583,7 +608,7 @@ func (h *handler) backgroundPollACPDeviceAttempt(principal, tenant, space, profi
 			return
 		case <-timer.C:
 		}
-		pollCtx, cancel := context.WithTimeout(runCtx, 25*time.Second)
+		pollCtx, cancel := context.WithTimeout(runCtx, acpDevicePollTimeout)
 		next, err := h.pollACPDeviceAttempt(pollCtx, principal, tenant, space, profile, id)
 		cancel()
 		if err != nil {
@@ -607,6 +632,7 @@ func (h *handler) backgroundPollACPDeviceAttempt(principal, tenant, space, profi
 }
 
 func (h *handler) codexDeviceCurrent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
 		h.codexDeviceError(w, err)
@@ -625,12 +651,15 @@ func (h *handler) codexDeviceCurrent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return
 	}
-	attempt, err := h.startACPDeviceAttempt(r.Context(), user, space.TenantID, space.ID, profile)
+	ctx, cancel := context.WithTimeout(r.Context(), acpLoginHandshake)
+	defer cancel()
+	attempt, err := h.startACPDeviceAttempt(ctx, user, space.TenantID, space.ID, profile)
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return
@@ -641,6 +670,7 @@ func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"device": attempt})
 }
 func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
 		h.codexDeviceError(w, err)
@@ -649,13 +679,18 @@ func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AttemptID string `json:"attemptId"`
 	}
-	if httpx.DecodeJSON(r, &body) != nil || body.AttemptID == "" {
+	if httpx.DecodeJSON(r, &body) != nil || body.AttemptID == "" || len(body.AttemptID) > 256 {
 		httpx.Error(w, 400, "attemptId required")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpDevicePollTimeout)
 	defer cancel()
 	attempt, err := h.pollACPDeviceAttempt(ctx, user, space.TenantID, space.ID, profile, body.AttemptID)
+	if errors.Is(err, ErrNotFound) {
+		// The resource was authorized above. Missing and foreign attempts are
+		// indistinguishable; neither may trigger another device authorization.
+		attempt, err = acpDevicePublic{AttemptID: body.AttemptID, Status: acpLoginUnknown}, nil
+	}
 	if err != nil {
 		h.codexDeviceError(w, err)
 		return
@@ -663,6 +698,7 @@ func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"device": attempt})
 }
 func (h *handler) codexDeviceCancel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
 		h.codexDeviceError(w, err)
@@ -671,13 +707,35 @@ func (h *handler) codexDeviceCancel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AttemptID string `json:"attemptId"`
 	}
-	if httpx.DecodeJSON(r, &body) != nil || body.AttemptID == "" {
+	if httpx.DecodeJSON(r, &body) != nil || body.AttemptID == "" || len(body.AttemptID) > 256 {
 		httpx.Error(w, 400, "attemptId required")
 		return
 	}
-	if err = h.cancelACPDeviceAttempt(r.Context(), user, space.TenantID, space.ID, profile, body.AttemptID); err != nil {
+	// Cancellation can lose to a concurrent one-use token exchange. Return
+	// the fenced row, never an unconditional acknowledgement or a second poll.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	cancelErr := h.cancelACPDeviceAttempt(ctx, user, space.TenantID, space.ID, profile, body.AttemptID)
+	stored, err := h.acpDeviceLoad(ctx, user, space.TenantID, space.ID, profile, body.AttemptID)
+	if errors.Is(err, ErrNotFound) {
+		httpx.JSON(w, 200, map[string]any{"cancelled": false, "device": acpDevicePublic{AttemptID: body.AttemptID, Status: acpLoginUnknown}})
+		return
+	}
+	if err != nil {
 		h.codexDeviceError(w, err)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"cancelled": true})
+	if cancelErr != nil {
+		if stored.Status == "cancelled" {
+			// Do not acknowledge a cancellation whose claim is still held.
+			if err := h.releaseACPAuthLock(ctx, space.TenantID, space.ID, profile, stored.ID); err != nil {
+				writeACPAuthError(w, errACPAuthBusy, "")
+				return
+			}
+		} else if acpDeviceActive(stored.Status) && stored.Status != "persisting" {
+			h.codexDeviceError(w, cancelErr)
+			return
+		}
+	}
+	httpx.JSON(w, 200, map[string]any{"cancelled": stored.Status == "cancelled", "device": stored.public()})
 }

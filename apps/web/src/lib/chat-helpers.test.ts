@@ -298,6 +298,15 @@ test("syncChatUrl writes and clears mode=bot and space alongside agent and sessi
   }
 });
 
+test("a route warning survives deltas even when idle, and clears on a fresh snapshot", () => {
+  const view = mergeAcpRuntime(null, { state: "idle", routeWarning: "model unavailable" }, { authoritative: true });
+  assert.equal(view.routeWarning, "model unavailable");
+  assert.equal(view.authRequired, undefined);
+  assert.equal(mergeAcpRuntime(view, { state: "active" }).routeWarning, "model unavailable");
+  assert.equal(mergeAcpRuntime(view, { routeWarning: "" }).routeWarning, undefined);
+  assert.equal(mergeAcpRuntime(view, { state: "idle" }, { authoritative: true }).routeWarning, undefined);
+});
+
 test("mergeAcpRuntime clears stale turn errors on idle/active snapshots and re-entry error helpers filter model errors", () => {
   const poisonedIdle = mergeAcpRuntime(
     {

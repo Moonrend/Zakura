@@ -292,6 +292,8 @@ export type AcpRuntimeStatus = {
   promptCapabilities?: AcpPromptCapabilities;
   authMethods?: Array<{ id: string; name: string; description?: string; type?: string }>;
   authRequired?: boolean;
+  /** The runtime rejected the gateway override or selected a different model. */
+  routeWarning?: string;
   /** The bounded MCP delegation needs explicit runtime reconnection. */
   mcpReconnectRequired?: boolean;
   /** 后台启动失败时的可读原因；state 一般为 closed */

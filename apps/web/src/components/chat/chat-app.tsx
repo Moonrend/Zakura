@@ -101,9 +101,14 @@ import {
   type SpaceBotMember,
 } from "./space-bot-inbox";
 import { fetchSpaces } from "@/lib/spaces";
-import { fetchAcpConfig, fetchAcpRuntime, reconnectAcpRuntime, closeAcpRuntime, prepareAcpDraft, resolveAcpPermission, resolveAcpElicitation, setAcpMode, setAcpModel, setAcpConfigOption } from "@/lib/acp";
+import {
+  checkAcpAccount, closeAcpRuntime, fetchAcpConfig, fetchAcpRuntime, prepareAcpDraft,
+  readAcpLogin, reconnectAcpRuntime, resolveAcpElicitation, resolveAcpPermission,
+  setAcpConfigOption, setAcpMode, setAcpModel, startAcpLogin, type AcpDeviceAttempt,
+} from "@/lib/acp";
 import { CodexDevicePanel } from "@/components/space-acp-panel";
-import { ACP_PROTOCOL_AUTH_TIMEOUT_MS, describeAcpAuthError, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
+import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
+import { grokVerificationLink, loginFailure, loginNeedsAccountCheck, watchAcpLogin } from "@/lib/acp-login";
 import {
   buildConversationTurns,
   buildGatewayConversationTurns,
@@ -393,6 +398,15 @@ export function ChatApp() {
     methodName: string;
   } | null>(null);
   const acpAuthRefreshRef = useRef(0);
+  const acpAuthRequest = useRef<AbortController | null>(null);
+  const [acpLogin, setAcpLogin] = useState<{
+    method: ChatAcpAuthMethod;
+    attempt: AcpDeviceAttempt;
+    cancelling: boolean;
+  } | null>(null);
+  const [acpRetry, setAcpRetry] = useState<{ methodId?: string; allowed: boolean } | null>(null);
+  const acpRouteWarning = describeAcpRouteWarning(acpRuntime?.routeWarning);
+  const acpLoginLink = grokVerificationLink(acpLogin?.attempt.verificationUri);
   const acpPreparingProfileIdRef = useRef<string | null>(null);
   acpPreparingProfileIdRef.current = acpPreparingProfileId;
   const acpControlPendingRef = useRef(acpControlPending);
@@ -405,7 +419,13 @@ export function ChatApp() {
     setAcpAuthTerminal(null);
     setAcpAuthDetail(null);
     setAcpAuthPending(false);
-    return () => { acpAuthRefreshRef.current += 1; };
+    setAcpLogin(null);
+    setAcpRetry(null);
+    return () => {
+      acpAuthRefreshRef.current += 1;
+      acpAuthRequest.current?.abort();
+      acpAuthRequest.current = null;
+    };
   }, [agentId, sessionId]);
 
   const [acpCheck, setAcpCheck] = useState(0);
@@ -449,39 +469,47 @@ export function ChatApp() {
     };
   }, [agentId, sessionId, sessionAgentId, draftRuntimeId, acpCheck]);
 
-  async function refreshAcpAfterAuthentication(aid: string, sid: string) {
+  async function refreshAcpAfterAuthentication(aid: string, sid: string, reason: "success" | "unknown" | "manual" = "success") {
+    if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
     const generation = ++acpAuthRefreshRef.current;
-    const current = () => generation === acpAuthRefreshRef.current
+    acpAuthRequest.current?.abort();
+    const controller = new AbortController();
+    acpAuthRequest.current = controller;
+    const current = () => generation === acpAuthRefreshRef.current && !controller.signal.aborted
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     setAcpAuthPending(true);
-    setAcpAuthDetail("正在确认认证状态…");
-    let last: ChatAcpAuthStatus | undefined;
-    let lastError: unknown;
+    setAcpAuthDetail(reason === "unknown" ? "登录记录已失效，正在向 Agent 确认登录状态…" : "正在检查 Agent 登录状态…");
     try {
-      // Terminal exit zero precedes the server's reconnect; retry only within
-      // this bounded window, and never update a different selected session.
-      for (const delay of [0, 300, 600, 1000, 1600, 2000]) {
-        if (delay) await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
-        if (!current()) return;
-        try {
-          const status: ChatAcpAuthStatus = await fetchAcpRuntime(aid, sid);
-          if (!current()) return;
-          last = status;
-          lastError = undefined;
-          setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
-          if (!status.authRequired && (status.state === "idle" || status.state === "active")) {
-            setAcpAuthDetail(null);
-            setAcpAuthTerminal(null);
-            return;
-          }
-        } catch (error) { lastError = error; }
+      // The terminal bridge reconnects before reporting exit. A lost attempt or
+      // a manual check needs fresh initialize metadata, never another login.
+      const { runtime, signedIn } = await checkAcpAccount(aid, sid, reason !== "success", controller.signal);
+      if (!current()) return;
+      acpRevision.current++;
+      setAcpNotice(null);
+      setAcpPreparingProfileId(null);
+      setAcpRuntime(prev => mergeAcpRuntime(prev, runtime, { authoritative: true }));
+      setAcpLogin(null);
+      setAcpAuthTerminal(null);
+      // A successful explicit reconnect has passed the server's profile fence.
+      if (reason === "manual" || signedIn === true) setAcpRetry(null);
+      if (signedIn === true) {
+        setAcpAuthDetail(null);
+        toast.success("Agent 已登录");
+      } else if (signedIn === false) {
+        setAcpAuthDetail("Agent 未登录，请重新登录。");
+      } else if (reason === "success") {
+        setAcpAuthDetail(null);
+        toast.info("登录流程已完成，Agent 没有提供账号状态。");
+      } else {
+        setAcpAuthDetail("Agent 未提供账号状态，无法确认是否已登录。可以重试登录或稍后重新检查。");
       }
-      if (current()) setAcpAuthDetail(lastError
-        ? "认证状态获取失败，请刷新状态后重试。"
-        : last?.authRequired || last?.state === "auth_required"
-          ? "登录命令已结束，Agent 仍需要认证。"
-          : "登录命令已结束，尚未确认 Agent 就绪。请刷新状态。");
+    } catch (error) {
+      if (!current()) return;
+      const failure = classifyAcpAuthError(error);
+      if (!failure.retryable) setAcpRetry({ allowed: false });
+      setAcpAuthDetail(`未能确认登录。${failure.message}`);
     } finally {
+      if (acpAuthRequest.current === controller) acpAuthRequest.current = null;
       if (current()) setAcpAuthPending(false);
     }
   }
@@ -500,11 +528,15 @@ export function ChatApp() {
       if (current()) {
         acpRevision.current++;
         if (status.state === "starting") setAcpCheck(n => n + 1);
+        else {
+          setAcpLogin(null);
+          setAcpRetry(null);
+        }
         setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
         setAcpAuthDetail(null);
       }
     } catch (error) {
-      if (current()) setAcpAuthDetail(error instanceof Error ? error.message : String(error));
+      if (current()) setAcpAuthDetail(describeAcpAuthError(error));
     } finally {
       if (current()) setAcpAuthPending(false);
     }
@@ -535,38 +567,59 @@ export function ChatApp() {
     }
   }
 
-  async function handleAcpAuthentication(method: ChatAcpAuthMethod) {
+  async function handleAcpAuthentication(method: ChatAcpAuthMethod, action: "start" | "poll" | "cancel" = "start") {
     const aid = agentId;
     const sid = sessionIdRef.current;
-    if (!aid || !sid || acpAuthPending) return;
-    setAcpAuthDetail(null);
+    if (!aid || !sid || (action !== "cancel" && acpAuthPending)) return;
     if (method.type === "terminal") {
+      setAcpAuthDetail(null);
       setAcpAuthTerminal({ agentId: aid, sessionId: sid, methodId: method.id, methodName: method.name });
       return;
     }
     if (method.type && method.type !== "agent") return;
+    const id = acpLogin?.attempt.attemptId;
+    if (action !== "start" && !id) return;
+    const generation = ++acpAuthRefreshRef.current;
+    acpAuthRequest.current?.abort();
+    const controller = new AbortController();
+    acpAuthRequest.current = controller;
+    const current = () => generation === acpAuthRefreshRef.current && !controller.signal.aborted
+      && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
+    const cancelling = action === "cancel";
     setAcpAuthPending(true);
+    setAcpRetry(null);
+    if (cancelling && acpLogin) setAcpLogin({ ...acpLogin, cancelling: true });
+    setAcpAuthDetail(cancelling ? "正在取消登录…" : "正在查询登录…");
     try {
-      const status = await api<ChatAcpAuthStatus>(`/api/agents/${encodeURIComponent(aid)}/sessions/${encodeURIComponent(sid)}/acp/authenticate`, {
-        // The server finishes (or fails) authentication on its own bound even
-        // if this request is dropped; never give up before that bound.
-        method: "POST", timeoutMs: ACP_PROTOCOL_AUTH_TIMEOUT_MS, json: { methodId: method.id },
-      });
-      if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
-      setAcpRuntime(status);
-      await refreshAcpAfterAuthentication(aid, sid);
-    } catch (error) {
-      if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
-        setAcpAuthDetail(describeAcpAuthError(error));
-        // Show the runtime's settled state (e.g. still auth_required) so retry is offered.
-        void fetchAcpRuntime(aid, sid).then((status) => {
-          if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) {
-            setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
-          }
-        }).catch(() => {});
+      const initial = action === "start"
+        ? await startAcpLogin(aid, sid, method.id, controller.signal)
+        : await readAcpLogin(aid, sid, id!, action, controller.signal);
+      if (!current()) return;
+      if (action !== "start" && initial.attemptId !== id) throw new Error("登录记录已变更，请重新检查登录。");
+      const result = await watchAcpLogin(initial, controller.signal, attempt => {
+        if (!current()) return;
+        setAcpLogin({ method, attempt, cancelling });
+        if (!cancelling) setAcpAuthDetail(`等待 ${method.name} 登录确认，有效至 ${new Date(attempt.expiresAt).toLocaleTimeString()}。`);
+      }, attemptId => readAcpLogin(aid, sid, attemptId, "poll", controller.signal));
+      if (!current()) return;
+      setAcpLogin(null);
+      if (loginNeedsAccountCheck(result)) {
+        if (result.status === "unknown") setAcpRetry({ methodId: method.id, allowed: true });
+        await refreshAcpAfterAuthentication(aid, sid, result.status === "success" ? "success" : "unknown");
+      } else {
+        const failure = loginFailure(result);
+        setAcpRetry({ methodId: method.id, allowed: failure.retryable });
+        setAcpAuthDetail(failure.message);
       }
+    } catch (error) {
+      if (!current()) return;
+      const failure = classifyAcpAuthError(error);
+      setAcpLogin(prev => prev && { ...prev, cancelling: false });
+      setAcpAuthDetail(`${cancelling ? "取消未确认。" : ""}${failure.message}`);
+      setAcpRetry({ methodId: method.id, allowed: failure.retryable });
     } finally {
-      if (acpAuthAgentRef.current === aid && sessionIdRef.current === sid) setAcpAuthPending(false);
+      if (acpAuthRequest.current === controller) acpAuthRequest.current = null;
+      if (current()) setAcpAuthPending(false);
     }
   }
 
@@ -4110,7 +4163,9 @@ export function ChatApp() {
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="min-h-11 md:min-h-9"><Bot />Agent 进程</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-40 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
-                    <DropdownMenuItem disabled={acpAuthPending} onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId)}>刷新进程状态</DropdownMenuItem>
+                    {acpRouteWarning && <DropdownMenuLabel className="max-w-72 whitespace-normal break-words text-xs font-normal text-amber-700 dark:text-amber-300">{acpRouteWarning}</DropdownMenuLabel>}
+                    <DropdownMenuItem disabled={acpAuthPending} onClick={() => setAcpCheck(n => n + 1)}>刷新进程状态</DropdownMenuItem>
+                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId, "manual")}>重新检查登录</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpReconnect()}>重新连接</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"} onClick={() => void handleAcpClose()}>关闭进程</DropdownMenuItem>
                   </DropdownMenuSubContent>
@@ -4291,25 +4346,35 @@ export function ChatApp() {
               <ComputerSessionApproval agentId={agentId} sessionId={sessionId} spaceId={agent.spaceId} />
             </div>
           )}
+          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpRouteWarning && (
+            <p role="status" className="mx-auto mb-2 max-w-3xl break-words text-xs text-amber-700 dark:text-amber-300">{acpRouteWarning}</p>
+          )}
           {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID
-            && (acpNotice || acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail) && (
+            && (acpNotice || acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail || acpLogin) && (
             <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="text-muted-foreground" role="status">{acpAuthDetail || acpNotice || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : (acpRuntime?.error ? describeAcpRuntimeError(acpRuntime.error) : null) || (acpRuntime?.state === "closed" ? "Agent 已关闭" : acpRuntime?.state === "error" ? "Agent 启动失败" : "Agent 需要认证"))}</span>
-                {(acpRuntime?.authMethods ?? [])
+                {acpLogin ? <>
+                  {!acpLogin.cancelling && acpLoginLink && <a className="underline" href={acpLoginLink} target="_blank" rel="noreferrer">打开登录页面</a>}
+                  {!acpLogin.cancelling && acpLogin.attempt.userCode && <span>设备码 <code className="select-all">{acpLogin.attempt.userCode}</code></span>}
+                  {!acpAuthPending && <Button type="button" variant="outline" size="sm" onClick={() => void handleAcpAuthentication(acpLogin.method, "poll")}>重试查询</Button>}
+                  <Button type="button" variant="ghost" size="sm" disabled={acpLogin.cancelling}
+                    onClick={() => void handleAcpAuthentication(acpLogin.method, "cancel")}>取消登录</Button>
+                </> : (acpRuntime?.authMethods ?? [])
                   .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
                   .map((method) => (
                     <Button key={method.id} type="button" variant="ghost" size="sm"
                       className="h-7 px-2 text-xs" title={method.description}
-                      disabled={acpAuthPending || runActive || sending}
+                      disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}
                       onClick={() => void handleAcpAuthentication(method)}>
-                      {method.name}{method.type === "terminal" ? " · 终端" : ""}
+                      {acpRetry?.allowed && acpRetry.methodId === method.id ? "重试登录 · " : ""}{method.name}{method.type === "terminal" ? " · 终端" : ""}
                     </Button>
                   ))}
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                  disabled={acpAuthPending}
-                  onClick={() => { setAcpAuthDetail(null); setAcpCheck(n => n + 1); }}>
-                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}重新检查
+                  disabled={acpAuthPending || runActive || sending}
+                  title="使用当前身份重新连接 Agent 并检查账号状态"
+                  onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId, "manual")}>
+                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}重新检查登录
                 </Button>
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
                   disabled={acpAuthPending || Boolean(activeRunId) || sending}
@@ -4329,8 +4394,10 @@ export function ChatApp() {
                   || acpRuntime?.state === "auth_required"
                   || (acpRuntime?.state === "error" && acpRuntime?.error?.includes("another profile authentication is active"))) ? (
                 <CodexDevicePanel
+                  key={sessionId}
                   agentId={agentId}
-                  onCompleted={() => void handleAcpReconnect()}
+                  disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}
+                  onCheckAccount={reason => void refreshAcpAfterAuthentication(agentId, sessionId, reason)}
                 />
               ) : null}
             </div>

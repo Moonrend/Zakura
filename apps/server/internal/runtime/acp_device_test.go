@@ -162,7 +162,7 @@ func TestCodexDeviceFlowKeepsSecretsServerSideAndSavesPrivateHOME(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Status != "complete" || rig.writes.Load() != 1 || rig.exchanges.Load() != 1 {
+	if a.Status != "success" || rig.writes.Load() != 1 || rig.exchanges.Load() != 1 {
 		t.Fatalf("flow %#v writes %d", a, rig.writes.Load())
 	}
 	rig.mu.Lock()
@@ -179,6 +179,67 @@ func TestCodexDeviceFlowKeepsSecretsServerSideAndSavesPrivateHOME(t *testing.T) 
 	raw, _ = json.Marshal(a)
 	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "token") {
 		t.Fatalf("token leaked %s", raw)
+	}
+}
+
+func TestCodexDeviceStartCanBeObservedAndCancelled(t *testing.T) {
+	for _, tc := range []struct{ name, interval string }{
+		{"string", `"7"`},
+		{"number", `7`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newDeviceTestRig(t)
+			ctx := context.Background()
+			var observed *acpDevicePublic
+			rig.h.deps.HTTPClient.Transport = deviceRoundTripper(func(_ *http.Request) (*http.Response, error) {
+				var err error
+				observed, err = rig.h.currentACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex")
+				if err != nil {
+					return nil, err
+				}
+				return deviceResponse(200, `{"device_auth_id":"fixture","user_code":"EXAMPLE","interval":`+tc.interval+`}`), nil
+			})
+			view := rig.start(t)
+			if observed == nil || observed.AttemptID != view.AttemptID || observed.Status != "pending" || observed.NextPollAt != "" || observed.UserCode != "" {
+				t.Fatal("checking the attempt while obtaining its code interrupted the start or exposed the watchdog")
+			}
+			if view.Interval != 7 || view.NextPollAt == "" || view.Status != "pending" {
+				t.Fatalf("invalid returned polling interval for %s", tc.interval)
+			}
+			if err := rig.h.cancelACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", view.AttemptID); err != nil {
+				t.Fatal(err)
+			}
+			view, err := rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", view.AttemptID)
+			if err != nil || view.Status != "error" || view.Code != "auth_cancelled" || view.UserCode != "" || view.VerificationURI != "" {
+				t.Fatal("cancelled attempt did not clear the login challenge", err)
+			}
+		})
+	}
+}
+
+func TestCodexDeviceRepeatedCancelOnlyReleasesItsOwnClaim(t *testing.T) {
+	rig := newDeviceTestRig(t)
+	ctx := context.Background()
+	old := rig.start(t)
+	stored, err := rig.h.acpDeviceLoad(ctx, "user", "tenant", rig.space.ID, "codex", old.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash between recording cancellation and releasing the claim.
+	if err := rig.h.acpDeviceCAS(ctx, &stored, map[string]any{"status": "cancelled", "encrypted_payload": "", "user_code": "", "verification_uri": ""}); err != nil {
+		t.Fatal(err)
+	}
+	cancel := func() {
+		t.Helper()
+		if err := rig.h.cancelACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", old.AttemptID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	current := rig.start(t)
+	cancel()
+	if err := rig.h.renewACPAuthLock(ctx, "tenant", rig.space.ID, "codex", current.AttemptID, time.Minute); err != nil {
+		t.Fatal("late cancellation released the new claim", err)
 	}
 }
 
@@ -230,14 +291,14 @@ func TestCodexDeviceAttemptsScopeExpiryPolicyAndSecureWritePreflight(t *testing.
 	}
 	rig.advance(16 * time.Minute)
 	a, err := rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "expired" || rig.polls.Load() != 0 {
+	if err != nil || a.Status != "unknown" || a.Code != acpAuthCodeTimeout || rig.polls.Load() != 0 {
 		t.Fatal(a, err)
 	}
 	a = rig.start(t)
 	rig.private.Store(false)
 	rig.advance(6 * time.Second)
 	a, err = rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "failed" || rig.writes.Load() != 0 {
+	if err != nil || a.Status != "error" || a.Code != acpAuthCodeFailed || rig.writes.Load() != 0 {
 		t.Fatal("old runner received tokens", a, err)
 	}
 }
@@ -254,7 +315,7 @@ func TestCodexDeviceUnknownWriteNeverReplays(t *testing.T) {
 	rig.failWrite.Store(false)
 	rig.advance(time.Hour)
 	a, err = rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "unknown" || rig.writes.Load() != 1 {
+	if err != nil || a.Status != "unknown" || a.Code != acpAuthCodeUnknown || rig.writes.Load() != 1 {
 		t.Fatal("unknown replayed", a, err)
 	}
 	if _, err = rig.h.startACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex"); err == nil {
@@ -298,7 +359,7 @@ func TestCodexDevicePollPendingAndProfileChanges(t *testing.T) {
 	}
 	rig.advance(6 * time.Second)
 	a, err = rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "failed" || rig.writes.Load() != 0 {
+	if err != nil || a.Status != "error" || a.Code != acpAuthCodeFailed || rig.writes.Load() != 0 {
 		t.Fatal("changed profile used", a, err)
 	}
 }

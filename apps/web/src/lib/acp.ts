@@ -4,7 +4,7 @@ import type {
   AcpRuntimeStatus,
 } from "@zakura/shared";
 import { api } from "@/lib/api";
-import { ACP_AUTH_REQUEST_TIMEOUT_MS } from "@/lib/acp-auth-errors";
+import { ACP_AUTH_REQUEST_TIMEOUT_MS, ACP_ACCOUNT_TIMEOUT_MS } from "@/lib/acp-auth-errors";
 
 export type AcpConfigResponse = {
   config: AcpAgentConfig;
@@ -69,7 +69,7 @@ export async function fetchAcpRuntime(agentId: string, sessionId: string, signal
 
 export async function reconnectAcpRuntime(agentId: string, sessionId: string) {
   return api<AcpRuntimeStatus>(`/api/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/acp-runtime/reconnect`, {
-    timeoutMs: 30000,
+    timeoutMs: 55_000, // server bounds the reconnect request at 45 s
     method: "POST",
   });
 }
@@ -125,7 +125,8 @@ export async function cancelAcpTerminalTicket(ticketPath: string, ticket: string
 
 export type AcpDeviceAttempt = {
   attemptId: string;
-  status: "pending" | "complete" | "cancelled" | "expired" | "failed" | "unknown";
+  status: "pending" | "success" | "error" | "unknown";
+  code?: string;
   userCode?: string;
   verificationUri?: string;
   expiresAt: string;
@@ -134,6 +135,29 @@ export type AcpDeviceAttempt = {
   error?: string;
 };
 
+function acpSessionPath(agentId: string, sessionId: string) {
+  return `/api/agents/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/acp`;
+}
+
+export function startAcpLogin(agentId: string, sessionId: string, methodId: string, signal: AbortSignal) {
+  return api<AcpDeviceAttempt>(`${acpSessionPath(agentId, sessionId)}/login/start`, {
+    method: "POST", json: { methodId }, signal, timeoutMs: 10_000,
+  });
+}
+
+export function readAcpLogin(agentId: string, sessionId: string, attemptId: string, action: "poll" | "cancel", signal: AbortSignal) {
+  return api<AcpDeviceAttempt>(`${acpSessionPath(agentId, sessionId)}/login/${action}`, {
+    method: "POST", json: { attemptId }, signal, timeoutMs: 10_000,
+  });
+}
+
+export function checkAcpAccount(agentId: string, sessionId: string, refresh: boolean, signal: AbortSignal) {
+  return api<{ signedIn: boolean | null; runtime: AcpRuntimeStatus }>(
+    `${acpSessionPath(agentId, sessionId)}/account${refresh ? "?refresh=1" : ""}`,
+    { method: "POST", signal, timeoutMs: ACP_ACCOUNT_TIMEOUT_MS },
+  );
+}
+
 export async function fetchAcpDeviceLogin(
   agentId: AcpSettingsTarget,
   profileId: string,
@@ -141,7 +165,7 @@ export async function fetchAcpDeviceLogin(
 ): Promise<AcpDeviceAttempt | null> {
   const result = await api<{ device: AcpDeviceAttempt | null }>(
     `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device`,
-    { cacheTtlMs: false, signal },
+    { cacheTtlMs: false, signal, timeoutMs: 90_000 },
   );
   return result.device ?? null;
 }
@@ -153,7 +177,7 @@ export async function startAcpDeviceLogin(
 ): Promise<AcpDeviceAttempt> {
   const result = await api<{ device: AcpDeviceAttempt }>(
     `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/start`,
-    { method: "POST", signal, timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS },
+    { method: "POST", signal, timeoutMs: ACP_ACCOUNT_TIMEOUT_MS },
   );
   return result.device;
 }
@@ -177,11 +201,12 @@ export async function cancelAcpDeviceLogin(
   profileId: string,
   attemptId: string,
   signal?: AbortSignal,
-): Promise<{ cancelled: boolean }> {
+): Promise<{ cancelled: boolean; device: AcpDeviceAttempt }> {
   return api(`${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/cancel`, {
     method: "POST",
     json: { attemptId },
     signal,
+    timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS,
   });
 }
 

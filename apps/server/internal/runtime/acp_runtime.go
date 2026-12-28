@@ -143,6 +143,7 @@ type acpLiveRuntime struct {
 	mcpGrantHash             string
 	stderr                   acpStderrTail
 	zakuraRouted             bool
+	initialAccount           *bool // explicit initialize hint, never saved to session history
 }
 
 func newACPRuntimeManager(h *handler) *acpRuntimeManager {
@@ -871,7 +872,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	})
 	go rt.consume(lines)
 
-	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	initCtx, cancel := context.WithTimeout(ctx, acpLoginHandshake)
 	defer cancel()
 	var initialized map[string]any
 	if err := rt.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"auth": map[string]any{"terminal": true}, "fs": map[string]any{"readTextFile": true, "writeTextFile": true}, "terminal": true, "elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}}, "session": map[string]any{"configOptions": map[string]any{"boolean": map[string]any{}}}}, "clientInfo": map[string]any{"name": "zakura", "title": "Zakura", "version": "go-rewrite"}}, &initialized); err != nil {
@@ -890,6 +891,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		return rt, fmt.Errorf("ACP initialized notification: %w", err)
 	}
 	rt.mu.Lock()
+	rt.initialAccount = acpInitialAccount(profileID, initialized)
 	rt.state["authMethods"] = normalizeACPAuthMethods(profileID, rt.adapterImage, initialized["authMethods"])
 	rt.state["authRequired"], rt.state["authenticated"] = false, false
 	forceHTTPMCP, _ := profile["forceHttpMcp"].(bool)
@@ -1115,6 +1117,8 @@ func (rt *acpLiveRuntime) authenticate(ctx context.Context, methodID string) err
 	needsSession := rt.acpSessionID == ""
 	rt.mu.Unlock()
 	if needsSession {
+		ctx, cancel := context.WithTimeout(ctx, acpLoginHandshake)
+		defer cancel()
 		if err := rt.openSession(ctx); err != nil {
 			rt.mu.Lock()
 			rt.state["state"], rt.state["error"] = "error", err.Error()

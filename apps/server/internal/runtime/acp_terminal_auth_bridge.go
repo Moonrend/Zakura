@@ -83,6 +83,9 @@ func (h *handler) completeACPTerminalAuth(ctx context.Context, attempt *acpTermi
 	if actor.TenantID != ticket.Tenant || identity != ticket.Principal || actor.OAuth && !actor.OAuthExpiresAt.After(h.store.now()) {
 		return errors.New("terminal original authorization expired; reconnect with current authorization")
 	}
+	// Reconnect this conversation with its original actor. Sibling processes
+	// still carry the credentials they read before the terminal login.
+	h.acp.retireProfileProcesses(ticket.Tenant, ticket.Space, ticket.Profile, errors.New("ACP terminal login completed"), attempt.runtime)
 	_, err = h.reconnectACP(httpx.WithPrincipal(ctx, actor), actor, ticket.Agent, ticket.Session)
 	return err
 }
@@ -149,7 +152,7 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 					unlockAuth()
 					unlockAuth = nil
 				}
-				reconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				reconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acpLoginHandshake)
 				defer cancel()
 				return h.completeACPTerminalAuth(reconnectCtx, attempt, observedExit)
 			})
