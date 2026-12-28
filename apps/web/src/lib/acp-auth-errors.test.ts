@@ -8,6 +8,22 @@ import {
   describeAcpRuntimeError,
 } from "./acp-auth-errors.ts";
 
+test("device login never selects a directory and only forces authorization on request", async (t) => {
+  const { startAcpDeviceLogin } = await import("./acp.ts");
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    assert.equal(init?.method, "POST");
+    assert.ok(init?.body == null);
+    requests.push(String(url));
+    return Response.json({ device: { status: "success" } });
+  });
+  const target = { spaceId: "fixture" };
+  assert.equal((await startAcpDeviceLogin(target, "codex")).status, "success");
+  await startAcpDeviceLogin(target, "codex", undefined, true);
+  const start = "/api/spaces/fixture/acp/agents/codex/oauth/device/start";
+  assert.deepEqual(requests, [start, `${start}?reauthorize=1`]);
+});
+
 function apiError(message: string, status: number, body: Record<string, unknown> = {}) {
   return Object.assign(new Error(message), { name: "ApiError", status, body });
 }
@@ -70,7 +86,7 @@ test("device attempt errors name the cause", () => {
 });
 
 test("HOME guidance survives a 409 and device completion without entering the poll loop", () => {
-  const message = "ACP HOME conflict (codex) .codex/config.toml — 请在 ACP 代理设置中选择未使用的登录目录后重试。";
+  const message = "ACP HOME conflict (codex) .codex/config.toml — 已保留原登录，请重试登录。";
   for (const code of ["auth_home_conflict", "auth_failed"]) {
     const failure = classifyAcpAuthError(apiError(message, 409, { code }));
     assert.equal(failure.kind, "failed");

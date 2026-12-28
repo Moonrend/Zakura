@@ -370,9 +370,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const supportsZakura = selectedProfile ? supportsAcpZakuraRoute(selectedProfile) : false;
   const modelProvider =
     supportsZakura && selectedSetup.modelProvider === "zakura" ? "zakura" : "native";
-  const homeField = modelProvider === "zakura" ? "home_route"
-    : selectedSetup.setupMode === "api_key" ? "home_api" : "home_native";
-  const homeSlot = selectedSetup.managed[homeField] || "original";
   const manualCommand = selectedProfile ? acpManualSetupCommand(selectedProfile.id) : null;
 
   const enabledOptions = Object.values(config.agents)
@@ -642,34 +639,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     </Select>
                   </SettingsRow>
 
-                  {selectedProfile.managed && !selectedSetup.command && (
-                    <SettingsRow
-                      label="登录目录"
-                      description="遇到文件冲突或需换账号时，选未使用的独立目录，等保存完成后重新登录或连接。原目录保留已有文件。独立目录按账号登录、API Key 和 Zakura 路由分别保存。"
-                    >
-                      <Select
-                        value={homeSlot}
-                        items={loginHomes}
-                        onValueChange={(value) => {
-                          if (!value || value === homeSlot) return;
-                          const managed = { ...selectedSetup.managed };
-                          if (value === "original") delete managed[homeField];
-                          else managed[homeField] = value;
-                          upsert({ ...selectedSetup, managed }, true);
-                        }}
-                      >
-                        <SelectTrigger aria-label="登录目录" className="w-44">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {loginHomes.map(({ value, label }) => (
-                            <SelectItem key={value} value={value}>{label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </SettingsRow>
-                  )}
-
                   {modelProvider === "zakura" ? (
                     <SettingsRow
                       label="模型"
@@ -810,7 +779,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     ) : null}
                     {selectedProfile.id === "codex" ? (
                       <CodexDevicePanel
-                        key={`${id}:${homeSlot}:${authRecoveryVersion}`}
+                        key={`${id}:${authRecoveryVersion}`}
                         agentId={{ spaceId: id }}
                       />
                     ) : null}
@@ -819,9 +788,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     manualCommand ? (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
                         <p className="min-w-0 text-xs text-muted-foreground">
-                          在容器内运行{" "}
+                          登录时自动启动{" "}
                           <span className="font-mono text-foreground">{manualCommand.display}</span>{" "}
-                          完成登录；对话遇到认证请求时也会弹出协议登录。
+                          并按官方提示完成授权。
                         </p>
                         <Button
                           type="button"
@@ -831,7 +800,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                           onClick={() => openTerminal(selectedProfile)}
                         >
                           <Terminal className="size-3.5" />
-                          进入容器登录
+                          登录
                         </Button>
                       </div>
                     ) : null}
@@ -863,7 +832,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                       onClick={() => openTerminal(selectedProfile)}
                     >
                       <Terminal className="size-3.5" />
-                      进入容器内配置
+                      登录
                     </Button>
                   </div>
                 ) : null}
@@ -1103,11 +1072,6 @@ function ManagedFieldRow({
     </SettingsRow>
   );
 }
-
-const loginHomes = [
-  { value: "original", label: "原目录" },
-  ...Array.from({ length: 9 }, (_, i) => ({ value: String(i + 1), label: `独立目录 ${i + 1}` })),
-];
 
 function defaultSetupForProfile(profile: AcpPublicProfile): AcpAgentSetup {
   const supportsZakura = supportsAcpZakuraRoute(profile);
@@ -1368,7 +1332,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     };
   }, [snap, error, busy, target]);
 
-  const start = async () => {
+  const start = async (reauthorize = false) => {
     if (busy || request.current) return;
     const current = ++generation.current;
     const controller = new AbortController();
@@ -1376,7 +1340,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     setBusy("start");
     setError(null);
     try {
-      const next = await startAcpDeviceLogin(target(), "codex", controller.signal);
+      const next = await startAcpDeviceLogin(target(), "codex", controller.signal, reauthorize);
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       setSnap(next);
     } catch (err) {
@@ -1433,7 +1397,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
     ? snap.verificationUri : null;
   const statusText = !snap ? null
     : pending ? `等待确认${Number.isFinite(expiry) ? `（代码有效至 ${new Date(expiry).toLocaleTimeString()}）` : "…"}`
-    : snap.status === "success" ? "已安全写入 Space 工作区 auth.json"
+    : snap.status === "success" ? "已确认登录，可以开始对话。"
     : snap.code === "auth_failed" ? describeAcpDeviceAttemptError(snap.error)
     : loginFailure(snap).message;
 
@@ -1456,9 +1420,14 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled }: Device
             {busy === "cancel" ? "正在取消…" : "取消登录"}
           </Button>
         </> : !quarantined ? (
+          <>
           <Button type="button" variant="outline" size="sm" disabled={!!busy || disabled} onClick={() => void start()}>
-            {busy === "start" ? "正在获取设备码…" : busy === "load" ? "正在检查登录状态…" : snap ? "重新开始设备登录" : "开始设备码登录"}
+            {busy === "start" ? "正在获取设备码…" : busy === "load" ? "正在检查登录状态…" : "登录"}
           </Button>
+          <Button type="button" variant="ghost" size="sm" disabled={!!busy || disabled} onClick={() => void start(true)}>
+            重新授权或切换账号
+          </Button>
+          </>
         ) : null}
       </div>
     </div>

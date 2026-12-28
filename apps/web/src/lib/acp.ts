@@ -174,9 +174,10 @@ export async function startAcpDeviceLogin(
   agentId: AcpSettingsTarget,
   profileId: string,
   signal?: AbortSignal,
+  reauthorize = false,
 ): Promise<AcpDeviceAttempt> {
   const result = await api<{ device: AcpDeviceAttempt }>(
-    `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/start`,
+    `${acpSettingsPath(agentId)}/agents/${encodeURIComponent(profileId)}/oauth/device/start${reauthorize ? "?reauthorize=1" : ""}`,
     { method: "POST", signal, timeoutMs: ACP_ACCOUNT_TIMEOUT_MS },
   );
   return result.device;
