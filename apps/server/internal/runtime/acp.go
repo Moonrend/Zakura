@@ -826,6 +826,18 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "ACP authentication methodId required")
 		return
 	}
+	// Older clients also post grok.com here. Hand it to the same scoped
+	// worker as /login/start, never wait synchronously for web confirmation.
+	if body.MethodID == grokAccountMethod {
+		w.Header().Set("Cache-Control", "no-store")
+		key, err := h.loginScope(r)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		h.beginACPLoginSession(w, r, key, body.MethodID)
+		return
+	}
 	// Detach from the browser request: a client timeout or closed tab must not
 	// cancel the authenticate RPC into an unknown outcome that retains the lock.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpProtocolAuthTimeout)
