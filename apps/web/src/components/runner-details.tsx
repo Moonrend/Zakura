@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMe } from "@/components/me-context";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
 import { RunnerError, runnerStatus, runnerSystem, useCanManageRunners } from "@/components/runner-page";
@@ -11,7 +11,8 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/co
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { deleteRuntimeNode, fetchRunnerInstall, patchRuntimeNode, type RunnerInstallBundle, type RuntimeNode } from "@/lib/runners";
+import { ApiError } from "@/lib/api";
+import { deleteRuntimeNode, fetchRunnerInstall, patchRuntimeNode, reissueRunnerInstall, type RunnerInstallBundle, type RuntimeNode } from "@/lib/runners";
 
 type View = "details" | "rename" | "delete" | "install" | "update";
 
@@ -111,22 +112,74 @@ export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; clos
   );
 }
 
+type InstallState =
+  | { kind: "loading" }
+  | { kind: "expired"; revision: string; manual: boolean; pending: boolean }
+  | { kind: "error"; message: string; retry: boolean }
+  | { kind: "ready"; bundle: RunnerInstallBundle };
+
 function Install({ node }: { node: RuntimeNode }) {
-  const [bundle, setBundle] = useState<RunnerInstallBundle | null>(null);
-  const [error, setError] = useState("");
+  const [state, setState] = useState<InstallState>({ kind: "loading" });
   const [tailscale, setTailscale] = useState(Boolean(node.labels?.enableTailscale));
-  const load = useCallback(async () => {
-    setError("");
+  const pending = useRef(false);
+  const request = useCallback(async (revision?: string, manual = false) => {
+    if (pending.current) return;
+    pending.current = true;
+    setState(revision ? { kind: "expired", revision, manual, pending: true } : { kind: "loading" });
     try {
-      setBundle(await fetchRunnerInstall(node.id));
+      const bundle = revision ? await reissueRunnerInstall(node.id, revision) : await fetchRunnerInstall(node.id);
+      if (bundle.node?.id !== node.id || !bundle.install) throw new Error("Invalid install response");
+      setState({ kind: "ready", bundle });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message.includes("registration token is no longer available") ? "连接凭据已失效，请重新添加设备。" : message);
+      const failure = err instanceof ApiError ? err : null;
+      const code = failure?.body.code;
+      const version = failure?.body.revision;
+      if (!revision && failure?.status === 409 && code === "runner_install_expired" && typeof version === "string" && version) {
+        setState({ kind: "expired", revision: version, manual: failure.body.mayHaveManualInstall === true, pending: false });
+      } else if (failure?.status === 403 || failure?.status === 404) {
+        const message = code === "runner_install_disabled" ? "此设备已禁用或凭据已撤销，请联系管理员。" :
+          code === "runner_install_managed" ? "请通过原 Compose 部署重新连接此设备。" : "设备不存在或无权管理此设备。";
+        setState({ kind: "error", message, retry: false });
+      } else {
+        // A lost POST response may already have committed. Retry only the read.
+        const message = code === "runner_install_unconfigured" ? "安装服务不可用，请联系管理员检查证书和 HTTPS 配置。" :
+          failure?.status === 409 ? "设备状态已变化，请重新获取安装命令。" :
+          revision ? "未能确认生成结果，请重试以获取当前命令。" : "未能获取安装命令，请检查网络后重试。";
+        setState({ kind: "error", message, retry: true });
+      }
+    } finally {
+      pending.current = false;
     }
   }, [node.id]);
-  useEffect(() => { void load(); }, [load]);
-  if (error) return <RunnerError error={error} retry={load} />;
-  if (!bundle) return <PageLoading />;
+  const load = useCallback(() => { void request(); }, [request]);
+  useEffect(load, [load]);
+  const expires = state.kind === "ready" ? state.bundle.install.installExpires : undefined;
+  useEffect(() => {
+    if (!expires) return;
+    const remaining = expires * 1000 - Date.now();
+    if (remaining <= 0) {
+      // Avoid a read loop if the browser clock is ahead of the server.
+      setState({ kind: "error", message: "命令已过期，请核对系统时间后重新获取。", retry: true });
+      return;
+    }
+    const timer = window.setTimeout(load, remaining);
+    return () => window.clearTimeout(timer);
+  }, [expires, load]);
+  if (state.kind === "loading") return <PageLoading />;
+  if (state.kind === "error") return state.retry ? <RunnerError error={state.message} retry={load} /> : <p role="alert">{state.message}</p>;
+  if (state.kind === "expired") return (
+    <div className="space-y-3 text-sm">
+      <div id="runner-reissue-note" className="space-y-2">
+        <p>安装命令已失效。生成新命令会停用旧连接凭据，保留设备配置和关联。</p>
+        {state.manual && <p className="text-muted-foreground">新命令不会覆盖旧版手动安装。如有，请先联系管理员迁移。</p>}
+      </div>
+      <Button type="button" aria-describedby="runner-reissue-note" disabled={state.pending || node.status !== "offline"}
+        onClick={() => void request(state.revision, state.manual)}>
+        {state.pending ? "正在生成…" : "生成新安装命令"}
+      </Button>
+    </div>
+  );
+  const { bundle } = state;
   const install = tailscale ? bundle.installTailscale : bundle.install;
   return (
     <div className="space-y-4">

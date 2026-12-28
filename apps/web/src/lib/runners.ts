@@ -73,6 +73,7 @@ export type RunnerInstallPackage = {
   bootstrapUrl?: string;
   nodeId?: string;
   installToken?: string;
+  installExpires?: number; // Unix seconds, for single-use installation grants.
   installCurl?: string;
   installShUrl?: string;
   installPs1?: string;
@@ -158,7 +159,17 @@ export async function createRuntimeNode(input: {
 
 /** Fetch both install variants once — toggle Tailscale locally, do not re-fetch. */
 export async function fetchRunnerInstall(id: string): Promise<RunnerInstallBundle> {
-  return api(`/api/runtime-nodes/${id}/install`);
+  return api(`/api/runtime-nodes/${encodeURIComponent(id)}/install`, { cacheTtlMs: false, cache: "no-store", timeoutMs: 15000 });
+}
+
+/** Only an explicit user action may invalidate the previous device credential. */
+export function reissueRunnerInstall(id: string, revision: string): Promise<RunnerInstallBundle> {
+  return api(`/api/runtime-nodes/${encodeURIComponent(id)}/install/reissue`, {
+    method: "POST",
+    json: { revision, confirm: true },
+    cache: "no-store",
+    timeoutMs: 15000,
+  });
 }
 
 export function pickInstallPackage(
