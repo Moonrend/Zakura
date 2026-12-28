@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -152,7 +153,7 @@ func TestRunnerInstallerDownloads(t *testing.T) {
 						t.Fatalf("%s missing %s", script, expected)
 					}
 				}
-				if script == "install.ps1" && (!strings.Contains(body, "AllowAutoRedirect = $false") || strings.Contains(body, "-token ")) {
+				if script == "install.ps1" && (!strings.Contains(body, "AllowAutoRedirect = $false") || strings.Contains(body, "-token ") || !strings.Contains(body, "$Token | & $stage -prepare-device") || !strings.Contains(body, "Set-Acl -LiteralPath $deviceDir") || !strings.Contains(body, "ZAKURA_AGENT_DEVICE_DIR=$deviceDir")) {
 					t.Fatal("Windows binary download or service command is insecure")
 				}
 			}
@@ -182,16 +183,22 @@ func TestRunnerInstallerUnix(t *testing.T) {
 		"systemctl": "exit 0", "launchctl": `if [ "$1" = print ]; then exit 1; fi`,
 		"curl": `
 [ "$1" = -q ] || exit 10
-case "$*" in *rnr_fixture*|*--insecure*|*--location*) exit 11 ;; esac
+case "$*" in *rnr_fixture*|*ins_123_*|*--insecure*|*--location*) exit 11 ;; esac
 IFS= read -r header
-[ "$header" = 'Authorization: Bearer rnr_fixture' ] || exit 12
+case "$header" in 'Authorization: Bearer rnr_fixture'|'Authorization: Bearer ins_123_'*) ;; *) exit 12 ;; esac
 while [ "$#" -gt 1 ]; do
   if [ "$1" = --output ]; then out=$2; fi
   shift
 done
 case "$1" in
   https://control.test/api/runtime-nodes/node/install.sh*) cp "$HOME/installer" "$out"; printf '%s' "$SCRIPT_STATUS" ;;
-  https://control.test/api/runtime-nodes/agent-binaries/*/amd64) printf 'fixture' > "$out"; printf '%s' "$BINARY_STATUS" ;;
+  https://control.test/api/runtime-nodes/agent-binaries/*/amd64)
+    if [ -n "${AGENT_FIXTURE:-}" ]; then
+      IFS= read -r target
+      [ "$target" = 'X-Zakura-Node: node' ] || exit 14
+      cp "$AGENT_FIXTURE" "$out"
+    else printf 'fixture' > "$out"; fi
+    printf '%s' "$BINARY_STATUS" ;;
   *) exit 13 ;;
 esac`,
 	} {
@@ -247,6 +254,51 @@ esac`,
 			if !strings.Contains(string(body), value) {
 				t.Fatalf("service missing %s", value)
 			}
+		}
+	}
+
+	// No user TLS settings, CA file, key, or runtime token. Exercise the real
+	// preparation binary, substituting only the network and service managers.
+	agent := filepath.Join(bin, "agent-fixture")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", agent, "./cmd/zakura-agent")
+	build.Dir = filepath.Join("..", "..", "..", "agent")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	grant := "ins_123_" + strings.Repeat("a", 43)
+	pkg = h.runnerInstallPackage(map[string]any{"id": "node", "kind": "computer"}, grant, "")
+	for _, system := range []string{"Linux", "Darwin"} {
+		home := t.TempDir()
+		// Isolate launchd's pre-existing system service check as well. A real
+		// installation on the developer's Mac must neither affect nor be touched by this test.
+		daemon := filepath.Join(home, "system.plist")
+		script := strings.ReplaceAll(pkg["script"].(string), "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
+		if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash")
+		cmd.Stdin = strings.NewReader(pkg["installCurl"].(string) + "\n")
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin, "TMPDIR=" + home, "SYSTEM=" + system, "SCRIPT_STATUS=200", "BINARY_STATUS=200", "ZAKURA_AGENT_TOKEN=" + grant, "AGENT_FIXTURE=" + agent}
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(out), grant) {
+			t.Fatalf("%s auto installer: %v %s", system, err, strings.ReplaceAll(string(out), grant, "[redacted]"))
+		}
+		dir := filepath.Join(home, ".config/zakura/device")
+		identity, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+		var got struct {
+			ID, Server, Control, Grant string
+			PrivateKey                 []byte
+		}
+		if err != nil || json.Unmarshal(identity, &got) != nil || got.ID != "node" || got.Grant != grant || len(got.PrivateKey) == 0 || got.Server != d.RunnerURL || got.Control != d.PublicURL {
+			t.Fatal("missing bound private device state")
+		}
+		service := ".config/systemd/user/zakura-agent.service"
+		if system == "Darwin" {
+			service = "Library/LaunchAgents/dev.zakura.agent.plist"
+		}
+		raw, err := os.ReadFile(filepath.Join(home, service))
+		if err != nil || strings.Contains(string(raw), grant) || !strings.Contains(string(raw), dir) {
+			t.Fatal("invalid automatic service definition")
 		}
 	}
 }
