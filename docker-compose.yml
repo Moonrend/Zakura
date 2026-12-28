@@ -4,9 +4,9 @@
 #   export ZAKURA_SECRET="$(openssl rand -hex 32)"  # 将该值保存到受保护的部署配置
 #   docker compose up -d
 #
-# 使用 Postgres（内置 pgvector 服务，需把 DATABASE_URL 指过去）：
-#   DATABASE_URL=postgresql://zakura:zakura@postgres:5432/zakura \
-#     docker compose --profile postgres up -d
+# 初次访问前按 docs/transport-security.md 校验并信任公开 CA。
+# 可选的 pgvector 服务需要独立的 POSTGRES_PASSWORD，以及带 sslmode=verify-full
+# 和 sslrootcert=/pki/server/ca.pem 的 DATABASE_URL，详见部署说明。
 #
 # 本地源码构建：
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
@@ -16,20 +16,40 @@
 #       并先用一次 release 任务应用迁移。
 
 services:
+  tls-init:
+    image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
+    user: "10001:10001"
+    command: ["init-compose-tls"]
+    network_mode: none
+    volumes:
+      - node-bootstrap:/node-bootstrap
+      - tls-issuer:/pki/issuer
+      - tls-server:/pki/server
+      - tls-node:/pki/node
+      - tls-web:/pki/web
+      - tls-postgres:/pki/postgres
+
   server:
     image: ${ZAKURA_SERVER_IMAGE:-sunwuyuan/zakura-server:latest}
     container_name: zakura-server
     ports:
       - "${ZAKURA_BIND_HOST:-127.0.0.1}:8787:8787"
+      - "${ZAKURA_BIND_HOST:-127.0.0.1}:8788:8788"
     environment:
       LISTEN_ADDR: ":8787"
-      # 默认 SQLite；改用 Postgres：postgresql://zakura:zakura@postgres:5432/zakura
+      ZAKURA_TLS_CERT_FILE: /pki/server/identity.pem
+      ZAKURA_TLS_KEY_FILE: /pki/server/identity.pem
+      ZAKURA_RUNNER_CA_FILE: /pki/server/ca.pem
+      ZAKURA_RUNNER_URL: ${ZAKURA_RUNNER_URL:-https://localhost:8788}
+      ZAKURA_RUNNER_REVOKED_SERIALS: ${ZAKURA_RUNNER_REVOKED_SERIALS:-}
+      ZAKURA_NODE_UPDATE_URL: https://server:8787
+      # 默认 SQLite，Postgres TCP 连接要求 sslmode=verify-full。
       DATABASE_URL: ${DATABASE_URL:-file:/data/zakura.db}
       DATA_DIR: /data
       # 必填（>=32 字节）；使用持久保存的唯一随机值，缺失时 Compose 拒绝启动
       ZAKURA_SECRET: ${ZAKURA_SECRET:?Set ZAKURA_SECRET to a unique value of at least 32 bytes}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8787}
-      WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-http://localhost:3001}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://localhost:8787}
+      WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-https://localhost:3001}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       # 仅在反向代理会覆盖 X-Real-IP 时配置信任的代理网段（逗号分隔 CIDR）
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
@@ -40,17 +60,20 @@ services:
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
     volumes:
       - zakura-data:/data
+      - tls-server:/pki/server:ro
       - node-bootstrap:/node-bootstrap
     restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/livez"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/pki/server/ca.pem", "https://127.0.0.1:8787/livez"]
       interval: 15s
       timeout: 3s
       retries: 5
       start_period: 60s
     depends_on:
+      tls-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
         required: false
@@ -60,7 +83,11 @@ services:
   node:
     image: ${ZAKURA_NODE_IMAGE:-sunwuyuan/zakura-agent:latest}
     environment:
-      ZAKURA_AGENT_SERVER: http://server:8787
+      ZAKURA_AGENT_SERVER: https://server:8788
+      ZAKURA_AGENT_CA_FILE: /pki/node/ca.pem
+      ZAKURA_AGENT_CERT_FILE: /pki/node/identity.pem
+      ZAKURA_AGENT_KEY_FILE: /pki/node/identity.pem
+      ZAKURA_AGENT_MIGRATE_FROM: ${ZAKURA_AGENT_MIGRATE_FROM:-}
       ZAKURA_AGENT_KIND: server
       ZAKURA_AGENT_STATE_DIR: /state
       ZAKURA_AGENT_DATA_DIR: /workspace-data
@@ -68,6 +95,7 @@ services:
       ZAKURA_WORKSPACE_VOLUME: ${COMPOSE_PROJECT_NAME:-recloud}_workspace-data
     volumes:
       - node-state:/state
+      - tls-node:/pki/node:ro
       - workspace-data:/workspace-data
       - type: volume
         source: node-bootstrap
@@ -100,7 +128,10 @@ services:
       # 分域部署（如 app.moonrend.com + api.moonrend.com）设置公网 API 地址即可直连后端：
       ZAKURA_PUBLIC_API_URL: ${ZAKURA_PUBLIC_API_URL:-}
       # 未设置 ZAKURA_PUBLIC_API_URL 时，容器内 Nginx 默认将同源 /api/* 反代到 server：
-      ZAKURA_API_URL: ${ZAKURA_API_URL:-http://server:8787}
+      ZAKURA_API_URL: ${ZAKURA_API_URL:-https://server:8787}
+    group_add: ["10001"]
+    volumes:
+      - tls-web:/pki/web:ro
     depends_on:
       server:
         condition: service_healthy
@@ -115,13 +146,29 @@ services:
     container_name: zakura-postgres
     environment:
       POSTGRES_USER: zakura
-      POSTGRES_PASSWORD: zakura
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: zakura
-    # 仅本机调试用；容器间走 zakura 网络
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
+    # PG 16+ requires the key to belong to postgres or root. Keep the copy in RAM.
+    # Prepend the network restriction without rewriting an existing cluster's HBA.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -m 0600 -o postgres -g postgres /pki/postgres/identity.pem /run/zakura-pg/identity.pem
+        printf 'hostnossl all all all reject\ninclude "%s/pg_hba.conf"\n' "$$PGDATA" > /run/zakura-pg/pg_hba.conf
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_min_protocol_version=TLSv1.3 \
+          -c ssl_cert_file=/run/zakura-pg/identity.pem -c ssl_key_file=/run/zakura-pg/identity.pem \
+          -c hba_file=/run/zakura-pg/pg_hba.conf
+    tmpfs:
+      - /run/zakura-pg
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - tls-postgres:/pki/postgres:ro
     networks:
       - zakura
     restart: unless-stopped
@@ -152,6 +199,11 @@ services:
       retries: 10
 
 volumes:
+  tls-issuer:
+  tls-server:
+  tls-node:
+  tls-web:
+  tls-postgres:
   zakura-data:
   node-bootstrap:
   node-state:

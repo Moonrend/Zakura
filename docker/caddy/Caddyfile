@@ -21,11 +21,12 @@ zakura-local-api.190823.xyz {
 		-Server
 	}
 
-	reverse_proxy zakura:8787 {
+	reverse_proxy https://server:8787 {
 		header_up X-Real-IP {remote_host}
 		header_up -CF-Connecting-IP
 		flush_interval -1
 		transport http {
+			tls_trust_pool file /etc/caddy/ca.pem
 			read_timeout 3600s
 			write_timeout 3600s
 		}
@@ -47,11 +48,12 @@ zakura-local.190823.xyz {
 	# 前端使用同源 /api；这里转发到独立 API 服务。
 	# flush_interval -1：SSE 禁缓冲（见 docs/deployment.md）
 	handle /api/* {
-		reverse_proxy zakura:8787 {
+		reverse_proxy https://server:8787 {
 			header_up X-Real-IP {remote_host}
 			header_up -CF-Connecting-IP
 			flush_interval -1
 			transport http {
+				tls_trust_pool file /etc/caddy/ca.pem
 				read_timeout 3600s
 				write_timeout 3600s
 			}
@@ -60,11 +62,12 @@ zakura-local.190823.xyz {
 
 	# /v1 与 /v1/*（裸路径也要进 API；勿只写 /v1/*）
 	handle /v1* {
-		reverse_proxy zakura:8787 {
+		reverse_proxy https://server:8787 {
 			header_up X-Real-IP {remote_host}
 			header_up -CF-Connecting-IP
 			flush_interval -1
 			transport http {
+				tls_trust_pool file /etc/caddy/ca.pem
 				read_timeout 3600s
 				write_timeout 3600s
 			}
@@ -72,7 +75,11 @@ zakura-local.190823.xyz {
 	}
 
 	handle {
-		reverse_proxy zakura:3001
+		reverse_proxy https://web:3001 {
+			transport http {
+				tls_trust_pool file /etc/caddy/ca.pem
+			}
+		}
 	}
 }
 

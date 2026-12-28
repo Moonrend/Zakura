@@ -106,7 +106,7 @@ jobs:
             context: .
             timeout: 60
             workspace_tags: "false"
-            build_args: "ZAKURA_API_URL=http://server:8787"
+            build_args: "ZAKURA_API_URL=https://server:8787"
             target: ""
           - name: workspace
             image: zakura-workspace-dev

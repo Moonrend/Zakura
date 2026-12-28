@@ -19,7 +19,7 @@ RUN pnpm --filter @zakura/shared build \
  && pnpm --filter @zakura/web build
 
 FROM nginx:1.27-alpine AS runner
-ARG ZAKURA_API_URL=http://server:8787
+ARG ZAKURA_API_URL=https://server:8787
 ENV PORT=3001 \
     ZAKURA_API_URL=$ZAKURA_API_URL \
     ZAKURA_PUBLIC_API_URL=""
