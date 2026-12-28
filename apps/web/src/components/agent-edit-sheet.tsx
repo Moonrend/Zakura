@@ -1,31 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  Check,
-  ChevronUp,
+  ChevronDown,
   Loader2,
+  Maximize2,
   MessageSquare,
-  Pencil,
-  Pipette,
-  Play,
+  Minimize2,
   Puzzle,
-  RotateCcw,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import type { CloudAgentFollowUpMode } from "@zakura/shared";
 import { toast } from "sonner";
 import { api, invalidateApiCache } from "@/lib/api";
 import { fetchAgent, type AgentListItem } from "@/lib/agents";
-import {
-  BOT_COLOR_PRESETS,
-  BOT_SHAPE_PRESETS,
-  normalizeBotShape,
-  resolveBotColor,
-  resolveBotEyeColor,
-} from "@/lib/bot-appearance";
+import { BotAppearancePicker, type BotAppearance } from "./bot-appearance-picker";
+import styles from "./agent-edit-sheet.module.css";
 import {
   gatewaySpaceId,
   getCloudConfig,
@@ -34,54 +26,28 @@ import {
   type ChatModelOption,
 } from "@/lib/cloud-agent";
 import { chatAgentHref } from "@/lib/nav";
-import { useAutoSave, type SaveStatus } from "@/hooks/use-auto-save";
-import { AgentCharacter } from "@/components/chat/agent-character";
-import { labels as moodLabels, type Mood } from "@/components/chat/agent-character/state";
+import { useAutoSave } from "@/hooks/use-auto-save";
 import { cn } from "@/lib/utils";
 import {
   ModelRouteSelector,
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
 import { SettingsSaveIndicator } from "@/components/settings-shell";
-import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { ProgressLinear } from "@/components/ui/progress-linear";
-import {
-  Sheet,
-  SheetClose,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
+import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
 const DEFAULT_MODEL_VALUE = "__default__";
-const PREVIEW_MOODS: readonly Mood[] = [
-  "idle",
-  "listening",
-  "thinking",
-  "working",
-];
-
-type AgentFormState = {
-  agentId: string;
-  spaceId: string;
+type AgentFormState = BotAppearance & {
   name: string;
-  avatarColor: string | null;
-  avatarShape: string | null;
   description: string;
   systemPrompt: string;
   model: string;
   modelRouteId: string | null;
+  followUpMode: CloudAgentFollowUpMode;
 };
 
-type AgentFormPatch = Partial<Omit<AgentFormState, "agentId">> & {
-  targetAgentId?: string;
-};
+type AgentFormPatch = Partial<AgentFormState>;
 
 export interface AgentEditSheetProps {
   agentId: string | null;
@@ -91,243 +57,29 @@ export interface AgentEditSheetProps {
   onUpdated?: (patch: Partial<AgentListItem>) => void;
   onDeleted?: (agentId: string) => void;
   hideChatButton?: boolean;
-  extraSection?: React.ReactNode;
-  externalSaveStatus?: SaveStatus;
-  externalSaveError?: string | null;
+  extraSection?: (
+    mode: CloudAgentFollowUpMode,
+    change: (mode: CloudAgentFollowUpMode) => void,
+  ) => React.ReactNode;
 }
 
-function mergeSaveStatus(primary: SaveStatus, secondary?: SaveStatus): SaveStatus {
-  if (!secondary || secondary === "idle") return primary;
-  if (primary === "error" || secondary === "error") return "error";
-  if (primary === "saving" || secondary === "saving") return "saving";
-  if (primary === "dirty" || secondary === "dirty") return "dirty";
-  if (primary === "saved" || secondary === "saved") return "saved";
-  return "idle";
+export function AgentEditSheet(props: AgentEditSheetProps) {
+  const { agentId, spaceId } = props;
+  if (!agentId || gatewaySpaceId(agentId) || agentId.startsWith("grp_")) return null;
+  // A pending save, its queue and its callbacks belong to exactly one Bot.
+  return <AgentEditor key={`${spaceId}:${agentId}`} {...props} agentId={agentId} />;
 }
 
-function BotIdentity({
-  state,
-  onName,
-  onColor,
-  onShape,
-  onReset,
-}: {
-  state: AgentFormState;
-  onName: (name: string) => void;
-  onColor: (color: string | null, immediate?: boolean) => void;
-  onShape: (shape: string) => void;
-  onReset: () => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [previewIndex, setPreviewIndex] = useState(0);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  const name = state.name || "Agent";
-  const shape = normalizeBotShape(state.avatarShape);
-  const color = resolveBotColor(name, state.avatarColor);
-  const preset = state.avatarColor
-    ? BOT_COLOR_PRESETS.find((item) => item.value.toLowerCase() === color.toLowerCase())
-    : null;
-  const custom = Boolean(state.avatarColor && !preset);
-  const colorLabel = state.avatarColor ? preset?.label ?? color : "跟随名称自动配色";
-  const shapeLabel = BOT_SHAPE_PRESETS.find((option) => option.id === shape)?.label;
-  const colors = [
-    { id: "auto", label: "跟随名称自动配色", value: resolveBotColor(name, null) },
-    ...BOT_COLOR_PRESETS,
-  ];
-  const mood = expanded ? PREVIEW_MOODS[previewIndex] : "idle";
-
-  function toggleAppearance() {
-    setExpanded(!expanded);
-    setPreviewIndex(0);
-  }
-
-  return (
-    <div
-      onKeyDown={(event) => {
-        if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          event.stopPropagation();
-          toggleAppearance();
-          trigger.current?.focus();
-        }
-      }}
-    >
-      <div className="flex items-center gap-4">
-        <button
-          ref={trigger}
-          type="button"
-          aria-label="编辑头像"
-          aria-description={`${shapeLabel}，${colorLabel}`}
-          title={expanded ? "收起头像设置" : "编辑头像"}
-          aria-expanded={expanded}
-          aria-controls={id}
-          onClick={toggleAppearance}
-          className="group relative flex size-16 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
-        >
-          <AgentCharacter
-            ariaHidden
-            mood={mood}
-            name={name}
-            color={state.avatarColor}
-            shape={shape}
-            className="size-14"
-            svgClassName="size-14"
-          />
-          <span className="absolute right-0 bottom-0 grid size-6 place-items-center rounded-full border bg-popover group-hover:bg-muted">
-            {expanded ? <ChevronUp className="size-4" /> : <Pencil className="size-3.5" />}
-          </span>
-        </button>
-        <div className="min-w-0 flex-1 space-y-2">
-          <Label htmlFor="agent-sheet-name">名称</Label>
-          <Input
-            id="agent-sheet-name"
-            value={state.name}
-            onChange={(event) => onName(event.target.value)}
-            placeholder="Bot 名称"
-            autoComplete="off"
-            className="h-10 font-medium md:text-base"
-          />
-        </div>
-      </div>
-
-      <div id={id} hidden={!expanded}>
-        {expanded && (
-          <div className="mt-3 space-y-3 border-b pb-4">
-            <div className="flex flex-wrap items-center justify-between gap-x-2">
-              <button
-                type="button"
-                className="flex min-h-10 cursor-pointer items-center gap-2 rounded text-sm hover:underline focus-visible:outline-2"
-                onClick={() => setPreviewIndex((index) => (index + 1) % PREVIEW_MOODS.length)}
-              >
-                <Play className="size-3.5" />
-                预览动作
-                <span aria-live="polite" className="text-muted-foreground">{moodLabels[mood]}</span>
-              </button>
-              {(state.avatarColor || shape !== "blob") && (
-                <button
-                  type="button"
-                  className="flex min-h-10 cursor-pointer items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2"
-                  onClick={() => {
-                    onReset();
-                    trigger.current?.focus();
-                  }}
-                >
-                  <RotateCcw className="size-3.5" />恢复默认
-                </button>
-              )}
-            </div>
-            <fieldset className="min-w-0">
-              <legend className="mb-1 text-sm font-medium">
-                颜色
-                <span className="ml-2 font-normal text-muted-foreground">
-                  {colorLabel}
-                </span>
-              </legend>
-              <div className="grid grid-cols-7 gap-y-1">
-                {colors.map((option) => {
-                  const auto = option.id === "auto";
-                  const selected = auto ? !state.avatarColor : preset?.id === option.id;
-                  return (
-                    <label
-                      key={option.id}
-                      title={option.label}
-                      className="relative grid h-11 place-items-center rounded-md hover:bg-muted has-focus-visible:outline-2"
-                    >
-                      <input
-                        type="radio"
-                        name={`${id}-color`}
-                        aria-label={option.label}
-                        checked={selected}
-                        onChange={() => onColor(auto ? null : option.value)}
-                        className="absolute inset-0 size-full cursor-pointer opacity-0"
-                      />
-                      <span
-                        style={{ backgroundColor: option.value, color: resolveBotEyeColor(option.value) }}
-                        className={cn(
-                          "pointer-events-none grid size-7 place-items-center rounded-full border border-foreground/15",
-                          selected && "outline-2 outline-offset-2 outline-foreground",
-                        )}
-                      >
-                        {auto ? <Sparkles className="size-4" /> : selected && <Check className="size-4" />}
-                      </span>
-                    </label>
-                  );
-                })}
-                <label title="自定义颜色" className="relative grid h-11 place-items-center rounded-md hover:bg-muted has-focus-visible:outline-2">
-                  <input
-                    type="color"
-                    aria-label="选择自定义头像颜色"
-                    value={/^#[0-9a-f]{6}$/i.test(color) ? color : "#228aff"}
-                    onChange={(event) => onColor(event.target.value, false)}
-                    className="absolute inset-0 size-full cursor-pointer opacity-0"
-                  />
-                  <span
-                    style={custom ? { backgroundColor: color, color: resolveBotEyeColor(color) } : undefined}
-                    className={cn(
-                      "pointer-events-none grid size-7 place-items-center rounded-full border border-dashed border-muted-foreground",
-                      custom && "border-solid outline-2 outline-offset-2 outline-foreground",
-                    )}
-                  >
-                    <Pipette className="size-4" />
-                  </span>
-                </label>
-              </div>
-            </fieldset>
-            <fieldset className="min-w-0">
-              <legend className="mb-2 text-sm font-medium">样式</legend>
-              <div className="grid grid-cols-4 gap-1">
-                {BOT_SHAPE_PRESETS.map((option) => (
-                  <label
-                    key={option.id}
-                    className={cn(
-                      "relative flex flex-col items-center gap-1 rounded-lg py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground",
-                      "has-focus-visible:outline-2 has-focus-visible:outline-offset-1",
-                      shape === option.id && "bg-muted font-medium text-foreground ring-1 ring-foreground/60 ring-inset",
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name={`${id}-shape`}
-                      aria-label={option.label}
-                      checked={shape === option.id}
-                      onChange={() => onShape(option.id)}
-                      className="absolute inset-0 size-full cursor-pointer opacity-0"
-                    />
-                    <AgentCharacter
-                      mood="idle"
-                      staticFrame
-                      ariaHidden
-                      name={name}
-                      color={state.avatarColor}
-                      shape={option.id}
-                      className="pointer-events-none size-8"
-                      svgClassName="size-8"
-                    />
-                    {option.label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function AgentEditSheet({
+function AgentEditor({
   agentId,
   spaceId,
   open,
   onOpenChange,
   onUpdated,
   onDeleted,
-  hideChatButton = false,
+  hideChatButton,
   extraSection,
-  externalSaveStatus,
-  externalSaveError,
-}: AgentEditSheetProps) {
+}: AgentEditSheetProps & { agentId: string }) {
   const { confirm } = useConfirmDialog();
   const [state, setState] = useState<AgentFormState | null>(null);
   const [models, setModels] = useState<ChatModelOption[]>([]);
@@ -336,37 +88,38 @@ export function AgentEditSheet({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [deleting, setDeleting] = useState(false);
 
-  const validAgentId = agentId && !gatewaySpaceId(agentId) ? agentId : null;
+  const [expanded, setExpanded] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const failed = useRef<AgentFormPatch>({});
+  const prompt = useRef<HTMLTextAreaElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!open || !validAgentId) return;
+    if (!open) return;
+    setState(null);
+    setExpanded(false);
     let alive = true;
     setLoading(true);
     setLoadError(null);
-    invalidateApiCache(`/api/agents/${validAgentId}`);
+    invalidateApiCache(`/api/agents/${agentId}`);
 
-    void Promise.all([
-      fetchAgent(validAgentId),
-      getCloudConfig(validAgentId),
-      listChatModels(),
-    ])
+    void Promise.all([fetchAgent(agentId), getCloudConfig(agentId), listChatModels()])
       .then(([detail, configRes, availableModels]) => {
         if (!alive) return;
+        if (detail.id !== agentId || (spaceId && detail.spaceId !== spaceId)) {
+          throw new Error("此 Bot 不在当前空间");
+        }
         setModels(availableModels);
         setState({
-          agentId: detail.id,
-          spaceId: detail.spaceId || spaceId || "",
+          avatarUrl: detail.avatarUrl ?? null,
+          followUpMode: configRes.cloud.followUpMode === "queue" ? "queue" : "steer",
           name: detail.name,
           avatarColor:
             detail.avatarColor ||
-            (typeof detail.config?.avatarColor === "string"
-              ? detail.config.avatarColor
-              : null),
+            (typeof detail.config?.avatarColor === "string" ? detail.config.avatarColor : null),
           avatarShape:
             detail.avatarShape ||
-            (typeof detail.config?.avatarShape === "string"
-              ? detail.config.avatarShape
-              : null),
+            (typeof detail.config?.avatarShape === "string" ? detail.config.avatarShape : null),
           description: detail.description ?? "",
           systemPrompt: configRes.cloud.systemPrompt ?? "",
           model: configRes.cloud.model ?? "",
@@ -384,77 +137,56 @@ export function AgentEditSheet({
     return () => {
       alive = false;
     };
-  }, [open, validAgentId, spaceId, reloadNonce]);
+  }, [open, agentId, spaceId, reloadNonce]);
 
   const persist = useCallback(
     async (patch: AgentFormPatch) => {
-      const id = patch.targetAgentId ?? validAgentId;
-      if (!id) return;
-
-      const agentPatch: {
-        name?: string;
-        description?: string;
-        avatarColor?: string | null;
-        avatarShape?: string | null;
-      } = {};
-
-      if (patch.name !== undefined) {
-        const trimmed = patch.name.trim();
-        if (!trimmed) throw new Error("名称不能为空");
-        agentPatch.name = trimmed;
+      const changes = { ...failed.current, ...patch };
+      failed.current = changes;
+      const { model, modelRouteId, systemPrompt, followUpMode, ...profile } = changes;
+      if (profile.name !== undefined) {
+        profile.name = profile.name.trim();
+        if (!profile.name) throw new Error("名称不能为空");
       }
-      if (patch.description !== undefined) {
-        agentPatch.description = patch.description;
-      }
-      if (patch.avatarColor !== undefined) {
-        agentPatch.avatarColor = patch.avatarColor || null;
-      }
-      if (patch.avatarShape !== undefined) {
-        agentPatch.avatarShape =
-          patch.avatarShape && patch.avatarShape !== "blob"
-            ? patch.avatarShape
-            : null;
-      }
-
-      if (Object.keys(agentPatch).length > 0) {
-        await api(`/api/agents/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          json: agentPatch,
-        });
-        invalidateApiCache(`/api/agents/${id}`);
+      if (Object.keys(profile).length) {
+        await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", json: profile });
         invalidateApiCache("/api/agents");
-        onUpdated?.(agentPatch);
+        // A later cloud-config failure must not replay a successful rename.
+        failed.current = { model, modelRouteId, systemPrompt, followUpMode };
+        onUpdated?.(profile);
       }
-
-      const cloudPatch: Parameters<typeof saveCloudConfig>[1] = {};
-      if (patch.systemPrompt !== undefined) {
-        cloudPatch.systemPrompt = patch.systemPrompt;
+      if (model !== undefined || systemPrompt !== undefined || followUpMode !== undefined) {
+        await saveCloudConfig(agentId, {
+          model: model === "" ? null : model,
+          modelRouteId,
+          systemPrompt,
+          followUpMode,
+        });
       }
-      if (patch.model !== undefined) {
-        cloudPatch.model = patch.model || null;
-      }
-      if (patch.modelRouteId !== undefined) {
-        cloudPatch.modelRouteId = patch.modelRouteId;
-      }
-
-      if (Object.keys(cloudPatch).length > 0) {
-        await saveCloudConfig(id, cloudPatch);
-      }
+      failed.current = {};
     },
-    [validAgentId, onUpdated],
+    [agentId, onUpdated],
   );
 
-  const { status, error, schedule, saveNow, flush } = useAutoSave(persist, {
-    debounceMs: 500,
-  });
+  const { status, error, schedule, saveNow, flush } = useAutoSave(persist);
+  const pending = status === "dirty" || status === "saving";
 
-  const handleOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen) flush();
-      onOpenChange(nextOpen);
-    },
-    [flush, onOpenChange],
-  );
+  function handleOpenChange(next: boolean) {
+    if (next || deleting) return;
+    if (pending) {
+      setClosing(true);
+      flush();
+    } else {
+      failed.current = {};
+      onOpenChange(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!closing || pending) return;
+    setClosing(false);
+    if (status === "saved") onOpenChange(false);
+  }, [closing, pending, status, onOpenChange]);
 
   const defaultModel = useMemo(
     () => models.find((m) => m.isDefault) ?? models[0] ?? null,
@@ -465,7 +197,7 @@ export function AgentEditSheet({
     const list: ModelRouteSelectorItem[] = [
       {
         value: DEFAULT_MODEL_VALUE,
-        label: defaultModel ? `跟随默认（${defaultModel.name}）` : "跟随默认",
+        label: defaultModel ? `默认 · ${defaultModel.name}` : "暂无可用模型",
       },
       ...models.map((m) => ({
         value: m.alias,
@@ -485,50 +217,14 @@ export function AgentEditSheet({
     return list;
   }, [models, defaultModel, state?.model]);
 
-  function updateText(
-    key: "name" | "description" | "systemPrompt",
-    value: string,
-  ) {
-    if (!validAgentId) return;
-    setState((prev) => (prev ? { ...prev, [key]: value } : prev));
-    schedule({ targetAgentId: validAgentId, [key]: value });
-  }
-
-  function updateAvatarColor(nextColor: string | null, immediate = true) {
-    if (!validAgentId) return;
-    const normalized = nextColor?.trim() || null;
-    setState((prev) => (prev ? { ...prev, avatarColor: normalized } : prev));
-    if (immediate) {
-      saveNow({ targetAgentId: validAgentId, avatarColor: normalized });
-    } else {
-      schedule({ targetAgentId: validAgentId, avatarColor: normalized });
-    }
-  }
-
-  function updateAvatarShape(nextShape: string | null) {
-    if (!validAgentId) return;
-    const normalized =
-      nextShape && normalizeBotShape(nextShape) !== "blob"
-        ? normalizeBotShape(nextShape)
-        : null;
-    setState((prev) => (prev ? { ...prev, avatarShape: normalized } : prev));
-    saveNow({ targetAgentId: validAgentId, avatarShape: normalized });
-  }
-
-  function resetAppearance() {
-    if (!validAgentId) return;
-    setState((prev) =>
-      prev ? { ...prev, avatarColor: null, avatarShape: null } : prev,
-    );
-    saveNow({
-      targetAgentId: validAgentId,
-      avatarColor: null,
-      avatarShape: null,
-    });
+  function update(patch: AgentFormPatch, immediate = false) {
+    setState((prev) => prev && { ...prev, ...patch });
+    if (immediate) saveNow(patch);
+    else schedule(patch);
   }
 
   async function handleDelete() {
-    if (!validAgentId || deleting) return;
+    if (!agentId || deleting) return;
     const label = state?.name?.trim() || "此 Bot";
     const confirmed = await confirm({
       title: `删除 Bot「${label}」？`,
@@ -540,12 +236,12 @@ export function AgentEditSheet({
 
     setDeleting(true);
     try {
-      await api(`/api/agents/${encodeURIComponent(validAgentId)}`, {
+      await api(`/api/agents/${encodeURIComponent(agentId)}`, {
         method: "DELETE",
       });
       toast.success("已删除 Bot");
       onOpenChange(false);
-      onDeleted?.(validAgentId);
+      onDeleted?.(agentId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -553,165 +249,205 @@ export function AgentEditSheet({
     }
   }
 
-  const combinedStatus = mergeSaveStatus(status, externalSaveStatus);
-  const combinedError = error || externalSaveError || null;
-  const ready = Boolean(state && state.agentId === validAgentId && !loading);
+  const scope = `?scope=${encodeURIComponent(`agent:${agentId}`)}`;
+  const plugins = spaceId
+    ? `/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/plugins`
+    : "/dashboard/plugins";
 
   return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next, details) => {
+        if (details.reason === "escape-key" && expanded) {
+          details.cancel();
+          setExpanded(false);
+          return;
+        }
+        handleOpenChange(next);
+      }}
+    >
       <SheetContent
+        initialFocus={close}
         showCloseButton={false}
         className={cn(
-          "gap-0 border-l border-border/70 bg-popover p-0 shadow-surface-6 data-[side=right]:w-full sm:max-w-md",
-          "[&_label:has(:focus-visible)]:outline-foreground [&_button:focus-visible]:outline-foreground",
+          styles.editor,
+          "gap-0 border-l bg-background p-0 shadow-none data-[side=right]:w-full sm:max-w-[460px]",
         )}
       >
-        <SheetHeader className="shrink-0 flex-row items-center gap-3 border-b border-border/60 py-2 pr-2 pl-4 sm:pl-5">
-          <SheetTitle className="shrink-0">编辑 Bot</SheetTitle>
-          <SheetDescription className="sr-only">修改名称、头像、简介、系统提示词和默认模型。</SheetDescription>
-          <div role="status" className="ml-auto min-w-0">
-            <SettingsSaveIndicator status={combinedStatus} error={combinedError} className="max-w-full" />
+        <SheetTitle className="sr-only">编辑 Bot</SheetTitle>
+        <div className="flex shrink-0 items-center justify-end gap-2 px-3 pt-2">
+          <div role="status" className="flex min-w-0 items-center gap-1">
+            {status !== "idle" && status !== "dirty" && (
+              <SettingsSaveIndicator status={status} error={error} />
+            )}
+            {status === "error" && (
+              <button className={styles.action} onClick={() => saveNow(failed.current)}>
+                重试
+              </button>
+            )}
           </div>
-          <SheetClose render={<Button variant="ghost" size="icon" className="size-10" />} aria-label="关闭">
-            <X className="size-4" />
+          <SheetClose ref={close} className={styles.action} aria-label="关闭">
+            <X className="size-5" />
           </SheetClose>
-        </SheetHeader>
-
-        {loading && !ready ? (
-          <div className="space-y-4 px-5 py-6">
+        </div>
+        {loading ? (
+          <div className="px-6 py-4">
             <ProgressLinear indeterminate />
-            <p role="status" className="text-sm text-muted-foreground">正在加载设置…</p>
           </div>
         ) : loadError ? (
-          <div className="space-y-3 px-5 py-6">
-            <p role="alert" className="text-sm text-destructive">
+          <div className="space-y-3 px-6 py-4">
+            <p role="alert" className="text-destructive">
               {loadError}
             </p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
+            <button className={styles.primary} onClick={() => setReloadNonce((n) => n + 1)}>
               重试
-            </Button>
+            </button>
           </div>
-        ) : state && validAgentId ? (
-          <>
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
-              <BotIdentity
-                key={validAgentId}
-                state={state}
-                onName={(name) => updateText("name", name)}
-                onColor={updateAvatarColor}
-                onShape={updateAvatarShape}
-                onReset={resetAppearance}
-              />
-
-              <div className="space-y-1.5">
-                <Label htmlFor="agent-sheet-description">简介</Label>
-                <Textarea
-                  id="agent-sheet-description"
-                  rows={2}
-                  value={state.description}
-                  onChange={(e) => updateText("description", e.target.value)}
-                  placeholder="这个 Bot 能帮你做什么？"
-                  className="h-20 resize-y field-sizing-fixed"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="agent-sheet-prompt">系统提示词</Label>
-                <Textarea
-                  id="agent-sheet-prompt"
-                  rows={9}
-                  value={state.systemPrompt}
-                  onChange={(e) => updateText("systemPrompt", e.target.value)}
-                  placeholder="描述角色、语气和行为边界…"
-                  className="h-[clamp(7rem,calc(100dvh-31rem),20rem)] resize-y field-sizing-fixed leading-relaxed"
-                />
-              </div>
-
-              <fieldset className="min-w-0">
-                <legend className="mb-1.5 text-sm font-medium">默认模型</legend>
-                <ModelRouteSelector
-                  items={modelItems}
-                  value={state.model || DEFAULT_MODEL_VALUE}
-                  routeId={state.model ? state.modelRouteId : null}
-                  onSelectionChange={(selectedValue, selectedRouteId) => {
-                    const nextModel =
-                      !selectedValue || selectedValue === DEFAULT_MODEL_VALUE
-                        ? ""
-                        : selectedValue;
-                    const nextRouteId = nextModel ? selectedRouteId : null;
-                    setState((prev) =>
-                      prev
-                        ? { ...prev, model: nextModel, modelRouteId: nextRouteId }
-                        : prev,
-                    );
-                    saveNow({
-                      targetAgentId: validAgentId,
-                      model: nextModel,
-                      modelRouteId: nextRouteId,
-                    });
-                  }}
-                  disabled={!models.length && !state.model}
-                  placeholder={!models.length ? "暂无可用模型" : "选择模型"}
-                  className="h-11 w-full max-w-none justify-between rounded-lg border border-input bg-transparent px-3 text-sm font-normal text-foreground"
-                />
-              </fieldset>
-
-              {extraSection}
-            </div>
-
-            <SheetFooter className={cn(
-              "shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-3 sm:px-5",
-              "pb-[max(0.75rem,env(safe-area-inset-bottom))] [&_[data-slot=button]]:min-h-10",
-            )}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={deleting}
-                onClick={() => void handleDelete()}
-                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+        ) : (
+          state && (
+            <>
+              <div
+                className={cn(
+                  "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6",
+                  expanded && "flex flex-col",
+                )}
               >
-                {deleting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
-                删除
-              </Button>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  nativeButton={false}
-                  onClick={() => handleOpenChange(false)}
-                  render={
-                    <Link
-                      href={
-                        state.spaceId
-                          ? `/dashboard/spaces/${encodeURIComponent(state.spaceId)}/settings/plugins?scope=${encodeURIComponent(`agent:${validAgentId}`)}`
-                          : `/dashboard/plugins?scope=${encodeURIComponent(`agent:${validAgentId}`)}`
+                <div hidden={expanded}>
+                  <div className="flex flex-col items-center gap-2 pt-1 pb-5">
+                    <BotAppearancePicker
+                      name={state.name.trim() || "Bot"}
+                      value={{
+                        avatarColor: state.avatarColor,
+                        avatarShape: state.avatarShape,
+                        avatarUrl: state.avatarUrl,
+                      }}
+                      onSave={({ avatarShape, avatarColor, avatarUrl }) =>
+                        update(
+                          {
+                            avatarShape,
+                            avatarColor,
+                            ...(avatarUrl !== state.avatarUrl && { avatarUrl }),
+                          },
+                          true,
+                        )
                       }
                     />
-                  }
-                >
-                  <Puzzle className="size-3.5" />
-                  插件
-                </Button>
-                {!hideChatButton ? (
-                  <Button
-                    size="sm"
-                    nativeButton={false}
-                    onClick={flush}
-                    render={<Link href={chatAgentHref(validAgentId)} />}
+                    <input
+                      id="agent-sheet-name"
+                      aria-label="名称"
+                      autoComplete="off"
+                      className={styles.name}
+                      title={state.name}
+                      value={state.name}
+                      placeholder="Bot 名称"
+                      onChange={(e) => update({ name: e.target.value })}
+                    />
+                  </div>
+                  <label className={styles.caption} htmlFor="agent-sheet-description">
+                    简介
+                  </label>
+                  <textarea
+                    id="agent-sheet-description"
+                    rows={2}
+                    value={state.description}
+                    onChange={(e) => update({ description: e.target.value })}
+                    className={cn(styles.field, "mt-2 min-h-11 resize-y")}
+                  />
+                  <fieldset className="mt-5 flex min-w-0 items-center gap-4 border-y py-2">
+                    <legend className="sr-only">默认模型</legend>
+                    <span aria-hidden className={cn(styles.caption, "shrink-0")}>
+                      模型
+                    </span>
+                    <ModelRouteSelector
+                      items={modelItems}
+                      value={state.model || DEFAULT_MODEL_VALUE}
+                      routeId={state.model ? state.modelRouteId : null}
+                      onSelectionChange={(value, route) => {
+                        const model = value && value !== DEFAULT_MODEL_VALUE ? value : "";
+                        update({ model, modelRouteId: model ? route : null }, true);
+                      }}
+                      disabled={!models.length && !state.model}
+                      align="end"
+                      className="h-11 max-w-none flex-1 justify-end gap-2 rounded-[6px] px-2 text-sm font-normal text-foreground disabled:opacity-100"
+                    />
+                  </fieldset>
+                </div>
+                <div className={cn("flex items-center justify-between", !expanded && "mt-3")}>
+                  <label className={styles.caption} htmlFor="agent-sheet-prompt">
+                    系统提示词
+                  </label>
+                  <button
+                    type="button"
+                    className={styles.action}
+                    aria-expanded={expanded}
+                    aria-controls="agent-sheet-prompt"
+                    aria-label={expanded ? "缩小提示词" : "展开提示词"}
+                    onClick={() => {
+                      setExpanded(!expanded);
+                      prompt.current?.focus({ preventScroll: true });
+                    }}
                   >
-                    <MessageSquare className="size-3.5" />
-                    开始对话
-                  </Button>
-                ) : null}
+                    {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                  </button>
+                </div>
+                <textarea
+                  id="agent-sheet-prompt"
+                  ref={prompt}
+                  rows={9}
+                  value={state.systemPrompt}
+                  onChange={(e) => update({ systemPrompt: e.target.value })}
+                  className={cn(
+                    styles.field,
+                    expanded
+                      ? "min-h-24 flex-1 resize-none"
+                      : [
+                          "resize-y h-[clamp(9rem,calc(100dvh-35rem),22rem)]",
+                          !hideChatButton && "max-md:h-[clamp(9rem,calc(100dvh-38rem),22rem)]",
+                        ],
+                  )}
+                />
+                <details className="group mt-4 border-t" hidden={expanded}>
+                  <summary className="flex min-h-12 list-none items-center justify-between text-sm [&::-webkit-details-marker]:hidden">
+                    更多设置
+                    <ChevronDown className="mr-2 size-4 group-open:rotate-180" />
+                  </summary>
+                  {extraSection?.(state.followUpMode, (followUpMode) =>
+                    update({ followUpMode }, true),
+                  )}
+                  <div className="flex items-center justify-between gap-2 pt-2">
+                    <Link className={styles.action} href={plugins + scope}>
+                      <Puzzle className="size-4" />
+                      插件
+                    </Link>
+                    {onDeleted && (
+                      <button
+                        type="button"
+                        className={styles.action}
+                        disabled={deleting || pending}
+                        onClick={() => void handleDelete()}
+                      >
+                        {deleting ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="size-4" />
+                        )}
+                        删除 Bot
+                      </button>
+                    )}
+                  </div>
+                </details>
               </div>
-            </SheetFooter>
-          </>
-        ) : null}
+              {!hideChatButton && !expanded && (
+                <div className="flex shrink-0 justify-end border-t px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] sm:px-6">
+                  <Link href={chatAgentHref(agentId)} className={styles.primary} onClick={flush}>
+                    <MessageSquare className="size-4" />
+                    开始对话
+                  </Link>
+                </div>
+              )}
+            </>
+          )
+        )}
       </SheetContent>
     </Sheet>
   );

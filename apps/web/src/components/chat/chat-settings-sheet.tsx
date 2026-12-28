@@ -14,17 +14,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { SettingsSaveIndicator } from "@/components/settings-shell";
 
 export interface ChatSettingsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  agentName?: string;
   agentId: string | null;
   spaceId?: string | null;
-  saveStatus: React.ComponentProps<typeof SettingsSaveIndicator>["status"];
-  saveError: React.ComponentProps<typeof SettingsSaveIndicator>["error"];
-  followUpMode: CloudAgentFollowUpMode;
   onFollowUpModeChange: (value: CloudAgentFollowUpMode) => void;
   onAgentUpdated?: (patch: Partial<AgentListItem>) => void;
   onAgentDeleted?: (agentId: string) => void;
@@ -35,9 +30,6 @@ export function ChatSettingsSheet({
   onOpenChange,
   agentId,
   spaceId,
-  saveStatus,
-  saveError,
-  followUpMode,
   onFollowUpModeChange,
   onAgentUpdated,
   onAgentDeleted,
@@ -49,25 +41,19 @@ export function ChatSettingsSheet({
       agentId={agentId}
       spaceId={spaceId}
       hideChatButton
-      externalSaveStatus={saveStatus}
-      externalSaveError={saveError}
       onUpdated={onAgentUpdated}
       onDeleted={onAgentDeleted}
-      extraSection={
-        <div className="space-y-3 border-t border-border/70 pt-4">
+      extraSection={(followUpMode, saveMode) => (
+        <div className="space-y-3">
           <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0 space-y-0.5">
-              <Label htmlFor="chat-follow-up-mode" className="text-sm font-medium">
-                执行中发消息
-              </Label>
-              <p className="text-xs text-muted-foreground">
-                Agent 运行期间收到新消息时的处理方式
-              </p>
-            </div>
+            <Label htmlFor="chat-follow-up-mode" className="text-sm font-normal">
+              执行中发消息
+            </Label>
             <Select
               value={followUpMode}
               onValueChange={(value) => {
                 if (value === "steer" || value === "queue") {
+                  saveMode(value);
                   onFollowUpModeChange(value);
                 }
               }}
@@ -76,7 +62,7 @@ export function ChatSettingsSheet({
                 { value: "queue", label: "排队" },
               ]}
             >
-              <SelectTrigger id="chat-follow-up-mode" className="w-24">
+              <SelectTrigger id="chat-follow-up-mode" className="w-24 rounded-[6px] shadow-none">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -92,11 +78,7 @@ export function ChatSettingsSheet({
                 variant="outline"
                 size="sm"
                 nativeButton={false}
-                render={
-                  <Link
-                    href={`/dashboard/spaces/${encodeURIComponent(spaceId)}`}
-                  />
-                }
+                render={<Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}`} />}
               >
                 空间设置
                 <ArrowUpRight className="size-3.5 text-muted-foreground" />
@@ -104,7 +86,7 @@ export function ChatSettingsSheet({
             </div>
           ) : null}
         </div>
-      }
+      )}
     />
   );
 }

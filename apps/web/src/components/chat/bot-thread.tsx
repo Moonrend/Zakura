@@ -112,6 +112,7 @@ export function BotThread({
   sharedGroups,
   allSpaceBots,
   canManageGroup = false,
+  onEditBot,
   onOpenBotDM,
   onOpenGroup,
   onCreateGroupWithBot,
@@ -138,6 +139,7 @@ export function BotThread({
   sharedGroups?: ReadonlyArray<SpaceBotSharedGroup>;
   allSpaceBots?: ReadonlyArray<SpaceBotMember>;
   canManageGroup?: boolean;
+  onEditBot?: () => void;
   onOpenBotDM?: (botId: string) => void;
   onOpenGroup?: (groupId: string) => void;
   onCreateGroupWithBot?: (botId: string) => void;
@@ -802,6 +804,12 @@ export function BotThread({
 
   const canSend = !pending && Boolean(value.trim() || attachments.length);
 
+  const portrait = avatar && mood === "idle" ? (
+    <BotAvatar name={name} url={avatar} color={color} shape={shape} className="size-[26px] md:size-7" />
+  ) : (
+    <AgentCharacter mood={mood} name={name} color={color} shape={shape} />
+  );
+
   return (
     <motion.section
       initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.992 }}
@@ -895,22 +903,18 @@ export function BotThread({
                     );
                   })}
                 </span>
-              ) : avatar && mood === "idle" ? (
-                <BotAvatar
-                  name={name}
-                  url={avatar}
-                  color={color}
-                  shape={shape}
-                  className="size-[26px] md:size-7"
-                />
-              ) : (
-                <AgentCharacter
-                  mood={mood}
-                  name={name}
-                  color={color}
-                  shape={shape}
-                />
-              )}
+              ) : !group && onEditBot ? (
+                <button
+                  type="button"
+                  aria-label={`编辑 Bot：${name}`}
+                  aria-haspopup="dialog"
+                  title="编辑 Bot"
+                  className="pointer-events-auto grid size-11 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-accent focus-visible:outline-offset-[-3px]!"
+                  onClick={onEditBot}
+                >
+                  {portrait}
+                </button>
+              ) : portrait}
               <span title={name} className="truncate text-base font-semibold">
                 {name}
               </span>

@@ -1,0 +1,154 @@
+.editor {
+  --background: #fafafa;
+  --popover: #fff;
+  --foreground: #171717;
+  --muted: #f2f2f2;
+  --muted-foreground: #666;
+  --border: #e4e4e4;
+  --input: #dadada;
+  --sans: Geist, "Geist Sans", Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--foreground);
+  font-family: var(--sans);
+  font-feature-settings:
+    "calt" 0,
+    "rlig",
+    "ss11";
+  box-shadow: none;
+}
+
+:global(.dark) .editor {
+  --background: #111;
+  --popover: #191919;
+  --foreground: #ededed;
+  --muted: #242424;
+  --muted-foreground: #a8a8a8;
+  --border: #303030;
+  --input: #393939;
+}
+
+.editor :is(button, a, summary) {
+  cursor: pointer;
+}
+.editor :disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.editor :is(button, a, summary):focus-visible,
+.choice:has(:focus-visible) {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.caption {
+  color: var(--muted-foreground);
+  font:
+    500 13px/20px "Geist Mono",
+    var(--sans);
+}
+
+.field,
+.name {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: var(--popover);
+  padding: 8px 12px;
+  line-height: 24px;
+  transition: border-color 140ms;
+}
+
+.name {
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 26px;
+  font-weight: 450;
+  line-height: 36px;
+  letter-spacing: -0.035em;
+  text-align: center;
+  text-overflow: ellipsis;
+}
+
+.name:focus {
+  text-overflow: clip;
+  background: var(--popover);
+}
+:is(.name, .field):hover {
+  border-color: var(--muted-foreground);
+}
+:is(.name, .field):focus {
+  outline: none;
+  border-color: var(--foreground);
+}
+
+.action,
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+.action:hover:not(:disabled) {
+  background: var(--muted);
+}
+.primary {
+  padding: 0 16px;
+  background: var(--foreground);
+  color: var(--popover);
+}
+.primary:hover {
+  opacity: 0.88;
+}
+
+.choice,
+.dot {
+  display: grid;
+  place-items: center;
+  position: relative;
+  border: 1px solid transparent;
+}
+.choice {
+  min-height: 44px;
+  border-radius: 6px;
+}
+.choice:has(:checked):not(:has(.dot)) {
+  border-color: var(--foreground);
+}
+.choice:hover {
+  background: var(--muted);
+}
+.choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.dot {
+  pointer-events: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+  font:
+    500 12px/1 "Geist Mono",
+    monospace;
+}
+
+@media (max-width: 767px) {
+  .field {
+    font-size: 16px;
+  }
+  .primary,
+  .action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

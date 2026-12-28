@@ -77,10 +77,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { botEditTarget } from "./bot-edit-target";
 import { ChatSettingsSheet } from "./chat-settings-sheet";
 import { ChatSessionRow } from "./chat-session-row";
 import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
-import { useAutoSave } from "@/hooks/use-auto-save";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
@@ -250,7 +250,7 @@ export function ChatApp() {
   const [activeBotGroup, setActiveBotGroup] = useState<SpaceBot | null>(null);
   const [spaceBotList, setSpaceBotList] = useState<SpaceBot[]>([]);
   const [spaceGroupList, setSpaceGroupList] = useState<SpaceBot[]>([]);
-  const [canManageSpaceBots, setCanManageSpaceBots] = useState(false);
+  const [managedBotSpace, setManagedBotSpace] = useState<string | null>(null);
   const [createGroupWithBotId, setCreateGroupWithBotId] = useState<string | null>(null);
   const [botInboxRefreshNonce, setBotInboxRefreshNonce] = useState(0);
   const [botGroupMembers, setBotGroupMembers] = useState<SpaceBotMember[]>([]);
@@ -333,7 +333,7 @@ export function ChatApp() {
   const [mainPane, setMainPane] = useState<"chat" | "files" | "tasks" | "projects" | "project-settings">(
     "chat",
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [compactingContext, setCompactingContext] = useState(false);
@@ -857,6 +857,23 @@ export function ChatApp() {
   const botSessionId = botTab && sessionMatchesAgent && (sessionId === botThreadId || activeSession?.origin?.platform === "zakurabot")
     ? sessionId
     : null;
+  const canManageSpaceBots = !!currentSpaceId && managedBotSpace === currentSpaceId;
+  const editableBotId = botSessionId && botEditTarget({
+    agent,
+    conversationId: activeConversationTargetId,
+    spaceId: currentSpaceId,
+    managedSpace: managedBotSpace,
+    bots: spaceBotList,
+    group: isCurrentBotGroup,
+    gateway: isGatewaySession,
+  });
+  const settingsAgentId = botTab
+    ? editableBotId
+    : !isGatewaySession && !isCurrentBotGroup ? agent?.id : null;
+  const settingsKey = settingsAgentId ? `${currentSpaceId}:${settingsAgentId}:${botSessionId ?? "agent"}` : null;
+  useEffect(() => {
+    if (settingsTarget && settingsTarget !== settingsKey) setSettingsTarget(null);
+  }, [settingsKey, settingsTarget]);
   // During the render before the restore effect, never display another main's draft.
   const botInput = botSessionId && draftKeyRef.current !== botSessionId
     ? draftsRef.current.get(`${agentId ?? ""}:${botSessionId}`) ?? ""
@@ -3574,24 +3591,6 @@ export function ChatApp() {
     }
   }
 
-  type ChatSettingsPatch = { followUpMode?: CloudAgentFollowUpMode };
-
-  const persistChatSettings = useCallback(
-    async (patch: ChatSettingsPatch) => {
-      if (!agentId) return;
-      const body: Parameters<typeof saveCloudConfig>[1] = {};
-      if (patch.followUpMode !== undefined) body.followUpMode = patch.followUpMode;
-      await saveCloudConfig(agentId, body);
-    },
-    [agentId],
-  );
-
-  const {
-    status: settingsSaveStatus,
-    error: settingsSaveError,
-    saveNow: saveSettingsNow,
-  } = useAutoSave(persistChatSettings, { debounceMs: 550 });
-
   const modelItems = useMemo<ComposerModelItem[]>(() => {
     const items: ComposerModelItem[] = models.map((m) => ({
       value: m.alias,
@@ -3737,7 +3736,7 @@ export function ChatApp() {
             transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} onGroupsLoaded={setSpaceGroupList} onCanManageLoaded={setCanManageSpaceBots} createWithBotId={createGroupWithBotId} onClearCreateWithBot={() => setCreateGroupWithBotId(null)} refreshNonce={botInboxRefreshNonce} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={
+            {currentSpaceId && <SpaceBotInbox selectedMood={displayMood} key={currentSpaceId} space={currentSpaceId} preferred={lastBotBySpaceRef.current.get(currentSpaceId) ?? null} onBotsLoaded={syncLoadedBots} onGroupsLoaded={setSpaceGroupList} onCanManageLoaded={(allowed) => setManagedBotSpace(allowed ? currentSpaceId : null)} createWithBotId={createGroupWithBotId} onClearCreateWithBot={() => setCreateGroupWithBotId(null)} refreshNonce={botInboxRefreshNonce} mobileAccount={<button type="button" aria-label="账户与聊天模式" aria-expanded={botAccountOpen} className="bot-round" onClick={() => setBotAccountOpen(value => !value)}>{meUser ? <UserAvatar userId={meUser.id} name={meUser.name} email={meUser.email} avatarRev={meUser.avatarRev} size="sm" className="size-9"/> : <span>我</span>}</button>} selected={
               botSessionId || activeBotGroup || pendingSessionId || pendingSessionRef.current
                 ? activeConversationTargetId
                 : null
@@ -4021,6 +4020,7 @@ export function ChatApp() {
         initialActivitySeq={groupActivitySeq}
         onGroupRunning={setGroupRunning}
         sessionKey={`${activeConversationTargetId}:${botSessionId}`}
+        onEditBot={editableBotId ? () => setSettingsTarget(settingsKey) : undefined}
         main={!isCurrentBotGroup && agentId && currentSpaceId ? {
           sessionId: botSessionId,
           allowAttachments: !botProject,
@@ -4157,7 +4157,7 @@ export function ChatApp() {
               })}
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => setLogOpen(true)}><FileClock />运行日志</DropdownMenuItem>
-              <DropdownMenuItem disabled={isGatewaySession} onClick={() => setSettingsOpen(true)}><Settings2 />设置</DropdownMenuItem>
+              <DropdownMenuItem disabled={!settingsKey} onClick={() => setSettingsTarget(settingsKey)}><Settings2 />设置</DropdownMenuItem>
               {agentId && sessionId && !isNewSession && draftRuntimeId !== ZAKURA_RUNTIME_ID && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="min-h-11 md:min-h-9"><Bot />Agent 进程</DropdownMenuSubTrigger>
@@ -4865,33 +4865,28 @@ export function ChatApp() {
 
       <RunLogDrawer open={logOpen} onOpenChange={setLogOpen} events={events} />
 
-      <ChatSettingsSheet
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        agentName={agent?.name}
-        agentId={agentId}
-        saveStatus={settingsSaveStatus}
-        saveError={settingsSaveError}
-        spaceId={agent?.spaceId}
-        followUpMode={followUpMode}
-        onFollowUpModeChange={(v) => {
-          setFollowUpMode(v);
-          saveSettingsNow({ followUpMode: v });
+      {settingsKey && settingsTarget === settingsKey && agent && <ChatSettingsSheet
+        key={settingsKey}
+        open
+        onOpenChange={(open) => {
+          if (!open) setSettingsTarget((current) => current === settingsKey ? null : current);
         }}
+        agentId={agent.id}
+        spaceId={agent.spaceId}
+        onFollowUpModeChange={setFollowUpMode}
         onAgentUpdated={(patch) => {
-          if (!agentId) return;
-          setAgents((prev) =>
-            prev.map((a) => (a.id === agentId ? { ...a, ...patch } : a)),
-          );
+          setAgents((prev) => prev.map((item) =>
+            item.id === agent.id && item.spaceId === agent.spaceId ? { ...item, ...patch } : item,
+          ));
+          if (botTab) setBotInboxRefreshNonce((n) => n + 1);
         }}
-        onAgentDeleted={(deletedId) => {
-          setAgents((prev) => {
-            const next = prev.filter((a) => a.id !== deletedId);
-            if (agentId === deletedId) setAgentId(next[0]?.id ?? null);
-            return next;
-          });
+        onAgentDeleted={botTab ? undefined : (deletedId) => {
+          setAgents((prev) => prev.filter((a) => a.id !== deletedId));
+          setAgentId((current) => current === deletedId
+            ? agents.find((a) => a.id !== deletedId && a.spaceId === agent.spaceId)?.id ?? null
+            : current);
         }}
-      />
+      />}
     </div>
   );
 }

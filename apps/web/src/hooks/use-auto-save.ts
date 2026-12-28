@@ -64,7 +64,10 @@ export function useAutoSave<T extends Record<string, unknown>>(
       }
       setStatus("saved");
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-      savedTimerRef.current = setTimeout(() => setStatus("idle"), savedMs);
+      // An earlier success must not hide a newer pending save or failure.
+      savedTimerRef.current = setTimeout(() => {
+        setStatus((current) => current === "saved" ? "idle" : current);
+      }, savedMs);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
