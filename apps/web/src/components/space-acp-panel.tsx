@@ -64,7 +64,7 @@ import {
   type AcpDeviceAttempt,
 } from "@/lib/acp";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
-import { expiredLogin, loginFailure, loginNeedsAccountCheck, loginPollDelay } from "@/lib/acp-login";
+import { expiredLogin, loginFailure, loginPollDelay } from "@/lib/acp-login";
 import { codexVerificationUrl, loginCodexOnNode } from "@/lib/codex-node-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
@@ -864,7 +864,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         key={`${id}:${selectedProfile.id}:${authRecoveryVersion}`}
                         profileId={selectedProfile.id}
                         autoStart={guideId === selectedProfile.id}
-                        onCheckAccount={reason => { if (reason === "success") void load(); }}
+                        onLoginSaved={() => void load()}
                         agentId={{ spaceId: id }}
                       />
                     ) : null}
@@ -1062,7 +1062,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
         request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
         open={terminalOpen}
-        onExit={code => { if (code === 0) { setTerminalOpen(false); toast.success("登录已保存"); void load(); } }}
+        onExit={code => { if (code === 0) { setTerminalOpen(false); toast.success("登录配置已保存"); void load(); } }}
         onOpenChange={setTerminalOpen}
       />
     </div>
@@ -1314,7 +1314,7 @@ type DevicePanelOptions = {
   profileId?: string;
   autoStart?: boolean;
   disabled?: boolean;
-  onCheckAccount?: (reason: "success" | "unknown") => void;
+  onLoginSaved?: () => void;
 };
 
 export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
@@ -1324,7 +1324,7 @@ export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & {
   return <CodexDeviceAttemptPanel key={`${targetKey}:${options.profileId}`} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileId = "codex", autoStart }: DevicePanelOptions & { targetKey: string }) {
+function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", autoStart }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"load" | "start" | "node" | "cancel" | null>(null);
@@ -1332,12 +1332,12 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const checked = useRef<string | null>(null);
+  const reported = useRef<string | null>(null);
   useEffect(() => {
-    if (!snap || disabled || !onCheckAccount || !loginNeedsAccountCheck(snap) || checked.current === snap.attemptId) return;
-    checked.current = snap.attemptId;
-    onCheckAccount(snap.status === "success" ? "success" : "unknown");
-  }, [snap, onCheckAccount, disabled]);
+    if (!snap || disabled || !onLoginSaved || snap.status !== "success" || reported.current === snap.attemptId) return;
+    reported.current = snap.attemptId;
+    onLoginSaved();
+  }, [snap, onLoginSaved, disabled]);
   const target = useCallback((): AcpSettingsTarget => targetKey.startsWith("space:")
     ? { spaceId: targetKey.slice(6) }
     : targetKey.slice(6), [targetKey]);
@@ -1497,7 +1497,7 @@ function CodexDeviceAttemptPanel({ targetKey, onCheckAccount, disabled, profileI
   const statusText = onNode ? (nodeCode ? "等待运行节点确认登录，请保持此页面打开。" : "正在运行节点上获取 Codex 设备码…")
     : !snap ? null
     : pending ? `等待确认${Number.isFinite(expiry) ? `（代码有效至 ${new Date(expiry).toLocaleTimeString()}）` : "…"}`
-    : snap.status === "success" ? "已确认登录，可以开始对话。"
+    : snap.status === "success" ? "登录配置已保存。"
     : snap.code === "auth_failed" ? describeAcpDeviceAttemptError(snap.error)
     : loginFailure(snap).message;
 

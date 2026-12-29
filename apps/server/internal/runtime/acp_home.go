@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"unicode/utf8"
 )
 
 var errACPHomeRead = errors.New("ACP HOME could not be verified")
@@ -58,23 +57,4 @@ func (f acpManagedFS) conflict(name, reason string) error {
 }
 func (f acpManagedFS) readFailure(name string) error {
 	return f.issue(name, "Runner 未能确认文件安全性或文件已变化", errACPHomeRead)
-}
-
-// Conservative screening, not a TOML parser. Only whole comment lines are
-// ignored. Escaped keys or ambiguous overrides require a separate directory.
-func acpNativeSettingsSafe(data []byte) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
-	for _, line := range strings.Split(strings.ToLower(string(data)), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		for _, marker := range []string{`\u`, `\x`, "\x00", "model_provider", "base_url", "api_key", "requires_openai_auth", "experimental_bearer_token", "preferred_method", "endpoints", "forced_login_method", "cli_auth_credentials_store", "model_catalog_json"} {
-			if strings.Contains(line, marker) {
-				return false
-			}
-		}
-	}
-	return true
 }

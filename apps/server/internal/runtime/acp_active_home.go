@@ -20,15 +20,13 @@ import (
 // No client-controlled paths and no credential material in the database. A
 // candidate has no durable reader until an acknowledged sign-in publishes it.
 type acpHomeRecord struct {
-	ScopeHash        string
-	DirectoryID      string
-	CredentialDigest string
-	ExpiresAt        int64
-	Signature        string
+	ScopeHash    string
+	DirectoryID  string
+	LegacyDigest string // Only for verifying directory bindings written by older servers.
+	ExpiresAt    int64
+	Signature    string
 }
 type acpHomeBinding struct {
-	refreshKey                                              string
-	accountLabel                                            string
 	record                                                  acpHomeRecord
 	previous                                                string
 	actor, tenant, space, profile, node, computer, instance string
@@ -68,7 +66,7 @@ func acpHomeMAC(secret []byte, domain string, fields ...any) string {
 }
 func (b *acpHomeBinding) signature() string {
 	r := b.record
-	return acpHomeMAC(b.fs.secret, "active", r.ScopeHash, r.DirectoryID, r.CredentialDigest, r.ExpiresAt)
+	return acpHomeMAC(b.fs.secret, "active", r.ScopeHash, r.DirectoryID, r.LegacyDigest, r.ExpiresAt)
 }
 func (b *acpHomeBinding) selectID(id string) {
 	b.record.DirectoryID = id
@@ -95,8 +93,7 @@ func (b *acpHomeBinding) reserve(ctx context.Context) error {
 		return errors.New("cannot allocate ACP authentication directory")
 	}
 	b.selectID(hex.EncodeToString(nonce[:]))
-	b.record.CredentialDigest, b.record.Signature, b.record.ExpiresAt = "", "", 0
-	b.refreshKey, b.accountLabel = "", ""
+	b.record.LegacyDigest, b.record.Signature, b.record.ExpiresAt = "", "", 0
 	b.candidate = true
 	ok, err := b.private(ctx, true)
 	if err != nil {
@@ -106,107 +103,6 @@ func (b *acpHomeBinding) reserve(ctx context.Context) error {
 		return b.fs.conflict(acpManagedManifest, "无法建立私有认证目录")
 	}
 	return nil
-}
-
-func (b *acpHomeBinding) credential(ctx context.Context) (string, error) {
-	adapter := acpAdapterID(b.profile)
-	agent, _ := acpRegistryAgentFor(adapter)
-	name := agent.Auth.Account.Credential
-	if !b.native || name == "" {
-		return "", nil
-	}
-
-	fs := b.fs
-	insecure := false
-	fs.insecureMode = &insecure
-	data, ok, err := fs.read(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	var object map[string]json.RawMessage
-	if !ok || insecure || json.Unmarshal(data, &object) != nil || len(object) == 0 || adapter == "codex" && !acpUnmanagedOAuthSafe("codex", name, data) {
-		return "", fs.conflict(name, "尚未确认安全的登录文件")
-	}
-	if b.candidate && adapter != b.profile {
-		b.accountLabel = acpLoginLabel(object, agent.Auth.Account.Identity)
-	}
-	b.refreshKey = acpRefreshKey(fs, adapter, object)
-	return acpHomeMAC(fs.secret, "credential", fs.scope, acpManagedDigest(data)), nil
-}
-
-// Match the previously verified credential except for known rotating fields.
-// A display name or an unverified JWT alone must never establish continuity.
-func acpRefreshKey(fs acpManagedFS, adapter string, object map[string]json.RawMessage) string {
-	key := "tokens"
-	switch adapter {
-	case "codex":
-		delete(object, "last_refresh")
-	case "opencode", "pi":
-		if len(object) != 1 {
-			return ""
-		}
-		for provider := range object {
-			key = provider
-		}
-	default:
-		return ""
-	}
-	var tokens map[string]json.RawMessage
-	if json.Unmarshal(object[key], &tokens) != nil {
-		return ""
-	}
-	var account, access string
-	if adapter == "codex" {
-		_ = json.Unmarshal(tokens["account_id"], &account)
-		_ = json.Unmarshal(tokens["access_token"], &access)
-		for _, field := range []string{"access_token", "refresh_token", "id_token"} {
-			delete(tokens, field)
-		}
-	} else {
-		if string(tokens["type"]) != `"oauth"` {
-			return ""
-		}
-		_ = json.Unmarshal(tokens["accountId"], &account)
-		_ = json.Unmarshal(tokens["access"], &access)
-		for _, field := range []string{"access", "refresh", "expires"} {
-			delete(tokens, field)
-		}
-	}
-	if strings.TrimSpace(account) == "" || strings.TrimSpace(access) == "" {
-		return ""
-	}
-	object[key], _ = json.Marshal(tokens)
-	return acpHomeMAC(fs.secret, "refresh", fs.scope, object)
-}
-
-// Only the live process that opened a signed HOME may acknowledge a rotation
-// after a successful prompt. Never adopt changed files during lookup. A fresh
-// sign-in wins the CAS and a refresh cannot extend the device challenge TTL.
-func (rt *acpLiveRuntime) recordCredentialRefresh(ctx context.Context) {
-	b := rt.homeBinding
-	if b == nil || b.candidate || b.refreshKey == "" || rt.isClosed() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	next := *b
-	digest, err := next.credential(ctx)
-	if err != nil || digest == b.record.CredentialDigest || next.refreshKey != b.refreshKey {
-		return
-	}
-	if err = next.verify(ctx); err != nil {
-		return
-	}
-	next.record.CredentialDigest = digest
-	next.record.ExpiresAt = 0
-	next.record.Signature = next.signature()
-	h := rt.manager.h
-	result, err := h.deps.DB.ExecContext(ctx, h.deps.Rebind(`UPDATE acp_active_homes SET credential_digest=?,expires_at=0,signature=? WHERE scope_hash=? AND directory_id=? AND signature=?`), digest, next.record.Signature, b.record.ScopeHash, b.record.DirectoryID, b.record.Signature)
-	if err == nil {
-		if n, _ := result.RowsAffected(); n == 1 {
-			b.record = next.record
-		}
-	}
 }
 
 func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec *resolvedExecution, setup acpSetup, actor string, force bool) (*acpHomeBinding, error) {
@@ -236,7 +132,7 @@ func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec
 	scope := h.acpHomeScope(runner, exec, actor, setup.ID, mode)
 	b.record.ScopeHash = scope
 	row := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind("SELECT directory_id,credential_digest,expires_at,signature FROM acp_active_homes WHERE scope_hash=?"), scope)
-	err := row.Scan(&b.record.DirectoryID, &b.record.CredentialDigest, &b.record.ExpiresAt, &b.record.Signature)
+	err := row.Scan(&b.record.DirectoryID, &b.record.LegacyDigest, &b.record.ExpiresAt, &b.record.Signature)
 	b.candidate = true
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
@@ -260,13 +156,7 @@ func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec
 	if !private {
 		return b, nil
 	}
-	digest, err := b.credential(ctx)
-	if err != nil && !errors.Is(err, errACPManagedConflict) {
-		return nil, err
-	}
-	if err != nil || !hmac.Equal([]byte(digest), []byte(b.record.CredentialDigest)) {
-		return b, nil
-	}
+	// The CLI owns its files and may rotate, move or remove them at any time.
 	b.candidate = false
 	return b, nil
 }
@@ -285,9 +175,9 @@ func (b *acpHomeBinding) publish(tx *gorm.DB, token string, now time.Time) error
 	sig := b.signature()
 	var saved *gorm.DB
 	if b.previous == "" {
-		saved = tx.Exec(`INSERT INTO acp_active_homes(scope_hash,directory_id,credential_digest,expires_at,signature,account_label) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_hash) DO NOTHING`, r.ScopeHash, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig, b.accountLabel)
+		saved = tx.Exec(`INSERT INTO acp_active_homes(scope_hash,directory_id,credential_digest,expires_at,signature,account_label) VALUES(?,?,?,?,?,?) ON CONFLICT(scope_hash) DO NOTHING`, r.ScopeHash, r.DirectoryID, r.LegacyDigest, r.ExpiresAt, sig, "")
 	} else {
-		saved = tx.Exec(`UPDATE acp_active_homes SET directory_id=?,credential_digest=?,expires_at=?,signature=?,account_label=? WHERE scope_hash=? AND directory_id=?`, r.DirectoryID, r.CredentialDigest, r.ExpiresAt, sig, b.accountLabel, r.ScopeHash, b.previous)
+		saved = tx.Exec(`UPDATE acp_active_homes SET directory_id=?,credential_digest=?,expires_at=?,signature=?,account_label=? WHERE scope_hash=? AND directory_id=?`, r.DirectoryID, r.LegacyDigest, r.ExpiresAt, sig, "", r.ScopeHash, b.previous)
 	}
 	if saved.Error != nil || saved.RowsAffected != 1 {
 		return errACPAuthLockLost
@@ -314,16 +204,10 @@ func (h *handler) confirmACPHome(ctx context.Context, b *acpHomeBinding, token s
 	if strings.HasPrefix(b.actor, "session:") && b.native {
 		return errors.New("ACP login requires an authenticated user")
 	}
-	digest, err := b.credential(ctx)
-	if err != nil {
+	if err := b.verify(ctx); err != nil {
 		return err
 	}
-	if err = b.verify(ctx); err != nil {
-		return err
-	}
-	copyBinding := *b
-	copyBinding.record.CredentialDigest = digest
-	return h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return copyBinding.publish(tx, token, h.store.now()) })
+	return h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return b.publish(tx, token, h.store.now()) })
 }
 
 // A published HOME is never an authenticate RPC destination. Reconnect through

@@ -477,15 +477,12 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", requestErr.Error())
 		return a.public(), nil
 	}
-	if requestErr != nil || status < 200 || status >= 300 || tokens.IDToken == "" || tokens.AccessToken == "" || tokens.RefreshToken == "" {
+	if requestErr != nil || status < 200 || status >= 300 || tokens.AccessToken == "" {
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Codex token exchange failed")
 		return a.public(), nil
 	}
-	account, err := codexTokenAccount(tokens.IDToken)
-	if err != nil {
-		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Invalid Codex identity token")
-		return a.public(), nil
-	}
+	// Populate Codex's optional account_id when the provider includes it.
+	account, _ := codexTokenAccount(tokens.IDToken)
 	target, err = h.validateACPDeviceTarget(ctx, a)
 	if err != nil {
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", err.Error())
@@ -519,7 +516,12 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Codex authentication target changed before save")
 		return a.public(), nil
 	}
-	expires := acpAccessExpiry(h.store.now(), tokens.ExpiresIn, tokens.AccessToken)
+	// Only the issuer's explicit lifetime can skip a subsequent device challenge.
+	// Normal agent launches reuse the saved HOME regardless of token lifetime.
+	var expires int64
+	if tokens.ExpiresIn > 0 && tokens.ExpiresIn <= 365*86400 {
+		expires = h.store.now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UnixMilli()
+	}
 	if err = h.saveACPDeviceLogin(writeCtx, target, &a, auth, expires); err != nil {
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()

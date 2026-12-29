@@ -21,7 +21,7 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 		return "", err
 	}
 	target.binding = b
-	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "", acpManagedFS{binding: b, login: true, launch: true})
+	env, err := h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.ticket.Profile, target.setup, "", acpManagedFS{binding: b, launch: true})
 	if err != nil {
 		return "", err
 	}
@@ -76,9 +76,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 	name := "zakura-acp-login-" + acpLoginDigest([]byte(target.ticket.Nonce))[:24]
 	cleanupKnown, remoteStarted := true, false
 	exited := make(chan *int, 1)
-	// Only a known official login subcommand may attest success by exit status.
-	// Interactive CLIs also need credential evidence after shutdown.
-	command, official := acpLoginCommand(ticket.Profile)
+	command := acpLoginCommand(ticket.Profile)
 	defer func() {
 		if remoteStarted && (h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown) {
 			_ = bridge.write(0x1, []byte(`{"type":"error","message":"未能确认登录容器已停止，原登录未切换。请检查 Runner 连接和认证状态。"}`))
@@ -92,7 +90,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 				failure = errACPManagedConflict
 			} else if *code == 0 {
 				verify, stop := context.WithTimeout(ctx, acpLoginHandshake)
-				failure = h.confirmTerminalHome(verify, target, official)
+				failure = h.confirmTerminalHome(verify, target)
 				stop()
 			}
 		default:
@@ -236,39 +234,39 @@ func acpTerminalExitCode(data []byte) *int {
 	return status.ExitCode
 }
 
-func acpLoginCommand(profile string) ([]string, bool) {
+func acpLoginCommand(profile string) []string {
 	agent, _ := acpRegistryAgentFor(profile)
 	switch agent.Auth.Account.Login {
 	case "claude-token":
 		// The agent SDK bundles a platform-specific Claude executable outside PATH.
-		return []string{"sh", "-c", `umask 077; if command -v claude >/dev/null; then exec claude auth login --claudeai; fi; exec /usr/local/lib/node_modules/@agentclientprotocol/claude-agent-acp/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude auth login --claudeai`}, true
+		return []string{"sh", "-c", `umask 077; if command -v claude >/dev/null; then exec claude auth login --claudeai; fi; exec /usr/local/lib/node_modules/@agentclientprotocol/claude-agent-acp/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude auth login --claudeai`}
 	case "gemini":
-		return []string{"sh", "-c", `umask 077; exec gemini`}, false
+		return []string{"sh", "-c", `umask 077; exec gemini`}
 	case "pi":
-		return []string{"sh", "-c", `umask 077; exec pi --no-session`}, false
+		return []string{"sh", "-c", `umask 077; exec pi --no-session`}
 	case "codex-device":
 		// The registry bundles the CLI as a private adapter dependency outside PATH.
-		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}, true
+		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}
 	case "opencode-auth":
-		return []string{"opencode", "auth", "login"}, true
+		return []string{"opencode", "auth", "login"}
 	case "fx-login":
-		return []string{"fx", "login"}, true
+		return []string{"fx", "login"}
 	case "kiro-login":
-		return []string{"kiro-cli", "login"}, true
+		return []string{"kiro-cli", "login"}
 	case "grok-device":
-		return []string{"grok", "login", "--device-auth"}, true
+		return []string{"grok", "login", "--device-auth"}
 	case "kimi":
-		return []string{"kimi", "login"}, true
+		return []string{"kimi", "login"}
 	case "hermes":
-		return []string{"hermes", "model"}, false
+		return []string{"hermes", "model"}
 	case "copilot":
-		return []string{"copilot", "login", "--device-code"}, true
+		return []string{"copilot", "login", "--device-code"}
 	default:
-		return []string{"bash", "--noprofile", "--norc", "-i"}, false
+		return []string{"bash", "--noprofile", "--norc", "-i"}
 	}
 }
 
-func (h *handler) confirmTerminalHome(ctx context.Context, target *acpLoginTarget, official bool) error {
+func (h *handler) confirmTerminalHome(ctx context.Context, target *acpLoginTarget) error {
 	t, b := target.ticket, target.binding
 	if b == nil || !b.native || t.Principal != b.actor {
 		return errACPManagedConflict
@@ -281,11 +279,6 @@ func (h *handler) confirmTerminalHome(ctx context.Context, target *acpLoginTarge
 	current, err := h.resolveACPLogin(ctx, t.Tenant, t.Space, t.Profile)
 	if err != nil || current.runner != target.runner || current.ticket.ConfigHash != t.ConfigHash || current.ticket.Node != t.Node || current.ticket.Computer != t.Computer {
 		return errACPAuthLockLost
-	}
-	if !official {
-		if digest, err := b.credential(ctx); err != nil || digest == "" {
-			return errACPManagedConflict
-		}
 	}
 	return h.confirmACPHome(ctx, b, t.Nonce)
 }

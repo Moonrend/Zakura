@@ -210,9 +210,19 @@ func TestACPIndependentDeviceAccounts(t *testing.T) {
 		if err != nil || b.candidate || homes[b.fs.home] || !strings.Contains(b.fs.home, "/"+id+"/") {
 			t.Fatal("account directory not restored", err)
 		}
-		var stored string
-		if err := r.h.deps.DB.QueryRow("SELECT account_label FROM acp_active_homes WHERE scope_hash=?", b.record.ScopeHash).Scan(&stored); err != nil || stored != "example-user" {
-			t.Fatal("missing display hint", stored, err)
+		var digest, label string
+		if err := r.h.deps.DB.QueryRow("SELECT credential_digest, account_label FROM acp_active_homes WHERE scope_hash=?", b.record.ScopeHash).Scan(&digest, &label); err != nil || digest != "" || label != "" {
+			t.Fatal("unexpected credential metadata", err)
+		}
+		// Simulate a binding created before CLI files became opaque.
+		legacy := acpHomeMAC(r.h.deps.Secret, "credential", b.fs.scope, "old-content")
+		sig := acpHomeMAC(r.h.deps.Secret, "active", b.record.ScopeHash, b.record.DirectoryID, legacy, b.record.ExpiresAt)
+		if _, err := r.h.deps.DB.Exec(`UPDATE acp_active_homes SET credential_digest=?, signature=?, account_label='example-user' WHERE scope_hash=?`, legacy, sig, b.record.ScopeHash); err != nil {
+			t.Fatal(err)
+		}
+		old, err := r.h.lookupACPHome(ctx, target.runner, target.exec, target.setup, "user:user", false)
+		if err != nil || old.candidate || old.fs.home != b.fs.home {
+			t.Fatal("legacy binding lost", err)
 		}
 		homes[b.fs.home] = true
 	}

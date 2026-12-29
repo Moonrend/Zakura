@@ -285,11 +285,6 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 		return nil, errors.New("ACP Zakura route has no model; select a model or configure the gateway inventory")
 	}
 	adapter := acpAdapterID(profileID)
-	if fs.launch && setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self") && (adapter == "codex" || adapter == "grok") {
-		// A native account should never inherit a generated provider endpoint.
-		// Device authorization itself must not create an owned config file.
-		files = append(files, acpRuntimeFile{Path: home + "/." + adapter + "/config.toml", Content: "\n"})
-	}
 	oauthEnv, err := acpNativeOAuthEnv(setup)
 	if err != nil {
 		return nil, err
@@ -312,7 +307,7 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	remote := h.executionRemote(runner, exec)
 	project := binding.fs
 	project.launch, project.shell, project.onMutate = fs.launch, fs.shell, fs.onMutate
-	project.preflight, project.login = fs.preflight, fs.login
+	project.preflight = fs.preflight
 	project.requireReceipt, project.fresh = !binding.candidate, binding.candidate
 	if err := project.reconcile(ctx, setup, files); err != nil {
 		if !fs.preflight && !binding.candidate && errors.Is(err, errACPManagedConflict) {

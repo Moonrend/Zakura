@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AcpDeviceAttempt } from "./acp";
-import { expiredLogin, grokVerificationLink, loginFailure, loginNeedsAccountCheck, loginPollDelay, watchAcpLogin } from "./acp-login.ts";
+import { expiredLogin, grokVerificationLink, loginFailure, loginPollDelay, watchAcpLogin } from "./acp-login.ts";
 
 function attempt(status: AcpDeviceAttempt["status"], code?: string): AcpDeviceAttempt {
   return { attemptId: "attempt", interval: 2, status, code, expiresAt: new Date(Date.now() + 60_000).toISOString() };
@@ -57,10 +57,8 @@ test("session changes abort waits and stale poll responses cannot complete a new
   }, async () => {}), { name: "AbortError" });
 });
 
-test("unknown attempts reconcile once and remain retryable unless a credential write is isolated", async () => {
+test("unknown attempts remain retryable unless a credential write is isolated", async () => {
   const missing = attempt("unknown");
-  assert.ok(loginNeedsAccountCheck(missing));
-  assert.ok(loginNeedsAccountCheck(attempt("success")));
   assert.match(loginFailure(missing).message, /重试/);
   assert.equal(loginFailure(missing).retryable, true);
   const expired = { ...attempt("pending"), expiresAt: "", userCode: "old", verificationUri: "old" };
@@ -71,11 +69,9 @@ test("unknown attempts reconcile once and remain retryable unless a credential w
   assert.equal(result.verificationUri, undefined);
   assert.match(loginFailure(result).message, /过期/);
   const quarantined = attempt("unknown", "auth_outcome_unknown");
-  assert.equal(loginNeedsAccountCheck(quarantined), false);
   assert.match(loginFailure(quarantined).message, /隔离/);
   assert.equal(loginFailure(quarantined).retryable, false);
   assert.equal(loginFailure({ ...attempt("error", "auth_busy"), error: "reconcile profile authentication" }).retryable, false);
-  assert.equal(loginNeedsAccountCheck(attempt("error", "auth_failed")), false);
   assert.match(loginFailure(attempt("error", "auth_failed")).message, /重试/);
   assert.match(loginFailure(attempt("error", "auth_cancelled")).message, /取消/);
 });

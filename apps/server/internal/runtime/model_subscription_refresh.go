@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -13,6 +14,23 @@ import (
 
 var errSubscriptionRevoked = errors.New("刷新令牌已失效，请重新登录供应商")
 
+func subscriptionAccessExpiry(now time.Time, seconds int64, token string) int64 {
+	if seconds > 0 && seconds <= 365*86400 {
+		return now.Add(time.Duration(seconds) * time.Second).UnixMilli()
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) == 3 {
+		data, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var claim struct {
+			Exp int64 `json:"exp"`
+		}
+		if err == nil && json.Unmarshal(data, &claim) == nil && claim.Exp > 0 && claim.Exp < now.AddDate(1, 0, 0).Unix() {
+			return claim.Exp * 1000
+		}
+	}
+	return 0
+}
+
 func (g *Gateway) storeSubscription(ctx context.Context, tenant string, u Upstream, cfg map[string]any, token subscriptionToken) error {
 	token.Access = strings.TrimSpace(token.Access)
 	if token.Access == "" || maskedModelCredential(token.Access) || strings.ContainsAny(token.Access, "\r\n\t ") {
@@ -21,7 +39,7 @@ func (g *Gateway) storeSubscription(ctx context.Context, tenant string, u Upstre
 	now := g.store.now()
 	if token.Expiry == 0 {
 		seconds, _ := token.ExpiresIn.Int64()
-		token.Expiry = acpAccessExpiry(now, seconds, token.Access)
+		token.Expiry = subscriptionAccessExpiry(now, seconds, token.Access)
 	}
 	if token.Expiry > 0 && token.Expiry <= now.UnixMilli() {
 		return errors.New("凭据已过期，请重新登录")

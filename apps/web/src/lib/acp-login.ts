@@ -15,10 +15,6 @@ export function expiredLogin(attempt: AcpDeviceAttempt): AcpDeviceAttempt {
   return { attemptId: attempt.attemptId, status: "unknown", code: "auth_timeout", expiresAt: attempt.expiresAt, interval: 0 };
 }
 
-export function loginNeedsAccountCheck(attempt: AcpDeviceAttempt): boolean {
-  return attempt.status === "success" || (attempt.status === "unknown" && attempt.code !== "auth_outcome_unknown");
-}
-
 export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
   if (attempt.status === "unknown" && attempt.code !== "auth_outcome_unknown") {
     const expired = attempt.code === "auth_timeout";

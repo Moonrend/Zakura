@@ -105,7 +105,6 @@ type acpInbound struct {
 type acpLiveRuntime struct {
 	homePublished, homeAttempted atomic.Bool
 	homeBinding                  *acpHomeBinding
-	loginHome                    string // registry HOME for native login checks, before shell overrides
 	shell                        *acpShell
 	idleTimer                    *time.Timer
 	manager                      *acpRuntimeManager
@@ -863,9 +862,6 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.adapterImage, _ = profile["image"].(string)
 	if routeSetup, ok := profile["setup"].(acpSetup); ok {
 		rt.zakuraRouted = routeSetup.ModelProvider == "zakura"
-		if image != "" && !rt.zakuraRouted && (acpAdapterID(profileID) == "codex" || acpAdapterID(profileID) == "grok") && (routeSetup.SetupMode == "oauth" || routeSetup.SetupMode == "self") {
-			rt.loginHome = binding.fs.home
-		}
 	}
 	if actor, exists := httpx.PrincipalFrom(ctx); exists {
 		rt.mcpActor = &actor
@@ -1127,20 +1123,6 @@ func (rt *acpLiveRuntime) beginAuthentication(ctx context.Context, methodID stri
 		unblock()
 		rt.endOperation()
 		return nil, errACPManagedConflict
-	}
-	// Check after sibling shutdown, while this attempt owns the writer lease.
-	if rt.loginHome != "" {
-		fs := acpManagedFS{home: rt.loginHome, profile: rt.profileID, space: rt.spaceID, call: rt.remote.callAny}
-		name := "." + acpAdapterID(rt.profileID) + "/auth.json"
-		_, exists, err := fs.inspect(ctx, rt.loginHome+"/"+name)
-		if err != nil || exists {
-			unblock()
-			rt.endOperation()
-			if err != nil {
-				return nil, err
-			}
-			return nil, fs.conflict(name, "已有登录，请先检查账号或直接开始对话")
-		}
 	}
 	return func() { unblock(); rt.endOperation() }, nil
 }
@@ -2194,7 +2176,6 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 		_, err = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "assistant_message", &runID, map[string]any{"messageId": messageID, "content": text, "provider": "acp", "stopReason": result["stopReason"]})
 	}
 	if err == nil {
-		rt.recordCredentialRefresh(ctx)
 		// FinishRun exposes an idle session to new HTTP requests immediately.
 		// Drop the adapter lease first so the next prompt cannot race teardown.
 		finishOperation()

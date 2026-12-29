@@ -57,19 +57,10 @@ func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
 			if home == "" || profile == "gemini-cli" && env["NO_BROWSER"] != "true" {
 				t.Fatal("missing login environment")
 			}
-			agent, _ := acpRegistryAgentFor(profile)
-			if name := agent.Auth.Account.Credential; name != "" {
-				data := `{"access_token":"fixture"}`
-				switch profile {
-				case "codex":
-					data = `{"tokens":{"access_token":"fixture"}}`
-				case "pi", "opencode":
-					data = `{"openai":{"type":"oauth","access":"fixture"}}`
-				case "claude-code":
-					data = `{"claudeAiOauth":{"accessToken":"fixture"}}`
-				}
+			// A successful CLI can use a keychain, an unknown file format or a new path.
+			if agent, ok := acpRegistryAgentFor(profile); ok && agent.Auth.Account.Credential != "" && profile != "pi" {
 				state.home.mu.Lock()
-				state.home.put(strings.TrimPrefix(home, "/workspace")+"/"+name, data)
+				state.home.put(strings.TrimPrefix(home, "/workspace")+"/"+agent.Auth.Account.Credential, "opaque\x00storage")
 				state.home.mu.Unlock()
 			}
 			writeMaskedText(t, client, `{"type":"input","data":"done"}`)
@@ -85,6 +76,15 @@ func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
 			next, err := fresh.prepareACPFilesTracked(ctx, target.runner, target.exec, profile, target.setup, "", acpManagedFS{binding: b, launch: true})
 			if err != nil || next["HOME"] != home {
 				t.Fatal("different account selected after restart", err)
+			}
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			for _, call := range state.calls {
+				if call.method == "host.fs.read" || call.method == "host.fs.managedRead" || call.method == "host.fs.write" {
+					if !strings.HasSuffix(call.params["path"].(string), "/"+acpManagedManifest) {
+						t.Fatalf("unexpected CLI file access via %s", call.method)
+					}
+				}
 			}
 		})
 	}
@@ -189,9 +189,9 @@ func TestACPLoginOfficialTerminalPublication(t *testing.T) {
 			} else if locks != 0 {
 				t.Fatal("terminal blocked retry")
 			}
-			if scenario == "success" || scenario == "switch" {
+			if scenario == "success" || scenario == "switch" || scenario == "missing-file" || scenario == "empty-token" || scenario == "insecure" {
 				if result.Type != "exit" || result.Code == nil || *result.Code != 0 {
-					t.Fatal("verified sign-in did not complete", result.Type)
+					t.Fatal("login configuration was not saved", result.Type)
 				}
 				active = dir
 			} else if scenario == "nonzero" {

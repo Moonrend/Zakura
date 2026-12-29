@@ -33,7 +33,6 @@ type acpManagedFS struct {
 	call                               func(context.Context, string, any, any) error
 	space, home, scope, profile        string
 	preflight                          bool // validate without changing the receipt or files
-	login                              bool // a new sign-in must not replace an existing account
 
 	privateCreate        bool
 	secret               []byte
@@ -265,6 +264,22 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 			return f.conflict(acpManagedManifest, "清单签名或格式无效")
 		}
 	}
+	native := setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self")
+	// Legacy shared directories may still need to clear signed gateway files.
+	// A scoped native directory never participates in that cleanup.
+	if native && (f.fresh || f.requireReceipt || len(record.Files) == 0) {
+		// Native and managed modes have separate HOME scopes. Only the ownership
+		// receipt belongs to Zakura here, including in older homes whose receipt
+		// listed a blank config.toml. Leave all CLI files entirely alone.
+		if f.shell != nil && f.shellV1 && f.managedRead {
+			f.shell.files = sha256.Sum256([]byte(f.home))
+			f.shell.enabled = true
+		}
+		if f.fresh && !f.preflight {
+			return f.save(ctx, record)
+		}
+		return nil
+	}
 	desired := map[string][]byte{}
 	for _, file := range files {
 		name := strings.TrimPrefix(file.Path, f.home+"/")
@@ -283,25 +298,9 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	for name := range desired {
 		names[name] = true
 	}
-	native := setup.ModelProvider != "zakura" && (setup.SetupMode == "oauth" || setup.SetupMode == "self")
-	if setup.ID == "grok" {
+	if !native && setup.ID == "grok" {
 		names[".grok/auth.json"] = true
 		names[".grok/config.toml"] = true
-	}
-	if native {
-		// Unprovenanced legacy artifacts are never deleted or adopted. Inspect
-		// only known generated locations; user OAuth and unrelated files survive.
-		if setup.ID == "codex" {
-			names[".codex/auth.json"], names[".codex/config.toml"], names[".codex/models-catalog.json"] = true, true, true
-		}
-		if agent, ok := acpRegistryAgentFor(setup.ID); ok {
-			for name := range agent.Integration.Dotenv {
-				names[strings.TrimPrefix(name, "/")] = true
-			}
-			for name := range agent.Integration.RuntimeFiles {
-				names[strings.TrimPrefix(name, "/")] = true
-			}
-		}
 	}
 	ordered := make([]string, 0, len(names))
 	for name := range names {
@@ -312,7 +311,7 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 	}
 	sort.Strings(ordered)
 	observed := map[string]string{}
-	relinquished, markerOnly := false, false
+	markerOnly := false
 	for _, name := range ordered {
 		data, present, err := f.read(ctx, name)
 		if err != nil {
@@ -328,29 +327,11 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		observed[name] = digest
 		if setup.ID == "grok" && name == ".grok/auth.json" {
 			// Cached Grok accounts take precedence over keys. Never adopt or purge one.
-			if !native || f.login {
-				return f.conflict(name, "已有 Grok 登录，不能覆盖或与密钥混用")
-			}
-			if _, owned := record.Files[name]; owned {
-				return f.conflict(name, "登录文件归属异常")
-			}
-			continue
+			return f.conflict(name, "已有 Grok 登录，不能覆盖或与密钥混用")
 		}
 		content, replacing := desired[name]
 		hashes, managed := record.Files[name]
 		if managed && slices.Contains(hashes, digest) {
-			continue
-		}
-		if f.login && name == ".codex/auth.json" {
-			return f.conflict(name, "已有登录，请先检查账号或直接开始对话")
-		}
-		// A CLI can turn our empty native config into user settings. Relinquish
-		// only a signed blank projection, never a modified key or provider file.
-		blank := len(hashes) == 1 && hashes[0] == acpManagedDigest([]byte("\n"))
-		if native && (!f.requireReceipt || strings.HasSuffix(name, "/auth.json")) && (!managed || blank) && (!replacing || strings.TrimSpace(string(content)) == "") && acpUnmanagedOAuthSafe(setup.ID, name, data) {
-			delete(desired, name)
-			delete(record.Files, name)
-			relinquished = managed || relinquished
 			continue
 		}
 		// Grok 1.0.24 appends this marker on first run. Permit an exact,
@@ -368,34 +349,14 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		if managed {
 			return f.conflict(name, "文件已改动，与签名清单不符")
 		}
-		if native {
-			return f.conflict(name, "未托管的文件可能覆盖原生登录或提供方设置")
-		}
 		return f.conflict(name, "文件不在签名清单中，不能覆盖")
 	}
-	// Key an empty shell by what the new process will see. In particular,
-	// first writing a blank Codex config and rewriting it on the next launch
-	// must have the same identity. Keep unowned OAuth/config digests too.
 	if f.preflight || markerOnly {
 		return nil
 	}
-	if f.shell != nil && f.shellV1 && f.managedRead {
-		projected := map[string]string{}
-		for name, digest := range observed {
-			if _, managed := record.Files[name]; !managed {
-				projected[name] = digest
-			}
-		}
-		for name, content := range desired {
-			projected[name] = acpManagedDigest(content)
-		}
-		encoded, _ := json.Marshal([]any{f.home, projected})
-		f.shell.files = sha256.Sum256(encoded)
-		f.shell.enabled = true
-	}
 	// A signed final receipt can be reused without rewriting the manifest.
 	// Login checks need no writes; a new process must still get fresh files.
-	unchanged := exists && !relinquished && !insecureMode && len(record.Files) == len(desired)
+	unchanged := exists && !insecureMode && len(record.Files) == len(desired)
 	for name, content := range desired {
 		hashes := record.Files[name]
 		if len(hashes) != 1 || hashes[0] != observed[name] || hashes[0] != acpManagedDigest(content) {
@@ -460,25 +421,4 @@ func (f acpManagedFS) reconcile(ctx context.Context, setup acpSetup, files []acp
 		}
 	}
 	return nil
-}
-
-func acpUnmanagedOAuthSafe(profile, name string, data []byte) bool {
-	if (profile == "codex" || profile == "grok") && name == "."+profile+"/config.toml" {
-		return acpNativeSettingsSafe(data)
-	}
-	if profile != "codex" {
-		return false
-	}
-	if name == ".codex/auth.json" {
-		var auth map[string]json.RawMessage
-		if json.Unmarshal(data, &auth) != nil {
-			return false
-		}
-		key := strings.TrimSpace(string(auth["OPENAI_API_KEY"]))
-		var tokens struct {
-			Access string `json:"access_token"`
-		}
-		return (key == "" || key == "null" || key == `""`) && json.Unmarshal(auth["tokens"], &tokens) == nil && strings.TrimSpace(tokens.Access) != ""
-	}
-	return false
 }

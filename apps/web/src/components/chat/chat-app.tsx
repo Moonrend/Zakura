@@ -112,7 +112,7 @@ import { CodexDevicePanel } from "@/components/space-acp-panel";
 import { acpAdapterId } from "@zakura/shared";
 import { replayACPHistory } from "@/lib/acp-history";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
-import { grokVerificationLink, loginFailure, loginNeedsAccountCheck, watchAcpLogin } from "@/lib/acp-login";
+import { grokVerificationLink, loginFailure, watchAcpLogin } from "@/lib/acp-login";
 import {
   buildConversationTurns,
   buildGatewayConversationTurns,
@@ -480,7 +480,20 @@ export function ChatApp() {
     };
   }, [agentId, sessionId, sessionAgentId, draftRuntimeId, acpCheck]);
 
-  async function refreshAcpAfterAuthentication(aid: string, sid: string, reason: "success" | "unknown" | "manual" = "success") {
+  async function handleAcpLoginSaved(aid: string, sid: string, reconnect = false) {
+    if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
+    setAcpLogin(null);
+    setAcpAuthTerminal(null);
+    setAcpRetry(null);
+    setAcpAuthDetail(null);
+    toast.success("登录配置已保存");
+    // Device login retires the old process. Terminal and protocol logins
+    // already have a live session, so only refresh its runtime snapshot.
+    if (reconnect) await handleAcpReconnect(true);
+    else setAcpCheck(n => n + 1);
+  }
+
+  async function handleAcpAccountCheck(aid: string, sid: string) {
     if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
     const generation = ++acpAuthRefreshRef.current;
     acpAuthRequest.current?.abort();
@@ -489,11 +502,9 @@ export function ChatApp() {
     const current = () => generation === acpAuthRefreshRef.current && !controller.signal.aborted
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     setAcpAuthPending(true);
-    setAcpAuthDetail(reason === "unknown" ? "登录记录已失效，正在向 Agent 确认登录状态…" : "正在检查 Agent 登录状态…");
+    setAcpAuthDetail("正在检查 Agent 登录状态…");
     try {
-      // The terminal bridge reconnects before reporting exit. A lost attempt or
-      // a manual check needs fresh initialize metadata, never another login.
-      const { runtime, signedIn } = await checkAcpAccount(aid, sid, reason !== "success", controller.signal);
+      const { runtime, signedIn } = await checkAcpAccount(aid, sid, true, controller.signal);
       if (!current()) return;
       acpRevision.current++;
       setAcpNotice(null);
@@ -502,15 +513,12 @@ export function ChatApp() {
       setAcpLogin(null);
       setAcpAuthTerminal(null);
       // A successful explicit reconnect has passed the server's profile fence.
-      if (reason === "manual" || signedIn === true) setAcpRetry(null);
+      setAcpRetry(null);
       if (signedIn === true) {
         setAcpAuthDetail(null);
         toast.success("Agent 已登录");
       } else if (signedIn === false) {
         setAcpAuthDetail("Agent 未登录，请重新登录。");
-      } else if (reason === "success") {
-        setAcpAuthDetail(null);
-        toast.info("登录流程已完成，Agent 没有提供账号状态。");
       } else {
         setAcpAuthDetail("Agent 未提供账号状态，无法确认是否已登录。可以重试登录或稍后重新检查。");
       }
@@ -525,10 +533,10 @@ export function ChatApp() {
     }
   }
 
-  async function handleAcpReconnect() {
+  async function handleAcpReconnect(afterLogin = false) {
     const aid = agentId;
     const sid = sessionIdRef.current;
-    if (!aid || !sid || acpAuthPending) return;
+    if (!aid || !sid || (acpAuthPending && !afterLogin)) return;
     const generation = ++acpAuthRefreshRef.current;
     const current = () => generation === acpAuthRefreshRef.current
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
@@ -615,9 +623,8 @@ export function ChatApp() {
       }, attemptId => readAcpLogin(aid, sid, attemptId, "poll", controller.signal));
       if (!current()) return;
       setAcpLogin(null);
-      if (loginNeedsAccountCheck(result)) {
-        if (result.status === "unknown") setAcpRetry({ methodId: method.id, allowed: true });
-        await refreshAcpAfterAuthentication(aid, sid, result.status === "success" ? "success" : "unknown");
+      if (result.status === "success") {
+        await handleAcpLoginSaved(aid, sid, method.id === "grok.com");
       } else {
         const failure = loginFailure(result);
         setAcpRetry({ methodId: method.id, allowed: failure.retryable });
@@ -639,7 +646,7 @@ export function ChatApp() {
     const terminal = acpAuthTerminal;
     if (!terminal || acpAuthAgentRef.current !== terminal.agentId || sessionIdRef.current !== terminal.sessionId) return;
     if (code === 0) {
-      void refreshAcpAfterAuthentication(terminal.agentId, terminal.sessionId);
+      void handleAcpLoginSaved(terminal.agentId, terminal.sessionId);
     } else {
       setAcpAuthDetail(code === null ? "终端连接已关闭，未收到退出状态；认证未确认，可重新打开终端重试。" : `登录命令退出（code ${code}），认证未完成，可重试。`);
     }
@@ -4255,7 +4262,7 @@ export function ChatApp() {
                   <DropdownMenuSubContent className="min-w-40 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
                     {acpRouteWarning && <DropdownMenuLabel className="max-w-72 whitespace-normal break-words text-xs font-normal text-amber-700 dark:text-amber-300">{acpRouteWarning}</DropdownMenuLabel>}
                     <DropdownMenuItem disabled={acpAuthPending} onClick={() => setAcpCheck(n => n + 1)}>刷新进程状态</DropdownMenuItem>
-                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId, "manual")}>重新检查登录</DropdownMenuItem>
+                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>重新检查登录</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpReconnect()}>重新连接</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"} onClick={() => void handleAcpClose()}>关闭进程</DropdownMenuItem>
                   </DropdownMenuSubContent>
@@ -4464,7 +4471,7 @@ export function ChatApp() {
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
                   disabled={acpAuthPending || runActive || sending}
                   title="使用当前身份重新连接 Agent 并检查账号状态"
-                  onClick={() => void refreshAcpAfterAuthentication(agentId, sessionId, "manual")}>
+                  onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>
                   {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}重新检查登录
                 </Button>
                 <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
@@ -4489,7 +4496,7 @@ export function ChatApp() {
                   key={sessionId}
                   agentId={agentId}
                   disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}
-                  onCheckAccount={reason => void refreshAcpAfterAuthentication(agentId, sessionId, reason)}
+                  onLoginSaved={() => void handleAcpLoginSaved(agentId, sessionId, true)}
                 />
               ) : null}
             </div>

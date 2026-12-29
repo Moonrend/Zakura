@@ -4,34 +4,13 @@ package runtime
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
 )
 
 var errACPPrivateCreateRequired = errors.New("请升级 Runner 后重试，当前节点不支持安全创建私有登录目录和凭据。")
-
-// Only provider-issued lifetime and an unchanged, signed credential can skip
-// the device challenge. A decoded JWT on disk is not an ownership signal.
-func acpAccessExpiry(now time.Time, seconds int64, token string) int64 {
-	if seconds > 0 && seconds <= 365*86400 {
-		return now.Add(time.Duration(seconds) * time.Second).UnixMilli()
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) == 3 {
-		data, err := base64.RawURLEncoding.DecodeString(parts[1])
-		var claim struct {
-			Exp int64 `json:"exp"`
-		}
-		if err == nil && json.Unmarshal(data, &claim) == nil && claim.Exp > 0 && claim.Exp < now.AddDate(1, 0, 0).Unix() {
-			return claim.Exp * 1000
-		}
-	}
-	return 0
-}
 
 func (h *handler) reusableDeviceHome(ctx context.Context, target acpDeviceTarget, principal string, force bool) (bool, error) {
 	b, err := h.lookupACPHome(ctx, target.runner, target.exec, target.setup, "user:"+principal, force)
@@ -55,7 +34,7 @@ func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget
 	if err != nil {
 		return err
 	}
-	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.setup.ID, target.setup, "", acpManagedFS{binding: b, login: true})
+	_, err = h.prepareACPFilesTracked(ctx, target.runner, target.exec, target.setup.ID, target.setup, "", acpManagedFS{binding: b})
 	if err != nil {
 		return err
 	}
@@ -73,11 +52,7 @@ func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget
 	if err != nil || ack.Created == nil || !*ack.Created || !ack.Atomic || ack.Mode != 0600 {
 		return errors.New("secure candidate write not confirmed")
 	}
-	digest, err := b.credential(ctx)
-	if err != nil || digest != acpHomeMAC(h.deps.Secret, "credential", b.fs.scope, acpManagedDigest(auth)) {
-		return errors.New("candidate credential not verified")
-	}
-	b.record.CredentialDigest, b.record.ExpiresAt = digest, expires
+	b.record.ExpiresAt = expires
 	if _, err = h.validateACPDeviceTarget(ctx, *a); err != nil {
 		return err
 	}

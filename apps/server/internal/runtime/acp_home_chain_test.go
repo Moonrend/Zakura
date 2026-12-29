@@ -108,13 +108,12 @@ func TestACPHomeDeviceGrantToFirstReply(t *testing.T) {
 	if err = rt.prompt(ctx, run.ID, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if b := r.home(t, "user:user", nil); b.candidate || b.fs.home != "/workspace"+root || r.fs.files[journal] != "retained" || b.record.ExpiresAt != 0 {
-		t.Fatal("rotation lost the signed HOME or inherited stale expiry")
+	if b := r.home(t, "user:user", nil); b.candidate || b.fs.home != "/workspace"+root || r.fs.files[journal] != "retained" {
+		t.Fatal("rotation lost the signed HOME")
 	}
-	r.fs.put(credential, strings.Replace(r.fs.files[credential], "account-1", "another-account", 1))
-	rt.recordCredentialRefresh(ctx)
-	if !r.home(t, "user:user", nil).candidate {
-		t.Fatal("account substitution accepted as a refresh")
+	r.fs.put(credential, "opaque CLI storage")
+	if b := r.home(t, "user:user", nil); b.candidate || b.fs.home != "/workspace"+root {
+		t.Fatal("CLI file format changed the selected account directory")
 	}
 	events, err := h.store.ListEvents(ctx, "tenant", a.ID, s.ID, 0, 100)
 	if err != nil {

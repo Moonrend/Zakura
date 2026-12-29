@@ -19,28 +19,19 @@ func TestACPHomeCLIRefresh(t *testing.T) {
 			fs := acpHomeTestFS(fixture, id)
 			setup := acpSetup{ID: id, SetupMode: "oauth", ModelProvider: "native"}
 			name := "." + id + "/config.toml"
-			file := acpRuntimeFile{Path: fs.home + "/" + name, Content: "\n"}
-			path := strings.TrimPrefix(file.Path, "/workspace")
-			fs.launch = true
-			if err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{file}); err != nil {
+			// Older versions generated a blank file and included its digest in the receipt.
+			if err := fs.save(context.Background(), acpManagedRecord{Version: 1, Files: map[string][]string{name: {acpManagedDigest([]byte("\n"))}}}); err != nil {
 				t.Fatal(err)
 			}
-			edit := "# api_key is unset\n[projects.\"fixture\"]\ntrust_level = \"trusted\"\n"
-			if id == "grok" {
-				edit = "[marketplace]\ndefault_skills_installs_purged = true\n"
-			}
+			path := strings.TrimPrefix(fs.home, "/workspace") + "/" + name
+			edit := `model_provider = "custom"`
 			fixture.put(path, edit)
-			for _, launch := range []bool{false, true, true} {
-				fs.launch = launch
-				var files []acpRuntimeFile
-				if launch {
-					files = []acpRuntimeFile{file}
-				}
-				if err := fs.reconcile(context.Background(), setup, files); err != nil {
-					t.Errorf("launch=%t: %v", launch, err)
-				}
-				if fixture.files[path] != edit {
-					t.Fatal("CLI edit overwritten")
+			fs.requireReceipt = true
+			for _, mode := range []string{"self", "oauth"} {
+				setup.SetupMode = mode
+				fs.launch = true
+				if err := fs.reconcile(context.Background(), setup, nil); err != nil || fixture.files[path] != edit || fixture.writes != 1 {
+					t.Fatal("CLI configuration changed or rejected", err)
 				}
 			}
 		})
@@ -75,10 +66,17 @@ func TestACPHomeRecoverySeparation(t *testing.T) {
 	}
 	root := strings.TrimPrefix(first.fs.home, "/workspace")
 	receipt := r.fs.files[root+"/"+acpManagedManifest]
-	r.fs.put(root+"/.codex/config.toml", "untrusted")
-	r.complete(t, r.start(t))
+	r.fs.put(root+"/.codex/config.toml", "custom")
+	if r.start(t).Status != "success" || r.home(t, "user:user", nil).fs.home != first.fs.home {
+		t.Fatal("native config edit caused a new device challenge")
+	}
+	a, err := r.h.startDeviceLogin(context.Background(), "user", "tenant", r.space.ID, "codex", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.complete(t, a)
 	next := r.home(t, "user:user", nil)
-	if next.fs.home == first.fs.home || r.fs.files[root+"/.codex/config.toml"] != "untrusted" {
+	if next.fs.home == first.fs.home || r.fs.files[root+"/.codex/config.toml"] != "custom" {
 		t.Fatal("custom config overwritten")
 	}
 	r.fs.put(strings.TrimPrefix(next.fs.home, "/workspace")+"/"+acpManagedManifest, receipt)
@@ -127,11 +125,14 @@ func TestACPHomeTerminalAndProtocolPreflight(t *testing.T) {
 	if acpTerminalAuthEnvironment(attempt)["CODEX_HOME"] != home+"/.codex" {
 		t.Fatal("terminal descriptor changed directory")
 	}
-	rt := &acpLiveRuntime{manager: r.h.acp, tenantID: "tenant", spaceID: r.space.ID, profileID: "codex", remote: r.h.executionRemote(target.runner, target.exec), loginHome: home, state: map[string]any{"authMethods": []any{map[string]any{"id": "login"}}}}
-	for range 2 {
-		if _, err := rt.beginAuthentication(ctx, "login"); !errors.Is(err, errACPManagedConflict) {
-			t.Fatal("protocol preflight did not release admission", err)
-		}
+	rt := &acpLiveRuntime{manager: r.h.acp, tenantID: "tenant", spaceID: r.space.ID, profileID: "codex", remote: r.h.executionRemote(target.runner, target.exec), homeBinding: target.binding, state: map[string]any{"authMethods": []any{map[string]any{"id": "login"}}}}
+	finish, err := rt.beginAuthentication(ctx, "login")
+	if err != nil {
+		t.Fatal("CLI file blocked authentication", err)
+	}
+	finish()
+	if _, err := rt.beginAuthentication(ctx, "login"); !errors.Is(err, errACPManagedConflict) {
+		t.Fatal("login target accepted a second writer", err)
 	}
 }
 
@@ -148,7 +149,7 @@ func TestACPHomeConcurrentChangeAfterIntent(t *testing.T) {
 		}
 		return err
 	}
-	setup := acpSetup{ID: "codex", SetupMode: "oauth"}
+	setup := acpSetup{ID: "codex", SetupMode: "api_key"}
 	err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{{Path: "/workspace" + path, Content: "\n"}})
 	if !errors.Is(err, errACPManagedConflict) || pending || fixture.files[path] != "custom" {
 		t.Fatal("racing edit lost or confirmed operation quarantined", err)

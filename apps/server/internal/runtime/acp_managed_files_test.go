@@ -263,9 +263,8 @@ func TestACPManagedFilesRefusesUnownedModifiedForgedOrLinked(t *testing.T) {
 			case "old-runner":
 				fixture.capability = false
 			}
-			setup.SetupMode = "oauth"
 			beforeWrites, beforeRemoves := fixture.writes, fixture.removes
-			err := fs.reconcile(context.Background(), setup, nil)
+			err := fs.reconcile(context.Background(), setup, files)
 			if err == nil || strings.Contains(err.Error(), "must-not-leak") || strings.Contains(err.Error(), "user-oauth") {
 				t.Fatalf("unsafe or secret-bearing error: %v", err)
 			}

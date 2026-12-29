@@ -434,7 +434,7 @@ func (h *handler) submitSubscription(w http.ResponseWriter, r *http.Request, u U
 	}
 	if token.Expiry == 0 {
 		seconds, _ := token.ExpiresIn.Int64()
-		token.Expiry = acpAccessExpiry(h.store.now(), seconds, token.Access)
+		token.Expiry = subscriptionAccessExpiry(h.store.now(), seconds, token.Access)
 	}
 	if token.Refresh != "" && (token.Access == "" || token.Expiry > 0 && token.Expiry <= h.store.now().UnixMilli()) {
 		next, err := h.service.gateway.refreshSubscription(r.Context(), u.Protocol, token.Refresh, cfg)

@@ -63,7 +63,7 @@ func TestACPLaunchReprojectsGrokWithoutCachedAccount(t *testing.T) {
 	setup.ModelProvider, setup.SetupMode = "native", "oauth"
 	fs = acpHomeTestFS(fixture, "grok")
 	fs.launch = true
-	if err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{{Path: fs.home + "/.grok/config.toml", Content: "\n"}}); err != nil || fixture.files[login] != `{"token":"stale-account"}` || fixture.files[original] != marker {
+	if err := fs.reconcile(context.Background(), setup, nil); err != nil || fixture.files[login] != `{"token":"stale-account"}` || fixture.files[original] != marker {
 		t.Fatal("native Grok login lost", err)
 	}
 }
@@ -86,7 +86,7 @@ func TestACPLaunchRefusesUntrustedGrokFiles(t *testing.T) {
 	}
 }
 
-func TestACPLaunchShellFingerprintUsesProjectedFiles(t *testing.T) {
+func TestACPLaunchShellFingerprintUsesNativeDirectory(t *testing.T) {
 	fixture := newACPHomeFixture()
 	fs := acpHomeTestFS(fixture, "codex")
 	fs.launch, fs.shell = true, &acpShellEligibility{}
@@ -95,7 +95,11 @@ func TestACPLaunchShellFingerprintUsesProjectedFiles(t *testing.T) {
 		case "sys.info":
 			return json.Unmarshal([]byte(`{"capabilities":{"privateAtomicFS":true,"filesystemNoFollowStat":true,"managedReadV1":true,"acpShellV1":true}}`), out)
 		case "host.fs.managedRead":
-			content, exists := fixture.files[params.(map[string]any)["path"].(string)]
+			path := params.(map[string]any)["path"].(string)
+			if !strings.HasSuffix(path, "/"+acpManagedManifest) {
+				t.Fatalf("unexpected read of %s", path)
+			}
+			content, exists := fixture.files[path]
 			raw, _ := json.Marshal(map[string]any{"exists": exists, "mode": "-rw-------", "base64": base64.StdEncoding.EncodeToString([]byte(content))})
 			return json.Unmarshal(raw, out)
 		default:
@@ -105,7 +109,7 @@ func TestACPLaunchShellFingerprintUsesProjectedFiles(t *testing.T) {
 	setup := acpSetup{ID: "codex", SetupMode: "oauth", ModelProvider: "native"}
 	project := func() [32]byte {
 		t.Helper()
-		if err := fs.reconcile(context.Background(), setup, []acpRuntimeFile{{Path: fs.home + "/.codex/config.toml", Content: "\n"}}); err != nil {
+		if err := fs.reconcile(context.Background(), setup, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !fs.shell.enabled {
@@ -114,13 +118,13 @@ func TestACPLaunchShellFingerprintUsesProjectedFiles(t *testing.T) {
 		return fs.shell.files
 	}
 	first := project()
-	writes := fixture.writes
-	if project() != first || fixture.writes != writes+1 {
-		t.Fatal("rewriting a blank config should not invalidate the warm shell")
+	fixture.put(strings.TrimPrefix(fs.home, "/workspace")+"/.codex/auth.json", "opaque")
+	if project() != first || fixture.writes != 0 {
+		t.Fatal("CLI update changed the shell fingerprint or caused a write")
 	}
-	fixture.put(strings.TrimPrefix(fs.home, "/workspace")+"/.codex/auth.json", `{"tokens":{"access_token":"new-account"}}`)
+	fs.home += "-new"
 	if project() == first {
-		t.Fatal("native account change was absent from the shell fingerprint")
+		t.Fatal("different login directories shared a shell fingerprint")
 	}
 }
 

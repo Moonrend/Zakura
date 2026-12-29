@@ -373,9 +373,9 @@ func TestSubscriptionGeminiQuotaDiscovery(t *testing.T) {
 func TestACPLoginCommandsByProfile(t *testing.T) {
 	for profile, want := range map[string]string{"claude-code": "claude auth login --claudeai", "codex": "codex login --device-auth", "copilot": "copilot login --device-code", "grok": "grok login --device-auth", "gemini-cli": "exec gemini", "kimi-code": "kimi login", "fx": "fx login", "opencode": "opencode auth login", "pi": "pi --no-session"} {
 		t.Run(profile, func(t *testing.T) {
-			cmd, official := acpLoginCommand(profile + ".p-0123456789abcdef")
-			if !strings.Contains(strings.Join(cmd, " "), want) || official != (profile != "pi" && profile != "gemini-cli") {
-				t.Fatal(cmd, official)
+			cmd := acpLoginCommand(profile + ".p-0123456789abcdef")
+			if !strings.Contains(strings.Join(cmd, " "), want) {
+				t.Fatal(cmd)
 			}
 		})
 	}

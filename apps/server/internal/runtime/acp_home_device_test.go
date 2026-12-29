@@ -3,10 +3,31 @@ package runtime
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestACPDeviceOpaqueIdentity(t *testing.T) {
+	r := newDeviceTestRig(t)
+	client := r.h.deps.HTTPClient
+	transport := client.Transport
+	client.Transport = deviceRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/oauth/token" {
+			return deviceResponse(200, `{"access_token":"fixture","id_token":"opaque-provider-id"}`), nil
+		}
+		return transport.RoundTrip(req)
+	})
+	r.complete(t, r.start(t))
+	b := r.home(t, "user:user", nil)
+	if b.candidate || b.record.LegacyDigest != "" {
+		t.Fatal("device config was rejected or fingerprinted")
+	}
+	if !strings.Contains(r.fs.files[strings.TrimPrefix(b.fs.home, "/workspace")+"/.codex/auth.json"], "opaque-provider-id") {
+		t.Fatal("provider identity was lost")
+	}
+}
 
 func (r *deviceTestRig) home(t *testing.T, actor string, change func(*acpDeviceTarget)) *acpHomeBinding {
 	t.Helper()
@@ -173,7 +194,13 @@ func TestACPDeviceReauthUsesSeparateHomeAndSettlesCompletedPendingAttempt(t *tes
 	refreshed := rig.fs.files[root+"/.codex/auth.json"]
 	// 2. Second Codex device login starts, user authorizes on OpenAI, and navigates directly to Chat
 	// (calling acquireACPTransientAuthLock without waiting for Settings sheet polling).
-	second := rig.start(t)
+	if rig.start(t).Status != "success" {
+		t.Fatal("CLI refresh forced a new device challenge")
+	}
+	second, err := rig.h.startDeviceLogin(ctx, "user", "tenant", rig.space.ID, "codex", true)
+	if err != nil || second.Status != "pending" {
+		t.Fatal("explicit reauthorization failed", err)
+	}
 	rig.advance(6 * time.Second)
 	_, exec, err := rig.h.acpSpaceRunner(ctx, "tenant", rig.space.ID)
 	if err != nil {

@@ -3,70 +3,13 @@ package runtime
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"regexp"
-	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
 var acpLabelPattern = regexp.MustCompile(`^[\pL\pN][\pL\pN ._+-]{0,39}$`)
-
-// Display hints only. Never use a decoded claim to authorize or select a HOME.
-// Omit email domains and all credential fields.
-func acpLoginLabel(fields map[string]json.RawMessage, identity string) string {
-	if identity == "providers" {
-		if len(fields) != 1 {
-			return ""
-		}
-		for _, raw := range fields {
-			var provider map[string]json.RawMessage
-			if json.Unmarshal(raw, &provider) != nil {
-				return ""
-			}
-			return acpLoginLabel(provider, "id-token")
-		}
-	}
-	if identity != "id-token" && identity != "profile" {
-		return ""
-	}
-	var tokens struct {
-		ID string `json:"id_token"`
-	}
-	_ = json.Unmarshal(fields["tokens"], &tokens)
-	if tokens.ID == "" {
-		_ = json.Unmarshal(fields["id_token"], &tokens.ID)
-	}
-	sources := []map[string]json.RawMessage{fields}
-	for _, key := range []string{"account", "user", "metadata"} {
-		var nested map[string]json.RawMessage
-		if json.Unmarshal(fields[key], &nested) == nil {
-			sources = append(sources, nested)
-		}
-	}
-	if parts := strings.Split(tokens.ID, "."); identity == "id-token" && len(parts) == 3 && len(parts[1]) < 32768 {
-		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-		var claims map[string]json.RawMessage
-		if err == nil && json.Unmarshal(raw, &claims) == nil {
-			sources = append(sources, claims)
-		}
-	}
-	for _, source := range sources {
-		for _, key := range []string{"username", "preferred_username", "login", "email", "name"} {
-			var value string
-			if json.Unmarshal(source[key], &value) != nil {
-				continue
-			}
-			value, _, _ = strings.Cut(strings.TrimSpace(value), "@")
-			if acpLabelPattern.MatchString(value) && !strings.HasPrefix(value, "sk-") && acpRedactSecrets(value) == value {
-				return value
-			}
-		}
-	}
-	return ""
-}
 
 func (h *handler) acpHomeScope(runner *runnerSession, exec *resolvedExecution, actor, profile, mode string) string {
 	var instance string
@@ -77,8 +20,7 @@ func (h *handler) acpHomeScope(runner *runnerSession, exec *resolvedExecution, a
 	return acpHomeMAC(h.deps.Secret, "scope", exec.computer.TenantID, exec.spaceID, actor, exec.nodeID, acpRunnerIncarnation(runner), exec.computer.ID, instance, generation, profile, mode)
 }
 
-// Keep provider identity scoped to the viewer. Only explicit aliases go into
-// the shared Space configuration and survive a change of signed-in account.
+// Preserve viewer-specific labels saved by older servers until the next login.
 func (h *handler) accountConfig(ctx context.Context, s Space, raw map[string]any) map[string]any {
 	response := acpConfigResponse(raw)
 	profiles := response["profiles"].([]acpPublicProfile)
