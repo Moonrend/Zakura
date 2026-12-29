@@ -17,7 +17,11 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
-const acpMCPGrantTTL = 10 * time.Minute
+// A grant slides while its original actor keeps using the session. Gateway
+// calls never renew it, so a leaked bearer cannot keep itself alive.
+const acpMCPGrantTTL = 24 * time.Hour
+
+var errACPMCPGrantExpired = errors.New("ACP MCP grant expired; reopen the ACP session to reconnect tools")
 
 type acpMCPGrant struct {
 	runtime                                *acpLiveRuntime
@@ -30,6 +34,14 @@ type acpMCPGrant struct {
 func acpMCPHash(raw string) string {
 	digest := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(digest[:])
+}
+
+func acpMCPGrantDeadline(actor httpx.Principal, now time.Time) time.Time {
+	expires := now.Add(acpMCPGrantTTL)
+	if actor.OAuth && actor.OAuthExpiresAt.Before(expires) {
+		return actor.OAuthExpiresAt
+	}
+	return expires
 }
 
 // The original identity is checked again on every gateway request. Never turn
@@ -133,18 +145,41 @@ func (rt *acpLiveRuntime) validateMCPCaller(ctx context.Context) error {
 	m.mu.Lock()
 	hash := rt.mcpGrantHash
 	grant := m.mcpGrants[hash]
+	var expires time.Time
+	if grant != nil {
+		expires = grant.expires
+	}
 	m.mu.Unlock()
 	if hash == "" {
 		return nil // no MCP was attached: retain existing adapter behavior
 	}
-	if grant == nil || !grant.expires.After(m.h.store.now()) {
-		return errors.New("ACP MCP grant expired; reopen the ACP session to reconnect tools")
+	if grant == nil || !expires.After(m.h.store.now()) {
+		return errACPMCPGrantExpired
 	}
-	if caller, exists := httpx.PrincipalFrom(ctx); exists && !sameACPMCPActor(caller, grant.actor) {
+	caller, exists := httpx.PrincipalFrom(ctx)
+	if exists && !sameACPMCPActor(caller, grant.actor) {
 		return errors.New("ACP MCP original actor changed; reopen the runtime")
 	}
-	_, err := rt.currentMCPActor(ctx, grant.actor, grant.persistedActor)
-	return err
+	if _, err := rt.currentMCPActor(ctx, grant.actor, grant.persistedActor); err != nil {
+		return err
+	}
+	if exists {
+		rt.renewMCPGrant(hash, grant)
+	}
+	return nil
+}
+
+// Only a verified request from the original actor extends a live grant. An
+// expired grant is never revived; it still needs an explicit reconnect.
+func (rt *acpLiveRuntime) renewMCPGrant(hash string, grant *acpMCPGrant) {
+	m := rt.manager
+	now := m.h.store.now()
+	next := acpMCPGrantDeadline(grant.actor, now)
+	m.mu.Lock()
+	if rt.mcpGrantHash == hash && m.mcpGrants[hash] == grant && grant.expires.After(now) && next.After(grant.expires) {
+		grant.expires = next
+	}
+	m.mu.Unlock()
 }
 
 func (rt *acpLiveRuntime) revokeMCPGrant() {
@@ -236,10 +271,7 @@ func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) 
 	}
 	raw := "acpm_" + base64.RawURLEncoding.EncodeToString(secret[:])
 	hash := acpMCPHash(raw)
-	expires := h.store.now().Add(acpMCPGrantTTL)
-	if actor.OAuth && actor.OAuthExpiresAt.Before(expires) {
-		expires = actor.OAuthExpiresAt
-	}
+	expires := acpMCPGrantDeadline(actor, h.store.now())
 	grant := &acpMCPGrant{runtime: rt, process: rt.processID, tenant: rt.tenantID, space: rt.spaceID, agent: rt.agentID, session: rt.sid, actor: actor, persistedActor: persisted, expires: expires}
 	m := rt.manager
 	m.mu.Lock()
@@ -282,8 +314,9 @@ func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {
 	m := h.acp
 	m.mu.Lock()
 	grant := m.mcpGrants[acpMCPHash(parts[1])]
+	live := grant != nil && grant.expires.After(h.store.now())
 	m.mu.Unlock()
-	if grant == nil || !grant.expires.After(h.store.now()) {
+	if !live {
 		deny()
 		return
 	}

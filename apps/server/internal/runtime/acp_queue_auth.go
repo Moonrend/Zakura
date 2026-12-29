@@ -86,6 +86,10 @@ func (h *handler) admitACPQueue(ctx context.Context, tenant, agent, session stri
 	rt.manager.mu.Lock()
 	grant := rt.manager.mcpGrants[rt.mcpGrantHash]
 	generation := rt.mcpGrantHash
+	var expires time.Time
+	if grant != nil {
+		expires = grant.expires
+	}
 	rt.manager.mu.Unlock()
 	if grant == nil && skipped {
 		return nil, nil
@@ -93,7 +97,7 @@ func (h *handler) admitACPQueue(ctx context.Context, tenant, agent, session stri
 	if grant == nil || !sameACPMCPActor(actor, grant.actor) {
 		return nil, errors.New("ACP queued actor has no matching MCP grant; reopen and resend")
 	}
-	return &acpQueueReceipt{actor: actor, runtime: rt, generation: generation, expires: grant.expires}, nil
+	return &acpQueueReceipt{actor: actor, runtime: rt, generation: generation, expires: expires}, nil
 }
 func (s *Service) rememberACPQueueReceipt(tenant, agent, session string, m QueueMessage, receipt *acpQueueReceipt) {
 	receipt.digest = acpQueueDigest(m)

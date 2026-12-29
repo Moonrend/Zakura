@@ -89,6 +89,52 @@ func TestACPMCPGatewayOAuthDeadlineAndCrossSpace(t *testing.T) {
 	}
 }
 
+func TestACPMCPGrantSlidesOnlyForOriginalActor(t *testing.T) {
+	h, rt, _ := acpMCPFixture(t)
+	now := h.store.now()
+	h.deps.Clock = func() time.Time { return now }
+	_, auth := acpMCPDescriptor(t, rt)
+	h.acp.runtimes[rt.tenantID+"\x00"+rt.sid] = rt
+	original := httpx.WithPrincipal(context.Background(), *rt.mcpActor)
+	grant := h.acp.mcpGrants[rt.mcpGrantHash]
+	issued := grant.expires
+	if !issued.Equal(now.Add(acpMCPGrantTTL)) {
+		t.Fatalf("grant lifetime %v", issued.Sub(now))
+	}
+	now = now.Add(time.Hour)
+	if w, _ := acpMCPInvoke(t, h, rt, auth, "", "initialize", ""); w.Code != 200 {
+		t.Fatalf("valid grant rejected: %d %s", w.Code, w.Body.String())
+	}
+	if err := rt.validateMCPCaller(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	other := httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", UserID: "acp-user", SessionID: "other-login"})
+	if rt.validateMCPCaller(other) == nil {
+		t.Fatal("another login validated the grant")
+	}
+	if !grant.expires.Equal(issued) {
+		t.Fatal("bearer, background or foreign caller renewed the grant")
+	}
+	state, err := h.acp.snapshot(original, rt.tenantID, rt.agentID, rt.sid)
+	if err != nil || state["mcpReconnectRequired"] != false || state["mcpGrantExpired"] != nil {
+		t.Fatalf("valid grant reported for reconnect: %#v %v", state, err)
+	}
+	if !grant.expires.Equal(now.Add(acpMCPGrantTTL)) {
+		t.Fatal("original actor did not renew the grant")
+	}
+	now = grant.expires
+	state, err = h.acp.snapshot(original, rt.tenantID, rt.agentID, rt.sid)
+	if err != nil || state["mcpReconnectRequired"] != true || state["mcpGrantExpired"] != true {
+		t.Fatalf("expiry not reported: %#v %v", state, err)
+	}
+	if !grant.expires.Equal(now) {
+		t.Fatal("expired grant revived")
+	}
+	if w, _ := acpMCPInvoke(t, h, rt, auth, "", "initialize", ""); w.Code != 401 {
+		t.Fatalf("expired grant admitted the bearer: %d", w.Code)
+	}
+}
+
 func acpMCPUser(t *testing.T, h *handler) httpx.Principal {
 	t.Helper()
 	now := runtimeTimeString(h.store.now())

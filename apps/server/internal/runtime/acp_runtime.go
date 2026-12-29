@@ -389,8 +389,11 @@ func (m *acpRuntimeManager) snapshot(ctx context.Context, tenantID, agentID, sid
 	}
 	if rt != nil {
 		state := rt.snapshot()
-		if rt.validateMCPCaller(ctx) != nil {
-			state["mcpReconnectRequired"] = true
+		// Report both outcomes so a client can clear a banner from an earlier read.
+		err := rt.validateMCPCaller(ctx)
+		state["mcpReconnectRequired"] = err != nil
+		if errors.Is(err, errACPMCPGrantExpired) {
+			state["mcpGrantExpired"] = true
 		}
 		return state, nil
 	}

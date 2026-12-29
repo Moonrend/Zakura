@@ -509,7 +509,7 @@ export function ChatApp() {
       acpRevision.current++;
       setAcpNotice(null);
       setAcpPreparingProfileId(null);
-      setAcpRuntime(prev => mergeAcpRuntime(prev, runtime, { authoritative: true }));
+      setAcpRuntime(prev => mergeAcpRuntime(prev, { ...runtime, mcpReconnectRequired: false }, { authoritative: true }));
       setAcpLogin(null);
       setAcpAuthTerminal(null);
       // A successful explicit reconnect has passed the server's profile fence.
@@ -551,7 +551,8 @@ export function ChatApp() {
           setAcpLogin(null);
           setAcpRetry(null);
         }
-        setAcpRuntime((prev) => mergeAcpRuntime(prev, status, { authoritative: true }));
+        // The replacement process carries a fresh tool grant.
+        setAcpRuntime((prev) => mergeAcpRuntime(prev, { ...status, mcpReconnectRequired: false }, { authoritative: true }));
         setAcpAuthDetail(null);
       }
     } catch (error) {
@@ -843,6 +844,32 @@ export function ChatApp() {
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
+
+  // Returning to the tab rereads the runtime. The server renews the tool grant
+  // for the original login, and a lapsed one surfaces before the next message.
+  const acpLive = acpRuntime?.state === "idle" || acpRuntime?.state === "active";
+  useEffect(() => {
+    if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || !acpLive) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setAcpCheck(n => n + 1);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [agentId, sessionId, draftRuntimeId, acpLive]);
+
+  // A lapsed grant reconnects once on the user's behalf. A grant held by another
+  // login keeps the explicit button, so two devices never evict each other.
+  const acpAutoReconnectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!acpRuntime?.mcpGrantExpired) {
+      acpAutoReconnectRef.current = null;
+      return;
+    }
+    if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || acpAutoReconnectRef.current === sessionId) return;
+    if (acpAuthPending || acpLogin || acpAuthTerminal || runActive || sending) return;
+    acpAutoReconnectRef.current = sessionId;
+    void handleAcpReconnect();
+  }, [acpRuntime?.mcpGrantExpired, agentId, sessionId, draftRuntimeId, acpAuthPending, acpLogin, acpAuthTerminal, runActive, sending]);
   const turns = useMemo(
     () => isGatewaySession ? buildGatewayConversationTurns(visibleEvents) : buildConversationTurns(visibleEvents, { variantByMessage, branchByParent }),
     [visibleEvents, variantByMessage, branchByParent, isGatewaySession],

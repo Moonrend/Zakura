@@ -15,7 +15,7 @@ import (
 // Why this exists:
 //   - Zakura aggregates all Space/Agent MCP instances (upstream HTTP, runner
 //     stdio bridges, and Space/Agent builtin tools + policies + audit) into one
-//     unified "/mcp" server ("zakura") gated by a short-lived acpm_ grant.
+//     unified "/mcp" server ("zakura") gated by an expiring acpm_ grant.
 //   - In ACP v1, HTTP MCP transport (mcpCapabilities.http) is optional, whereas
 //     Stdio MCP transport is mandatory baseline support across all ACP agents.
 //   - Passing credentials exclusively via McpServerStdio.env avoids writing

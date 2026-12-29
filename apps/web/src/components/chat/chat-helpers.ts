@@ -432,6 +432,7 @@ export type ChatAcpRuntimeView = {
   authRequired?: boolean;
   routeWarning?: string;
   mcpReconnectRequired?: boolean;
+  mcpGrantExpired?: boolean;
   error?: string;
   modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
   availableCommands?: ChatAcpCommand[];
@@ -562,7 +563,10 @@ export function mergeAcpRuntime(
       ? next.routeWarning?.trim() || undefined
       : prev?.routeWarning,
     ...(next.mcpReconnectRequired !== undefined
-      ? { mcpReconnectRequired: next.mcpReconnectRequired }
+      ? {
+          mcpReconnectRequired: next.mcpReconnectRequired,
+          mcpGrantExpired: next.mcpReconnectRequired && next.mcpGrantExpired === true,
+        }
       : {}),
     ...(modes ? { modes } : {}),
     ...(models ? { models } : {}),

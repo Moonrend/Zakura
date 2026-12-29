@@ -297,6 +297,8 @@ export type AcpRuntimeStatus = {
   routeWarning?: string;
   /** The bounded MCP delegation needs explicit runtime reconnection. */
   mcpReconnectRequired?: boolean;
+  /** The delegation lapsed, rather than belonging to another login, so reconnecting is safe to automate. */
+  mcpGrantExpired?: boolean;
   /** 后台启动失败时的可读原因；state 一般为 closed */
   error?: string;
 };

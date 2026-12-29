@@ -307,6 +307,23 @@ test("a route warning survives deltas even when idle, and clears on a fresh snap
   assert.equal(mergeAcpRuntime(view, { state: "idle" }, { authoritative: true }).routeWarning, undefined);
 });
 
+test("MCP reconnect flags follow explicit server answers and survive snapshots without them", () => {
+  const expired = mergeAcpRuntime(
+    { state: "idle" },
+    { state: "idle", mcpReconnectRequired: true, mcpGrantExpired: true },
+    { authoritative: true },
+  );
+  assert.equal(expired.mcpReconnectRequired, true);
+  assert.equal(expired.mcpGrantExpired, true);
+  assert.equal(mergeAcpRuntime(expired, { state: "active" }, { authoritative: true }).mcpGrantExpired, true);
+  const foreign = mergeAcpRuntime(expired, { mcpReconnectRequired: true });
+  assert.equal(foreign.mcpReconnectRequired, true);
+  assert.equal(foreign.mcpGrantExpired, false);
+  const cleared = mergeAcpRuntime(expired, { state: "idle", mcpReconnectRequired: false }, { authoritative: true });
+  assert.equal(cleared.mcpReconnectRequired, false);
+  assert.equal(cleared.mcpGrantExpired, false);
+});
+
 test("mergeAcpRuntime clears stale turn errors on idle/active snapshots and re-entry error helpers filter model errors", () => {
   const poisonedIdle = mergeAcpRuntime(
     {
