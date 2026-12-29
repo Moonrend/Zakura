@@ -471,7 +471,7 @@ export default function ModelUpstreamsPage() {
               const details = [
                 type !== u.name ? type : null,
                 host !== u.name ? host : null,
-                u.status === "disabled" ? "已停用" : u.status && u.status !== "ready" ? "连接异常" : null,
+                u.status === "disabled" ? "已停用" : u.status && u.status !== "ready" && !needsLogin ? "连接异常" : null,
               ].filter(Boolean).join(" · ");
               return (
                 <li key={u.id} className="flex items-start gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-hover has-[[data-slot=checkbox][data-checked]]:bg-selected">
@@ -705,6 +705,7 @@ export default function ModelUpstreamsPage() {
 
               {isAgentSubscriptionProtocol(protocol) && edit ? (
                 <UpstreamAuthPanel
+                  protocol={edit.protocol}
                   upstreamId={edit.id}
                   authKind={
                     edit.meta?.authKind ??

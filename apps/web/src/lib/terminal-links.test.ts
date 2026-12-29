@@ -1,6 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTerminalOutput, terminalHref } from "./terminal-links.ts";
+import { createTerminalOutput, piLoginInput, terminalHref } from "./terminal-links.ts";
+import { mergeLoginPoll } from "./subscription-login.ts";
+
+test("interactive login uses exact official paths from the pinned CLI images", () => {
+  for (const href of ["https://www.kimi.com/code/authorize_device", "https://vercel.com/oauth/device?user_code=test", "https://claude.com/cai/oauth/authorize?code=true", "https://accounts.x.ai/device", "https://accounts.google.com/o/oauth2/v2/auth"]) {
+    const s = session();
+    s.push(`https://${new URL(href).host}/docs\r\n${href}\r\n`);
+    assert.deepEqual(s.opened, [href]);
+  }
+});
+
+test("Pi waits for the editor and submits only one login even on redraw", () => {
+  const sent: string[] = [];
+  const push = piLoginInput(data => sent.push(data));
+  push("Loading… /login\r\n0.");
+  assert.deepEqual(sent, []);
+  push("0%/0 (auto) unknown");
+  assert.deepEqual(sent, []);
+  push("Warning: No models available. Use /lo");
+  push("gin to log into a provider via OAuth or API key.");
+  push("\x1b[2K/log");
+  assert.deepEqual(sent, ["/login"]);
+  push("in\r\n");
+  push("0.0%/0 /login");
+  assert.deepEqual(sent, ["/login", "\r"]);
+});
+
+test("polling preserves the active device code and discards it on completion", () => {
+  const old = { loginId: "1", status: "pending", verificationUrl: "https://accounts.x.ai/device", userCode: "1234", interval: 3 };
+  const next = { loginId: "1", status: "pending", interval: 8 };
+  assert.deepEqual(mergeLoginPoll(old, next), { ...old, interval: 8 });
+  assert.equal(mergeLoginPoll(old, { ...next, loginId: "2" }), old);
+  const done = { loginId: "1", status: "complete" };
+  assert.equal(mergeLoginPoll(old, done), done);
+});
 
 function session() {
   let text = "";

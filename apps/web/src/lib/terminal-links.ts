@@ -18,6 +18,9 @@ function isLoginLink(href: string) {
   const url = new URL(href);
   if (url.protocol !== "https:" || url.port) return false;
   if (url.hostname === "github.com") return /^\/login\/(device|oauth\/authorize)\/?$/.test(url.pathname);
+  if (url.hostname === "vercel.com") return url.pathname === "/oauth/device";
+  if (url.hostname === "claude.com") return url.pathname === "/cai/oauth/authorize";
+  if (url.hostname === "www.kimi.com" && url.pathname === "/code/authorize_device") return true;
   if (url.hostname === "view.awsapps.com") return url.pathname === "/start" || url.pathname === "/start/";
   if (![
     "auth.openai.com", "accounts.google.com", "claude.ai", "console.anthropic.com",
@@ -25,6 +28,28 @@ function isLoginLink(href: string) {
     "auth.kimi.com", "www.kimi.com", "kimi.com", "kiro.dev", "app.kiro.dev",
   ].includes(url.hostname)) return false;
   return /\/(?:auth|oauth2?|authorize|login|signin|device|activate|verify)(?:\/|$)/i.test(url.pathname);
+}
+
+// Pi treats a multi-character paste containing Enter as editor input. Wait for
+// the post-startup sign-in hint, then send Enter once the editor echoes it.
+export function piLoginInput(send: (data: string) => void) {
+  let stage = 0;
+  let tail = "";
+  return (chunk: string) => {
+    if (stage === 2) return;
+    tail = (tail + chunk).slice(-16384);
+    const visible = tail.replace(/\x1b\[[\d;?<>:]*[a-zA-Z~]|\x1b\][^\x07]*\x07/g, "");
+    if (visible.includes("Select authentication method")) stage = 2;
+    if (stage === 0 && /No models available\.\s*Use\s+\/login/.test(visible)) {
+      stage = 1;
+      tail = "";
+      send("/login");
+    } else if (stage === 1 && visible.includes("/login")) {
+      stage = 2;
+      tail = "";
+      send("\r");
+    }
+  };
 }
 
 /** Give bare URLs native OSC 8 metadata before WTerm wraps them into grid rows. */

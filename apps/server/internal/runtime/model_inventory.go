@@ -57,6 +57,7 @@ type remoteModel struct {
 }
 
 type modelItem struct {
+	Slug         string         `json:"slug"`
 	Meta         map[string]any `json:"-"`
 	Capability   string         `json:"capability"`
 	ID           string         `json:"id"`
@@ -113,14 +114,24 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 	if u.Protocol == "typesafe" {
 		return []remoteModel{{ID: jevDefaultModel, Name: "Jev", OwnedBy: "jev", Capability: "evaluation"}}, nil
 	}
-	cfg, err := loadUpstreamConfig(h.store.deps.Secret, tenant, u)
+	cfg, err := h.service.gateway.authorizedConfig(ctx, tenant, u)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.BaseURL == "" {
 		return nil, errors.New("baseUrl not configured")
 	}
-	target, e := h.providerURL(cfg.BaseURL, "/v1/models")
+	if u.Protocol == "cursor" {
+		return listCursorModels(ctx, cfg.APIKey)
+	}
+	endpoint := "/v1/models"
+	if u.Protocol == "codex" {
+		endpoint = "/backend-api/codex/models"
+	}
+	if u.Protocol == "gemini-cli" {
+		endpoint = "/v1internal:fetchAvailableModels"
+	}
+	target, e := h.providerURL(cfg.BaseURL, endpoint)
 	if e != nil {
 		return nil, e
 	}
@@ -128,18 +139,14 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 	if e != nil {
 		return nil, e
 	}
-	if cfg.APIKey != "" {
-		if u.Protocol == "anthropic" {
-			req.Header.Set("x-api-key", cfg.APIKey)
-			req.Header.Set("anthropic-version", "2023-06-01")
-		} else {
-			req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-		}
+	applyUpstreamHeaders(req, u.Protocol, cfg)
+	if u.Protocol == "codex" {
+		req.URL.RawQuery = "client_version=0.153.4"
 	}
-	for k, v := range cfg.Headers {
-		if http.CanonicalHeaderKey(k) != "Host" {
-			req.Header.Set(k, v)
-		}
+	if u.Protocol == "gemini-cli" {
+		req.Method = http.MethodPost
+		req.Body = io.NopCloser(strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
 	}
 	client := h.service.gateway.providerHTTPClient()
 	if cfg.Timeout > 0 {
@@ -161,10 +168,29 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 		return nil, e
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if u.Protocol == "gemini-cli" && (resp.StatusCode == 400 || resp.StatusCode == 403 || resp.StatusCode == 404 || resp.StatusCode == 501) {
+			return h.service.gateway.geminiQuotaModels(ctx, cfg)
+		}
+		if subscriptionKind(u.Protocol) != "" {
+			return nil, fmt.Errorf("%s 模型列表请求失败（HTTP %d）", u.Protocol, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("model list status %d: %.300s", resp.StatusCode, raw)
 	}
 	var items []modelItem
-	if e := json.Unmarshal(raw, &items); e != nil {
+	if u.Protocol == "gemini-cli" {
+		var catalog struct {
+			Models map[string]modelItem `json:"models"`
+		}
+		if json.Unmarshal(raw, &catalog) == nil && catalog.Models != nil {
+			items = make([]modelItem, 0, len(catalog.Models))
+			for id, m := range catalog.Models {
+				m.ID = id
+				items = append(items, m)
+			}
+			slices.SortFunc(items, func(a, b modelItem) int { return strings.Compare(a.ID, b.ID) })
+		}
+	}
+	if items == nil && json.Unmarshal(raw, &items) != nil {
 		var result struct {
 			Data   []modelItem `json:"data"`
 			Models []modelItem `json:"models"`
@@ -180,7 +206,7 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 	}
 	out := make([]remoteModel, 0, len(items))
 	for _, m := range items {
-		id := firstNonEmpty(m.ID, m.Name, m.Model, m.ModelID)
+		id := firstNonEmpty(m.ID, m.Slug, m.Name, m.Model, m.ModelID)
 		if id == "" {
 			continue
 		}
@@ -196,6 +222,9 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 			rm.OwnedBy = m.OwnedByCamel
 		}
 		out = append(out, rm)
+	}
+	if u.Protocol == "gemini-cli" && len(out) == 0 {
+		return h.service.gateway.geminiQuotaModels(ctx, cfg)
 	}
 	return out, nil
 }

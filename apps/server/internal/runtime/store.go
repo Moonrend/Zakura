@@ -1459,15 +1459,22 @@ func (s *Store) CreateUpstream(ctx context.Context, tenant string, in Upstream) 
 	now := s.now()
 	in.ID = s.id()
 	var protected map[string]any
-	if json.Unmarshal(in.Config, &protected) == nil {
-		if in.Protocol == "typesafe" && mapStringValue(protected["baseUrl"]) == "" {
-			protected["baseUrl"] = "https://api.typesafe.ai"
-		}
-		if e := protectModelConfig(s.deps.Secret, tenant, in.ID, protected, ""); e != nil {
-			return Upstream{}, e
-		}
-		in.Config, _ = json.Marshal(protected)
+	if json.Unmarshal(in.Config, &protected) != nil || protected == nil {
+		return Upstream{}, errors.New("config must be an object")
 	}
+	if base := subscriptionBases[in.Protocol]; base != "" && mapStringValue(protected["baseUrl"]) == "" {
+		protected["baseUrl"] = base
+	}
+	if in.Protocol == "typesafe" && mapStringValue(protected["baseUrl"]) == "" {
+		protected["baseUrl"] = "https://api.typesafe.ai"
+	}
+	if e := protectModelConfig(s.deps.Secret, tenant, in.ID, protected, ""); e != nil {
+		return Upstream{}, e
+	}
+	if subscriptionKind(in.Protocol) != "" && in.Status == "ready" && protected["hasAccessToken"] != true && protected["hasApiKey"] != true {
+		in.Status = "auth_required"
+	}
+	in.Config, _ = json.Marshal(protected)
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	e := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

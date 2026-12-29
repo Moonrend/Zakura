@@ -144,15 +144,16 @@ type Skill struct {
 }
 
 type Upstream struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Slug      string          `json:"slug"`
-	Protocol  string          `json:"protocol"`
-	Config    json.RawMessage `json:"config"`
-	Status    string          `json:"status"`
-	LastError *string         `json:"lastError"`
-	CreatedAt time.Time       `json:"createdAt"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	Auth      *subscriptionStatus `json:"auth,omitempty" gorm:"-"`
+	ID        string              `json:"id"`
+	Name      string              `json:"name"`
+	Slug      string              `json:"slug"`
+	Protocol  string              `json:"protocol"`
+	Config    json.RawMessage     `json:"config"`
+	Status    string              `json:"status"`
+	LastError *string             `json:"lastError"`
+	CreatedAt time.Time           `json:"createdAt"`
+	UpdatedAt time.Time           `json:"updatedAt"`
 }
 
 type ModelRoute struct {

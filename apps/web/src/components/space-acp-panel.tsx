@@ -269,7 +269,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
 
   function openTerminal(profile: AcpPublicProfile) {
     const setup = acpManualSetupCommand(profile.id);
-    loginWindow.prepare(setup.command[1] === "login" || !!setup.initialInput);
+    loginWindow.prepare(setup.command[1] === "login" || acpAdapterId(profile.id) === "claude-code");
     setTerminalProfile(profile.displayName || profile.id);
     setTerminalProfileId(profile.id);
     setTerminalOpen(true);
@@ -675,7 +675,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
                 {registry?.ui?.flows.filter(flow => flow.mode === (modelProvider === "zakura" ? "route" : selectedSetup.setupMode)).map(flow => (
                   <ol key={flow.mode} className="list-inside list-decimal space-y-1 text-sm text-muted-foreground">
-                    {flow.steps.map(step => <li key={step}>{step}</li>)}
+                    {(selectedAdapter === "claude-code" && flow.mode === "oauth"
+                      ? ["点击登录，在浏览器中授权 Claude，或填写已有的订阅令牌", "返回后在新会话确认账号"]
+                      : flow.steps).map(step => <li key={step}>{step}</li>)}
                   </ol>
                 ))}
                 <div className="divide-y divide-border/60">
@@ -833,8 +835,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     {selectedAdapter === "claude-code" ? (
                       <>
                         <p className="text-xs text-muted-foreground">
-                          在本机运行 <span className="font-mono">claude setup-token</span>{" "}
-                          后将 token 粘贴到下方。若订阅 token 被拒绝，请改用 API Key。
+                          可直接登录 Claude 账号，也可在本机运行 <span className="font-mono">claude setup-token</span> 后粘贴令牌。已填写的令牌优先使用。
                         </p>
                         {selectedProfile.managedFields
                           .filter((field) => field.id === "oauth_token")
@@ -867,7 +868,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                         agentId={{ spaceId: id }}
                       />
                     ) : null}
-                    {selectedAdapter !== "claude-code" &&
+                    {(selectedAdapter !== "claude-code" || !selectedSetup.managed.oauth_token?.trim()) &&
                     selectedAdapter !== "codex" &&
                     manualCommand ? (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
@@ -875,6 +876,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                           登录时自动启动{" "}
                           <span className="font-mono text-foreground">{manualCommand.display}</span>{" "}
                           并按官方提示完成授权。
+                          {selectedAdapter === "pi" || selectedAdapter === "gemini-cli" ? "授权后输入 /quit 退出 CLI，确认保存登录。" : ""}
                         </p>
                         <Button
                           type="button"

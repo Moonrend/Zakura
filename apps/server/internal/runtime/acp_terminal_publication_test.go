@@ -12,6 +12,84 @@ import (
 	"time"
 )
 
+func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
+	for _, profile := range []string{"claude-code", "codex", "grok", "copilot", "kimi-code", "fx", "pi", "opencode", "gemini-cli"} {
+		t.Run(profile, func(t *testing.T) {
+			h, d, space, state := acpLoginRig(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			setup := map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}
+			if err := h.saveSpaceACP(ctx, "tenant", space.ID, map[string]any{"agents": map[string]any{profile: setup}}); err != nil {
+				t.Fatal(err)
+			}
+			target, err := h.resolveACPLogin(ctx, "tenant", space.ID, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := h.issueACPLoginTicket(ctx, target, acpLoginPrincipal())
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err = h.consumeACPLoginTicket(ctx, ticket, space.ID, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, client := net.Pipe()
+			defer client.Close()
+			_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+			bridge := &workspaceBridge{conn: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))}
+			go func() { defer server.Close(); h.bridgeACPLogin(ctx, bridge, target) }()
+			reader := bufio.NewReader(client)
+			ready, err := readRunnerServerText(reader)
+			if err != nil || !strings.Contains(ready, `"interactiveLogin":"`+profile+`"`) {
+				t.Fatal(ready, err)
+			}
+			state.mu.Lock()
+			var env map[string]any
+			for _, call := range state.calls {
+				if call.method == "docker.create" {
+					env = call.params["env"].(map[string]any)
+				}
+			}
+			state.exit = map[string]any{"exitCode": 0}
+			state.mu.Unlock()
+			home, _ := env["HOME"].(string)
+			if home == "" || profile == "gemini-cli" && env["NO_BROWSER"] != "true" {
+				t.Fatal("missing login environment")
+			}
+			agent, _ := acpRegistryAgentFor(profile)
+			if name := agent.Auth.Account.Credential; name != "" {
+				data := `{"access_token":"fixture"}`
+				switch profile {
+				case "codex":
+					data = `{"tokens":{"access_token":"fixture"}}`
+				case "pi", "opencode":
+					data = `{"openai":{"type":"oauth","access":"fixture"}}`
+				case "claude-code":
+					data = `{"claudeAiOauth":{"accessToken":"fixture"}}`
+				}
+				state.home.mu.Lock()
+				state.home.put(strings.TrimPrefix(home, "/workspace")+"/"+name, data)
+				state.home.mu.Unlock()
+			}
+			writeMaskedText(t, client, `{"type":"input","data":"done"}`)
+			result, err := readRunnerServerText(reader)
+			if err != nil || !strings.Contains(result, `"code":0`) {
+				t.Fatal(result, err)
+			}
+			fresh := &handler{deps: d, store: NewStore(d), hub: h.hub}
+			b, err := fresh.lookupACPHome(ctx, target.runner, target.exec, target.setup, target.ticket.Principal, false)
+			if err != nil || b.candidate {
+				t.Fatal("account not found after restart", err)
+			}
+			next, err := fresh.prepareACPFilesTracked(ctx, target.runner, target.exec, profile, target.setup, "", acpManagedFS{binding: b, launch: true})
+			if err != nil || next["HOME"] != home {
+				t.Fatal("different account selected after restart", err)
+			}
+		})
+	}
+}
+
 // Drive the real one-use ticket, websocket bridge, SQL writer lease and
 // restart lookup. Only the Runner's filesystem and CLI are simulated.
 func TestACPLoginOfficialTerminalPublication(t *testing.T) {

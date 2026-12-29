@@ -22,6 +22,7 @@ const (
 )
 
 type Gateway struct {
+	refreshMu                              [32]sync.Mutex
 	streamHeaderTimeout, streamIdleTimeout time.Duration
 	store                                  *Store
 	client                                 *http.Client
@@ -45,6 +46,8 @@ type upstreamConfig struct {
 	BaseURL          string            `json:"baseUrl"`
 	APIKey           string            `json:"apiKey"`
 	AccessToken      string            `json:"accessToken"`
+	RefreshToken     string            `json:"refreshToken"`
+	ExpiresAt        int64             `json:"oauthExpiresAt"`
 	CredentialEnc    string            `json:"credentialEnc"`
 	Headers          map[string]string `json:"headers"`
 	ExtraHeaders     map[string]string `json:"extraHeaders"`
@@ -109,14 +112,24 @@ func loadUpstreamConfig(secret []byte, tenant string, u Upstream) (upstreamConfi
 		}
 		cfg.APIKey = credentials["apiKey"]
 		cfg.AccessToken = credentials["accessToken"]
+		cfg.RefreshToken = credentials["refreshToken"]
 	}
 	if cfg.APIKey == "" {
 		cfg.APIKey = cfg.AccessToken
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = subscriptionBases[u.Protocol]
 	}
 	return cfg, nil
 }
 
 func applyUpstreamHeaders(req *http.Request, protocol string, cfg upstreamConfig) {
+	if protocol == "codex" {
+		req.Header.Set("originator", "codex_cli_rs")
+		if account, err := codexTokenAccount(cfg.AccessToken); err == nil && account != nil {
+			req.Header.Set("ChatGPT-Account-ID", account.(string))
+		}
+	}
 	if isAnthropicProtocol(protocol) {
 		version := strings.TrimSpace(cfg.AnthropicVersion)
 		if version == "" {
@@ -185,6 +198,12 @@ func endpointFor(protocol, operation string) string {
 	}
 	if isAnthropicProtocol(protocol) {
 		return "/v1/messages"
+	}
+	if protocol == "codex" {
+		return "/backend-api/codex/responses"
+	}
+	if protocol == "gemini-cli" {
+		return "/v1internal:generateContent"
 	}
 	return "/v1/chat/completions"
 }
@@ -280,12 +299,15 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 	if upstream.Protocol == "typesafe" || route.Capability == "evaluation" {
 		return nil, errors.New("evaluation models cannot be used for chat or generation")
 	}
-	cfg, err := loadUpstreamConfig(g.store.deps.Secret, tenant, upstream)
+	cfg, err := g.authorizedConfig(ctx, tenant, upstream)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.BaseURL == "" {
 		return nil, errors.New("upstream baseUrl is not configured")
+	}
+	if subscriptionKind(upstream.Protocol) != "" && !gwChatOperation(operation) {
+		return nil, gatewayParameterError("subscription operation " + operation)
 	}
 	u, err := g.providerURL(cfg.BaseURL, endpointFor(upstream.Protocol, operation))
 	if err != nil {
@@ -294,6 +316,25 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 	payload, streaming, err := prepareGatewayPayload(ctx, upstream.Protocol, operation, route, originalPayload)
 	if err != nil {
 		return nil, err
+	}
+	switch upstream.Protocol {
+	case "codex", "gemini-cli", "cursor":
+		chat, err := decodeGatewayBody(payload)
+		if err != nil {
+			return nil, err
+		}
+		switch upstream.Protocol {
+		case "cursor":
+			return cursorPrompt(ctx, tenant, operation, route, upstream, cfg, chat, streaming)
+		case "codex":
+			payload = rawJSON(codexRequest(chat))
+		case "gemini-cli":
+			project, err := g.geminiProject(ctx, cfg)
+			if err != nil {
+				return nil, err
+			}
+			payload = rawJSON(geminiRequest(chat, project))
+		}
 	}
 	client := clientWithTimeout(g.providerHTTPClient(), cfg.Timeout)
 	// ResponseHeaderTimeout stops governing the request once headers arrive.
@@ -324,7 +365,7 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if streaming {
+		if upstream.Protocol == "codex" || streaming && upstream.Protocol != "gemini-cli" {
 			req.Header.Set("Accept", "text/event-stream")
 		} else {
 			req.Header.Set("Accept", "application/json")
@@ -374,6 +415,11 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 		if retrySameUpstream(resp.StatusCode) && attempt+1 < attempts {
 			resp.Body.Close()
 			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && (upstream.Protocol == "codex" || upstream.Protocol == "gemini-cli") {
+			if err := normalizeSubscriptionResponse(resp, upstream.Protocol, route.Model, streaming); err != nil {
+				return nil, err
+			}
 		}
 		if streaming && resp.StatusCode >= 200 && resp.StatusCode < 300 && isEventStream(resp.Header.Get("Content-Type")) {
 			committed, e := commitStream(resp.Body)
@@ -459,6 +505,7 @@ func firstEventError(raw []byte) (string, bool) {
 func rawJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func redactUpstream(u Upstream) Upstream {
+	u.Auth = nil
 	cfg := map[string]any{}
 	if json.Unmarshal(u.Config, &cfg) != nil || cfg == nil {
 		u.Config = json.RawMessage(`{}`)
@@ -478,6 +525,14 @@ func redactUpstream(u Upstream) Upstream {
 		}
 	}
 	delete(cfg, "credentialEnc")
+	if kind := subscriptionKind(u.Protocol); kind != "" {
+		expires := subscriptionExpiry(cfg)
+		loggedIn := u.Status != "auth_required" && (cfg["hasAccessToken"] == true || cfg["hasApiKey"] == true)
+		if expires > 0 && expires <= time.Now().UnixMilli() && cfg["hasRefreshToken"] != true {
+			loggedIn = false
+		}
+		u.Auth = &subscriptionStatus{LoggedIn: loggedIn, LoginKind: kind, ExpiresAt: expires}
+	}
 	for _, key := range []string{"token", "password", "secret"} {
 		delete(cfg, key)
 	}

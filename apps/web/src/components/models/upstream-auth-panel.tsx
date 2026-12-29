@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { isSafeExternalHttpUrl } from "@/lib/safe-url";
+import { mergeLoginPoll } from "@/lib/subscription-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,6 +32,7 @@ type LoginSnap = {
 };
 
 type Props = {
+  protocol: string;
   upstreamId: string;
   authKind?: AuthKind;
   auth?: UpstreamAuthSnap;
@@ -43,7 +46,11 @@ function formatExpiry(ms?: number): string {
   return d.toLocaleString();
 }
 
-export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Props) {
+export function UpstreamAuthPanel(props: Props) {
+  return <SubscriptionLogin key={props.upstreamId} {...props} />;
+}
+
+function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: Props) {
   const [snap, setSnap] = useState<LoginSnap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -51,51 +58,69 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
   const [setupToken, setSetupToken] = useState("");
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
+  const active = useRef<string | undefined>(undefined);
+  const mounted = useRef(false);
+  const endpoint = `/api/model-upstreams/${encodeURIComponent(upstreamId)}/auth`;
+  function release(loginId?: string) {
+    if (loginId) void api(`${endpoint}/cancel`, { method: "POST", json: { loginId } }).catch(() => {});
+  }
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      release(active.current);
+      active.current = undefined;
+    };
+  }, [endpoint]);
 
   useEffect(() => {
     if (!snap || snap.status !== "pending" || error) return;
     if (snap.kind === "pkce" || snap.kind === "paste") return;
+    const controller = new AbortController();
     const t = window.setTimeout(() => {
       void api<LoginSnap>(`/api/model-upstreams/${upstreamId}/auth/poll`, {
         method: "POST",
         json: { loginId: snap.loginId },
         cacheTtlMs: false,
+        signal: controller.signal,
       })
         .then((next) => {
-          setError(null);
-          setSnap(next);
+          if (controller.signal.aborted || active.current !== snap.loginId) return;
+          if (next.status !== "pending") active.current = undefined;
+          setSnap(mergeLoginPoll(snap, next));
           if (next.status === "complete") onChangedRef.current?.();
         })
         .catch((err) => {
-          setError(err instanceof Error ? err.message : String(err));
+          if (!controller.signal.aborted && active.current === snap.loginId) setError(err instanceof Error ? err.message : String(err));
         });
     }, Math.max(2, snap.interval || 5) * 1000);
-    return () => window.clearTimeout(t);
+    return () => { window.clearTimeout(t); controller.abort(); };
   }, [upstreamId, snap, error]);
 
   async function start() {
     setBusy(true);
     setError(null);
     setPaste("");
+    setSetupToken("");
     try {
       const next = await api<LoginSnap>(`/api/model-upstreams/${upstreamId}/auth/start`, {
         method: "POST",
       });
+      if (!mounted.current) return release(next.loginId);
+      active.current = next.loginId;
       setSnap(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof ApiError && err.body.code === "codex_server_region_unsupported"
+        ? "OpenAI 不支持从当前服务器所在地区登录。模型路由由服务器发起请求，导入凭据也需要服务器能够访问 ChatGPT。"
+        : err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
 
   async function cancel() {
-    if (snap?.status === "pending") {
-      await api(`/api/model-upstreams/${upstreamId}/auth/cancel`, {
-        method: "POST",
-        json: { loginId: snap.loginId },
-      }).catch(() => undefined);
-    }
+    release(active.current);
+    active.current = undefined;
     setSnap(null);
     setError(null);
     setPaste("");
@@ -109,8 +134,10 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
         method: "POST",
         json: { loginId: snap?.loginId, ...body },
       });
+      if (!mounted.current) return;
       setSnap(next);
       if (next.status === "complete") {
+        active.current = undefined;
         setPaste("");
         setSetupToken("");
         onChanged?.();
@@ -124,6 +151,7 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
 
   async function logout() {
     setBusy(true);
+    setError(null);
     try {
       await api(`/api/model-upstreams/${upstreamId}/auth/logout`, { method: "POST" });
       setSnap(null);
@@ -146,6 +174,7 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void logout()}>
           退出登录
         </Button>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>
     );
   }
@@ -153,26 +182,26 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
   return (
     <div className="space-y-2 rounded-lg border border-border p-3">
       <p className="text-sm font-medium">订阅登录</p>
-      {authKind === "pkce" ? (
+      {protocol === "claude-code" ? (
         <p className="text-xs text-muted-foreground">
           Anthropic 可能拒绝第三方使用消费级 OAuth。失败时请改用 API Key，或粘贴{" "}
           <code>claude setup-token</code>。
         </p>
       ) : null}
-      {authKind === "paste" ? (
+      {protocol === "gemini-cli" ? (
         <p className="text-xs text-muted-foreground">
-          本机执行 <code>gemini</code> 登录后，粘贴{" "}
+          可直接登录 Google，也可在本机执行 <code>gemini</code> 登录后，粘贴{" "}
           <code>~/.gemini/oauth_creds.json</code>。
         </p>
       ) : null}
 
       {snap ? (
         <>
-          {snap.verificationUrl ? (
+          {snap.status === "pending" && snap.verificationUrl && isSafeExternalHttpUrl(snap.verificationUrl) ? (
             <p className="text-xs text-muted-foreground">
               打开{" "}
               <a href={snap.verificationUrl} target="_blank" rel="noreferrer" className="underline">
-                {snap.verificationUrl}
+                {new URL(snap.verificationUrl).hostname} 授权页
               </a>
               {snap.userCode ? (
                 <>
@@ -180,16 +209,16 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
                 </>
               ) : null}
             </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">{snap.hint ?? "正在准备登录…"}</p>
-          )}
-          {snap.kind === "pkce" ? (
+          ) : null}
+          {snap.kind === "pkce" && snap.status === "pending" ? (
             <div className="space-y-1">
               <Label>授权码</Label>
               <Input
+                type="password"
+                autoComplete="off"
                 value={paste}
                 onChange={(e) => setPaste(e.target.value)}
-                placeholder="粘贴地址栏里的 code#state 或完整 URL"
+                placeholder={protocol === "gemini-cli" ? "粘贴 Google 返回的授权码" : "粘贴地址栏里的 code#state 或完整 URL"}
               />
               <Button
                 type="button"
@@ -231,19 +260,20 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
                   : snap.error || snap.status}
           </p>
           <div className="flex gap-2">
-            {error && snap.status === "pending" ? (
+            {error && snap.status === "pending" && (snap.kind === "device" || snap.kind === "sdk") ? (
               <Button type="button" variant="outline" size="sm" onClick={() => setError(null)}>
                 重试轮询
               </Button>
             ) : null}
-            <Button type="button" variant="ghost" size="sm" onClick={() => void cancel()}>
-              取消
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void cancel()}>
+              {snap.status === "pending" ? "取消" : "返回"}
             </Button>
           </div>
         </>
       ) : (
         <div className="space-y-2">
-          {authKind === "pkce" ? (
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {protocol === "claude-code" ? (
             <div className="space-y-1">
               <Label>setup-token（备选）</Label>
               <Input
@@ -263,10 +293,13 @@ export function UpstreamAuthPanel({ upstreamId, authKind, auth, onChanged }: Pro
               </Button>
             </div>
           ) : null}
-          {authKind === "paste" ? (
+          {protocol === "gemini-cli" || protocol === "codex" && error ? (
             <div className="space-y-1">
-              <Label>oauth_creds.json</Label>
+              <Label>{protocol === "codex" ? "导入专用于模型路由的 ~/.codex/auth.json" : "oauth_creds.json"}</Label>
+              {protocol === "codex" && <p className="text-xs text-muted-foreground">仅在服务支持的地区使用。导入的账号供租户内的模型路由使用，刷新令牌轮换可能影响原 CLI 登录。</p>}
               <Textarea
+                autoComplete="off"
+                spellCheck={false}
                 value={paste}
                 onChange={(e) => setPaste(e.target.value)}
                 placeholder='{"access_token":"...","refresh_token":"..."}'

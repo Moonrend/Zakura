@@ -174,7 +174,7 @@ export function acpManualSetupCommand(profileId: string): AcpManualSetupCommand 
     case "kimi":
       return { command: ["kimi", "login"], display: "kimi login" };
     case "pi":
-      return { command: ["pi"], initialInput: "/login\n", display: "pi → /login" };
+      return { command: ["pi", "--no-session"], initialInput: "/login\r", display: "pi → /login" };
     case "opencode-auth":
       return { command: ["opencode", "auth", "login"], display: "opencode auth login" };
     case "fx-login":
@@ -189,7 +189,7 @@ export function acpManualSetupCommand(profileId: string): AcpManualSetupCommand 
     case "hermes":
       return { command: ["hermes", "model"], display: "hermes model" };
     case "claude-token":
-      return { command: ["claude-agent-acp", "--help"], display: "claude-agent-acp --help" };
+      return { command: ["claude", "auth", "login", "--claudeai"], display: "claude auth login --claudeai" };
     default:
       return { command: ["bash", "-l"], display: "bash -l" };
   }
@@ -1184,16 +1184,6 @@ export function missingRequiredAcpField(
   if (setup.modelProvider === "zakura" && profile.supportsZakuraRoute) return null;
   if (setup.setupMode === "self") return null;
   if (setup.setupMode === "oauth") {
-    if (acpAdapterId(profile.id) === "claude-code" && !setup.managed.oauth_token?.trim()) {
-      return (
-        profile.managedFields.find((f) => f.id === "oauth_token") ?? {
-          id: "oauth_token",
-          label: "Claude setup-token",
-          type: "password",
-          sensitive: true,
-        }
-      );
-    }
     return null;
   }
   for (const field of profile.managedFields) {

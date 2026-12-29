@@ -526,14 +526,7 @@ func missingRequiredACPField(profile acpPublicProfile, setup acpSetup) *acpManag
 		return nil
 	}
 	if setup.SetupMode == "oauth" {
-		if acpAdapterID(profile.ID) == "claude-code" && strings.TrimSpace(setup.Managed["oauth_token"]) == "" {
-			for _, field := range profile.ManagedFields {
-				if field.ID == "oauth_token" {
-					return &field
-				}
-			}
-			return &acpManagedField{ID: "oauth_token", Label: "Claude setup-token", Type: "password", Sensitive: true}
-		}
+		// Claude also accepts an interactive login in the actor's signed HOME.
 		return nil
 	}
 	for _, field := range profile.ManagedFields {

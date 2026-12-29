@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { cancelAcpTerminalTicket } from "@/lib/acp";
 import { ACP_AUTH_REQUEST_TIMEOUT_MS, describeAcpAuthError } from "@/lib/acp-auth-errors";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
-import { createTerminalOutput, terminalHref } from "@/lib/terminal-links";
+import { createTerminalOutput, piLoginInput, terminalHref } from "@/lib/terminal-links";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -42,7 +42,6 @@ export function WorkspaceTerminalDialogInner({
   const sizeRef = useRef({ cols: 80, rows: 24 });
   const resizeTimer = useRef<number | undefined>(undefined);
   const generationRef = useRef(0);
-  const bootTimerRef = useRef<number | null>(null);
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
   const ticketMethodId = ticketBody?.methodId;
@@ -84,8 +83,6 @@ export function WorkspaceTerminalDialogInner({
     outputRef.current?.dispose();
     setLoginHref(undefined);
     releasePendingTicket();
-    if (bootTimerRef.current !== null) window.clearTimeout(bootTimerRef.current);
-    bootTimerRef.current = null;
     const socket = socketRef.current;
     socketRef.current = null;
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "client closed");
@@ -133,6 +130,7 @@ export function WorkspaceTerminalDialogInner({
       }));
       outputRef.current = output;
       let reportedExit = false;
+      let interactiveInput: ReturnType<typeof piLoginInput> | undefined;
       socket.onopen = () => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
         // The upgrade consumed the ticket; the server bridge now owns the lock.
@@ -142,7 +140,7 @@ export function WorkspaceTerminalDialogInner({
       };
       socket.onmessage = (event) => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
-        let message: { type?: string; data?: string; message?: string; command?: string; code?: number | null; autoBoot?: boolean };
+        let message: { type?: string; data?: string; message?: string; command?: string; code?: number | null; autoBoot?: boolean; interactiveLogin?: string };
         try {
           message = JSON.parse(String(event.data));
         } catch {
@@ -156,17 +154,13 @@ export function WorkspaceTerminalDialogInner({
           socket.send(JSON.stringify({ type: "resize", ...sizeRef.current }));
           focus();
           // The adapter already has HOME set to its credential volume.
-          if (boot) {
-            sendInput(`${boot.commandLine}\n`);
-            if (boot.initialInput) {
-              bootTimerRef.current = window.setTimeout(() => {
-                if (generation === generationRef.current && socketRef.current === socket) sendInput(boot.initialInput!);
-                bootTimerRef.current = null;
-              }, 1500);
-            }
+          if (!ticketMethodId && (message.interactiveLogin === "pi" || boot?.initialInput?.trim() === "/login")) {
+            interactiveInput = piLoginInput(sendInput);
           }
+          if (boot) sendInput(`${boot.commandLine}\n`);
         } else if (message.type === "output" && message.data) {
           output.push(message.data);
+          interactiveInput?.(message.data);
         } else if (message.type === "reset") {
           // The server only asks for a reset if its bounded raw PTY backlog
           // rolled over while this browser was disconnected or stalled.

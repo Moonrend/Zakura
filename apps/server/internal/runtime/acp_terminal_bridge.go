@@ -25,6 +25,9 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 	if err != nil {
 		return "", err
 	}
+	if acpAdapterID(target.ticket.Profile) == "gemini-cli" {
+		env["NO_BROWSER"] = "true"
+	}
 	if target.exec.workspace != nil {
 		target.streamOwner, err = workspaceStreamOwner(ctx, target.runner)
 		if err != nil {
@@ -179,7 +182,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 			}
 		}
 	}()
-	ready, _ := json.Marshal(map[string]any{"type": "ready", "command": ticket.Profile, "autoBoot": command[0] == "bash"})
+	ready, _ := json.Marshal(map[string]any{"type": "ready", "command": ticket.Profile, "autoBoot": command[0] == "bash", "interactiveLogin": acpAdapterID(ticket.Profile)})
 	if bridge.write(0x1, ready) != nil {
 		return
 	}
@@ -236,6 +239,13 @@ func acpTerminalExitCode(data []byte) *int {
 func acpLoginCommand(profile string) ([]string, bool) {
 	agent, _ := acpRegistryAgentFor(profile)
 	switch agent.Auth.Account.Login {
+	case "claude-token":
+		// The agent SDK bundles a platform-specific Claude executable outside PATH.
+		return []string{"sh", "-c", `umask 077; if command -v claude >/dev/null; then exec claude auth login --claudeai; fi; exec /usr/local/lib/node_modules/@agentclientprotocol/claude-agent-acp/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude auth login --claudeai`}, true
+	case "gemini":
+		return []string{"sh", "-c", `umask 077; exec gemini`}, false
+	case "pi":
+		return []string{"sh", "-c", `umask 077; exec pi --no-session`}, false
 	case "codex-device":
 		// The registry bundles the CLI as a private adapter dependency outside PATH.
 		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}, true

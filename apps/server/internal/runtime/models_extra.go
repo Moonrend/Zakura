@@ -44,6 +44,10 @@ func (h *handler) patchUpstream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		effectiveProtocol = protocol
+		if protocol != currentUpstream.Protocol && (subscriptionKind(protocol) != "" || subscriptionKind(currentUpstream.Protocol) != "") {
+			httpx.Error(w, 400, "请为不同订阅协议创建独立供应商")
+			return
+		}
 	}
 	if err := validateUpstreamForSaaS(h.deps, effectiveProtocol, nil); err != nil {
 		statusErr(w, err)

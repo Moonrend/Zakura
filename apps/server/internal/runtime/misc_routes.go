@@ -22,12 +22,13 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var modelAuthPolls sync.Map
 var modelAuthLogins sync.Map
 
 type modelAuthLogin struct {
-	TenantID, UpstreamID, DeviceCode, TokenURL, ClientID string
-	ExpiresAt                                            time.Time
+	TenantID, UpstreamID, DeviceCode, TokenURL, ClientID           string
+	Actor, Protocol, Kind, UserCode, State, Verifier, ConfigDigest string
+	Flow                                                           *subscriptionFlow
+	ExpiresAt                                                      time.Time
 }
 
 const (
@@ -331,12 +332,6 @@ func (h *handler) patchInstanceTool(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"tool": tools[chi.URLParam(r, "toolName")]})
 }
 
-func (h *handler) protectUpstreamCredential(tenant, id string, cfg map[string]any) error {
-	oldEnvelope, _ := cfg["credentialEnc"].(string)
-	delete(cfg, "credentialEnc")
-	return protectModelConfig(h.deps.Secret, tenant, id, cfg, oldEnvelope)
-}
-
 var modelCredentialKeys = []string{"apiKey", "accessToken", "refreshToken", "clientSecret"}
 
 func maskedModelCredential(value string) bool {
@@ -405,10 +400,13 @@ func (h *handler) modelAuthConfig(ctx context.Context, tenant, id string) (Upstr
 		return u, nil, e
 	}
 	cfg := map[string]any{}
-	_ = json.Unmarshal(u.Config, &cfg)
+	if json.Unmarshal(u.Config, &cfg) != nil || cfg == nil {
+		return u, nil, errors.New("invalid provider configuration")
+	}
 	return u, cfg, nil
 }
 func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !requireProviderAdmin(w, r) {
 		return
 	}
@@ -420,8 +418,21 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceURL, _ := cfg["deviceAuthorizationUrl"].(string)
 	clientID, _ := cfg["clientId"].(string)
-	if deviceURL == "" || clientID == "" {
-		httpx.Error(w, 400, "deviceAuthorizationUrl and clientId required in upstream config")
+	tokenURL, _ := cfg["tokenUrl"].(string)
+	if subscriptionKind(u.Protocol) != "" {
+		if !subscriptionBaseAllowed(u.Protocol, gwStr(cfg["baseUrl"])) {
+			httpx.Error(w, 400, "订阅授权仅支持官方服务地址")
+			return
+		}
+		if u.Protocol != "grok-build" {
+			h.startSubscription(w, r, u)
+			return
+		}
+		deviceURL, tokenURL, clientID = grokDeviceURL, grokTokenURL, grokClientID
+		cfg["scope"] = "openid profile email offline_access grok-cli:access api:access"
+	}
+	if deviceURL == "" || clientID == "" || tokenURL == "" {
+		httpx.Error(w, 400, "deviceAuthorizationUrl, tokenUrl and clientId required in upstream config")
 		return
 	}
 	deviceTarget, e := h.providerURL(deviceURL, "")
@@ -429,7 +440,6 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	tokenURL, _ := cfg["tokenUrl"].(string)
 	if tokenURL != "" {
 		if _, e := h.providerURL(tokenURL, ""); e != nil {
 			statusErr(w, e)
@@ -458,7 +468,7 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpx.Error(w, 502, gwTruncate(strings.Join(strings.Fields(string(raw)), " "), 1000))
+		httpx.Error(w, 502, fmt.Sprintf("设备授权服务拒绝申请（HTTP %d）", resp.StatusCode))
 		return
 	}
 	var device struct {
@@ -479,21 +489,26 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	if device.ExpiresIn <= 0 {
 		device.ExpiresIn = 600
 	}
-	loginID := h.store.id()
-	modelAuthLogins.Store(loginID, modelAuthLogin{TenantID: p.TenantID, UpstreamID: u.ID, DeviceCode: device.DeviceCode, TokenURL: tokenURL, ClientID: clientID, ExpiresAt: h.store.now().Add(time.Duration(device.ExpiresIn) * time.Second)})
 	verification := device.VerificationURIComplete
 	if verification == "" {
 		verification = device.VerificationURI
 	}
+	if !validSubscriptionURL(verification, u.Protocol) || device.UserCode == "" {
+		httpx.Error(w, 502, "设备授权服务没有返回有效的验证地址或设备码")
+		return
+	}
+	device.ExpiresIn = min(device.ExpiresIn, 3600)
+	loginID := h.registerModelLogin(r, u, modelAuthLogin{Kind: "device", DeviceCode: device.DeviceCode, TokenURL: tokenURL, ClientID: clientID, Flow: &subscriptionFlow{interval: device.Interval}}, device.ExpiresIn)
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": "device", "status": "pending", "userCode": device.UserCode, "verificationUrl": verification, "interval": device.Interval, "expiresIn": device.ExpiresIn})
 }
 func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !requireProviderAdmin(w, r) {
 		return
 	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
-	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
+	u, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -511,13 +526,26 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := rawLogin.(modelAuthLogin)
-	if login.TenantID != p.TenantID || login.UpstreamID != id {
+	if !login.matches(r, u) || (login.Kind != "device" && login.Kind != "sdk") {
 		httpx.Error(w, http.StatusNotFound, "login not found")
 		return
 	}
 	if h.store.now().After(login.ExpiresAt) {
-		modelAuthLogins.Delete(b.LoginID)
+		login.close(b.LoginID)
 		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": "login expired"})
+		return
+	}
+	if !login.Flow.busy.TryLock() {
+		httpx.Error(w, 409, "正在确认本次登录")
+		return
+	}
+	defer login.Flow.busy.Unlock()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(login.Flow.ctx, cancel)
+	defer stop()
+	if login.Protocol == "codex" || login.Protocol == "cursor" {
+		h.pollSubscription(w, r.WithContext(ctx), u, cfg, b.LoginID, login)
 		return
 	}
 	tokenURL, clientID := login.TokenURL, login.ClientID
@@ -530,10 +558,6 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	key := p.TenantID + ":" + id
-	modelAuthPolls.Store(key, cancel)
-	defer modelAuthPolls.Delete(key)
 	form := url.Values{"grant_type": []string{"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": []string{login.DeviceCode}, "client_id": []string{clientID}}
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, tokenTarget.String(), strings.NewReader(form.Encode()))
 	if e != nil {
@@ -555,44 +579,33 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var oauthErr map[string]any
 		_ = json.Unmarshal(raw, &oauthErr)
-		errCode := fmt.Sprint(oauthErr["error"])
+		errCode, _ := oauthErr["error"].(string)
 		if errCode == "authorization_pending" || errCode == "slow_down" {
-			httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "pending", "interval": 5})
+			if errCode == "slow_down" {
+				login.Flow.interval += 5
+			}
+			httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "pending", "interval": login.Flow.interval})
 			return
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": errCode})
+		login.close(b.LoginID)
+		httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "error", "error": "设备授权被拒绝或已过期，请重新登录。"})
 		return
 	}
-	var token map[string]any
+	var token subscriptionToken
 	if json.Unmarshal(raw, &token) != nil {
 		httpx.Error(w, 502, "invalid token response")
 		return
 	}
-	for _, k := range []string{"access_token", "refresh_token"} {
-		if v, ok := token[k]; ok {
-			cfg[map[string]string{"access_token": "accessToken", "refresh_token": "refreshToken"}[k]] = v
-		}
-	}
-	if e = h.protectUpstreamCredential(p.TenantID, id, cfg); e != nil {
-		statusErr(w, e)
-		return
-	}
-	cfgRaw, _ := json.Marshal(cfg)
-	e = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=?", p.TenantID, id).Updates(map[string]any{"config_json": string(cfgRaw), "status": "ready", "last_error": nil, "updated_at": runtimeTimeString(h.store.now())}).Error
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	modelAuthLogins.Delete(b.LoginID)
-	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "complete"})
+	h.finishSubscription(w, r, u, cfg, b.LoginID, login, token)
 }
 func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !requireProviderAdmin(w, r) {
 		return
 	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
-	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
+	u, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -602,43 +615,7 @@ func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	if encoded, ok := b["credentialsJson"].(string); ok && strings.TrimSpace(encoded) != "" {
-		var supplied map[string]any
-		if json.Unmarshal([]byte(encoded), &supplied) != nil {
-			httpx.Error(w, http.StatusBadRequest, "invalid credentials JSON")
-			return
-		}
-		for key, value := range supplied {
-			b[key] = value
-		}
-	}
-	if token, ok := b["setupToken"].(string); ok && token != "" {
-		b["apiKey"] = token
-	}
-	if code, ok := b["code"].(string); ok && code != "" {
-		b["accessToken"] = code
-	}
-	for _, k := range []string{"apiKey", "accessToken", "refreshToken", "clientSecret"} {
-		if v, ok := b[k]; ok {
-			cfg[k] = v
-		}
-	}
-	if e = h.protectUpstreamCredential(p.TenantID, id, cfg); e != nil {
-		statusErr(w, e)
-		return
-	}
-	raw, _ := json.Marshal(cfg)
-	e = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=?", p.TenantID, id).Updates(map[string]any{"config_json": string(raw), "status": "ready", "last_error": nil, "updated_at": runtimeTimeString(h.store.now())}).Error
-	if e != nil {
-		statusErr(w, e)
-		return
-	}
-	loginID, _ := b["loginId"].(string)
-	kind := "paste"
-	if loginID == "" {
-		loginID = h.store.id()
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": loginID, "kind": kind, "status": "complete"})
+	h.submitSubscription(w, r, u, cfg, b)
 }
 func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
 	if !requireProviderAdmin(w, r) {
@@ -646,7 +623,6 @@ func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
-	key := p.TenantID + ":" + id
 	var b struct {
 		LoginID string `json:"loginId"`
 	}
@@ -654,13 +630,10 @@ func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
 	if b.LoginID != "" {
 		if rawLogin, ok := modelAuthLogins.Load(b.LoginID); ok {
 			login := rawLogin.(modelAuthLogin)
-			if (login.TenantID == p.TenantID && login.UpstreamID == id) || h.store.now().After(login.ExpiresAt) {
-				modelAuthLogins.Delete(b.LoginID)
+			if login.TenantID == p.TenantID && login.UpstreamID == id && login.Actor == subscriptionActor(r) {
+				login.close(b.LoginID)
 			}
 		}
-	}
-	if v, ok := modelAuthPolls.Load(key); ok {
-		v.(context.CancelFunc)()
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "cancelled"})
 }
@@ -670,18 +643,35 @@ func (h *handler) modelAuthLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	id := chi.URLParam(r, "id")
-	_, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
+	u, cfg, e := h.modelAuthConfig(r.Context(), p.TenantID, id)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	delete(cfg, "credentialEnc")
+	delete(cfg, "oauthExpiresAt")
+	modelAuthLogins.Range(func(key, value any) bool {
+		login := value.(modelAuthLogin)
+		if login.TenantID == p.TenantID && login.UpstreamID == id {
+			login.close(key.(string))
+		}
+		return true
+	})
 	for _, key := range modelCredentialKeys {
 		delete(cfg, key)
 		cfg["has"+strings.ToUpper(key[:1])+key[1:]] = false
 	}
 	raw, _ := json.Marshal(cfg)
-	e = h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=?", p.TenantID, id).Updates(map[string]any{"config_json": string(raw), "status": "auth_required", "updated_at": runtimeTimeString(h.store.now())}).Error
+	status := "auth_required"
+	if u.Status == "disabled" {
+		status = u.Status
+	}
+	result := h.deps.Gorm.WithContext(r.Context()).Model(&models.ModelUpstream{}).Where("tenant_id=? AND id=? AND config_json=? AND status=?", p.TenantID, id, string(u.Config), u.Status).Updates(map[string]any{"config_json": string(raw), "status": status, "updated_at": runtimeTimeString(h.store.now())})
+	if result.Error == nil && result.RowsAffected != 1 {
+		httpx.Error(w, 409, "登录配置已改变，请刷新后重试")
+		return
+	}
+	e = result.Error
 	if e != nil {
 		statusErr(w, e)
 		return

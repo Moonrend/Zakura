@@ -435,7 +435,7 @@ export const MODEL_UPSTREAM_PROTOCOL_META: Record<
   },
   cursor: {
     name: "Cursor",
-    description: "浏览器登录官方 SDK，按 Agent harness 调用",
+    description: "浏览器登录 Cursor 官方 SDK，支持纯文本对话",
     fields: [],
     keywords: ["cursor", "composer", "订阅"],
     group: "agent",
@@ -443,11 +443,11 @@ export const MODEL_UPSTREAM_PROTOCOL_META: Record<
   },
   "gemini-cli": {
     name: "Gemini CLI",
-    description: "粘贴本机 oauth_creds，走 Code Assist",
+    description: "使用 Google 登录或导入 Gemini CLI 凭据，走 Code Assist",
     fields: [],
     keywords: ["gemini", "google", "code assist", "订阅"],
     group: "agent",
-    authKind: "paste",
+    authKind: "pkce",
   },
   "grok-build": {
     name: "Grok Build",

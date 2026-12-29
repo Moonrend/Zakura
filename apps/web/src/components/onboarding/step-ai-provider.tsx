@@ -887,6 +887,7 @@ export function StepAiProvider({
               <div className="rounded-xl bg-surface-2 p-4">
                 {subUpstream && subUpstream.protocol === selectedSubProtocol ? (
                   <UpstreamAuthPanel
+                    protocol={subUpstream.protocol}
                     upstreamId={subUpstream.id}
                     authKind={
                       subUpstream.meta?.authKind ??
