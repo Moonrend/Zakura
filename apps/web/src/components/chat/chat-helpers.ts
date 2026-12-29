@@ -15,6 +15,7 @@ import type {
   AcpRuntimeStatus,
   CloudAgentEvent,
 } from "@zakura/shared";
+import { describeAcpRuntimeError } from "@/lib/acp-auth-errors";
 import {
   SESSION_KIND_LABELS,
   type ChatModelOption,
@@ -573,6 +574,26 @@ export function mergeAcpRuntime(
     reasoning,
     ...(availableCommands ? { availableCommands } : {}),
   };
+}
+
+export type AcpComposerBar = { text: string; needsLogin: boolean; failed: boolean };
+
+/**
+ * The bar above the composer only asks for what the user must do: sign in, or
+ * retry after a failure. Starting, closed and reconnecting Agents stay silent,
+ * because sending a message starts or takes over the Agent by itself.
+ */
+export function acpComposerBar(
+  runtime: ChatAcpRuntimeView | null,
+  opts: { label: string; detail?: string | null; signingIn?: boolean; reconnectError?: string | null },
+): AcpComposerBar | null {
+  const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required");
+  const failure = opts.reconnectError
+    ?? (runtime?.state === "error" && !needsLogin ? describeAcpRuntimeError(runtime.error ?? "") : null);
+  const text = opts.detail
+    || (opts.signingIn || needsLogin ? `${opts.label} 需要登录` : null)
+    || (failure === null ? null : failure ? `Agent 启动失败：${failure}` : "Agent 启动失败");
+  return text ? { text, needsLogin, failed: failure !== null } : null;
 }
 
 export function shouldReportAcpStartupError(

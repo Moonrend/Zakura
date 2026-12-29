@@ -111,7 +111,7 @@ import {
 import { CodexDevicePanel } from "@/components/space-acp-panel";
 import { acpAdapterId } from "@zakura/shared";
 import { replayACPHistory } from "@/lib/acp-history";
-import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning, describeAcpRuntimeError } from "@/lib/acp-auth-errors";
+import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning } from "@/lib/acp-auth-errors";
 import { grokVerificationLink, loginFailure, watchAcpLogin } from "@/lib/acp-login";
 import {
   buildConversationTurns,
@@ -209,6 +209,7 @@ import {
   latestCompaction,
   latestMeasuredPromptTokens,
   buildContextWindowInfo,
+  acpComposerBar,
   mergeAcpRuntime,
   shouldReportAcpStartupError,
   isLikelyAcpImageUpgradeError,
@@ -249,6 +250,8 @@ export function ChatApp() {
     acpMode: undefined as string | undefined,
     acpModel: undefined as string | undefined,
     acpReasoning: undefined as string | undefined,
+    acpReconnect: false,
+    runActive: false,
   });
   const [botThreadId, setBotThreadId] = useState<string | null>(null);
   // The filtered Agent sidebar may not include Bot sessions, even when viewing one.
@@ -416,8 +419,17 @@ export function ChatApp() {
     cancelling: boolean;
   } | null>(null);
   const [acpRetry, setAcpRetry] = useState<{ methodId?: string; allowed: boolean } | null>(null);
+  const [acpReconnecting, setAcpReconnecting] = useState(false);
+  const [acpReconnectError, setAcpReconnectError] = useState<string | null>(null);
+  const acpReconnectRef = useRef<{ sid: string; done: Promise<boolean> } | null>(null);
   const acpRouteWarning = describeAcpRouteWarning(acpRuntime?.routeWarning);
   const acpLoginLink = grokVerificationLink(acpLogin?.attempt.verificationUri);
+  const acpBar = acpComposerBar(acpRuntime, {
+    label: acpRuntimes.find((r) => r.id === draftRuntimeId)?.label ?? "Agent",
+    detail: acpAuthDetail,
+    signingIn: Boolean(acpLogin),
+    reconnectError: acpReconnectError,
+  });
   const acpPreparingProfileIdRef = useRef<string | null>(null);
   acpPreparingProfileIdRef.current = acpPreparingProfileId;
   const acpControlPendingRef = useRef(acpControlPending);
@@ -432,6 +444,8 @@ export function ChatApp() {
     setAcpAuthPending(false);
     setAcpLogin(null);
     setAcpRetry(null);
+    setAcpReconnecting(false);
+    setAcpReconnectError(null);
     return () => {
       acpAuthRefreshRef.current += 1;
       acpAuthRequest.current?.abort();
@@ -440,13 +454,11 @@ export function ChatApp() {
   }, [agentId, sessionId]);
 
   const [acpCheck, setAcpCheck] = useState(0);
-  const [acpNotice, setAcpNotice] = useState<string | null>(null);
   const acpRevision = useRef(0);
   const acpStarting = acpRuntime?.state === "starting";
   // A live runtime update supersedes any status read already in flight. Check
   // once on entry, then back off while starting rather than polling forever at 1 Hz.
   useEffect(() => {
-    setAcpNotice(null);
     if (!agentId || !sessionId || sessionAgentId !== agentId || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
     let cancelled = false;
     let timer: number | undefined;
@@ -460,15 +472,11 @@ export function ChatApp() {
         setAcpRuntime(prev => mergeAcpRuntime(prev, status, { authoritative: true }));
         if (status.state !== "starting") {
           setAcpPreparingProfileId(null);
-          setAcpNotice(null);
           if (shouldReportAcpStartupError(status) && isLikelyAcpImageUpgradeError(status.error)) notifyAcpStartFailed();
           return;
         }
-        setAcpNotice(attempt >= 3 ? "Agent 仍在启动，可继续编辑或重新检查。" : null);
       } catch {
-        if (cancelled || revision !== acpRevision.current) return;
-        setAcpNotice("无法确认 Agent 状态，请检查连接。");
-        if (attempt >= 3) return;
+        if (cancelled || revision !== acpRevision.current || attempt >= 3) return;
       }
       timer = window.setTimeout(() => void poll(attempt + 1), Math.min(15000, 1200 * 2 ** attempt));
     };
@@ -507,11 +515,11 @@ export function ChatApp() {
       const { runtime, signedIn } = await checkAcpAccount(aid, sid, true, controller.signal);
       if (!current()) return;
       acpRevision.current++;
-      setAcpNotice(null);
       setAcpPreparingProfileId(null);
       setAcpRuntime(prev => mergeAcpRuntime(prev, { ...runtime, mcpReconnectRequired: false }, { authoritative: true }));
       setAcpLogin(null);
       setAcpAuthTerminal(null);
+      setAcpReconnectError(null);
       // A successful explicit reconnect has passed the server's profile fence.
       setAcpRetry(null);
       if (signedIn === true) {
@@ -533,33 +541,49 @@ export function ChatApp() {
     }
   }
 
-  async function handleAcpReconnect(afterLogin = false) {
+  // Resolves to whether the server replaced the process. A send that needs the
+  // Agent joins a reconnect already in flight instead of racing it.
+  function handleAcpReconnect(afterLogin = false): Promise<boolean> {
     const aid = agentId;
     const sid = sessionIdRef.current;
-    if (!aid || !sid || (acpAuthPending && !afterLogin)) return;
+    const inFlight = acpReconnectRef.current;
+    if (inFlight && inFlight.sid === sid) return inFlight.done;
+    if (!aid || !sid || (acpAuthPending && !afterLogin)) return Promise.resolve(false);
     const generation = ++acpAuthRefreshRef.current;
     const current = () => generation === acpAuthRefreshRef.current
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     setAcpAuthPending(true);
-    setAcpAuthDetail("正在以当前身份重连 Agent…");
-    try {
-      const status = await reconnectAcpRuntime(aid, sid);
-      if (current()) {
-        acpRevision.current++;
-        if (status.state === "starting") setAcpCheck(n => n + 1);
-        else {
-          setAcpLogin(null);
-          setAcpRetry(null);
+    setAcpReconnecting(true);
+    setAcpReconnectError(null);
+    const entry = { sid, done: Promise.resolve(false) };
+    entry.done = (async () => {
+      try {
+        const status = await reconnectAcpRuntime(aid, sid);
+        if (current()) {
+          acpRevision.current++;
+          if (status.state === "starting") setAcpCheck(n => n + 1);
+          else {
+            setAcpLogin(null);
+            setAcpRetry(null);
+          }
+          // The replacement process carries a fresh tool grant.
+          setAcpRuntime((prev) => mergeAcpRuntime(prev, { ...status, mcpReconnectRequired: false }, { authoritative: true }));
+          setAcpAuthDetail(null);
         }
-        // The replacement process carries a fresh tool grant.
-        setAcpRuntime((prev) => mergeAcpRuntime(prev, { ...status, mcpReconnectRequired: false }, { authoritative: true }));
-        setAcpAuthDetail(null);
+        return true;
+      } catch (error) {
+        if (current()) setAcpReconnectError(describeAcpAuthError(error));
+        return false;
+      } finally {
+        if (acpReconnectRef.current === entry) {
+          acpReconnectRef.current = null;
+          setAcpReconnecting(false);
+        }
+        if (current()) setAcpAuthPending(false);
       }
-    } catch (error) {
-      if (current()) setAcpAuthDetail(describeAcpAuthError(error));
-    } finally {
-      if (current()) setAcpAuthPending(false);
-    }
+    })();
+    acpReconnectRef.current = entry;
+    return entry.done;
   }
 
   async function handleAcpClose() {
@@ -570,15 +594,15 @@ export function ChatApp() {
     const current = () => generation === acpAuthRefreshRef.current
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     setAcpAuthPending(true);
-    setAcpAuthDetail("正在关闭 Agent 进程…");
+    setAcpAuthDetail("正在关闭 Agent…");
     try {
       const status = await closeAcpRuntime(aid, sid);
       if (current()) {
         acpRevision.current++;
-        setAcpNotice(null);
         setAcpPreparingProfileId(null);
         setAcpRuntime(status);
-        setAcpAuthDetail("Agent 进程已关闭，对话、凭据和队列已保留；需要时请显式重新连接。");
+        setAcpAuthDetail(null);
+        toast.success("Agent 已关闭，下次发消息时会自动启动");
       }
     } catch (error) {
       if (current()) setAcpAuthDetail(error instanceof Error ? error.message : String(error));
@@ -845,20 +869,26 @@ export function ChatApp() {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
 
-  // Returning to the tab rereads the runtime. The server renews the tool grant
-  // for the original login, and a lapsed one surfaces before the next message.
+  // Coming back to the chat rereads the runtime. The server renews the tool
+  // grant for the original login, and a grant held elsewhere is known before
+  // the next send takes it over.
   const acpLive = acpRuntime?.state === "idle" || acpRuntime?.state === "active";
   useEffect(() => {
     if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || !acpLive) return;
-    const onVisible = () => {
+    const refresh = () => {
       if (document.visibilityState === "visible") setAcpCheck(n => n + 1);
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
   }, [agentId, sessionId, draftRuntimeId, acpLive]);
 
   // A lapsed grant reconnects once on the user's behalf. A grant held by another
-  // login keeps the explicit button, so two devices never evict each other.
+  // login waits for a send from this one, so an idle tab never evicts a device
+  // that is still in use.
   const acpAutoReconnectRef = useRef<string | null>(null);
   useEffect(() => {
     if (!acpRuntime?.mcpGrantExpired) {
@@ -1127,6 +1157,8 @@ export function ChatApp() {
     acpMode: acpRuntime?.modes?.currentId,
     acpModel: acpRuntime?.models?.currentId,
     acpReasoning: acpRuntime?.reasoning?.current,
+    acpReconnect: Boolean(acpRuntime?.mcpReconnectRequired),
+    runActive,
   };
   useEffect(() => {
     setRemoteFlash({});
@@ -1491,12 +1523,13 @@ export function ChatApp() {
       if (ev.seq <= seqRef.current) return;
       seqRef.current = ev.seq;
       if (ev.type === "queue.authorization_required") {
-        setAcpAuthDetail("排队消息的原授权已无法确认；请移除该消息，再以当前身份重新发送。重连不会自动重发。");
+        setAcpAuthDetail("排队中的消息已失效，请删除后重新发送。");
       }
       if (ev.type === "acp.runtime.updated") {
         const payload = ev.payload as ChatAcpAuthStatus;
         acpRevision.current++;
-        setAcpNotice(null);
+        // Any newer server state supersedes the outcome of an earlier reconnect.
+        setAcpReconnectError(null);
         if (payload.state === "starting") setAcpCheck(n => n + 1);
         setAcpRuntime((prev) => mergeAcpRuntime(prev, payload, { authoritative: true }));
         if (payload.state !== "starting") setAcpPreparingProfileId(null);
@@ -1579,7 +1612,6 @@ export function ChatApp() {
         }
         if (p.acpState || p.acpError) {
           acpRevision.current++;
-          setAcpNotice(null);
           if (p.acpState === "starting") setAcpCheck(n => n + 1);
         }
         if (p.acpError) {
@@ -3394,6 +3426,13 @@ export function ChatApp() {
           if (!current()) throw new Error("对话已切换，消息未发送");
         }
       }
+      // Sending from this login takes the Agent over, so nobody reconnects by hand.
+      const live = liveRef.current;
+      if (live.runtimeId !== ZAKURA_RUNTIME_ID && sid === sessionIdRef.current
+        && (acpReconnectRef.current?.sid === sid || (live.acpReconnect && !live.runActive))) {
+        if (!(await handleAcpReconnect())) throw new Error("Agent 启动失败，消息未发送");
+        if (!current()) throw new Error("对话已切换，消息未发送");
+      }
       submitted = true;
       const res = await sendCloudMessage(
         agentId,
@@ -4474,18 +4513,17 @@ export function ChatApp() {
           {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpRouteWarning && (
             <p role="status" className="mx-auto mb-2 max-w-3xl break-words text-xs text-amber-700 dark:text-amber-300">{acpRouteWarning}</p>
           )}
-          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID
-            && (acpNotice || acpRuntime?.authRequired || acpRuntime?.state === "auth_required" || acpRuntime?.state === "closed" || acpRuntime?.state === "error" || acpRuntime?.mcpReconnectRequired || acpAuthDetail || acpLogin) && (
+          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpBar && (
             <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="text-muted-foreground" role="status">{acpAuthDetail || acpNotice || (acpRuntime?.mcpReconnectRequired ? "工具授权已失效，请以当前身份重新连接。" : (acpRuntime?.error ? describeAcpRuntimeError(acpRuntime.error) : null) || (acpRuntime?.state === "closed" ? "Agent 已关闭" : acpRuntime?.state === "error" ? "Agent 启动失败" : "Agent 需要认证"))}</span>
+                <span className="text-muted-foreground" role="status">{acpBar.text}</span>
                 {acpLogin ? <>
                   {!acpLogin.cancelling && acpLoginLink && <a className="underline" href={acpLoginLink} target="_blank" rel="noreferrer">打开登录页面</a>}
                   {!acpLogin.cancelling && acpLogin.attempt.userCode && <span>设备码 <code className="select-all">{acpLogin.attempt.userCode}</code></span>}
                   {!acpAuthPending && <Button type="button" variant="outline" size="sm" onClick={() => void handleAcpAuthentication(acpLogin.method, "poll")}>重试查询</Button>}
                   <Button type="button" variant="ghost" size="sm" disabled={acpLogin.cancelling}
                     onClick={() => void handleAcpAuthentication(acpLogin.method, "cancel")}>取消登录</Button>
-                </> : (acpRuntime?.authMethods ?? [])
+                </> : acpBar.needsLogin ? (acpRuntime?.authMethods ?? [])
                   .filter((method) => !method.type || method.type === "agent" || method.type === "terminal")
                   .map((method) => (
                     <Button key={method.id} type="button" variant="ghost" size="sm"
@@ -4494,25 +4532,13 @@ export function ChatApp() {
                       onClick={() => void handleAcpAuthentication(method)}>
                       {acpRetry?.allowed && acpRetry.methodId === method.id ? "重试登录 · " : ""}{method.name}{method.type === "terminal" ? " · 终端" : ""}
                     </Button>
-                  ))}
-                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                  disabled={acpAuthPending || runActive || sending}
-                  title="使用当前身份重新连接 Agent 并检查账号状态"
-                  onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>
-                  {acpAuthPending ? <Loader2 className="size-3 animate-spin" /> : null}重新检查登录
-                </Button>
-                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                  disabled={acpAuthPending || Boolean(activeRunId) || sending}
-                  title="关闭旧进程，以当前身份重载会话；不会自动重发队列消息"
-                  onClick={() => void handleAcpReconnect()}>
-                  重新连接
-                </Button>
-                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-                  disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"}
-                  title="仅关闭当前 Agent 进程，保留对话、凭据和队列；不会重新启动"
-                  onClick={() => void handleAcpClose()}>
-                  关闭进程
-                </Button>
+                  )) : acpBar.failed ? (
+                  <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                    disabled={acpAuthPending || Boolean(activeRunId) || sending}
+                    onClick={() => void handleAcpReconnect()}>
+                    {acpReconnecting ? <Loader2 className="size-3 animate-spin" /> : null}重试
+                  </Button>
+                ) : null}
               </div>
               {acpAdapterId(draftRuntimeId) === "codex"
                 && (acpRuntime?.authRequired
@@ -4563,7 +4589,7 @@ export function ChatApp() {
               Boolean(openingKey) || preparingDraft || Boolean(sessionId && !isNewSession) || Boolean(acpPreparingProfileId)
             }
             runtimeLoading={
-              ((Boolean(acpPreparingProfileId) || acpStarting) && !acpNotice)
+              Boolean(acpPreparingProfileId) || acpStarting || acpReconnecting
               || Boolean(acpControlPending)
             }
             runtimeDisabledHint={

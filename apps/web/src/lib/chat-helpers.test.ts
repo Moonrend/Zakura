@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  acpComposerBar,
   ALL_SESSION_KINDS,
   DEFAULT_VISIBLE_KINDS,
   isAllVisibleKinds,
@@ -305,6 +306,19 @@ test("a route warning survives deltas even when idle, and clears on a fresh snap
   assert.equal(mergeAcpRuntime(view, { state: "active" }).routeWarning, "model unavailable");
   assert.equal(mergeAcpRuntime(view, { routeWarning: "" }).routeWarning, undefined);
   assert.equal(mergeAcpRuntime(view, { state: "idle" }, { authoritative: true }).routeWarning, undefined);
+});
+
+test("the ACP composer bar stays hidden unless the user must sign in or retry", () => {
+  const opts = { label: "Codex" };
+  for (const runtime of [null, { state: "starting" as const }, { state: "closed" as const }, { state: "idle" as const, mcpReconnectRequired: true, mcpGrantExpired: true }, { state: "idle" as const, mcpReconnectRequired: true }]) {
+    assert.equal(acpComposerBar(runtime, opts), null);
+  }
+  assert.deepEqual(acpComposerBar({ state: "auth_required" }, opts), { text: "Codex 需要登录", needsLogin: true, failed: false });
+  assert.deepEqual(acpComposerBar({ state: "idle" }, { ...opts, signingIn: true }), { text: "Codex 需要登录", needsLogin: false, failed: false });
+  assert.deepEqual(acpComposerBar({ state: "error", error: "spawn failed" }, opts), { text: "Agent 启动失败：spawn failed", needsLogin: false, failed: true });
+  assert.deepEqual(acpComposerBar({ state: "error" }, opts), { text: "Agent 启动失败", needsLogin: false, failed: true });
+  assert.deepEqual(acpComposerBar({ state: "idle" }, { ...opts, reconnectError: "运行节点离线" }), { text: "Agent 启动失败：运行节点离线", needsLogin: false, failed: true });
+  assert.equal(acpComposerBar({ state: "idle" }, { ...opts, detail: "排队中的消息已失效，请删除后重新发送。" })?.text, "排队中的消息已失效，请删除后重新发送。");
 });
 
 test("MCP reconnect flags follow explicit server answers and survive snapshots without them", () => {
