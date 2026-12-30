@@ -37,7 +37,10 @@ func TunnelDialer(endpoint string, cfg *tls.Config) func(context.Context, string
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		client := &http.Client{Transport: &http.Transport{Proxy: sys.LoopbackAwareProxy}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		ws, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: client})
+		ws, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: client})
+		if errors.Is(err, websocket.ErrBadStatus) && resp != nil {
+			return nil, transport.UpgradeRefused(resp.StatusCode)
+		}
 		if err != nil {
 			return nil, err
 		}

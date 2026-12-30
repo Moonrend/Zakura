@@ -5,10 +5,14 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -18,6 +22,12 @@ import (
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
+
+// The control plane pings every 20 seconds. A proxy, TUN device or NAT can
+// keep a dead path open indefinitely, so a silent hub ends the connection.
+var idleTimeout = 45 * time.Second
+
+var errIdle = errors.New("hub idle timeout")
 
 type Config struct {
 	DeviceTLS *tls.Config
@@ -40,7 +50,7 @@ func Loop(ctx context.Context, cfg Config) {
 			backoff = time.Second
 		}
 		if err != nil {
-			log.Printf("zakura-agent: 连接断开 (%T)，%s 后重试", err, backoff)
+			log.Printf("zakura-agent: 连接断开 (%s)，%s 后重试", disconnectReason(err), backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -51,6 +61,38 @@ func Loop(ctx context.Context, cfg Config) {
 			backoff *= 2
 		}
 	}
+}
+
+// Library errors can embed request URLs, so log only the failure class.
+func disconnectReason(err error) string {
+	var refused transport.UpgradeRefused
+	var errno syscall.Errno
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var op *net.OpError
+	var netErr net.Error
+	var closed *websocket.CloseError
+	switch {
+	case errors.Is(err, errIdle):
+		return fmt.Sprintf("%s 内未收到服务端消息", idleTimeout)
+	case errors.As(err, &refused):
+		return fmt.Sprintf("握手被拒绝 HTTP %d", int(refused))
+	case errors.As(err, &errno):
+		return errno.Error()
+	case errors.As(err, &dns):
+		return "DNS 解析失败"
+	case errors.As(err, &cert):
+		return "服务端证书校验失败"
+	case errors.As(err, &op) && op.Op == "remote error" && op.Err != nil:
+		return op.Err.Error() // a TLS alert from the peer
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "超时"
+	case errors.As(err, &closed) && closed.Code != websocket.CloseAbnormalClosure:
+		return fmt.Sprintf("服务端关闭连接 %d", closed.Code)
+	case errors.As(err, &closed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
+		return "连接被关闭"
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func connectOnce(ctx context.Context, cfg Config) error {
@@ -73,7 +115,10 @@ func connectOnce(ctx context.Context, cfg Config) error {
 			return err
 		}
 	}
-	c, _, err := dialer.DialContext(ctx, u, hdr)
+	c, resp, err := dialer.DialContext(ctx, u, hdr)
+	if errors.Is(err, websocket.ErrBadHandshake) && resp != nil {
+		return transport.UpgradeRefused(resp.StatusCode)
+	}
 	if err != nil {
 		return err
 	}
@@ -132,8 +177,15 @@ func connectOnce(ctx context.Context, cfg Config) error {
 	}()
 	c.SetReadLimit(16 << 20)
 	for {
+		deadline := time.Now().Add(idleTimeout)
+		_ = c.SetReadDeadline(deadline)
 		_, data, err := c.ReadMessage()
 		if err != nil {
+			// Through the tunnel, an expired deadline surfaces as a canceled
+			// relay read rather than a timeout error.
+			if !time.Now().Before(deadline) {
+				return errIdle
+			}
 			return err
 		}
 		var msg rpc.Msg

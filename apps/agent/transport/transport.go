@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -39,6 +40,14 @@ func ValidDownload(raw string) bool {
 		}
 	}
 	return true
+}
+
+// UpgradeRefused is a rejected WebSocket upgrade. Unlike library errors, it
+// never includes the request URL, so it is safe to log.
+type UpgradeRefused int
+
+func (status UpgradeRefused) Error() string {
+	return "websocket upgrade refused: HTTP " + strconv.Itoa(int(status))
 }
 
 func BaseURL(raw string) (*url.URL, error) {
