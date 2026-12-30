@@ -13,7 +13,7 @@ import {
   ScrollText,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -24,11 +24,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { hostOf } from "@/lib/tool-result";
 import type {
@@ -60,21 +56,19 @@ function SourceActions({
   return (
     <div className="flex flex-wrap gap-1.5">
       {item.path && onOpenFile ? (
-        <Button size="xs" variant="outline" onClick={() => onOpenFile(item.path!)}>
-          <FolderOpen data-icon="inline-start" />
+        <Button size="compact" variant="secondary" leadingIcon={FolderOpen} onClick={() => onOpenFile(item.path!)}>
           打开文件
         </Button>
       ) : null}
       {item.url ? (
-        <a
-          href={item.url}
-          target="_blank"
-          rel="noreferrer"
-          className={cn(buttonVariants({ size: "xs", variant: "outline" }))}
+        <Button
+          size="compact"
+          variant="secondary"
+          leadingIcon={ExternalLink}
+          render={<a href={item.url} target="_blank" rel="noreferrer" />}
         >
-          <ExternalLink data-icon="inline-start" />
           打开链接
-        </a>
+        </Button>
       ) : null}
     </div>
   );
@@ -82,11 +76,9 @@ function SourceActions({
 
 function SourceItem({
   item,
-  index,
   onOpenFile,
 }: {
   item: CloudAgentContextSourceItem;
-  index: number;
   onOpenFile?: (path: string) => void;
 }) {
   const meta = KIND_META[item.kind] ?? KIND_META.other;
@@ -97,8 +89,7 @@ function SourceItem({
 
   return (
     <div
-      style={{ animationDelay: `${Math.min(index, 8) * 30}ms` }}
-      className="animate-rise overflow-hidden rounded-lg border border-border/40 transition-colors duration-200 ease-fluid hover:border-border"
+      className="overflow-hidden rounded-lg border border-border/40 transition-colors duration-200 ease-fluid hover:border-border"
     >
       <button
         type="button"
@@ -111,19 +102,13 @@ function SourceItem({
           !hasBody && "cursor-default",
         )}
       >
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center text-muted-foreground">
           {domain ? <Favicon domain={domain} className="size-4" /> : <Icon className="size-3.5" />}
         </span>
         <span className="min-w-0 flex-1 space-y-1">
           <span className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="secondary" className="font-normal">
-              {meta.label}
-            </Badge>
-            {item.layer ? (
-              <Badge variant="outline" className="font-normal">
-                {item.layer}
-              </Badge>
-            ) : null}
+            <Badge size="compact">{meta.label}</Badge>
+            {item.layer ? <span className="text-[11px] text-muted-foreground">{item.layer}</span> : null}
           </span>
           <span className="block truncate text-sm text-foreground">{item.title}</span>
           {item.path ? (
@@ -183,23 +168,16 @@ export function AnswerSourcesTrigger({
 }) {
   if (count <= 0) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 gap-1 px-2 text-muted-foreground"
-            aria-label={`来源 ${count}`}
-            onClick={onClick}
-          />
-        }
+    <Tooltip content="查看来源">
+      <Button
+        size="compact"
+        variant="ghost"
+        leadingIcon={Library}
+        aria-label={`来源 ${count}`}
+        onClick={onClick}
       >
-        <Library className="size-3.5" />
-        <span>来源</span>
-        <span className="tabular-nums text-muted-foreground/70">{count}</span>
-      </TooltipTrigger>
-      <TooltipContent>查看来源</TooltipContent>
+        来源<span className="ml-1 tabular-nums">{count}</span>
+      </Button>
     </Tooltip>
   );
 }
@@ -234,7 +212,6 @@ export function AnswerSourcesSheet({
                   item.id ?? item.path ?? item.url ?? `${item.kind}-${item.title}-${i}`
                 }
                 item={item}
-                index={i}
                 onOpenFile={onOpenFile}
               />
             ))}

@@ -29,15 +29,18 @@ type acpShellEligibility struct {
 type acpShellKey struct {
 	runner                                              *runnerSession // also fences disconnect/re-enrollment under the same node ID
 	tenant, space, agent, profile, image, computer, cwd string
+	scope                                               string // mounted workspace subpaths, "" for the whole workspace
 	generation                                          int64
 	fingerprint                                         [32]byte
 }
 type acpShell struct {
 	key      acpShellKey
+	subpaths []string // project-scoped mount; nil mounts the whole workspace
 	id, name string
 	remote   *remoteWorkspace
 	timer    *time.Timer
 	expires  time.Time
+	parked   time.Time // LRU order: the oldest parked slot is evicted first
 }
 type acpWarmPool struct {
 	mu      sync.Mutex
@@ -60,7 +63,7 @@ func newACPWarmPool() *acpWarmPool {
 	}
 	return &acpWarmPool{liveTTL: liveTTL, limit: min(16, max(0, n)), ttl: min(ttl, 30*time.Minute), idle: map[acpShellKey]*acpShell{}}
 }
-func (p *acpWarmPool) candidate(ctx context.Context, remote *remoteWorkspace, exec *resolvedExecution, space Space, agent Agent, sess Session, setup acpSetup, imageID, cwd string, env map[string]string, files [32]byte) *acpShell {
+func (p *acpWarmPool) candidate(ctx context.Context, remote *remoteWorkspace, exec *resolvedExecution, space Space, agent Agent, sess Session, setup acpSetup, imageID, cwd string, env map[string]string, files [32]byte, subpaths ...string) *acpShell {
 	// The entrypoint, disposable locations and absence of extra persistent
 	// volumes have been tested only for this bundled adapter.
 	if p == nil || p.limit == 0 || acpAdapterID(setup.ID) != "codex" || setup.SetupMode != "oauth" || setup.ModelProvider != "native" || acpHasNativeCredentials(setup) ||
@@ -85,7 +88,7 @@ func (p *acpWarmPool) candidate(ctx context.Context, remote *remoteWorkspace, ex
 	if err != nil {
 		return nil
 	}
-	return &acpShell{remote: remote, key: acpShellKey{runner: remote.runner, tenant: actor.TenantID, space: space.ID, agent: sess.AgentID, profile: setup.ID, image: imageID, computer: exec.computer.ID, cwd: cwd, generation: space.WorkspaceGeneration, fingerprint: sha256.Sum256(b)}}
+	return &acpShell{remote: remote, subpaths: subpaths, key: acpShellKey{runner: remote.runner, tenant: actor.TenantID, space: space.ID, agent: sess.AgentID, profile: setup.ID, image: imageID, computer: exec.computer.ID, cwd: cwd, scope: strings.Join(subpaths, "\x00"), generation: space.WorkspaceGeneration, fingerprint: sha256.Sum256(b)}}
 }
 func (s *acpShell) matches(c acpSidecarContainer) bool {
 	return s.owns(c) && c.Status == "running" && c.ACPShellHealthy
@@ -119,18 +122,46 @@ func (p *acpWarmPool) put(s *acpShell) bool {
 }
 func (p *acpWarmPool) restore(s *acpShell) bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	select {
 	case <-s.key.runner.done:
+		p.mu.Unlock()
 		return false
 	default:
 	}
-	if p.stopped || len(p.idle) >= p.limit || p.idle[s.key] != nil {
+	if p.stopped || p.limit == 0 || p.idle[s.key] != nil {
+		p.mu.Unlock()
 		return false
 	}
+	// A full pool keeps the most recently used projects: evict the oldest slot.
+	var victim *acpShell
+	if len(p.idle) >= p.limit {
+		for _, candidate := range p.idle {
+			if victim == nil || candidate.parked.Before(victim.parked) {
+				victim = candidate
+			}
+		}
+		delete(p.idle, victim.key)
+		victim.timer.Stop()
+	}
+	s.parked = time.Now()
 	p.idle[s.key] = s
 	s.timer = time.AfterFunc(time.Until(s.expires), func() { p.evict(s) })
+	p.mu.Unlock()
+	if victim != nil {
+		go p.cleanup(victim)
+	}
 	return true
+}
+
+func (p *acpWarmPool) cleanup(s *acpShell) {
+	if s.id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := cleanupWorkspaceContainer(ctx, s.key.runner, s.remote, s.id); err != nil {
+		slog.Warn("ACP empty shell cleanup unconfirmed", "container", s.id)
+	}
 }
 func (p *acpWarmPool) evict(s *acpShell) {
 	p.mu.Lock()
@@ -141,11 +172,7 @@ func (p *acpWarmPool) evict(s *acpShell) {
 	delete(p.idle, s.key)
 	s.timer.Stop()
 	p.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	if err := cleanupWorkspaceContainer(ctx, s.key.runner, s.remote, s.id); err != nil {
-		slog.Warn("ACP empty shell cleanup unconfirmed", "container", s.id)
-	}
+	p.cleanup(s)
 }
 func (p *acpWarmPool) drain(tenant string) {
 	if p == nil {
@@ -212,7 +239,11 @@ func (p *acpWarmPool) acquire(ctx context.Context, h *handler, exec *resolvedExe
 	s.name = "zakura-acp-" + hex.EncodeToString(seed[:16])
 	var c acpSidecarContainer
 	mark(true)
-	err := h.createWorkspaceSidecar(ctx, k.runner, exec, map[string]any{"name": s.name, "image": k.image, "acpShell": true, "restart": "no", "workingDir": "/workspace", "labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.acp-shell": "v1", "zakura.tenant": k.tenant, "zakura.space": k.space, "zakura.computer": k.computer}}, &c)
+	params := map[string]any{"name": s.name, "image": k.image, "acpShell": true, "restart": "no", "workingDir": "/workspace", "labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.acp-shell": "v1", "zakura.tenant": k.tenant, "zakura.space": k.space, "zakura.computer": k.computer}}
+	if len(s.subpaths) > 0 {
+		params["workspaceSubpaths"] = s.subpaths
+	}
+	err := h.createWorkspaceSidecar(ctx, k.runner, exec, params, &c)
 	if err != nil {
 		return err
 	}
@@ -234,7 +265,7 @@ func (p *acpWarmPool) acquire(ctx context.Context, h *handler, exec *resolvedExe
 // adapter and its descendants are dead. Reheat only a confirmed empty shell.
 func (p *acpWarmPool) park(ctx context.Context, s *acpShell) bool {
 	p.mu.Lock()
-	full := p.stopped || len(p.idle) >= p.limit || p.idle[s.key] != nil
+	full := p.stopped || p.limit == 0 || p.idle[s.key] != nil
 	p.mu.Unlock()
 	if full {
 		return false
@@ -306,7 +337,7 @@ func (rt *acpLiveRuntime) canReap(timer *time.Timer) bool {
 
 func (rt *acpLiveRuntime) canReapLocked(timer *time.Timer) bool {
 	return rt.idleTimer == timer && !rt.retiring.Load() && rt.quietLocked() &&
-		(rt.state["state"] == "auth_required" || rt.state["state"] == "idle" && rt.loadSupported)
+		(rt.state["state"] == "auth_required" || rt.state["state"] == "idle" && rt.restorable())
 }
 
 // Called only after the final durable run check, with authMu still held.

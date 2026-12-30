@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkError, updateActions, updateTarget, type UpdateTarget } from "./runner-updates.ts";
+import { checkError, pendingSummary, updateActions, updateDevice, updateTarget, type UpdateTarget } from "./runner-updates.ts";
 import { upgradeNodeImage, type ImageUpdateEntry, type ImageUpdateNode, type RuntimeNode } from "./runners.ts";
 
 const workspace: ImageUpdateEntry = {
@@ -50,4 +50,44 @@ test("a failed probe stays unknown and manual fallback never enters batch update
   assert.deepEqual(updateActions({ ...target, check: undefined }, true), []);
   const manual = updateActions({ ...target, check: undefined }, true, true);
   assert.deepEqual(manual.map(({ kind, entry }) => [kind, entry]), [["workspace", undefined], ["runner", undefined]]);
+});
+
+test("one 更新 checks with pull fallback, applies every pending item and verifies without pulling", async (t) => {
+  const stale = { ...check, entries: [workspace] };
+  const fresh = { ...check, hasUpdates: false, hasRunningStale: false, entries: [{ ...workspace, runningStale: false }] };
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push([url, body]);
+    if (url === "/api/system/image-updates/check") return Response.json(body.allowPullFallback ? stale : fresh);
+    return Response.json({ recreated: [] });
+  });
+  const progress: string[] = [];
+  const confirmed: string[][] = [];
+  const result = await updateDevice({ ...target, check: undefined }, true, {
+    progress: (text) => progress.push(text),
+    checked: () => {},
+    confirm: async (actions) => { confirmed.push(actions.map((item) => item.label)); return true; },
+  });
+  assert.deepEqual(result, { text: "更新完成" });
+  assert.deepEqual(confirmed, [["更新工作区"]]);
+  assert.deepEqual(calls, [
+    ["/api/system/image-updates/check", { nodeId: "one", allowPullFallback: true }],
+    ["/api/runtime-nodes/one/refresh-workspace-image", { image: workspace.image, recreateRunning: true }],
+    ["/api/system/image-updates/check", { nodeId: "one", allowPullFallback: false }],
+  ]);
+  assert.equal(progress[0], "正在检查更新…");
+  assert.equal(pendingSummary(check), "有 2 项更新：工作区镜像、设备代理");
+  assert.equal(pendingSummary(fresh), "");
+});
+
+test("an up-to-date device asks for no confirmation and a declined confirmation changes nothing", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...check, entries: [] }));
+  let asked = false;
+  const hooks = { progress: () => {}, checked: () => {}, confirm: async () => { asked = true; return false; } };
+  assert.deepEqual(await updateDevice(target, true, hooks), { text: "已是最新" });
+  assert.equal(asked, false);
+  t.mock.method(globalThis, "fetch", async () => Response.json(check));
+  assert.equal(await updateDevice(target, true, hooks), null);
+  assert.equal(asked, true);
 });

@@ -887,7 +887,31 @@ func (h *handler) resolveZakuraInteractionSource(ctx context.Context, p httpx.Pr
 		}
 		_, _ = h.store.AppendEvent(ctx, p.TenantID, agent, sourceSession, "ask_user_resolved", nil, map[string]any{"requestId": requestID, "status": status, "cancelled": cancelled})
 		return nil
-	case "approval", "form":
+	case "form":
+		// MCP elicitations of cloud runs ("mcpel_" ids) resolve here; others
+		// belong to an ACP session.
+		if !strings.HasPrefix(requestID, "mcpel_") {
+			return h.resolveZakuraACPInteraction(ctx, p, agent, sourceSession, requestID, kind, cancelled, answer)
+		}
+		action, content := "accept", map[string]any(nil)
+		if cancelled {
+			action = "cancel"
+		} else {
+			content, _ = answer["content"].(map[string]any)
+		}
+		if err := h.resolveMCPElicitation(ctx, p.TenantID, agent, sourceSession, requestID, action, content); err != nil {
+			return errors.New("Interaction source has ended or changed")
+		}
+		return nil
+	case "approval":
+		return h.resolveZakuraACPInteraction(ctx, p, agent, sourceSession, requestID, kind, cancelled, answer)
+	default:
+		return errors.New("Unknown interaction type")
+	}
+}
+
+func (h *handler) resolveZakuraACPInteraction(ctx context.Context, p httpx.Principal, agent, sourceSession, requestID, kind string, cancelled bool, answer map[string]any) error {
+	{
 		session, err := h.store.GetSession(ctx, p.TenantID, agent, sourceSession)
 		if err != nil || session.Kind != "acp" {
 			return errors.New("Interaction source has ended or changed")
@@ -913,8 +937,6 @@ func (h *handler) resolveZakuraInteractionSource(ctx context.Context, p httpx.Pr
 		}
 		_, _ = h.store.AppendEvent(ctx, p.TenantID, agent, sourceSession, resolvedType, nil, decision)
 		return nil
-	default:
-		return errors.New("Unknown interaction type")
 	}
 }
 func validEmoji(value string) bool {

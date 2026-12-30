@@ -1,33 +1,28 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Check, Copy, Loader2, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
-import { SettingsHeader, TableActions } from "@/components/settings-shell";
+import { EmptyState, PageHeader, PageShell, SettingsLoadError, TableActions, tableGroupClass } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
-} from "@/components/ui/table";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { InputCopy } from "@/components/ui/input-copy";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { SearchField } from "@/components/ui/search-field";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip } from "@/components/ui/tooltip";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
 
 type KeyRow = {
@@ -40,17 +35,20 @@ type KeyRow = {
   createdAt: string;
 };
 
+const tableBox =
+  tableGroupClass;
+
+function errMessage(err: unknown) {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export default function KeysPage() {
   const { confirm } = useConfirmDialog();
   const [rows, setRows] = useState<KeyRow[]>([]);
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [created, setCreated] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const filtered = useFuzzySearch(rows, q, { keys: ["name", "keyPrefix"] });
@@ -66,12 +64,11 @@ export default function KeysPage() {
         api<KeyRow[]>("/api/api-keys"),
         fetchSpaces().catch(() => [] as SpaceItem[]),
       ]);
-      setLoadFailed(false);
+      setLoadError("");
       setRows(keysRes);
       setSpaces(spacesRes);
     } catch (err) {
-      setLoadFailed(true);
-      toast.error(err instanceof Error ? err.message : String(err));
+      setLoadError(errMessage(err));
     } finally {
       setLoading(false);
     }
@@ -97,203 +94,214 @@ export default function KeysPage() {
         method: "DELETE",
       });
       setRows((prev) => prev.filter((item) => item.id !== row.id));
-      toast.success("密钥已撤销");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(errMessage(err));
     } finally {
       setDeletingId(null);
     }
   }
 
-  function renderScopeCell(row: KeyRow) {
+  function scopeLabel(row: KeyRow) {
     const spaceId = row.spaceId?.trim() || "";
     const scopes = (row.scopes ?? []).filter(Boolean);
     const customScopes =
       scopes.length > 0 && !scopes.includes("*") ? scopes.join(", ") : null;
 
     if (spaceId) {
-      const spaceLabel = spaceNameById.get(spaceId) ?? "名称不可用";
       return (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span>Space · {spaceLabel}</span>
-          {customScopes ? (
-            <code className="text-[13px] text-muted-foreground">{customScopes}</code>
-          ) : null}
-        </div>
+        <>
+          <span className="block">Space：{spaceNameById.get(spaceId) ?? "名称不可用"}</span>
+          {customScopes ? <code className="block font-mono text-caption">{customScopes}</code> : null}
+        </>
       );
     }
-
-    if (customScopes) {
-      return (
-        <code className="text-[13px] text-muted-foreground">{customScopes}</code>
-      );
-    }
-
-    return <span className="text-xs text-muted-foreground">整个团队</span>;
+    if (customScopes) return <code className="font-mono text-caption">{customScopes}</code>;
+    return "整个团队";
   }
 
+  const createButton = (
+    <Button leadingIcon={Plus} onClick={() => setOpen(true)}>
+      创建密钥
+    </Button>
+  );
+
   return (
-    <div className="settings-page">
-      <SettingsHeader
+    <PageShell>
+      <PageHeader
         title="API 密钥"
-        actions={
-          <Button
-            size="sm"
-            onClick={() => {
-              setCreated(null);
-              setCopied(false);
-              setName("");
-              setOpen(true);
-            }}
-          >
-            <Plus />
-            新建密钥
-          </Button>
-        }
+        description="脚本和客户端用它访问团队的 API。"
+        actions={createButton}
       />
 
       {loading ? (
         <PageLoading />
-      ) : loadFailed ? (
-        <Button variant="outline" onClick={() => void load()}>重新加载密钥</Button>
+      ) : loadError ? (
+        <SettingsLoadError label="API 密钥" error={loadError} onRetry={() => void load()} />
       ) : !rows.length ? (
-        <p className="text-sm text-muted-foreground">暂无 API 密钥</p>
+        <div className="rounded-xl border border-border bg-card">
+          <EmptyState
+            title="还没有 API 密钥"
+            description="创建一个密钥，在脚本或命令行里用它调用团队的 API。"
+            action={
+              <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => setOpen(true)}>
+                创建密钥
+              </Button>
+            }
+          />
+        </div>
       ) : (
-        <>
-          {rows.length > 5 || q ? (
+        <div className="flex flex-col gap-3">
+          {rows.length > 8 ? (
             <SearchField
+              size="compact"
               value={q}
               onValueChange={setQ}
-              placeholder="搜索 API 密钥"
-              className="max-w-sm"
+              placeholder="搜索密钥"
+              className="w-64"
             />
           ) : null}
-          <Table data-records data-actions>
-            <TableHeader>
-              <TableRow>
-                <TableHead>密钥</TableHead>
-                <TableHead>范围</TableHead>
-                <TableHead>最近使用</TableHead>
-                <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>
-                    <div className="font-medium">{r.name}</div>
-                    <code className="text-[13px] text-muted-foreground">{r.keyPrefix}…</code>
-                  </TableCell>
-                  <TableCell data-label="范围">{renderScopeCell(r)}</TableCell>
-                  <TableCell data-label="最近使用" className="text-[13px] text-muted-foreground">
-                    {r.lastUsedAt ? new Date(r.lastUsedAt).toLocaleString() : "从未使用"}
-                  </TableCell>
-                  <TableCell>
-                    <TableActions>
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        className="text-muted-foreground hover:text-destructive"
-                        disabled={deletingId === r.id}
-                        aria-label={`撤销 ${r.name}`}
-                        title="撤销"
-                        onClick={() => void revokeKey(r)}
-                      >
-                        {deletingId === r.id ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="size-3.5" />
-                        )}
-                      </Button>
-                    </TableActions>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {!filtered.length ? (
+          <div className={tableBox}>
+            <Table size="compact">
+              <TableHeader>
                 <TableRow>
-                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
-                    {`没有匹配「${q}」的密钥`}
-                  </TableCell>
+                  <TableHead>名称</TableHead>
+                  <TableHead>范围</TableHead>
+                  <TableHead className="w-44">最近使用</TableHead>
+                  <TableHead className="w-44">创建时间</TableHead>
+                  <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
                 </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-        </>
+              </TableHeader>
+              <TableBody>
+                {filtered.map((r, index) => (
+                  <TableRow key={r.id} index={index}>
+                    <TableCell>
+                      <span className="block font-medium text-foreground">{r.name}</span>
+                      <code className="block font-mono text-caption">{r.keyPrefix}…</code>
+                    </TableCell>
+                    <TableCell>{scopeLabel(r)}</TableCell>
+                    <TableCell className="tabular-nums">
+                      {r.lastUsedAt ? new Date(r.lastUsedAt).toLocaleString() : "从未使用"}
+                    </TableCell>
+                    <TableCell className="tabular-nums">{new Date(r.createdAt).toLocaleString()}</TableCell>
+                    <TableCell>
+                      <TableActions>
+                        <Tooltip content="撤销">
+                          <Button
+                            size="icon-compact"
+                            variant="ghost"
+                            loading={deletingId === r.id}
+                            aria-label={`撤销 ${r.name}`}
+                            onClick={() => void revokeKey(r)}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </Tooltip>
+                      </TableActions>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {!filtered.length ? <TableEmpty columns={5} rows={2} title={`没有匹配「${q}」的密钥`} /> : null}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <SettingsDialogContent>
+      <CreateKeyDialog open={open} onOpenChange={setOpen} onCreated={load} />
+    </PageShell>
+  );
+}
+
+function CreateKeyDialog({
+  open,
+  onOpenChange,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [created, setCreated] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setName("");
+      setCreated(null);
+      setBusy(false);
+      setError(null);
+    }
+  }, [open]);
+
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ rawKey: string }>("/api/api-keys", {
+        method: "POST",
+        json: { name: name.trim() || "api-key" },
+      });
+      setCreated(res.rawKey);
+      await onCreated();
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (created) onOpenChange(false);
+            else void submit();
+          }}
+        >
           <DialogHeader>
-            <DialogTitle>{created ? "密钥已创建" : "新建 API 密钥"}</DialogTitle>
-            <DialogDescription className={created ? undefined : "sr-only"}>
-              {created ? "密钥明文仅显示一次，请妥善保存。" : "创建新的租户 API 密钥"}
+            <DialogTitle>创建 API 密钥</DialogTitle>
+            <DialogDescription>
+              {created
+                ? "密钥只显示这一次，关闭后无法再查看。现在复制并保存好。"
+                : "起一个能认出用途的名字，比如脚本或机器的名字。"}
             </DialogDescription>
           </DialogHeader>
           {created ? (
-            <div className="space-y-3">
-              <code className="block break-all rounded-[6px] bg-muted px-3 py-3 font-mono text-xs ring-1 ring-border/65">
-                {created}
-              </code>
-              <DialogFooter className="gap-2 sm:justify-between">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(created);
-                    setCopied(true);
-                    toast.success("已复制密钥");
-                  }}
-                >
-                  {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                  {copied ? "已复制" : "复制"}
-                </Button>
-                <Button onClick={() => setOpen(false)}>完成</Button>
-              </DialogFooter>
-            </div>
+            <InputCopy label="密钥" value={created} />
           ) : (
-            <form
-              className="space-y-3"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setBusy(true);
-                try {
-                  const res = await api<{ rawKey: string }>("/api/api-keys", {
-                    method: "POST",
-                    json: { name: name.trim() || "api-key" },
-                  });
-                  setCreated(res.rawKey);
-                  setCopied(false);
-                  await load();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : String(err));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <div className="space-y-2">
-                <Label htmlFor="key-name">名称</Label>
-                <Input
-                  id="key-name"
-                  value={name}
-                  placeholder="例如 cli-script"
-                  onChange={(e) => setName(e.target.value)}
-                  autoFocus
-                />
-              </div>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+            <Field>
+              <FieldLabel htmlFor="key-name">名称</FieldLabel>
+              <Input
+                id="key-name"
+                autoFocus
+                value={name}
+                placeholder="例如 cli-script"
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+          )}
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
+          <DialogFooter>
+            {created ? (
+              <Button type="submit">完成</Button>
+            ) : (
+              <>
+                <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                   取消
                 </Button>
-                <Button type="submit" disabled={busy}>
-                  {busy ? <Loader2 className="animate-spin" /> : null}
-                  创建
+                <Button type="submit" loading={busy}>
+                  创建密钥
                 </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </SettingsDialogContent>
-      </Dialog>
-    </div>
+              </>
+            )}
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

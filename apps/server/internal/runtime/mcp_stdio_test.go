@@ -216,7 +216,7 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 			bridgeList.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": map[string]any{"tools": []any{}}})
 		default:
-			http.Error(w, "unexpected MCP method", http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
 		}
 	}))
 	defer bridgeServer.Close()
@@ -389,7 +389,7 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 		t.Fatalf("stdio environment leaked into config_json: %s", config)
 	}
 	var secretStored string
-	if err = d.DB.QueryRow(`SELECT secret_json FROM component_instances WHERE id=?`, instanceID).Scan(&secretStored); err != nil || strings.Contains(secretStored, "yes") {
+	if err = d.DB.QueryRow(`SELECT secret_json FROM component_instances WHERE id=?`, instanceID).Scan(&secretStored); err != nil || strings.Contains(secretStored, `"DEMO":"yes"`) || strings.Contains(secretStored, `"yes"`) {
 		t.Fatalf("stdio secret storage leak: %s err=%v", secretStored, err)
 	}
 	var secretEnvelope struct {

@@ -665,9 +665,16 @@ func TestH11_MFAEmailGuardAttemptCapAndWebAuthnChallengeMatch(t *testing.T) {
 	if unverifiedDel.Code != http.StatusBadRequest {
 		t.Fatalf("deleteWebAuthnCredential skipped verification: %d %s", unverifiedDel.Code, unverifiedDel.Body.String())
 	}
-	verifiedDel := secCall(t, r, http.MethodDelete, "/api/me/mfa/webauthn/wa-1", map[string]any{"password": "setup-password-123"}, session)
+	// With an authenticator enabled, the password is not enough.
+	passwordDel := secCall(t, r, http.MethodDelete, "/api/me/mfa/webauthn/wa-1", map[string]any{"password": "setup-password-123"}, session)
+	if passwordDel.Code != http.StatusBadRequest {
+		t.Fatalf("deleteWebAuthnCredential accepted password while TOTP is enabled: %d %s", passwordDel.Code, passwordDel.Body.String())
+	}
+	later := deps.Clock().Add(30 * time.Second)
+	deps.Clock = func() time.Time { return later }
+	verifiedDel := secCall(t, r, http.MethodDelete, "/api/me/mfa/webauthn/wa-1", map[string]any{"totp": totpCode(totpSetup.Secret, deps.Clock())}, session)
 	if verifiedDel.Code != http.StatusOK {
-		t.Fatalf("deleteWebAuthnCredential with password failed: %d %s", verifiedDel.Code, verifiedDel.Body.String())
+		t.Fatalf("deleteWebAuthnCredential with TOTP failed: %d %s", verifiedDel.Code, verifiedDel.Body.String())
 	}
 
 	// 4) Discoverable WebAuthn challenge lookup matches specific challenge without stealing another user's row.

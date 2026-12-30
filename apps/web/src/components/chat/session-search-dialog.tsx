@@ -15,7 +15,7 @@ import {
 } from "@/lib/cloud-agent";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
 import { cn } from "@/lib/utils";
-import { resolveSessionKindBadge } from "./chat-helpers";
+import { displaySessionTitle, resolveSessionKindBadge } from "./chat-helpers";
 import { SessionKindPill } from "./chat-session-row";
 
 const KBD = "rounded-md bg-background px-1.5 py-0.5 font-sans text-[10px] leading-none text-muted-foreground shadow-[0_0_0_1px_var(--border)]";
@@ -97,7 +97,9 @@ export function SessionSearchDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="chat-layer-2 top-[calc(var(--vv-offset-top,0px)+min(18vh,8rem))] flex max-h-[min(calc(var(--vv-height,100dvh)-2rem),34rem)] w-full min-w-0 translate-y-0 flex-col gap-0 overflow-hidden p-0 data-starting-style:translate-y-2 data-ending-style:translate-y-1.5 sm:max-w-xl"
+        size="lg"
+        position="top"
+        className="chat-layer-2 top-[calc(var(--vv-offset-top,0px)+min(18vh,8rem))] flex max-h-[min(calc(var(--vv-height,100dvh)-2rem),34rem)] min-w-0 flex-col gap-0 overflow-hidden p-0"
         showCloseButton={false}
       >
         <DialogTitle className="sr-only">搜索对话</DialogTitle>
@@ -201,7 +203,7 @@ export function SessionSearchDialog({
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate text-sm">{hit.title}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm">{displaySessionTitle(hit.title)}</span>
                     {badge ? <SessionKindPill badge={badge} /> : null}
                     {hit.project ? (
                       <span className="max-w-[7rem] shrink-0 truncate text-[11px] text-muted-foreground">

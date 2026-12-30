@@ -133,8 +133,8 @@ export function FilePanel({
   projectPath?: string | null;
   /** 移动端全屏覆盖模式 */
   overlay?: boolean;
-  /** dock=窄栏树/编辑互斥；page=主区树+编辑并排 */
-  layout?: "dock" | "page";
+  /** dock=窄栏树/编辑互斥；page=主区树+编辑并排；panel=对话旁侧边面板的一个标签（铺满，无边框） */
+  layout?: "dock" | "page" | "panel";
   onClose?: () => void;
   /** 用户打开文件时回传，供协同同步 */
   onOpenPath?: (path: string, dir?: boolean) => void;
@@ -522,16 +522,16 @@ export function FilePanel({
         }}
       />
       <Button
-        size="icon-sm"
+        size="icon-compact"
         variant="ghost"
         aria-label="上传"
         disabled={!fsEnabled}
         onClick={() => uploadRef.current?.click()}
       >
-        <Upload className="h-4 w-4" />
+        <Upload />
       </Button>
       <Button
-        size="icon-sm"
+        size="icon-compact"
         variant="ghost"
         aria-label="新建文件"
         disabled={!fsEnabled}
@@ -540,10 +540,10 @@ export function FilePanel({
           setDialogValue("");
         }}
       >
-        <FilePlus className="h-4 w-4" />
+        <FilePlus />
       </Button>
       <Button
-        size="icon-sm"
+        size="icon-compact"
         variant="ghost"
         aria-label="刷新"
         disabled={!fsEnabled}
@@ -552,7 +552,7 @@ export function FilePanel({
           void loadDir("/", true);
         }}
       >
-        <RefreshCw className="h-4 w-4" />
+        <RefreshCw />
       </Button>
     </>
   );
@@ -590,8 +590,8 @@ export function FilePanel({
         />
       )}
       {file.kind === "image" && (
-        <ScrollArea className="h-full">
-          <div className="flex min-h-full items-center justify-center p-4">
+        <ScrollArea className="h-full" viewportClassName="[&>div]:flex [&>div]:min-h-full [&>div]:flex-col">
+          <div className="flex min-h-full flex-1 items-center justify-center p-4">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={file.url} alt={file.path} className="max-w-full rounded-md" />
           </div>
@@ -602,8 +602,9 @@ export function FilePanel({
           <FileIcon className="h-8 w-8 opacity-50" />
           二进制文件，无法在线编辑
           <Button
-            size="sm"
-            variant="outline"
+            size="compact"
+            variant="secondary"
+            leadingIcon={Download}
             onClick={() =>
               void handleDownload({
                 name: file.path.split("/").pop() ?? file.path,
@@ -615,7 +616,6 @@ export function FilePanel({
               })
             }
           >
-            <Download className="h-3.5 w-3.5" />
             下载
           </Button>
         </div>
@@ -646,17 +646,17 @@ export function FilePanel({
           autoFocus
           value={dialogValue}
           onChange={(e) => setDialogValue(e.target.value)}
-          className="h-8 text-sm"
+          size="compact"
           placeholder="名称"
           onKeyDown={(e) => {
             if (e.key === "Enter") void commitDialog();
             if (e.key === "Escape") setDialog(null);
           }}
         />
-        <Button size="sm" onClick={() => void commitDialog()}>
+        <Button size="compact" variant="primary" onClick={() => void commitDialog()}>
           确定
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => setDialog(null)}>
+        <Button size="compact" variant="ghost" onClick={() => setDialog(null)}>
           取消
         </Button>
       </div>
@@ -694,29 +694,26 @@ export function FilePanel({
                 {file ? (
                   <>
                     <Button
-                      size="icon-sm"
+                      size="icon-compact"
                       variant="ghost"
                       aria-label="返回文件列表"
                       className="md:hidden"
                       onClick={() => setFile(null)}
                     >
-                      <ArrowLeft className="h-4 w-4" />
+                      <ArrowLeft />
                     </Button>
                     <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                       {file.path}
                     </span>
                     {file.kind === "text" && (
                       <Button
-                        size="sm"
-                        variant={file.dirty ? "default" : "ghost"}
-                        disabled={!file.dirty || saving}
+                        size="compact"
+                        variant={file.dirty ? "primary" : "ghost"}
+                        disabled={!file.dirty}
+                        loading={saving}
+                        leadingIcon={Save}
                         onClick={() => void handleSave()}
                       >
-                        {saving ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Save className="h-3.5 w-3.5" />
-                        )}
                         保存
                       </Button>
                     )}
@@ -737,36 +734,35 @@ export function FilePanel({
     <aside
       className={
         overlay
-          ? "animate-rise fixed inset-0 z-50 flex flex-col bg-background"
-          : "animate-slide-in-right flex h-full w-[400px] shrink-0 flex-col border-l border-border/40"
+          ? "fixed inset-0 z-50 flex flex-col bg-background"
+          : layout === "panel"
+            ? "flex h-full min-h-0 w-full flex-col"
+            : "flex h-full w-[400px] shrink-0 flex-col border-l border-border/40"
       }
     >
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border/40 px-2">
         {file ? (
           <>
             <Button
-              size="icon-sm"
+              size="icon-compact"
               variant="ghost"
               aria-label="返回文件列表"
               onClick={() => setFile(null)}
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft />
             </Button>
             <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
               {file.path}
             </span>
             {file.kind === "text" && (
               <Button
-                size="sm"
-                variant={file.dirty ? "default" : "ghost"}
-                disabled={!file.dirty || saving}
+                size="compact"
+                variant={file.dirty ? "primary" : "ghost"}
+                disabled={!file.dirty}
+                loading={saving}
+                leadingIcon={Save}
                 onClick={() => void handleSave()}
               >
-                {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
                 保存
               </Button>
             )}
@@ -779,8 +775,8 @@ export function FilePanel({
           </>
         )}
         {onClose ? (
-          <Button size="icon-sm" variant="ghost" aria-label="关闭" onClick={onClose}>
-            <X className="h-4 w-4" />
+          <Button size="icon-compact" variant="ghost" aria-label="关闭" onClick={onClose}>
+            <X />
           </Button>
         ) : null}
       </div>

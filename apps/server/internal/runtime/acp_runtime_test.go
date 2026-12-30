@@ -226,6 +226,9 @@ func TestACPPersistentRuntimeNegotiatesUpdatesDecisionsAndRecovery(t *testing.T)
 		t.Fatalf("draft: %d %#v", code, out)
 	}
 	session := out["session"].(map[string]any)
+	if session["title"] != "New conversation" {
+		t.Fatalf("draft title = %v", session["title"])
+	}
 	sid := fmt.Sprint(session["id"])
 	for time.Now().Before(deadline) {
 		code, out = doJSON(t, server.Client(), http.MethodGet, server.URL+"/api/agents/"+agent.ID+"/sessions/"+sid+"/acp-runtime", token, nil)

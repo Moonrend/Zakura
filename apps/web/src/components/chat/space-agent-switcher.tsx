@@ -14,7 +14,7 @@ import {
   motion,
   useReducedMotion,
   type Variants,
-} from "framer-motion";
+} from "motion/react";
 import {
   Bot,
   Check,
@@ -849,7 +849,7 @@ export function SpaceAgentSwitcher({
                                   )}
                                 >
                                   <span className="flex min-w-0 items-center gap-2.5">
-                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-muted-foreground">
+                                    <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
                                       <Bot className="size-3.5" />
                                     </span>
                                     <span className="min-w-0">
@@ -888,7 +888,7 @@ export function SpaceAgentSwitcher({
                                   )}
                                 >
                                   <span className="flex min-w-0 items-center gap-2.5">
-                                    <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-muted-foreground">
+                                    <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
                                       <Route className="size-3.5" />
                                     </span>
                                     <span className="min-w-0">

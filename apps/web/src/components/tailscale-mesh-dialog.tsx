@@ -18,9 +18,9 @@ type Props = {
 export function TailscaleMeshDialog({ open, onOpenChange, onConnected }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent size="lg">
         <DialogHeader>
-          <DialogTitle>Tailscale</DialogTitle>
+          <DialogTitle className="pr-7">连接 Tailscale</DialogTitle>
         </DialogHeader>
         {open ? (
           <TailscaleMeshPanel

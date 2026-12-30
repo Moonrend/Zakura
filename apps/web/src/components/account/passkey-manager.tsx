@@ -1,335 +1,328 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
-import { useCallback, useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { formatWhen } from "@/lib/device-from-ua";
+import { describeUserAgent, formatWhen } from "@/lib/device-from-ua";
+import { ReauthFields, errMessage, reauthMethod, useReauth } from "@/components/account/code-field";
+import { SettingsRow } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { MenuItem } from "@/components/ui/menu-item";
 
-type Credential = { id: string; name: string | null; createdAt: string };
+export type PasskeyCredential = { id: string; name: string | null; createdAt: string };
 
-function errMessage(err: unknown) {
-  return err instanceof Error ? err.message : String(err);
+/** What else the account can sign in and verify with; decides whether a passkey may go. */
+export type PasskeyContext = {
+  hasPassword: boolean;
+  identityCount: number;
+  totp: boolean;
+  email: boolean;
+  /** 两步验证 is on, by choice or by team policy. */
+  mfaOn: boolean;
+};
+
+// The server stores at most 40 bytes and cuts longer names mid-character.
+const NAME_MAX_BYTES = 40;
+const byteLength = (value: string) => new TextEncoder().encode(value).length;
+
+function defaultName() {
+  const device = describeUserAgent(navigator.userAgent);
+  const name = device.os || device.browser || "Passkey";
+  return byteLength(name) <= NAME_MAX_BYTES ? name : "Passkey";
 }
 
-export function PasskeyManagerDialog({
-  open,
-  onOpenChange,
+/**
+ * The 通行密钥 rows of a SettingsSection: one row to add (straight to the
+ * browser's passkey prompt, named after this device), then one row per
+ * passkey with rename and delete in its ⋯ menu.
+ */
+export function PasskeyRows({
+  credentials,
+  context,
   onChanged,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onChanged: () => void;
+  credentials: PasskeyCredential[];
+  context: PasskeyContext;
+  onChanged: () => Promise<void> | void;
 }) {
-  const { confirm } = useConfirmDialog();
-  const [credentials, setCredentials] = useState<Credential[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [addOpen, setAddOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
-
-  const [renameTarget, setRenameTarget] = useState<Credential | null>(null);
-  const [editingName, setEditingName] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-
-  const loadCredentials = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api<{ credentials: Credential[] }>("/api/me/mfa", {
-        cacheTtlMs: false,
-      });
-      setCredentials(res.credentials);
-    } catch (err) {
-      setError(errMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!open) {
-      setAddOpen(false);
-      setName("");
-      setAddError(null);
-      setRenameTarget(null);
-      setEditingName("");
-      setRenameError(null);
-      setError(null);
-      return;
-    }
-    void loadCredentials();
-  }, [open, loadCredentials]);
+  const [renameTarget, setRenameTarget] = useState<PasskeyCredential | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PasskeyCredential | null>(null);
 
   async function add() {
-    setAddBusy(true);
-    setAddError(null);
+    setAdding(true);
+    setError(null);
     try {
       const { startRegistration } = await import("@simplewebauthn/browser");
-      const options = await api<Record<string, unknown>>(
-        "/api/me/mfa/webauthn/register/options",
-        {
-          method: "POST",
-        },
-      );
-      const json =
-        (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
+      const options = await api<Record<string, unknown>>("/api/me/mfa/webauthn/register/options", {
+        method: "POST",
+      });
+      const json = (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
       const response = await startRegistration({ optionsJSON: json } as never);
       await api("/api/me/mfa/webauthn/register", {
         method: "POST",
-        json: { response, name: name.trim() || "Passkey" },
+        json: { response, name: defaultName() },
       });
-      setName("");
-      setAddOpen(false);
-      await loadCredentials();
-      onChanged();
+      await onChanged();
       toast.success("已添加通行密钥");
     } catch (err) {
-      if (err instanceof Error && err.name === "NotAllowedError") return;
-      setAddError(errMessage(err));
+      // The user closed the browser's prompt: nothing to report.
+      if (err instanceof Error && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
+      if (err instanceof Error && err.name === "InvalidStateError") {
+        setError("这台设备上已经有这个账号的通行密钥。");
+        return;
+      }
+      setError(errMessage(err));
     } finally {
-      setAddBusy(false);
-    }
-  }
-
-  async function rename(id: string) {
-    setRenameBusy(true);
-    setRenameError(null);
-    try {
-      await api(`/api/me/mfa/webauthn/${id}`, {
-        method: "PATCH",
-        json: { name: editingName.trim() },
-      });
-      setRenameTarget(null);
-      setEditingName("");
-      await loadCredentials();
-      onChanged();
-      toast.success("已重命名通行密钥");
-    } catch (err) {
-      setRenameError(errMessage(err));
-    } finally {
-      setRenameBusy(false);
-    }
-  }
-
-  async function remove(credential: Credential) {
-    const ok = await confirm({
-      title: "删除这把通行密钥？",
-      description: "删除后，这台设备不能再用它登录。",
-      confirmLabel: "删除",
-    });
-    if (!ok) return;
-    setError(null);
-    try {
-      await api(`/api/me/mfa/webauthn/${credential.id}`, { method: "DELETE" });
-      await loadCredentials();
-      onChanged();
-      toast.success("已删除通行密钥");
-    } catch (err) {
-      toast.error(errMessage(err));
+      setAdding(false);
     }
   }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <SettingsDialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>通行密钥</DialogTitle>
-            <DialogDescription>
-              使用指纹、面容或硬件密钥登录或完成两步验证。
-            </DialogDescription>
-          </DialogHeader>
-
-          {loading ? (
-            <div className="flex items-center justify-center py-6 text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-            </div>
-          ) : credentials.length === 0 ? (
-            <p className="py-2 text-sm text-muted-foreground">暂无通行密钥</p>
-          ) : (
-            <div className="space-y-1">
-              {credentials.map((credential) => (
-                <div
-                  key={credential.id}
-                  className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-sm">
-                      {credential.name || "Passkey"}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {formatWhen(credential.createdAt)}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setRenameTarget(credential);
-                        setEditingName(credential.name ?? "");
-                        setRenameError(null);
-                      }}
-                    >
-                      重命名
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void remove(credential)}
-                    >
-                      删除
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
-            <Button
-              onClick={() => {
-                setName("");
-                setAddError(null);
-                setAddOpen(true);
-              }}
-            >
-              添加通行密钥
-            </Button>
-          </DialogFooter>
-        </SettingsDialogContent>
-      </Dialog>
-
-      <Dialog
-        open={addOpen}
-        onOpenChange={(next) => {
-          if (!addBusy) {
-            setAddOpen(next);
-            if (!next) {
-              setName("");
-              setAddError(null);
-            }
-          }
-        }}
+      <SettingsRow
+        label="通行密钥"
+        description={
+          credentials.length
+            ? `已添加 ${credentials.length} 个。用指纹、面容或硬件密钥登录，也能用于两步验证。`
+            : "用指纹、面容或硬件密钥登录，不用输入密码，也能用于两步验证。"
+        }
       >
-        <SettingsDialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>添加通行密钥</DialogTitle>
-            <DialogDescription>
-              继续后，系统会验证你的身份。
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="passkey-new-name">设备名称</Label>
-            <Input
-              id="passkey-new-name"
-              autoFocus
-              value={name}
-              placeholder="Passkey"
-              maxLength={40}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !addBusy) void add();
-              }}
+        <Button size="compact" variant="secondary" leadingIcon={Plus} loading={adding} onClick={() => void add()}>
+          添加通行密钥
+        </Button>
+      </SettingsRow>
+      {error ? (
+        <p role="alert" className="text-caption text-destructive">
+          {error}
+        </p>
+      ) : null}
+      {credentials.map((credential) => (
+        <SettingsRow
+          key={credential.id}
+          className="pl-4"
+          label={credential.name || "Passkey"}
+          description={`添加于 ${formatWhen(credential.createdAt)}`}
+        >
+          <DropdownMenu size="compact">
+            <DropdownTrigger
+              render={
+                <Button variant="ghost" size="icon-compact" aria-label={`${credential.name || "Passkey"} 的操作`}>
+                  <MoreHorizontal />
+                </Button>
+              }
             />
-          </div>
+            <DropdownContent align="end">
+              <MenuItem index={0} label="重命名" onSelect={() => setRenameTarget(credential)} />
+              <MenuItem index={1} label="删除" destructive onSelect={() => setDeleteTarget(credential)} />
+            </DropdownContent>
+          </DropdownMenu>
+        </SettingsRow>
+      ))}
+      <RenamePasskeyDialog target={renameTarget} onClose={() => setRenameTarget(null)} onRenamed={onChanged} />
+      <DeletePasskeyDialog
+        target={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onDeleted={onChanged}
+        context={context}
+        count={credentials.length}
+      />
+    </>
+  );
+}
 
-          {addError ? <p className="text-xs text-destructive">{addError}</p> : null}
+function RenamePasskeyDialog({
+  target,
+  onClose,
+  onRenamed,
+}: {
+  target: PasskeyCredential | null;
+  onClose: () => void;
+  onRenamed: () => Promise<void> | void;
+}) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={addBusy}
-              onClick={() => setAddOpen(false)}
-            >
-              取消
-            </Button>
-            <Button disabled={addBusy} onClick={() => void add()}>
-              {addBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
-              继续验证
-            </Button>
-          </DialogFooter>
-        </SettingsDialogContent>
-      </Dialog>
+  useEffect(() => {
+    if (target) {
+      setName(target.name ?? "");
+      setBusy(false);
+      setError(null);
+    }
+  }, [target]);
 
-      <Dialog
-        open={Boolean(renameTarget)}
-        onOpenChange={(next) => {
-          if (!renameBusy && !next) {
-            setRenameTarget(null);
-            setEditingName("");
-            setRenameError(null);
-          }
-        }}
-      >
-        <SettingsDialogContent className="sm:max-w-sm">
+  const tooLong = byteLength(name.trim()) > NAME_MAX_BYTES;
+
+  async function save() {
+    if (!target || !name.trim() || tooLong || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/me/mfa/webauthn/${target.id}`, {
+        method: "PATCH",
+        json: { name: name.trim() },
+      });
+      await onRenamed();
+      onClose();
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={Boolean(target)} onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>重命名通行密钥</DialogTitle>
-            <DialogDescription className="sr-only">
-              修改通行密钥名称
-            </DialogDescription>
+            <DialogDescription>起一个能认出它的名字，比如设备或密码管理器的名字。</DialogDescription>
           </DialogHeader>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="passkey-rename-input">名称</Label>
+          <Field>
+            <FieldLabel htmlFor="passkey-rename-input">名称</FieldLabel>
             <Input
               id="passkey-rename-input"
               autoFocus
-              maxLength={40}
-              value={editingName}
-              onChange={(e) => setEditingName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && renameTarget && !renameBusy) {
-                  void rename(renameTarget.id);
-                }
-              }}
+              aria-invalid={tooLong || undefined}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
             />
-          </div>
-
-          {renameError ? (
-            <p className="text-xs text-destructive">{renameError}</p>
+          </Field>
+          {tooLong ? (
+            <p role="alert" className="mt-2 text-caption text-destructive">名称太长，最多 40 个英文字符或 13 个汉字。</p>
           ) : null}
-
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
           <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={renameBusy}
-              onClick={() => setRenameTarget(null)}
-            >
+            <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
               取消
             </Button>
-            <Button
-              disabled={renameBusy || !editingName.trim()}
-              onClick={() => renameTarget && void rename(renameTarget.id)}
-            >
-              {renameBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            <Button type="submit" loading={busy} disabled={!name.trim() || tooLong}>
               保存
             </Button>
           </DialogFooter>
-        </SettingsDialogContent>
-      </Dialog>
-    </>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DeletePasskeyDialog({
+  target,
+  onClose,
+  onDeleted,
+  context,
+  count,
+}: {
+  target: PasskeyCredential | null;
+  onClose: () => void;
+  onDeleted: () => Promise<void> | void;
+  context: PasskeyContext;
+  count: number;
+}) {
+  const open = Boolean(target);
+  const method = reauthMethod({ totp: context.totp, email: context.email, hasPassword: context.hasPassword });
+  const reauth = useReauth(method, open);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setBusy(false);
+      setError(null);
+    }
+  }, [open]);
+
+  const last = count <= 1;
+  const blockedReason =
+    last && !context.hasPassword && context.identityCount === 0
+      ? "这是你唯一的登录方式，删除后就无法登录。先设置密码或连接第三方账号。"
+      : last && context.mfaOn && !context.totp && !context.email
+        ? "这是你唯一的两步验证方式。先设置验证器或邮箱验证码，或者关闭两步验证。"
+        : method === "none"
+          ? "删除前要确认是你本人，但这个账号没有密码、验证器或邮箱验证码。先设置密码。"
+          : null;
+
+  async function submit() {
+    if (!target || busy || !reauth.body) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/me/mfa/webauthn/${target.id}`, { method: "DELETE", json: reauth.body });
+      await onDeleted();
+      onClose();
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const name = target?.name || "Passkey";
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (blockedReason) onClose();
+            else if (reauth.needsSend) void reauth.send();
+            else void submit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-7 wrap-anywhere">删除通行密钥「{name}」？</DialogTitle>
+            <DialogDescription>
+              {blockedReason ??
+                (method === "email" && !reauth.sent
+                  ? "删除后不能再用它登录。先确认是你本人，我们会把 6 位验证码发到你的邮箱。"
+                  : "删除后不能再用它登录。先确认是你本人。")}
+            </DialogDescription>
+          </DialogHeader>
+          {blockedReason ? null : <ReauthFields reauth={reauth} id="passkey-delete-code" />}
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
+          <DialogFooter>
+            {blockedReason ? (
+              <Button type="submit">知道了</Button>
+            ) : (
+              <>
+                <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+                  取消
+                </Button>
+                {reauth.needsSend ? (
+                  <Button type="submit" loading={reauth.sending}>
+                    发送验证码
+                  </Button>
+                ) : (
+                  <Button type="submit" variant="destructive" loading={busy} disabled={!reauth.ready}>
+                    删除通行密钥
+                  </Button>
+                )}
+              </>
+            )}
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,8 @@ export function BotThread({
   inboxOpen = false,
   openInbox,
   keyboardOpen = false,
+  busy = false,
+  cover,
   group,
   groupMembers,
   initialActiveMembers,
@@ -157,6 +159,10 @@ export function BotThread({
   inboxOpen?: boolean;
   openInbox: () => void;
   keyboardOpen?: boolean;
+  /** Another conversation is opening: this one stays on screen but can't be used. */
+  busy?: boolean;
+  /** Drawn over the thread when that opening takes long. */
+  cover?: React.ReactNode;
 }) {
   const prefersReducedMotion = useReducedMotion();
   const isMobile = useIsMobile();
@@ -793,10 +799,9 @@ export function BotThread({
   );
 
   return (
-    <motion.section
-      initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.992 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
+    <section
+      inert={busy || undefined}
+      aria-busy={busy || undefined}
       className="bot-thread relative isolate flex min-h-0 min-w-0 flex-1 flex-col bg-background"
       onTouchStart={(e) => {
         const t = e.touches[0];
@@ -823,6 +828,7 @@ export function BotThread({
       }}
     >
       <header
+        data-switch-slide
         className="bot-header relative z-10 flex items-center gap-2 border-b px-3 md:px-4"
       >
         <Button
@@ -846,23 +852,7 @@ export function BotThread({
           </motion.span>
         </Button>
         <div className="bot-identity min-w-0 overflow-hidden">
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.span
-              key={agentId}
-              initial={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, y: 8, scale: 0.94 }
-              }
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, y: -8, scale: 0.94 }
-              }
-              transition={HEADER_SPRING}
-              className="flex min-w-0 items-center gap-2"
-            >
+          <span key={agentId} className="flex min-w-0 items-center gap-2">
               {group && effectiveMembers.length >= 2 ? (
                 <span className="flex -space-x-1.5">
                   {effectiveMembers.slice(0, 3).map((m) => {
@@ -904,8 +894,7 @@ export function BotThread({
                   ({effectiveMembers.length})
                 </span>
               )}
-            </motion.span>
-          </AnimatePresence>
+          </span>
         </div>
         {group && effectiveMembers.length > 0 && (
           <div className="bot-header-actions relative ml-auto shrink-0">
@@ -1215,6 +1204,7 @@ export function BotThread({
         ref={list}
         role="log"
         aria-label="消息"
+        data-switch-slide
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -1227,56 +1217,32 @@ export function BotThread({
           }
         }}
       >
-        <motion.div
+        <div
           key={sessionKey}
           ref={content}
-          initial={
-            prefersReducedMotion
-              ? false
-              : { opacity: 0, y: 10 }
-          }
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-3 pt-3 md:pt-5"
         >
-          <AnimatePresence initial={false}>
-            {(loadingOlder || hasMore) && (
-              <motion.div
-                key="bot-history-loader"
-                initial={
-                  prefersReducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: -6, scale: 0.96 }
-                }
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={
-                  prefersReducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: -4, scale: 0.96 }
-                }
-                transition={{ duration: 0.16 }}
-                className="mb-2 flex justify-center"
-              >
-                {loadingOlder ? (
-                  <span
-                    role="status"
-                    className="inline-flex items-center gap-1.5 rounded-full bg-muted/75 px-3 py-1 text-xs text-muted-foreground"
-                  >
-                    <Loader2 className="size-3.5 animate-spin" />
-                    正在加载更早消息…
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={requestOlderHistory}
-                    className="press inline-flex items-center gap-1.5 rounded-full bg-muted/55 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    上滑或点击加载更早消息
-                  </button>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          {(loadingOlder || hasMore) && (
+            <div className="mb-2 flex justify-center">
+              {loadingOlder ? (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-muted/75 px-3 py-1 text-xs text-muted-foreground"
+                >
+                  <Loader2 className="size-3.5 animate-spin" />
+                  正在加载更早消息…
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={requestOlderHistory}
+                  className="press inline-flex items-center gap-1.5 rounded-full bg-muted/55 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  上滑或点击加载更早消息
+                </button>
+              )}
+            </div>
+          )}
 
           {!messages.length && !waiting && !hasMore && !loadingOlder && (
             <p role="status" className="mx-auto max-w-sm py-12 text-center text-sm leading-relaxed text-muted-foreground">
@@ -1325,7 +1291,7 @@ export function BotThread({
                 data-message-id={m.messageId}
                 className={cn(
                   "flow-root w-full min-w-0 rounded-2xl transition-colors duration-500",
-                  isHighlighted && "bg-amber-500/12 ring-1 ring-amber-500/35 dark:bg-amber-400/12",
+                  isHighlighted && "bg-selected ring-1 ring-border",
                 )}
               >
                 {startsPeriod && (
@@ -1528,7 +1494,7 @@ export function BotThread({
               )}
             </div>
           )}
-        </motion.div>
+        </div>
       </div>
 
       <div
@@ -1673,23 +1639,9 @@ export function BotThread({
                   transition={{ duration: 0.16 }}
                   className="flex gap-2 overflow-x-auto p-2"
                 >
-                  <AnimatePresence initial={false}>
                     {attachments.map((file) => (
-                      <motion.li
+                      <li
                         key={file.path}
-                        layout={!prefersReducedMotion}
-                        initial={
-                          prefersReducedMotion
-                            ? { opacity: 0 }
-                            : { opacity: 0, scale: 0.86 }
-                        }
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={
-                          prefersReducedMotion
-                            ? { opacity: 0 }
-                            : { opacity: 0, scale: 0.86 }
-                        }
-                        transition={SEND_SPRING}
                         className="flex max-w-48 shrink-0 items-center gap-1 rounded-xl border bg-background px-2 py-1 text-xs"
                       >
                         <Paperclip size={14} />
@@ -1702,9 +1654,8 @@ export function BotThread({
                         >
                           <X size={14} />
                         </button>
-                      </motion.li>
+                      </li>
                     ))}
-                  </AnimatePresence>
                 </motion.ul>
               )}
             </AnimatePresence>
@@ -1772,6 +1723,7 @@ export function BotThread({
           </div>
         </motion.form>
       </div>
-    </motion.section>
+      {cover}
+    </section>
   );
 }

@@ -6,7 +6,6 @@ import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { isSilentAgentTool } from "@zakura/shared";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
-import { Label } from "@/components/ui/label";
 import {
   Sheet,
   SheetContent,
@@ -99,7 +98,7 @@ function summarize(ev: CloudAgentEvent): string {
 function levelClass(ev: CloudAgentEvent): string {
   const p = ev.payload as Record<string, unknown>;
   if (ev.type === "run_error") return "text-destructive";
-  if (ev.type === "run_log" && p.level === "warn") return "text-warning-foreground";
+  if (ev.type === "run_log" && p.level === "warn") return "text-foreground";
   if (ev.type === "run_log" && p.level === "error") return "text-destructive";
   return "text-muted-foreground";
 }
@@ -164,12 +163,13 @@ export function RunLogDrawer({
         </SheetHeader>
         <div className="mx-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-2 p-3">
           <div className="text-xs text-muted-foreground">{rows.length} 条事件</div>
-          <div className="flex items-center gap-2">
-            <Label htmlFor="log-verbose" className="text-xs text-muted-foreground">
-              显示增量和状态
-            </Label>
-            <Switch id="log-verbose" checked={verbose} onCheckedChange={setVerbose} />
-          </div>
+          <Switch
+            size="compact"
+            label="显示增量和状态"
+            checked={verbose}
+            onToggle={() => setVerbose((v) => !v)}
+            className="flex-row-reverse p-0"
+          />
         </div>
         <ScrollArea className="mt-2 min-h-0 flex-1">
           <div className="flex flex-col gap-1 text-sm">

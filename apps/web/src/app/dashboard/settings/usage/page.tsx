@@ -3,29 +3,24 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { toast } from "sonner";
 import { formatAbsolute, formatRelative } from "@/lib/format";
 import { fetchTenantUsage } from "@/lib/user-usage";
 import type { UserUsageTenantRowDto } from "@zakura/shared";
 import { useMe } from "@/components/me-context";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
-import { SettingsHeader } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsLoadError, tableGroupClass } from "@/components/settings-shell";
 import { PageLoading } from "@/components/ui/progress-linear";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+const tableBox =
+  tableGroupClass;
 
 export default function TenantUsagePage() {
   const me = useMe();
   const router = useRouter();
   const saas = me.edition === "saas" || me.multiTenant === true;
   const isAdmin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [rows, setRows] = useState<UserUsageTenantRowDto[] | null>(null);
 
@@ -35,84 +30,69 @@ export default function TenantUsagePage() {
 
   useEffect(() => {
     if (!saas || !isAdmin) return;
-    setFailed(false);
+    setError("");
     void fetchTenantUsage(30)
       .then((r) => setRows(r.users))
-      .catch((err) => {
-        toast.error(err instanceof Error ? err.message : String(err));
-        setFailed(true);
-      });
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, [isAdmin, saas, attempt]);
 
   if (!saas) return null;
 
   if (!isAdmin) {
     return (
-      <div className="settings-page">
-        <SettingsHeader title="我的用量" />
+      <PageShell width="narrow">
+        <PageHeader title="我的用量" description="你近 30 天的登录、会话和回合。" />
         <UserUsagePanel scope="me" />
-      </div>
+      </PageShell>
     );
   }
 
   return (
-    <div className="settings-page">
-      <SettingsHeader title="成员用量" description="近 30 天" />
-      {failed ? (
-        <button className="text-sm underline" onClick={() => setAttempt(attempt + 1)}>重新加载用量</button>
+    <PageShell>
+      <PageHeader title="成员用量" description="每位成员近 30 天的登录、会话和回合次数。点成员查看明细。" />
+      {error ? (
+        <SettingsLoadError label="用量" error={error} onRetry={() => setAttempt(attempt + 1)} />
       ) : !rows ? (
-        <PageLoading />
+        <PageLoading rows={5} />
       ) : (
-        <Table data-records>
-          <TableHeader>
-            <TableRow>
-              <TableHead>成员</TableHead>
-              <TableHead>最近活跃</TableHead>
-              <TableHead>登录</TableHead>
-              <TableHead>会话</TableHead>
-              <TableHead>回合</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((u) => (
-              <TableRow key={u.userId}>
-                <TableCell>
-                  <Link
-                    href={`/dashboard/settings/usage/${encodeURIComponent(u.userId)}`}
-                    className="font-medium hover:underline"
-                  >
-                    {u.name || u.email}
-                  </Link>
-                  {u.name?.trim() ? (
-                    <div className="text-[13px] text-muted-foreground">{u.email}</div>
-                  ) : null}
-                </TableCell>
-                <TableCell data-label="最近活跃"
-                  className="text-[13px] text-muted-foreground"
-                  title={u.lastSeenAt ? formatAbsolute(u.lastSeenAt) : undefined}
-                >
-                  {u.lastSeenAt ? formatRelative(u.lastSeenAt) : "—"}
-                </TableCell>
-                <TableCell data-label="登录" className="tabular-nums">{u.logins}</TableCell>
-                <TableCell data-label="会话" className="tabular-nums">{u.sessionsStarted}</TableCell>
-                <TableCell data-label="回合" className="tabular-nums">
-                  {u.runsOk + u.runsError}
-                  {u.runsError ? (
-                    <span className="text-muted-foreground"> · {u.runsError} 失败</span>
-                  ) : null}
-                </TableCell>
-              </TableRow>
-            ))}
-            {rows.length === 0 ? (
+        <div className={tableBox}>
+          <Table size="compact">
+            <TableHeader>
               <TableRow>
-                <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                  当前团队还没有成员
-                </TableCell>
+                <TableHead>成员</TableHead>
+                <TableHead className="w-32">最近活跃</TableHead>
+                <TableHead className="w-20 text-right">登录</TableHead>
+                <TableHead className="w-20 text-right">会话</TableHead>
+                <TableHead className="w-20 text-right">回合</TableHead>
+                <TableHead className="w-20 text-right">失败</TableHead>
               </TableRow>
-            ) : null}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {rows.map((u, index) => (
+                <TableRow key={u.userId} index={index}>
+                  <TableCell>
+                    <Link
+                      href={`/dashboard/settings/usage/${encodeURIComponent(u.userId)}`}
+                      className="block font-medium text-foreground"
+                    >
+                      {u.name || u.email}
+                    </Link>
+                    {u.name?.trim() ? <span className="block text-caption">{u.email}</span> : null}
+                  </TableCell>
+                  <TableCell title={u.lastSeenAt ? formatAbsolute(u.lastSeenAt) : undefined}>
+                    {u.lastSeenAt ? formatRelative(u.lastSeenAt) : "—"}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{u.logins}</TableCell>
+                  <TableCell className="text-right tabular-nums">{u.sessionsStarted}</TableCell>
+                  <TableCell className="text-right tabular-nums">{u.runsOk + u.runsError}</TableCell>
+                  <TableCell className="text-right tabular-nums">{u.runsError || "—"}</TableCell>
+                </TableRow>
+              ))}
+              {rows.length === 0 ? <TableEmpty columns={6} title="当前团队还没有成员" /> : null}
+            </TableBody>
+          </Table>
+        </div>
       )}
-    </div>
+    </PageShell>
   );
 }

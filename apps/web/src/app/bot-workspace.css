@@ -195,8 +195,8 @@
   color: color-mix(in oklch, var(--destructive) 75%, var(--foreground));
 }
 
-.bot-work [data-slot=button]:focus-visible,
-.bot-main-controls [data-slot=button]:focus-visible {
+.bot-work button:focus-visible,
+.bot-main-controls button:focus-visible {
   box-shadow: none;
 }
 

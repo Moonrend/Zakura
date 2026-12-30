@@ -1,17 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import {
   fetchPlatformHeadscale,
   savePlatformHeadscale,
   type PlatformHeadscaleConfig,
 } from "@/lib/network";
-import { SettingsLoadError, SettingsRow, SettingsSection } from "@/components/settings-shell";
+import { SettingsFooter, SettingsLoadError, SettingsSaveIndicator, SettingsRow, SettingsSection, switchLabelHidden } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Switch } from "@/components/ui/switch";
 
@@ -37,6 +34,8 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedOnce, setSavedOnce] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [forbidden, setForbidden] = useState(false);
 
   const load = useCallback(async () => {
@@ -70,6 +69,7 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
 
   async function onSave() {
     setSaving(true);
+    setSaveError("");
     try {
       const body: {
         enabled: boolean;
@@ -87,10 +87,10 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
       const saved = await savePlatformHeadscale(body);
       setCfg(saved);
       setDraft((d) => ({ ...d, apiKey: "", platformAuthKey: "", enabled: saved.enabled }));
-      toast.success(saved.ready ? "Headscale 已保存并可用" : "已保存（请确认 URL / API Key）");
+      setSavedOnce(true);
       onSaved?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -107,68 +107,40 @@ export function PlatformHeadscalePanel({ onSaved }: { onSaved?: () => void }) {
     );
   }
 
+  const changed = !cfg || draft.enabled !== cfg.enabled || draft.url.trim() !== cfg.url ||
+    draft.apiKey.trim() !== "" || draft.platformAuthKey.trim() !== "";
+
   return (
-    <SettingsSection title="Headscale" action={
-      <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
-    }>
-      <div className="mt-4 space-y-4">
-        <SettingsRow htmlFor="headscale-enabled" label="启用平台托管网络">
-          <Switch id="headscale-enabled"
-            checked={draft.enabled}
-            onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
-          />
+    <form onSubmit={(event) => { event.preventDefault(); void onSave(); }}>
+      <SettingsSection title="Headscale" description="平台托管的组网服务，团队的设备自动加入。" action={
+        <span className="text-caption text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
+      }>
+        <SettingsRow label="启用平台托管网络" description="开启后，新设备默认通过 Headscale 组网。">
+          <Switch label="启用平台托管网络" className={switchLabelHidden} checked={draft.enabled}
+            onToggle={() => setDraft((d) => ({ ...d, enabled: !d.enabled }))} />
         </SettingsRow>
-        <div className="space-y-2">
-          <Label htmlFor="hs-url">Headscale URL</Label>
-          <Input
-            id="hs-url"
-            value={draft.url}
-            onChange={(e) => setDraft((d) => ({ ...d, url: e.target.value }))}
-            placeholder="https://headscale.example.com"
-            className="font-mono text-xs"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="hs-api-key">
-            API Key
-            {cfg?.hasApiKey ? (
-              <span className="font-normal text-muted-foreground">（留空则保持原值）</span>
-            ) : null}
-          </Label>
-          <Input
-            id="hs-api-key"
-            type="password"
-            value={draft.apiKey}
-            onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))}
-            autoComplete="new-password"
-            placeholder={cfg?.hasApiKey ? "••••••••" : "headscale apikeys create"}
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="hs-platform-key">
-            平台 PreAuth Key（可选）
-            {cfg?.hasPlatformAuthKey ? (
-              <span className="font-normal text-muted-foreground">（留空则保持原值）</span>
-            ) : null}
-          </Label>
-          <Input
-            id="hs-platform-key"
-            type="password"
-            value={draft.platformAuthKey}
-            onChange={(e) => setDraft((d) => ({ ...d, platformAuthKey: e.target.value }))}
-            autoComplete="new-password"
-            placeholder={
-              cfg?.hasPlatformAuthKey ? "••••••••" : "不填则首次启用时自动签发"
-            }
-          />
-        </div>
-        <Button type="button" onClick={() => void onSave()} disabled={saving}>
-          {saving ? <Loader2 className="animate-spin" /> : null}
-          {saving ? "保存中…" : "保存网络设置"}
-        </Button>
-      </div>
-    </SettingsSection>
+        <SettingsRow label="Headscale URL" htmlFor="hs-url">
+          <Input id="hs-url" size="compact" className="w-64 max-w-full font-mono" placeholder="https://headscale.example.com"
+            autoComplete="off" spellCheck={false}
+            value={draft.url} onChange={(e) => setDraft((d) => ({ ...d, url: e.target.value }))} />
+        </SettingsRow>
+        <SettingsRow label="API Key" description={cfg?.hasApiKey ? "已保存，留空保持原值。" : "用 headscale apikeys create 生成。"} htmlFor="hs-api-key">
+          <Input id="hs-api-key" size="compact" type="password" autoComplete="new-password" className="w-64 max-w-full"
+            placeholder={cfg?.hasApiKey ? "••••••••" : undefined}
+            value={draft.apiKey} onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))} />
+        </SettingsRow>
+        <SettingsRow label="平台 PreAuth Key" description={cfg?.hasPlatformAuthKey
+          ? "已保存，留空保持原值。" : "可选，不填则首次启用时自动签发。"} htmlFor="hs-platform-key">
+          <Input id="hs-platform-key" size="compact" type="password" autoComplete="new-password" className="w-64 max-w-full"
+            placeholder={cfg?.hasPlatformAuthKey ? "••••••••" : undefined}
+            value={draft.platformAuthKey} onChange={(e) => setDraft((d) => ({ ...d, platformAuthKey: e.target.value }))} />
+        </SettingsRow>
+        <SettingsFooter>
+          <SettingsSaveIndicator className="mr-auto" error={saveError}
+            status={saving ? "saving" : saveError ? "error" : savedOnce && !changed ? "saved" : "idle"} />
+          <Button type="submit" size="compact" loading={saving} disabled={!changed}>保存</Button>
+        </SettingsFooter>
+      </SettingsSection>
+    </form>
   );
 }

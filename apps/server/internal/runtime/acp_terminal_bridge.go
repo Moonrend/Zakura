@@ -245,8 +245,9 @@ func acpLoginCommand(profile string) []string {
 	case "pi":
 		return []string{"sh", "-c", `umask 077; exec pi --no-session`}
 	case "codex-device":
-		// The registry bundles the CLI as a private adapter dependency outside PATH.
-		return []string{"/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex", "login", "--device-auth"}
+		// codex-acp 2.x images install the Codex CLI on PATH (registry
+		// extraPackages); 1.x images only had the adapter's private copy.
+		return []string{"sh", "-c", `umask 077; if command -v codex >/dev/null; then exec codex login --device-auth; fi; exec /usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex login --device-auth`}
 	case "opencode-auth":
 		return []string{"opencode", "auth", "login"}
 	case "fx-login":

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, MessageSquare, Send } from "lucide-react";
+import { MessageSquare, Send } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { fetchAgents, type AgentListItem } from "@/lib/agents";
@@ -179,11 +179,11 @@ export function PlatformAssistantSheet() {
       <Button
         type="button"
         size="icon"
-        className="fixed right-5 bottom-5 z-40 size-10 rounded-full shadow-md"
+        className="fixed right-5 bottom-5 z-40"
         aria-label="打开平台助手"
         onClick={() => setOpen(true)}
       >
-        <MessageSquare className="size-4" />
+        <MessageSquare />
       </Button>
 
       <Sheet open={open} onOpenChange={setOpen}>
@@ -195,11 +195,13 @@ export function PlatformAssistantSheet() {
 
           <div className="flex min-h-0 flex-1 flex-col">
             {loading ? (
-              <div className="flex flex-1 items-center justify-center text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
+              <div role="status" className="wait-reveal flex flex-1 flex-col gap-3 px-4 py-3">
+                <span className="sr-only">正在加载</span>
+                <div className="h-4 w-3/4 rounded-[4px] bg-hover" />
+                <div className="h-4 w-1/2 rounded-[4px] bg-hover" />
               </div>
             ) : missing || !agent ? (
-              <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+              <div className="flex flex-1 items-center justify-center px-6 text-center text-body text-muted-foreground">
                 请先在系统中创建平台助手 Agent
               </div>
             ) : (
@@ -209,7 +211,7 @@ export function PlatformAssistantSheet() {
                   className="scrollbar-subtle flex-1 space-y-3 overflow-y-auto px-4 py-3"
                 >
                   {items.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-caption text-muted-foreground">
                       例如：帮我安装官方 MCP，或配置某个连接器凭据。
                     </p>
                   ) : (
@@ -224,11 +226,9 @@ export function PlatformAssistantSheet() {
                         >
                           <div
                             className={cn(
-                              "max-w-[85%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap",
-                              mine
-                                ? "bg-primary text-primary-foreground"
-                                : "bg-muted text-foreground",
-                              item.kind === "error" && "bg-destructive/10 text-destructive",
+                              "max-w-[85%] rounded-xl px-3 py-2 text-body whitespace-pre-wrap",
+                              mine ? "bg-selected text-foreground" : "text-foreground",
+                              item.kind === "error" && "text-destructive",
                             )}
                           >
                             {text}
@@ -253,8 +253,8 @@ export function PlatformAssistantSheet() {
                     disabled={sending}
                     className="flex-1"
                   />
-                  <Button type="submit" size="icon" disabled={sending || !draft.trim()}>
-                    {sending ? <Loader2 className="animate-spin" /> : <Send />}
+                  <Button type="submit" size="icon" aria-label="发送" loading={sending} disabled={!draft.trim()}>
+                    <Send />
                   </Button>
                 </form>
               </>

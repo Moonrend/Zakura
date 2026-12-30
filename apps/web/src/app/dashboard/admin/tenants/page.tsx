@@ -1,60 +1,52 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import {
-  Ban,
-  CircleCheck,
-  Loader2,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { api } from "@/lib/api";
-import { suspendTenant, unsuspendTenant, type AdminTenantRow } from "@/lib/admin";
+import { errorMessage, suspendTenant, unsuspendTenant, type AdminTenantRow } from "@/lib/admin";
 import { formatAbsolute, formatRelative } from "@/lib/format";
 import { usePagedList } from "@/hooks/use-paged-list";
-import { SettingsHeader, TableActions } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsLoadError } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
-import { Button } from "@/components/ui/button";
+import { RenameTenantDialog } from "@/components/admin/rename-tenant-dialog";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
 import {
-  DataTablePagination,
-  ListToolbar,
-  SortableTableHead,
-  TableEmpty,
-} from "@/components/ui/data-table";
+  FilterSelect,
+  TableLoadingRows,
+  openRowOnClick,
+  useBusyRows,
+  useClampPage,
+} from "@/components/admin/admin-table";
+import { DataTablePagination, ListToolbar, SortableTableHead } from "@/components/ui/data-table";
+import { SearchField } from "@/components/ui/search-field";
+import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  DropdownContent,
+  DropdownLabel,
   DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  DropdownSeparator,
+  DropdownTrigger,
+} from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { SearchField } from "@/components/ui/search-field";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Table,
   TableBody,
   TableCell,
+  TableEmpty,
   TableHead,
   TableHeader,
   TableRow,
@@ -63,19 +55,20 @@ import {
 const COL_COUNT = 6;
 
 const STATUS_OPTIONS = [
-  { value: "all", label: "全部" },
+  { value: "all", label: "全部状态" },
   { value: "active", label: "正常" },
   { value: "suspended", label: "已封禁" },
 ];
 
 const ONBOARDING_OPTIONS = [
-  { value: "all", label: "全部" },
-  { value: "completed", label: "已完成" },
-  { value: "pending", label: "未完成" },
+  { value: "all", label: "全部引导" },
+  { value: "completed", label: "引导已完成" },
+  { value: "pending", label: "引导未完成" },
 ];
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminTenantsPage() {
+  const router = useRouter();
   const { confirm } = useConfirmDialog();
   const [status, setStatus] = useState(() =>
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "suspended" ? "suspended" : "all",
@@ -89,251 +82,171 @@ export default function AdminTenantsPage() {
     filters,
   });
 
-  const [busyId, setBusyId] = useState<string | null>(null);
+  useClampPage(list);
+  const busy = useBusyRows();
   const [suspendTarget, setSuspendTarget] = useState<AdminTenantRow | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<AdminTenantRow | null>(null);
 
-  async function handleUnsuspend(tenant: AdminTenantRow) {
-    setBusyId(tenant.id);
-    try {
+  // Patch the row at once, then refetch: the change may move it out of the
+  // current filter or sort order.
+  const { patchItem, reload } = list;
+  function patchRow(id: string, patch: Partial<AdminTenantRow>) {
+    patchItem((t) => t.id === id, patch);
+    reload();
+  }
+
+  function rowAction(tenant: AdminTenantRow, action: () => Promise<void>) {
+    return busy.run(tenant.id, async () => {
+      try {
+        await action();
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    });
+  }
+
+  function handleUnsuspend(tenant: AdminTenantRow) {
+    return rowAction(tenant, async () => {
       await unsuspendTenant(tenant.id);
-      list.patchItem((t) => t.id === tenant.id, {
-        suspended: false,
-        suspendedAt: null,
-        suspendedReason: null,
-      });
-      toast.success(`已解封 ${tenant.name}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+      patchRow(tenant.id, { suspended: false, suspendedAt: null, suspendedReason: null });
+    });
   }
 
   async function handleDelete(tenant: AdminTenantRow) {
     const ok = await confirm({
       title: `删除团队 ${tenant.name}？`,
-      description: `该团队下 ${tenant.memberCount} 名成员的所有 Agent、工作区与数据都会被永久删除，且不可撤销。若只是想临时停用，请改用「封禁」。`,
-      confirmLabel: "永久删除",
+      description: `该团队下 ${tenant.memberCount} 名成员的所有 Agent、工作区与数据都会被永久删除，且不可撤销。若只是想临时停用，请改用封禁。`,
+      confirmLabel: "删除团队",
     });
     if (!ok) return;
-    setBusyId(tenant.id);
-    try {
+    await rowAction(tenant, async () => {
       await api(`/api/admin/tenants/${tenant.id}`, { method: "DELETE" });
-      toast.success("团队已删除");
-      list.reload();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+      toast.success("已删除团队");
+      reload();
+    });
   }
 
+  const showSkeleton = list.loading && !list.items.length;
+
   return (
-    <div className="settings-page">
-      <SettingsHeader
+    <PageShell>
+      <PageHeader
         title="团队"
         actions={
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus />
+          <Button leadingIcon={Plus} onClick={() => setCreateOpen(true)}>
             新建团队
           </Button>
         }
       />
 
-      <ListToolbar>
-        <SearchField
-          value={list.query}
-          onValueChange={list.setQuery}
-          placeholder="搜索名称或标识…"
-          className="w-full sm:w-64"
-          aria-label="搜索团队"
-        />
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>状态</span>
-          <Select
-            value={status}
-            items={STATUS_OPTIONS}
-            onValueChange={(value) => {
-              if (value) setStatus(value);
-            }}
-          >
-            <SelectTrigger
-              aria-label="筛选团队状态"
-              className="min-w-24 text-xs text-foreground"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>引导</span>
-          <Select
-            value={onboarding}
-            items={ONBOARDING_OPTIONS}
-            onValueChange={(value) => {
-              if (value) setOnboarding(value);
-            }}
-          >
-            <SelectTrigger
-              aria-label="筛选引导状态"
-              className="min-w-24 text-xs text-foreground"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {ONBOARDING_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </ListToolbar>
+      <div className="flex min-w-0 flex-col gap-3">
+        <ListToolbar>
+          <SearchField
+            size="compact"
+            value={list.query}
+            onValueChange={list.setQuery}
+            placeholder="搜索名称或标识"
+            aria-label="搜索团队"
+            className="w-64 max-w-full"
+          />
+          <FilterSelect label="状态" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
+          <FilterSelect label="引导" value={onboarding} onChange={setOnboarding} options={ONBOARDING_OPTIONS} />
+        </ListToolbar>
 
-      {list.error ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-sm text-destructive">{list.error}</p>
-          <Button size="sm" variant="outline" onClick={() => list.reload()}>重试</Button>
-        </div>
-      ) : (
-        <Table data-records data-actions>
-          <TableHeader>
-            <TableRow>
-              <SortableTableHead
-                columnKey="name"
-                state={list.sortState}
-                onSortChange={list.setSortState}
-              >
-                团队
-              </SortableTableHead>
-              <TableHead>状态</TableHead>
-              <TableHead className="w-20">成员</TableHead>
-              <TableHead className="w-24">引导</TableHead>
-              <SortableTableHead
-                columnKey="createdAt"
-                state={list.sortState}
-                onSortChange={list.setSortState}
-              >
-                创建时间
-              </SortableTableHead>
-              <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {list.loading || !list.items.length ? (
-              <TableEmpty
-                colSpan={COL_COUNT}
-                loading={list.loading}
-                message={list.query ? `没有匹配「${list.query}」的团队` : "暂无团队"}
-              />
-            ) : (
-              list.items.map((t) => (
-                <TableRow key={t.id}>
-                  <TableCell>
-                    <Link
-                      href={`/dashboard/admin/tenants/${t.id}`}
-                      className="font-medium hover:underline"
-                    >
-                      {t.name}
-                    </Link>
-                    <div className="font-mono text-[13px] text-muted-foreground">{t.slug}</div>
-                  </TableCell>
-                  <TableCell data-label="状态">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {t.suspended ? (
-                        <span className="text-destructive" title={t.suspendedReason ?? undefined}>
-                          已封禁
-                        </span>
-                      ) : (
-                        <span className="text-[13px] text-muted-foreground">正常</span>
-                      )}
-                      {t.isDefault ? <span className="text-[13px]">默认</span> : null}
-                    </div>
-                  </TableCell>
-                  <TableCell data-label="成员" className="tabular-nums">{t.memberCount}</TableCell>
-                  <TableCell data-label="引导" className="text-xs text-muted-foreground">
-                    {t.onboardingCompleted ? "完成" : "未完成"}
-                  </TableCell>
-                  <TableCell data-label="创建时间"
-                    className="text-xs text-muted-foreground"
-                    title={formatAbsolute(t.createdAt)}
+        {list.error ? (
+          <SettingsLoadError label="团队列表" error={list.error} onRetry={list.reload} />
+        ) : (
+          <div className="min-w-0 overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <SortableTableHead columnKey="name" state={list.sortState} onSortChange={list.setSortState}>
+                    团队
+                  </SortableTableHead>
+                  <TableHead className="w-24">状态</TableHead>
+                  <TableHead className="w-20 text-right">成员</TableHead>
+                  <TableHead className="w-24">引导</TableHead>
+                  <SortableTableHead
+                    columnKey="createdAt"
+                    state={list.sortState}
+                    onSortChange={list.setSortState}
+                    className="w-32"
                   >
-                    {formatRelative(t.createdAt)}
-                  </TableCell>
-                  <TableCell>
-                    <TableActions>
-                      {busyId === t.id ? (
-                        <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-                      ) : (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            render={
-                              <Button size="icon-sm" variant="ghost" aria-label={`${t.name} 的团队操作`} />
-                            }
-                          >
-                            <MoreHorizontal />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-40">
-                            <DropdownMenuItem onClick={() => setRenameTarget(t)}>
-                              <Pencil />
-                              重命名
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            {t.suspended ? (
-                              <DropdownMenuItem onClick={() => void handleUnsuspend(t)}>
-                                <CircleCheck />
-                                解除封禁
-                              </DropdownMenuItem>
-                            ) : (
-                              <DropdownMenuItem
-                                variant="destructive"
-                                disabled={t.isDefault}
-                                onClick={() => setSuspendTarget(t)}
-                              >
-                                <Ban />
-                                封禁团队
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem
-                              variant="destructive"
-                              disabled={t.isDefault}
-                              onClick={() => void handleDelete(t)}
-                            >
-                              <Trash2 />
-                              删除团队
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
-                    </TableActions>
-                  </TableCell>
+                    创建时间
+                  </SortableTableHead>
+                  <TableHead className="w-12">
+                    <span className="sr-only">操作</span>
+                  </TableHead>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      )}
+              </TableHeader>
+              <TableBody>
+                {showSkeleton ? (
+                  <TableLoadingRows columns={COL_COUNT} />
+                ) : !list.items.length ? (
+                  <TableEmpty
+                    columns={COL_COUNT}
+                    title={list.query.trim() || status !== "all" || onboarding !== "all" ? "没有符合条件的团队" : "没有团队"}
+                  />
+                ) : (
+                  list.items.map((t, index) => (
+                    <TableRow
+                      key={t.id}
+                      index={index}
+                      className="cursor-pointer"
+                      onClick={openRowOnClick(() => router.push(`/dashboard/admin/tenants/${t.id}`))}
+                    >
+                      <TableCell className="max-w-80">
+                        <Link
+                          href={`/dashboard/admin/tenants/${t.id}`}
+                          className="block truncate font-medium text-foreground outline-none focus-visible:underline"
+                        >
+                          {t.name}
+                          {t.isDefault ? <span className="ml-2 font-normal text-muted-foreground">默认</span> : null}
+                        </Link>
+                        <div className="truncate font-mono text-caption">{t.slug}</div>
+                      </TableCell>
+                      <TableCell>
+                        {t.suspended ? (
+                          <span className="text-destructive" title={t.suspendedReason ?? undefined}>
+                            已封禁
+                          </span>
+                        ) : (
+                          "正常"
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{t.memberCount}</TableCell>
+                      <TableCell>{t.onboardingCompleted ? "已完成" : "未完成"}</TableCell>
+                      <TableCell title={formatAbsolute(t.createdAt)}>{formatRelative(t.createdAt)}</TableCell>
+                      <TableCell className="text-right">
+                        <TenantRowMenu
+                          tenant={t}
+                          busy={busy.isBusy(t.id)}
+                          onRename={() => setRenameTarget(t)}
+                          onSuspend={() => setSuspendTarget(t)}
+                          onUnsuspend={() => void handleUnsuspend(t)}
+                          onDelete={() => void handleDelete(t)}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        )}
 
-      {!list.error && (list.total > list.pageSize || list.page > 1) ? (
-        <DataTablePagination
-          page={list.page}
-          pageSize={list.pageSize}
-          total={list.total}
-          loading={list.loading}
-          onPageChange={list.setPage}
-          onPageSizeChange={list.setPageSize}
-        />
-      ) : null}
+        {!list.error && (list.total > list.pageSize || list.page > 1) ? (
+          <DataTablePagination
+            page={list.page}
+            pageSize={list.pageSize}
+            total={list.total}
+            loading={list.loading}
+            onPageChange={list.setPage}
+            onPageSizeChange={list.setPageSize}
+          />
+        ) : null}
+      </div>
 
       <SuspendDialog
         open={!!suspendTarget}
@@ -342,36 +255,65 @@ export default function AdminTenantsPage() {
         scope="tenant"
         onConfirm={async (reason) => {
           if (!suspendTarget) return;
-          try {
-            const res = await suspendTenant(suspendTarget.id, reason || undefined);
-            list.patchItem((t) => t.id === suspendTarget.id, {
-              suspended: true,
-              suspendedAt: res.tenant.suspendedAt,
-              suspendedReason: res.tenant.suspendedReason,
-            });
-            toast.success(`已封禁 ${suspendTarget.name}`);
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err));
-            throw err;
-          }
+          const res = await suspendTenant(suspendTarget.id, reason || undefined);
+          patchRow(suspendTarget.id, {
+            suspended: true,
+            suspendedAt: res.tenant.suspendedAt,
+            suspendedReason: res.tenant.suspendedReason,
+          });
         }}
       />
 
-      <CreateTenantDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        onCreated={() => list.reload()}
-      />
+      <CreateTenantDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={() => list.reload()} />
 
       <RenameTenantDialog
         tenant={renameTarget}
+        open={!!renameTarget}
         onOpenChange={(open) => !open && setRenameTarget(null)}
         onSaved={(name) => {
-          if (renameTarget) list.patchItem((t) => t.id === renameTarget.id, { name });
-          setRenameTarget(null);
+          if (renameTarget) patchRow(renameTarget.id, { name });
         }}
       />
-    </div>
+    </PageShell>
+  );
+}
+
+function TenantRowMenu({
+  tenant,
+  busy,
+  onRename,
+  onSuspend,
+  onUnsuspend,
+  onDelete,
+}: {
+  tenant: AdminTenantRow;
+  busy: boolean;
+  onRename: () => void;
+  onSuspend: () => void;
+  onUnsuspend: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <DropdownMenu size="compact">
+      <DropdownTrigger
+        render={
+          <Button variant="ghost" size="icon-compact" loading={busy} aria-label={`${tenant.name} 的操作`}>
+            <MoreHorizontal />
+          </Button>
+        }
+      />
+      <DropdownContent align="end">
+        <MenuItem index={0} label="重命名" onSelect={onRename} />
+        <DropdownSeparator />
+        {tenant.suspended ? (
+          <MenuItem index={1} label="解除封禁" onSelect={onUnsuspend} />
+        ) : (
+          <MenuItem index={1} label="封禁团队" destructive disabled={tenant.isDefault} onSelect={onSuspend} />
+        )}
+        <MenuItem index={2} label="删除团队" destructive disabled={tenant.isDefault} onSelect={onDelete} />
+        {tenant.isDefault ? <DropdownLabel className="max-w-56">默认团队不能封禁或删除。</DropdownLabel> : null}
+      </DropdownContent>
+    </DropdownMenu>
   );
 }
 
@@ -388,13 +330,15 @@ function CreateTenantDialog({
   const [slug, setSlug] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     if (!name.trim()) {
-      toast.error("请填写团队名称");
+      setError("请填写团队名称");
       return;
     }
     setBusy(true);
+    setError(null);
     try {
       await api("/api/admin/tenants", {
         method: "POST",
@@ -404,14 +348,13 @@ function CreateTenantDialog({
           ownerEmail: ownerEmail.trim() || undefined,
         },
       });
-      toast.success("团队已创建");
       setName("");
       setSlug("");
       setOwnerEmail("");
       onOpenChange(false);
       onCreated();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -419,120 +362,61 @@ function CreateTenantDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <SettingsDialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>新建团队</DialogTitle>
-          <DialogDescription className="sr-only">
-            创建新的平台团队并指定所有者
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="space-y-2">
-            <Label htmlFor="new-tenant-name">团队名称</Label>
-            <Input
-              id="new-tenant-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-7">新建团队</DialogTitle>
+            <DialogDescription className="sr-only">创建新的平台团队并指定所有者</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="new-tenant-name">团队名称</FieldLabel>
+              <Input id="new-tenant-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-tenant-owner">所有者邮箱</FieldLabel>
+              <Input
+                id="new-tenant-owner"
+                type="email"
+                value={ownerEmail}
+                onChange={(e) => setOwnerEmail(e.target.value)}
+              />
+              <FieldDescription>留空则由你本人担任。</FieldDescription>
+            </Field>
+            <AdvancedFields>
+              <Field>
+                <FieldLabel htmlFor="new-tenant-slug">标识</FieldLabel>
+                <Input
+                  id="new-tenant-slug"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value)}
+                  className="font-mono"
+                  spellCheck={false}
+                />
+                <FieldDescription>留空则从名称生成。</FieldDescription>
+              </Field>
+            </AdvancedFields>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="new-tenant-slug">标识（可选）</Label>
-            <Input
-              id="new-tenant-slug"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder="留空则从名称自动生成"
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="new-tenant-owner">所有者邮箱（可选）</Label>
-            <Input
-              id="new-tenant-owner"
-              type="email"
-              value={ownerEmail}
-              onChange={(e) => setOwnerEmail(e.target.value)}
-              placeholder="留空则由你本人担任"
-            />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button disabled={busy} onClick={() => void submit()}>
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            创建
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
-  );
-}
-
-function RenameTenantDialog({
-  tenant,
-  onOpenChange,
-  onSaved,
-}: {
-  tenant: AdminTenantRow | null;
-  onOpenChange: (open: boolean) => void;
-  onSaved: (name: string) => void;
-}) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [initialisedFor, setInitialisedFor] = useState<string | null>(null);
-
-  if (tenant && initialisedFor !== tenant.id) {
-    setInitialisedFor(tenant.id);
-    setName(tenant.name);
-  }
-  if (!tenant && initialisedFor !== null) setInitialisedFor(null);
-
-  async function submit() {
-    if (!tenant || !name.trim()) return;
-    setBusy(true);
-    try {
-      await api(`/api/admin/tenants/${tenant.id}`, {
-        method: "PATCH",
-        json: { name: name.trim() },
-      });
-      toast.success("已重命名");
-      onSaved(name.trim());
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open={!!tenant} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <SettingsDialogContent className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle>重命名团队</DialogTitle>
-          <DialogDescription className="sr-only">
-            修改团队显示名称
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2">
-          <Label htmlFor="rename-tenant">团队名称</Label>
-          <Input
-            id="rename-tenant"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button disabled={busy} onClick={() => void submit()}>
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            保存
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
+          {error ? (
+            <p role="alert" className="mt-4 text-caption text-destructive wrap-anywhere">
+              {error}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" loading={busy}>
+              新建团队
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }

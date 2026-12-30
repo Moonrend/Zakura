@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ListChecks, Loader2, Plus } from "lucide-react";
+import { ListChecks, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { chatDialogViewportClass } from "@/components/chat/dialog-viewport";
 import {
   isActiveWork, listBotWork, readWorkDraft, submitBotWork, workDraftKey, writeWorkDraft,
   type BotWorkAction, type BotWorkTask, type WorkDraft,
@@ -19,6 +20,12 @@ export type BotMain = {
   allowAttachments: boolean;
 };
 
+/**
+ * Last task list seen per Bot main. A remount on switching back draws the same
+ * count in its first frame; the poll then refreshes it.
+ */
+const taskCache = new Map<string, BotWorkTask[]>();
+
 /** Mounted only on direct Bot mains, keyed by session so no old requests can update the new main. */
 export function BotMainControls({
   main, agentId, viewer, target, setTarget,
@@ -31,7 +38,11 @@ export function BotMainControls({
   setTarget: (target: string | null) => void;
 }) {
   const { sessionId } = main;
-  const [tasks, setTasks] = useState<BotWorkTask[] | null>(null);
+  const cacheKey = `${agentId}:${sessionId}`;
+  const [tasks, setTasks] = useState<BotWorkTask[] | null>(() => taskCache.get(cacheKey) ?? null);
+  useEffect(() => {
+    if (tasks) taskCache.set(cacheKey, tasks);
+  }, [cacheKey, tasks]);
   const [loadError, setLoadError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -109,19 +120,21 @@ export function BotMainControls({
   return (
     <div className="bot-main-controls">
       <Button
-        type="button" variant="ghost" size="sm"
+        type="button" variant="ghost" size="compact" leadingIcon={ListChecks}
         title="后台任务" aria-label={`后台任务，${active} 个进行中`}
         onClick={() => setTarget("")}
       >
-        <ListChecks />
-        <span>后台任务</span>
-        {active > 0 && <span>{active}</span>}
+        后台任务
+        {/* Always laid out so the button keeps its width while the count is unknown or 0. */}
+        <span aria-hidden={active === 0 || undefined} className={cn("ml-1.5 tabular-nums", active === 0 && "invisible")}>
+          {active || 0}
+        </span>
       </Button>
       <Dialog open={open} onOpenChange={(value) => {
         if (!value && !busy) { setTarget(null); setSubmitError(""); }
       }}>
-        <DialogContent className="bot-work flex flex-col overflow-y-auto overscroll-contain sm:max-w-lg">
-          <DialogHeader className="pr-7">
+        <DialogContent size="lg" className={cn("bot-work flex flex-col gap-4 overflow-y-auto overscroll-contain", chatDialogViewportClass)}>
+          <DialogHeader className="mb-0 pr-7">
             <DialogTitle>后台任务</DialogTitle>
             <DialogDescription>
               任务在后台执行，结果会发回此对话。
@@ -150,7 +163,7 @@ export function BotMainControls({
           )}
           <div className="flex items-start justify-between gap-2 pt-1">
             <h3 className="min-w-0 text-base font-semibold text-pretty">{target ? selected?.title || "任务详情" : "新建任务"}</h3>
-            {target && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setTarget(""); setSubmitError(""); }}><Plus />新建任务</Button>}
+            {target && <Button type="button" size="compact" variant="secondary" leadingIcon={Plus} disabled={busy} onClick={() => { setTarget(""); setSubmitError(""); }}>新建任务</Button>}
           </div>
           {target && tasks && !selected && <p className="text-muted-foreground">最近的任务中未找到此任务，可在主会话查看原始结果。</p>}
           {selected && (
@@ -187,8 +200,7 @@ export function BotMainControls({
                 {selected && isActiveWork(selected) && (
                   <Button type="button" variant="ghost" disabled={busy} onClick={() => void submit({ action: "cancel", taskId: selected.id })}>取消任务</Button>
                 )}
-                <Button type="submit" disabled={busy || !draft.text.trim()}>
-                  {busy && <Loader2 className="animate-spin" />}
+                <Button type="submit" variant="primary" loading={busy} disabled={!draft.text.trim()}>
                   {target ? "发送追问" : "开始任务"}
                 </Button>
               </div>

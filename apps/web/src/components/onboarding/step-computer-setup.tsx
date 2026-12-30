@@ -1,27 +1,29 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  ArrowLeft,
-  ArrowRight,
-  Check,
   Cloud,
   Container,
-  Loader2,
-  Play,
   RefreshCw,
-  Server,
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { toast } from "sonner";
+import { AuthField } from "@/components/auth-screen";
+import {
+  ChoiceList,
+  OnboardingNav,
+  StepMessage,
+  StepPending,
+} from "@/components/onboarding/onboarding-stepper";
 import { RunnerInstall } from "@/components/runner-details";
+import {
+  EmptyState,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import {
@@ -37,7 +39,6 @@ import {
   workspaceDiskNodeUnavailableReason,
   type WorkspaceDisk,
 } from "@/lib/workspace-disks";
-import { cn } from "@/lib/utils";
 
 type OnboardingSpace = {
   id: string;
@@ -170,6 +171,7 @@ export function StepComputerSetup({
   const [attached, setAttached] = useState<AttachedComputerRow[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // 远程节点接入状态
   const [runnerName, setRunnerName] = useState(
@@ -296,8 +298,9 @@ export function StepComputerSetup({
   );
 
   async function initializeWorkspaceOnNode(targetNodeId: string) {
+    setActionError(null);
     if (!space || !spaceBase || !targetNodeId) {
-      toast.error("请先选择一个在线运行节点");
+      setActionError("请先选择一个在线运行节点");
       return;
     }
     setActionBusy(true);
@@ -334,9 +337,8 @@ export function StepComputerSetup({
 
       await refreshAll(true);
       onConfigured?.();
-      toast.success("空间容器工作区已启用");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "初始化工作区失败");
+      setActionError(err instanceof Error ? err.message : "初始化工作区失败");
     } finally {
       setActionBusy(false);
     }
@@ -344,6 +346,7 @@ export function StepComputerSetup({
 
   async function startExistingWorkspace() {
     if (!spaceBase) return;
+    setActionError(null);
     setActionBusy(true);
     try {
       await api(`${spaceBase}/computer/start`, {
@@ -351,9 +354,8 @@ export function StepComputerSetup({
         json: {},
       });
       await refreshAll(true);
-      toast.success("已发送启动指令");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "启动失败");
+      setActionError(err instanceof Error ? err.message : "启动失败");
     } finally {
       setActionBusy(false);
     }
@@ -362,8 +364,9 @@ export function StepComputerSetup({
   async function handleCreateRunner(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = runnerName.trim();
+    setActionError(null);
     if (!trimmed) {
-      toast.error("请填写节点名称");
+      setActionError("请填写节点名称");
       return;
     }
     setActionBusy(true);
@@ -381,9 +384,8 @@ export function StepComputerSetup({
         installTailscale: res.installTailscale ?? null,
       });
       await refreshAll(true);
-      toast.success("已生成节点安装命令，在目标机器执行后将自动连线");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建节点失败");
+      setActionError(err instanceof Error ? err.message : "创建节点失败");
     } finally {
       setActionBusy(false);
     }
@@ -393,22 +395,23 @@ export function StepComputerSetup({
     event.preventDefault();
     if (!spaceBase) return;
     const trimmedName = sandboxName.trim();
+    setActionError(null);
     if (!trimmedName) {
-      toast.error("请填写电脑名称");
+      setActionError("请填写电脑名称");
       return;
     }
 
     const config: Record<string, string> = {};
     if (sandboxProvider === "e2b") {
       if (!e2bKey.trim()) {
-        toast.error("请填写 E2B API Key");
+        setActionError("请填写 E2B API Key");
         return;
       }
       config.apiKey = e2bKey.trim();
       config.template = e2bTemplate.trim() || "base";
     } else if (sandboxProvider === "railway") {
       if (!railwayToken.trim() || !railwayEnvironmentId.trim()) {
-        toast.error("请填写 Railway API Token 与 Environment ID");
+        setActionError("请填写 Railway API Token 与 Environment ID");
         return;
       }
       config.apiKey = railwayToken.trim();
@@ -416,12 +419,12 @@ export function StepComputerSetup({
     } else {
       const host = sshHost.trim();
       if (!host || !sshUser.trim() || !sshFingerprint.trim() || !sshPrivateKey.trim()) {
-        toast.error("请完整填写 SSH 主机、用户名、主机指纹与私钥");
+        setActionError("请完整填写 SSH 主机、用户名、主机指纹与私钥");
         return;
       }
       const saasErr = validateSaaSSSHHost(host, isSaaS);
       if (saasErr) {
-        toast.error(saasErr);
+        setActionError(saasErr);
         return;
       }
       config.host = host;
@@ -449,9 +452,8 @@ export function StepComputerSetup({
       setSshPrivateKey("");
       await refreshAll(true);
       onConfigured?.();
-      toast.success("电脑环境已添加到空间");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "添加电脑失败");
+      setActionError(err instanceof Error ? err.message : "添加电脑失败");
     } finally {
       setActionBusy(false);
     }
@@ -466,217 +468,146 @@ export function StepComputerSetup({
   );
 
   const disabled = busy || actionBusy;
+  const errorLine = actionError ? <StepMessage>{actionError}</StepMessage> : null;
+  const attachedNames = attached.map((item) => item.name).join("、");
+  const runnerUnavailable = createdRunnerNode
+    ? workspaceDiskNodeUnavailableReason(createdRunnerNode)
+    : null;
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-1 flex-col gap-8">
       {workspaceInitialized && serverState ? (
-        <SettingsSection>
-          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Check className="size-4 shrink-0 text-success" />
-                <p className="truncate text-sm font-medium text-foreground">
-                  {boundNode?.name ?? "空间隔离容器工作区"}
-                </p>
-              </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {WORKSPACE_STATUS_LABELS[serverState.space.workspaceStatus] ??
-                  "容器已绑定"}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
+        <SettingsSection title="工作区">
+          <SettingsRow
+            label={boundNode?.name ?? "空间隔离容器工作区"}
+            description={
+              WORKSPACE_STATUS_LABELS[serverState.space.workspaceStatus] ??
+              "容器已绑定"
+            }
+          >
+            <Button
+              type="button"
+              size="compact"
+              variant="ghost"
+              leadingIcon={RefreshCw}
+              disabled={disabled}
+              onClick={() => void refreshAll(true)}
+            >
+              刷新
+            </Button>
+            {serverState.space.workspaceStatus !== "running" &&
+            serverState.space.workspaceStatus !== "starting" ? (
               <Button
                 type="button"
-                size="sm"
-                variant="ghost"
-                disabled={disabled}
-                onClick={() => void refreshAll(true)}
+                size="compact"
+                variant="secondary"
+                loading={actionBusy}
+                disabled={busy}
+                onClick={() => void startExistingWorkspace()}
               >
-                <RefreshCw className="size-3.5" />
-                刷新
+                启动容器
               </Button>
-              {serverState.space.workspaceStatus !== "running" &&
-              serverState.space.workspaceStatus !== "starting" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={disabled}
-                  onClick={() => void startExistingWorkspace()}
-                >
-                  {actionBusy ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <Play className="size-3.5" />
-                  )}
-                  启动容器
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
+            ) : null}
+          </SettingsRow>
           {attached.length > 0 ? (
-            <div className="rounded-xl bg-surface-2 p-3 text-xs text-muted-foreground">
-              已附加电脑：{attached.map((item) => item.name).join("、")}
-            </div>
+            <SettingsRow label="已附加电脑" description={attachedNames} />
           ) : null}
+          {actionError ? <div>{errorLine}</div> : null}
         </SettingsSection>
       ) : (
-        <Tabs
-          value={tab}
-          onValueChange={(val) => setTab(val as ComputerTab)}
-          className="space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
-              <TabsTrigger value="workspace">工作区</TabsTrigger>
-              <TabsTrigger value="sandbox">云沙箱 / SSH</TabsTrigger>
-              <TabsTrigger value="runner">远程节点</TabsTrigger>
-            </TabsList>
+        <>
+          <RadioGroup
+            aria-label="电脑类型"
+            value={tab}
+            onValueChange={(val) => {
+              setTab(val as ComputerTab);
+              setActionError(null);
+            }}
+            className="-mx-3 w-auto flex-row flex-wrap"
+          >
+            <RadioItem index={0} value="workspace" label="工作区" />
+            <RadioItem index={1} value="sandbox" label="云沙箱或 SSH" />
+            <RadioItem index={2} value="runner" label="远程节点" />
+          </RadioGroup>
 
-            {summary.configured && <span className="text-sm text-muted-foreground">{summary.label}</span>}
-          </div>
-
-          {/* Tab 1: 在线容器节点一键初始化空间主工作区 */}
-          <TabsContent value="workspace" className="mt-0">
-            <SettingsSection>
+          {tab === "workspace" ? (
+            <SettingsSection
+              title="运行节点"
+              description="将自动分配持久化数据盘，并启用隔离的容器环境。"
+              plain
+            >
               {loading ? (
-                <div className="flex items-center justify-center gap-2 p-8 text-xs text-muted-foreground">
-                  <Loader2 className="size-3.5 animate-spin" />
-                  正在检测可用运行节点…
-                </div>
+                <StepPending label="正在检测可用运行节点" rows={2} />
               ) : onlineWorkspaceNodes.length > 0 ? (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>选择运行节点</Label>
-                    <FluidList
-                      axis="y"
-                      highlightClassName="rounded-[6px]"
-                      className="space-y-1"
-                    >
-                      {onlineWorkspaceNodes.map((node) => {
-                        const selected = selectedNodeId === node.id;
-                        const shared =
-                          node.isShared || node.access === "shared";
-                        return (
-                          <FluidItem key={node.id}>
-                            <button
-                              type="button"
-                              aria-pressed={selected}
-                              disabled={disabled}
-                              onClick={() => setSelectedNodeId(node.id)}
-                              className={cn(
-                                "flex w-full items-center justify-between gap-3 rounded-[6px] px-3.5 py-2.5 text-left transition-colors",
-                                selected
-                                  ? "bg-selected/60 text-foreground"
-                                  : "text-foreground/85 hover:bg-hover",
-                              )}
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <Server className="size-4 shrink-0 text-muted-foreground" />
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium">
-                                    {node.name}
-                                  </p>
-                                  <p className="truncate text-xs text-muted-foreground">
-                                    {shared
-                                      ? "平台托管集群 · 独立容器与数据盘隔离"
-                                      : "专属在线节点 · 容器隔离"}
-                                  </p>
-                                </div>
-                              </div>
-                              {selected ? (
-                                <Check className="size-4 shrink-0 text-foreground" />
-                              ) : null}
-                            </button>
-                          </FluidItem>
-                        );
-                      })}
-                    </FluidList>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    <p className="text-xs text-muted-foreground">
-                      将自动分配持久化数据盘并启用隔离容器环境。
-                    </p>
+                <div className="flex flex-col gap-4">
+                  <ChoiceList
+                    label="运行节点"
+                    value={selectedNodeId}
+                    onChange={setSelectedNodeId}
+                    disabled={disabled}
+                    options={onlineWorkspaceNodes.map((node) => ({
+                      value: node.id,
+                      title: node.name,
+                      description:
+                        node.isShared || node.access === "shared"
+                          ? "平台托管集群，独立容器与数据盘"
+                          : "专属在线节点，容器隔离",
+                    }))}
+                  />
+                  <div className="flex flex-col items-start gap-2">
                     <Button
                       type="button"
-                      disabled={disabled || !selectedNodeId}
-                      onClick={() =>
-                        void initializeWorkspaceOnNode(selectedNodeId)
-                      }
+                      variant="secondary"
+                      loading={actionBusy}
+                      disabled={busy || !selectedNodeId}
+                      onClick={() => void initializeWorkspaceOnNode(selectedNodeId)}
                     >
-                      {actionBusy ? (
-                        <Loader2 className="size-4 animate-spin" />
-                      ) : null}
                       启用空间工作区
                     </Button>
+                    {errorLine}
                   </div>
                 </div>
               ) : (
-                <div className="space-y-2 py-4 text-sm">
-                  <p>没有在线的工作区节点</p>
-                  <p className="text-muted-foreground">
-                    {isSaaS ? "可使用云沙箱或接入远程节点。" : "可使用云沙箱，或接入安装了 Docker 的远程节点。"}
-                  </p>
+                <div className="rounded-xl border border-border bg-card">
+                  <EmptyState
+                    title="没有在线的工作区节点"
+                    description={
+                      isSaaS
+                        ? "可以改用云沙箱，或接入远程节点。"
+                        : "可以改用云沙箱，或接入一台装有 Docker 的远程节点。"
+                    }
+                  />
                 </div>
               )}
             </SettingsSection>
-          </TabsContent>
+          ) : null}
 
-          {/* Tab 2: 云沙箱 / 公网 SSH 主机 */}
-          <TabsContent value="sandbox" className="mt-0">
-            <SettingsSection>
-              <form
-                onSubmit={handleAttachSandbox}
-                className="space-y-4"
-              >
-                <FluidList
-                  axis="xy"
-                  gapClick={{ maxDistance: 12 }}
-                  highlightClassName="rounded-[6px]"
-                  className="grid gap-1.5 sm:grid-cols-3"
-                >
-                  {SANDBOX_PROVIDERS.map((item) => {
-                    const selected = sandboxProvider === item.id;
-                    const Icon = item.icon;
-                    return (
-                      <FluidItem key={item.id}>
-                        <button
-                          type="button"
-                          aria-pressed={selected}
-                          disabled={disabled}
-                          onClick={() => {
-                            setSandboxProvider(item.id);
-                            setSandboxName(
-                              item.id === "e2b"
-                                ? "E2B 沙箱"
-                                : item.id === "railway"
-                                  ? "Railway VM"
-                                  : "远程开发机",
-                            );
-                          }}
-                          className={cn(
-                            "flex h-full w-full flex-col items-start gap-1 rounded-[6px] p-3 text-left transition-colors",
-                            selected ? "bg-selected/60" : "hover:bg-hover",
-                          )}
-                        >
-                          <Icon className="size-4 text-muted-foreground" />
-                          <span className="text-xs font-medium text-foreground">
-                            {item.label}
-                          </span>
-                          <span className="text-xs leading-snug text-muted-foreground">
-                            {item.note}
-                          </span>
-                        </button>
-                      </FluidItem>
-                    );
-                  })}
-                </FluidList>
+          {tab === "sandbox" ? (
+            <form onSubmit={handleAttachSandbox} className="flex flex-col gap-6">
+              <ChoiceList
+                label="电脑来源"
+                value={sandboxProvider}
+                disabled={disabled}
+                onChange={(id) => {
+                  setSandboxProvider(id);
+                  setActionError(null);
+                  setSandboxName(
+                    id === "e2b" ? "E2B 沙箱" : id === "railway" ? "Railway VM" : "远程开发机",
+                  );
+                }}
+                options={SANDBOX_PROVIDERS.map((item) => {
+                  const Icon = item.icon;
+                  return {
+                    value: item.id,
+                    title: item.label,
+                    description: item.note,
+                    leading: <Icon />,
+                  };
+                })}
+              />
 
-                <div className="space-y-2">
-                  <Label htmlFor="onboarding-sandbox-name">名称</Label>
+              <div className="flex max-w-[28rem] flex-col gap-4">
+                <AuthField label="名称" htmlFor="onboarding-sandbox-name">
                   <Input
                     id="onboarding-sandbox-name"
                     value={sandboxName}
@@ -684,12 +615,11 @@ export function StepComputerSetup({
                     placeholder="例如：E2B 沙箱"
                     disabled={disabled}
                   />
-                </div>
+                </AuthField>
 
                 {sandboxProvider === "e2b" ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-e2b-key">E2B API Key</Label>
+                  <>
+                    <AuthField label="E2B API Key" htmlFor="onboarding-e2b-key">
                       <Input
                         id="onboarding-e2b-key"
                         type="password"
@@ -699,9 +629,8 @@ export function StepComputerSetup({
                         autoComplete="new-password"
                         disabled={disabled}
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-e2b-template">沙箱模板</Label>
+                    </AuthField>
+                    <AuthField label="沙箱模板" htmlFor="onboarding-e2b-template">
                       <Input
                         id="onboarding-e2b-template"
                         value={e2bTemplate}
@@ -709,14 +638,11 @@ export function StepComputerSetup({
                         placeholder="base"
                         disabled={disabled}
                       />
-                    </div>
-                  </div>
+                    </AuthField>
+                  </>
                 ) : sandboxProvider === "railway" ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-railway-token">
-                        Railway API Token
-                      </Label>
+                  <>
+                    <AuthField label="Railway API Token" htmlFor="onboarding-railway-token">
                       <Input
                         id="onboarding-railway-token"
                         type="password"
@@ -725,71 +651,53 @@ export function StepComputerSetup({
                         autoComplete="new-password"
                         disabled={disabled}
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-railway-env">
-                        Environment ID
-                      </Label>
+                    </AuthField>
+                    <AuthField label="Environment ID" htmlFor="onboarding-railway-env">
                       <Input
                         id="onboarding-railway-env"
                         value={railwayEnvironmentId}
-                        onChange={(e) =>
-                          setRailwayEnvironmentId(e.target.value)
-                        }
+                        onChange={(e) => setRailwayEnvironmentId(e.target.value)}
                         placeholder="Railway 环境 ID"
                         disabled={disabled}
                       />
-                    </div>
-                  </div>
+                    </AuthField>
+                  </>
                 ) : (
-                  <div className="space-y-3">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="onboarding-ssh-host">主机地址</Label>
+                  <>
+                    <AuthField label="主机地址" htmlFor="onboarding-ssh-host">
+                      <Input
+                        id="onboarding-ssh-host"
+                        value={sshHost}
+                        onChange={(e) => setSshHost(e.target.value)}
+                        placeholder={isSaaS ? "vm.example.com" : "10.0.0.5 或 vm.example.com"}
+                        autoComplete="off"
+                        disabled={disabled}
+                      />
+                    </AuthField>
+                    <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
+                      <AuthField label="用户名" htmlFor="onboarding-ssh-user">
                         <Input
-                          id="onboarding-ssh-host"
-                          value={sshHost}
-                          onChange={(e) => setSshHost(e.target.value)}
-                          placeholder={
-                            isSaaS
-                              ? "vm.example.com"
-                              : "10.0.0.5 或 vm.example.com"
-                          }
+                          id="onboarding-ssh-user"
+                          value={sshUser}
+                          onChange={(e) => setSshUser(e.target.value)}
+                          placeholder="root"
                           autoComplete="off"
                           disabled={disabled}
                         />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="space-y-2">
-                          <Label htmlFor="onboarding-ssh-user">用户名</Label>
-                          <Input
-                            id="onboarding-ssh-user"
-                            value={sshUser}
-                            onChange={(e) => setSshUser(e.target.value)}
-                            placeholder="root"
-                            autoComplete="off"
-                            disabled={disabled}
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <Label htmlFor="onboarding-ssh-port">端口</Label>
-                          <Input
-                            id="onboarding-ssh-port"
-                            inputMode="numeric"
-                            value={sshPort}
-                            onChange={(e) => setSshPort(e.target.value)}
-                            placeholder="22"
-                            autoComplete="off"
-                            disabled={disabled}
-                          />
-                        </div>
-                      </div>
+                      </AuthField>
+                      <AuthField label="端口" htmlFor="onboarding-ssh-port">
+                        <Input
+                          id="onboarding-ssh-port"
+                          inputMode="numeric"
+                          value={sshPort}
+                          onChange={(e) => setSshPort(e.target.value)}
+                          placeholder="22"
+                          autoComplete="off"
+                          disabled={disabled}
+                        />
+                      </AuthField>
                     </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-ssh-fp">
-                        主机公钥指纹（SHA256）
-                      </Label>
+                    <AuthField label="主机公钥指纹（SHA256）" htmlFor="onboarding-ssh-fp">
                       <Input
                         id="onboarding-ssh-fp"
                         value={sshFingerprint}
@@ -799,151 +707,119 @@ export function StepComputerSetup({
                         autoComplete="off"
                         disabled={disabled}
                       />
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-ssh-key">SSH 私钥</Label>
+                    </AuthField>
+                    <AuthField label="SSH 私钥" htmlFor="onboarding-ssh-key">
                       <Textarea
                         id="onboarding-ssh-key"
                         value={sshPrivateKey}
                         onChange={(e) => setSshPrivateKey(e.target.value)}
                         placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                         spellCheck={false}
-                        className="min-h-24 font-mono text-xs"
+                        rows={4}
+                        className="font-mono"
                         disabled={disabled}
                       />
-                    </div>
-                  </div>
+                    </AuthField>
+                  </>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <p className="text-xs text-muted-foreground">
+                <div className="flex flex-col items-start gap-2">
+                  <p className="text-caption text-muted-foreground">
                     {isSaaS && sandboxProvider === "ssh"
-                      ? "SaaS 模式仅允许连接具备公网地址的远程主机。"
-                      : "凭证经空间级加密存储，仅在会话调用工具时按需连接。"}
+                      ? "SaaS 模式只能连接有公网地址的远程主机。"
+                      : "凭证按空间加密保存，只在会话调用工具时连接。"}
                   </p>
-                  <Button type="submit" disabled={disabled}>
-                    {actionBusy ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : null}
+                  <Button type="submit" variant="secondary" loading={actionBusy} disabled={busy}>
                     保存电脑配置
                   </Button>
+                  {errorLine}
                 </div>
-              </form>
+              </div>
 
               {attached.length > 0 ? (
-                <div className="flex items-center gap-2 rounded-xl bg-surface-2 p-3 text-xs text-foreground/90">
-                  <Check className="size-3.5 shrink-0 text-success" />
-                  <span>
-                    已添加：{attached.map((item) => item.name).join("、")}
-                  </span>
-                </div>
+                <p className="text-caption text-muted-foreground">已添加：{attachedNames}</p>
               ) : null}
-            </SettingsSection>
-          </TabsContent>
+            </form>
+          ) : null}
 
-          {/* Tab 3: 接入远程 Runner 节点 */}
-          <TabsContent value="runner" className="mt-0">
-            <SettingsSection>
-              {!createdRunner ? (
-                <form
-                  onSubmit={handleCreateRunner}
-                  className="space-y-4"
+          {tab === "runner" ? (
+            !createdRunner ? (
+              <form onSubmit={handleCreateRunner} className="flex max-w-[28rem] flex-col gap-4">
+                <AuthField
+                  label="节点名称"
+                  htmlFor="onboarding-runner-name"
+                  hint={
+                    isSaaS
+                      ? "在目标云主机上安装 Runner，通过加密通道连接隔离容器。"
+                      : "在装有 Docker 的目标电脑上执行安装命令。"
+                  }
                 >
-                  <div className="space-y-2">
-                    <Label htmlFor="onboarding-runner-name">节点名称</Label>
-                    <Input
-                      id="onboarding-runner-name"
-                      value={runnerName}
-                      onChange={(e) => setRunnerName(e.target.value)}
-                      placeholder="例如：云服务器-01"
-                      disabled={disabled}
-                    />
-                    <p className="text-sm leading-relaxed text-muted-foreground">
-                      {isSaaS
-                        ? "在目标云主机上安装 Runner，通过加密通道连接隔离容器。"
-                        : "请在装有 Docker 的目标电脑上执行安装命令。"}
-                    </p>
-                  </div>
-
-                  <div className="flex justify-end">
-                    <Button type="submit" disabled={disabled}>
-                      {actionBusy ? (
-                        <Loader2 className="size-4 animate-spin" />
-                      ) : null}
-                      生成接入命令
-                    </Button>
-                  </div>
-                </form>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium text-foreground">
-                        {createdRunner.node.name}
-                      </p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {createdRunnerNode?.status === "online"
-                          ? workspaceDiskNodeUnavailableReason(createdRunnerNode)
-                            ? `节点已上线 · ${workspaceDiskNodeUnavailableReason(createdRunnerNode)}`
-                            : "节点已上线，可立即启用空间容器工作区"
-                          : "在目标机器执行下方命令，正在等待节点连线…"}
-                      </p>
-                    </div>
-
+                  <Input
+                    id="onboarding-runner-name"
+                    value={runnerName}
+                    onChange={(e) => setRunnerName(e.target.value)}
+                    placeholder="例如：云服务器-01"
+                    disabled={disabled}
+                  />
+                </AuthField>
+                <div className="flex flex-col items-start gap-2">
+                  <Button type="submit" variant="secondary" loading={actionBusy} disabled={busy}>
+                    生成接入命令
+                  </Button>
+                  {errorLine}
+                </div>
+              </form>
+            ) : (
+              <div className="flex flex-col gap-4">
+                <SettingsSection title="远程节点">
+                  <SettingsRow
+                    label={createdRunner.node.name}
+                    description={
+                      createdRunnerNode?.status === "online"
+                        ? runnerUnavailable
+                          ? `节点已上线，${runnerUnavailable}`
+                          : "节点已上线，可以启用空间工作区。"
+                        : "在目标机器上执行下面的命令，节点上线后这里会更新。"
+                    }
+                  >
                     {createdRunnerNode?.status === "online" ? (
                       <Button
                         type="button"
-                        size="sm"
-                        disabled={
-                          disabled ||
-                          Boolean(workspaceDiskNodeUnavailableReason(createdRunnerNode))
-                        }
-                        onClick={() =>
-                          void initializeWorkspaceOnNode(createdRunnerNode.id)
-                        }
+                        size="compact"
+                        variant="secondary"
+                        loading={actionBusy}
+                        disabled={busy || Boolean(runnerUnavailable)}
+                        onClick={() => void initializeWorkspaceOnNode(createdRunnerNode.id)}
                       >
-                        {actionBusy ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <Check className="size-3.5" />
-                        )}
                         在此节点启用工作区
                       </Button>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Loader2 className="size-3.5 animate-spin" />
+                      <span role="status" className="text-caption text-muted-foreground">
                         等待上线
                       </span>
                     )}
-                  </div>
-
-                  {createdRunnerNode?.status !== "online" && !createdRunnerNode?.executable && (
-                    <RunnerInstall node={createdRunner.node} initial={createdRunnerNode?.lastSeenAt ? undefined : createdRunner} compact />
-                  )}
-                </div>
-              )}
-            </SettingsSection>
-          </TabsContent>
-        </Tabs>
+                  </SettingsRow>
+                </SettingsSection>
+                {errorLine}
+                {createdRunnerNode?.status !== "online" && !createdRunnerNode?.executable && (
+                  <RunnerInstall node={createdRunner.node} initial={createdRunnerNode?.lastSeenAt ? undefined : createdRunner} compact />
+                )}
+              </div>
+            )
+          ) : null}
+        </>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={disabled}
-          onClick={onBack}
-        >
-          <ArrowLeft className="size-4" />
-          上一步
-        </Button>
-
-        <Button type="button" disabled={disabled} onClick={onContinue}>
-          {summary.configured ? "下一步" : "跳过此步"}
-          <ArrowRight className="size-4" />
-        </Button>
-      </div>
+      <OnboardingNav
+        disabled={disabled}
+        onBack={onBack}
+        onSkip={summary.configured ? undefined : onContinue}
+        next={{
+          label: "下一步",
+          disabled: !summary.configured,
+          onClick: onContinue,
+        }}
+      />
     </div>
   );
 }

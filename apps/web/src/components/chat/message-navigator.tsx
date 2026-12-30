@@ -133,7 +133,7 @@ export function MessageNavigator({
                       {i + 1}
                     </span>
                     {isActive && (
-                      <span className="size-1 shrink-0 rounded-sm bg-foreground/50 animate-pop" />
+                      <span className="size-1 shrink-0 rounded-sm bg-foreground/50" />
                     )}
                   </div>
                   <span className="min-w-0 line-clamp-2 text-[12px] leading-[1.45]">

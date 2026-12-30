@@ -57,9 +57,21 @@ export function ProgressLinear({
 }
 
 /**
- * 页面/区块加载占位：顶部吸附的不定进度细条，替代 Skeleton 占位块。
- * 无 wrapper、无间隔——直接渲染一条 h-0.5 的贴边线。
+ * 页面/区块加载占位：内容形状的静态骨架，等待超过 300ms 才出现，短等待不闪。
  */
-export function PageLoading({ className }: { className?: string }) {
-  return <ProgressLinear indeterminate flush className={className} />;
+export function PageLoading({ className, rows = 3 }: { className?: string; rows?: number }) {
+  return (
+    <div role="status" className={cn("wait-reveal grid gap-3 py-2", className)}>
+      <span className="sr-only">正在加载</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div
+          key={i}
+          className={cn(
+            "h-4 rounded-[4px] bg-hover",
+            i === rows - 1 ? "w-2/5" : i % 2 === 1 ? "w-3/4" : "w-full",
+          )}
+        />
+      ))}
+    </div>
+  );
 }

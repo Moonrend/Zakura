@@ -79,13 +79,36 @@ func TestACPPerformanceDocker(t *testing.T) {
 		}
 		return strings.Fields(string(out))
 	}
-	defer func() {
-		for _, id := range list() {
-			if err := exec.Command(docker, "rm", "-fv", id).Run(); err != nil {
-				t.Error(err)
+	// Project mounts create Zakura's workspace volume over this test's root.
+	t.Cleanup(func() {
+		out, _ := exec.Command(docker, "volume", "ls", "-q", "--filter", "label=zakura.purpose=workspace-root").Output()
+		for _, name := range strings.Fields(string(out)) {
+			device, _ := exec.Command(docker, "volume", "inspect", "--format", "{{index .Options \"device\"}}", name).Output()
+			real, _ := filepath.EvalSymlinks(dir)
+			if d := strings.TrimSpace(string(device)); strings.HasPrefix(d, dir) || real != "" && strings.HasPrefix(d, real) {
+				_ = exec.Command(docker, "volume", "rm", "-f", name).Run()
 			}
 		}
-	}()
+	})
+	// Runs last (after the agent is killed and the manager closed). A docker
+	// run in flight when the agent died can still create a container, so
+	// sweep until two consecutive sweeps find nothing.
+	t.Cleanup(func() {
+		for empty := 0; empty < 2; {
+			ids := list()
+			if len(ids) == 0 {
+				empty++
+			} else {
+				empty = 0
+			}
+			for _, id := range ids {
+				if err := exec.Command(docker, "rm", "-fv", id).Run(); err != nil {
+					t.Error(err)
+				}
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	})
 	shim := filepath.Join(dir, "docker")
 	if err := os.WriteFile(shim, []byte(`#!/bin/sh
 set -eu
@@ -107,6 +130,8 @@ case "$1" in
      mv "$IDS.$$" "$IDS"
      grep -Fxq "$2" "$IDS" || exit 93
    fi ;;
+ volume)
+   case "$2:$3" in inspect:zakura-ws-*) ;; create:*) ;; *) exit 95 ;; esac ;;
  *) exit 94 ;;
 esac
 exec "$DOCKER" "$@"
@@ -116,6 +141,10 @@ exec "$DOCKER" "$@"
 	t.Setenv("ZAKURA_ACP_WARM_TTL", "2s")
 	t.Setenv("ZAKURA_ACP_IDLE_TTL", "15m")
 	h, ctx, a, _ := acpTaskFixture(t, false, nil, func(map[string]any) string { return textCompletion("unused") })
+	// Container names derive from IDs. Make them unique per run so a leftover
+	// from an interrupted run can never collide with this one.
+	runPrefix, nextID := fmt.Sprintf("p%x-", time.Now().UnixNano()), h.deps.NewID
+	h.deps.NewID = func() string { return runPrefix + nextID() }
 	if err := h.saveSpaceACP(ctx, "tenant", a.SpaceID, map[string]any{"agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +165,8 @@ exec "$DOCKER" "$@"
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	defer h.acp.closeAll()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(h.acp.closeAll)
 	ctx, cancel := context.WithTimeout(ctx, 80*time.Second)
 	defer cancel()
 	for start := time.Now(); ; {
@@ -159,8 +188,16 @@ exec "$DOCKER" "$@"
 	actor, _ := httpx.PrincipalFrom(ctx)
 	actor.SessionID = "local-test-login"
 	ctx = httpx.WithPrincipal(ctx, actor)
+	// ZAKURA_ACP_TEST_PROJECT measures a project-scoped mount.
+	project := os.Getenv("ZAKURA_ACP_TEST_PROJECT")
+	if project != "" {
+		runner, _ := h.hub.get("node")
+		if err := runner.call(ctx, "host.fs.mkdir", map[string]string{"spaceId": a.SpaceID, "path": "/" + project}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	newSession := func() string {
-		s, e := h.store.CreateSession(ctx, "tenant", actor.UserID, a.ID, Session{Kind: "acp", Origin: raw(map[string]string{"acpProfileId": "codex"})})
+		s, e := h.store.CreateSession(ctx, "tenant", actor.UserID, a.ID, Session{Kind: "acp", Project: optionalString(project), Origin: raw(map[string]string{"acpProfileId": "codex"})})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -191,7 +228,37 @@ exec "$DOCKER" "$@"
 			t.Fatal("live adapter leaked across login sessions")
 		}
 	}
+	if project != "" {
+		// Only volume subpath mounts below /workspace: never a plain bind of an
+		// agent-writable path, never the whole workspace.
+		out, err := exec.Command(docker, "inspect", "--format", "{{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}", rt.containerID).Output()
+		mounts := strings.Fields(string(out))
+		binds := slices.ContainsFunc(mounts, func(m string) bool { return strings.HasPrefix(m, "bind:/workspace") })
+		if err != nil || binds || slices.Contains(mounts, "volume:/workspace") || !slices.Contains(mounts, "volume:/workspace/"+project) || rt.snapshot()["confined"] != true {
+			t.Fatalf("project mount %v %v confined=%v", mounts, err, rt.snapshot()["confined"])
+		}
+		t.Log("mounts", mounts)
+	}
 	original := rt
+	// The fixture has no real login, so its fresh HOME stays an unpublished
+	// candidate and every reconnect would get a new one (a different warm
+	// domain, by design). Publish it as a completed login would.
+	if warm && rt.homeBinding != nil && rt.homeBinding.candidate {
+		exec, err := resolveACPHost(ctx, h, "tenant", a.ID, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := h.store.id()
+		if err := h.acquireACPTransientAuthLock(ctx, "tenant", a.SpaceID, "codex", "protocol", token, workspaceLeaseDuration, exec); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.confirmACPHome(ctx, rt.homeBinding, token); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.releaseACPAuthLock(ctx, "tenant", a.SpaceID, "codex", token); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Log("cold", time.Since(start), rt.snapshot()["state"], "containers", len(list()))
 	start = time.Now()
 	for i := 0; i < 10; i++ {
@@ -205,7 +272,7 @@ exec "$DOCKER" "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Log("reconnect", time.Since(start), "containers", len(list()))
+	t.Log("reconnect", time.Since(start), "containers", len(list()), "homeChanged", original.homeBinding != nil && rt.homeBinding != nil && original.homeBinding.fs.home != rt.homeBinding.fs.home, "candidate", rt.homeBinding != nil && rt.homeBinding.candidate)
 	if original.processID == rt.processID || (original.containerID == rt.containerID) != warm || len(list()) != 1 {
 		t.Fatal("reconnect did not replace the process or preserve expected container count")
 	}
@@ -261,7 +328,12 @@ exec "$DOCKER" "$@"
 		counts[c]++
 	}
 	t.Log("docker CLI", counts)
-	if warm && (counts["run"] != 2 || counts["exec"] != 5) || !warm && counts["run"] != 5 {
+	// A project start adds one exec per launch to verify its mounts.
+	execs := 5
+	if project != "" {
+		execs = 10
+	}
+	if warm && (counts["run"] != 2 || counts["exec"] != execs) || !warm && counts["run"] != 5 {
 		t.Fatal("unexpected launch count")
 	}
 	if warm {

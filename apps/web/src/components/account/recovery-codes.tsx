@@ -26,19 +26,17 @@ export function RecoveryCodesView({ codes }: { codes: string[] }) {
   }
 
   return (
-    <div className="space-y-3">
-      <ul className="grid grid-cols-2 gap-2 rounded-[6px] border p-3 font-mono text-xs tabular-nums">
+    <div className="flex flex-col gap-3">
+      <ul className="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-xl border border-border px-4 py-3 font-mono text-body tabular-nums">
         {codes.map((code) => (
           <li key={code}>{code}</li>
         ))}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" type="button" onClick={() => void copy()}>
-          <Copy className="size-3.5" />
+        <Button size="compact" variant="secondary" type="button" leadingIcon={Copy} onClick={() => void copy()}>
           复制
         </Button>
-        <Button size="sm" variant="outline" type="button" onClick={download}>
-          <Download className="size-3.5" />
+        <Button size="compact" variant="secondary" type="button" leadingIcon={Download} onClick={download}>
           下载
         </Button>
       </div>

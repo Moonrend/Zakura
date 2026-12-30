@@ -1,21 +1,10 @@
 "use client";
 
-import { safeConnectionText } from "@/lib/connection-text";
-
-import { SpaceSettingsSection } from "@/components/space-settings-section";
-
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Clock,
-  Cloud,
-  Container,
-  Monitor,
-  Plus,
-  Server,
-  Terminal,
-  type LucideIcon,
-} from "lucide-react";
+import { Clock, Cloud, Container, Monitor, MoreHorizontal, Plus, Terminal, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import { safeConnectionText } from "@/lib/connection-text";
+import { apiErrorCode, computerErrorMessage } from "@/lib/session-resources";
 import { api } from "@/lib/api";
 import { useMe } from "@/components/me-context";
 import { isSaaSEdition, validateSaaSSSHHost } from "@/lib/saas-policy";
@@ -25,6 +14,14 @@ import {
   statusLabel,
   type RuntimeNode,
 } from "@/lib/runners";
+import {
+  EmptyState,
+  ListGroup,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
+import { ListSkeleton } from "@/components/space-settings-section";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -34,13 +31,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ComputerRuntimeControls } from "@/components/computer-runtime-controls";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { cn } from "@/lib/utils";
 
 type Provider = "server" | "remote_agent" | "ssh" | "temporary" | "e2b" | "railway";
 type Computer = {
@@ -66,16 +64,13 @@ const PROVIDERS: { id: AttachedProvider; label: string; description: string; ico
 ];
 const providerLabel = (p: Provider) =>
   p === "server" ? "服务器电脑" : (PROVIDERS.find((x) => x.id === p)?.label ?? p);
-const providerIcon = (p: Provider) =>
-  p === "server" ? Server : (PROVIDERS.find((x) => x.id === p)?.icon ?? Monitor);
-const workspaceKindLabel = (kind?: Computer["workspaceKind"]) =>
-  kind === "container" ? "运行在工作区容器中" : kind === "host" ? "运行在节点宿主机上" : "尚未绑定运行节点，暂只能浏览文件";
 
 export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   const [items, setItems] = useState<Computer[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Computer | null>(null);
   const base = `/api/spaces/${encodeURIComponent(spaceId)}/computers`;
 
   const load = useCallback(async () => {
@@ -95,73 +90,76 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   }, [load]);
 
   const attached = items.filter((c) => c.role !== "server" && c.provider !== "server");
+  const add = (
+    <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => { setEditing(null); setOpen(true); }}>
+      添加电脑
+    </Button>
+  );
 
   return (
     <>
-      <SpaceSettingsSection
-        action={
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <Plus className="size-4" />
-            添加电脑
-          </Button>
-        }
+      <SettingsSection
+        id="computers"
+        title="其他电脑"
+        description="对话可以改用这些电脑执行命令。"
+        action={attached.length > 0 ? add : null}
+        plain={loading || Boolean(error) || attached.length === 0}
       >
         {error ? (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 text-sm text-destructive"
-          >
-            <span className="min-w-0 break-words">{error}</span>
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              重试
-            </Button>
-          </div>
+          <SettingsLoadError label="电脑" error={error} onRetry={() => void load()} />
         ) : loading ? (
-          <p className="text-sm text-muted-foreground">
-            正在加载电脑…
-          </p>
+          <ListSkeleton rows={2} />
         ) : attached.length === 0 ? (
-          <p className="text-sm text-muted-foreground">暂无其他电脑</p>
+          <ListGroup>
+            <EmptyState
+              title="暂无其他电脑"
+              description="接入远程电脑、SSH 主机或按对话创建的临时电脑。"
+              action={add}
+            />
+          </ListGroup>
         ) : (
-          <div className="space-y-2">
-            {attached.map((c) => (
-              <ComputerCard key={c.id} computer={c} spaceId={spaceId} base={base} onChanged={load} />
-            ))}
-          </div>
+          attached.map((c) => (
+            <ComputerRow
+              key={c.id}
+              computer={c}
+              spaceId={spaceId}
+              base={base}
+              onChanged={load}
+              onEdit={() => { setEditing(c); setOpen(true); }}
+            />
+          ))
         )}
-      </SpaceSettingsSection>
+      </SettingsSection>
 
       <AddComputerDialog
         open={open}
         onOpenChange={setOpen}
         spaceId={spaceId}
+        computer={editing ?? undefined}
         onCreated={load}
       />
     </>
   );
 }
 
-function ComputerCard({
+function ComputerRow({
   computer: c,
   spaceId,
   base,
   onChanged,
+  onEdit,
 }: {
   computer: Computer;
   spaceId: string;
   base: string;
   onChanged: () => Promise<void>;
+  onEdit: () => void;
 }) {
   const { confirm } = useConfirmDialog();
   const [removing, setRemoving] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const isServer = c.role === "server";
-  const Icon = providerIcon(c.provider);
-  const note = isServer
-    ? `本 Space 的工作区：默认文件系统、ACP 与技能都在这里；未指定电脑的对话都在此运行。${workspaceKindLabel(c.workspaceKind)}。`
-    : c.provider === "temporary" || c.provider === "e2b"
-      ? `按对话隔离 · 空闲 ${Math.round(c.idleSeconds / 60)} 分钟 · 最长 ${Math.round(c.maxLifetimeSeconds / 60)} 分钟；到期文件不保留。`
-      : c.provider === "ssh" ? "首次连接时锁定主机指纹。" : null;
+  const note = c.provider === "temporary" || c.provider === "e2b"
+    ? `按对话隔离，空闲 ${Math.round(c.idleSeconds / 60)} 分钟回收，最长 ${Math.round(c.maxLifetimeSeconds / 60)} 分钟；到期文件不保留。`
+    : c.provider === "ssh" ? "首次连接时锁定主机指纹。" : null;
 
   async function remove() {
     const ok = await confirm({
@@ -176,54 +174,42 @@ function ComputerCard({
     setRemoving(true);
     try {
       await api(`${base}/${encodeURIComponent(c.id)}`, { method: "DELETE" });
-      toast.success("电脑已移除");
       await onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? safeConnectionText(err) : "移除失败");
+      toast.error(apiErrorCode(err) ? computerErrorMessage(err, "移除失败") : err instanceof Error ? safeConnectionText(err) : "移除失败");
     } finally {
       setRemoving(false);
     }
   }
 
   return (
-    <article className="flex flex-col py-4">
-      <div className="flex items-start gap-2.5">
-        <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <h4 className="truncate text-sm font-medium text-foreground" title={c.name}>
-            {c.name}
-          </h4>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {isServer ? "服务器电脑 · 工作区" : providerLabel(c.provider)}
-          </p>
-        </div>
-        {!isServer && (
-          <Button variant="ghost" size="sm" disabled={removing} onClick={() => setEditing(true)}>
-            编辑
-          </Button>
-        )}
-        {!isServer && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={removing}
-            onClick={() => void remove()}
-          >
-            {removing ? "移除中…" : "移除"}
-          </Button>
-        )}
-      </div>
-      <AddComputerDialog open={editing} onOpenChange={setEditing} spaceId={spaceId} computer={c} onCreated={onChanged} />
-      {note && <p className="mt-2 text-sm text-muted-foreground">{note}</p>}
-      {!isServer && (c.provider === "remote_agent" || c.provider === "ssh" || c.provider === "railway") && (
+    <SettingsRow
+      label={c.name}
+      description={note ? `${providerLabel(c.provider)}。${note}` : providerLabel(c.provider)}
+    >
+      {c.provider === "remote_agent" || c.provider === "ssh" || c.provider === "railway" ? (
         <ComputerRuntimeControls
           key={`${spaceId}:${c.id}`}
           base={`${base}/${encodeURIComponent(c.id)}`}
           name={c.name}
           provider={c.provider}
         />
-      )}
-    </article>
+      ) : null}
+      <DropdownMenu size="compact">
+        <DropdownTrigger
+          disabled={removing}
+          render={
+            <Button variant="ghost" size="icon-compact" aria-label={`${c.name} 的更多操作`}>
+              <MoreHorizontal />
+            </Button>
+          }
+        />
+        <DropdownContent align="end">
+          <MenuItem index={0} label="编辑" onSelect={onEdit} />
+          <MenuItem index={1} label="移除" destructive onSelect={() => void remove()} />
+        </DropdownContent>
+      </DropdownMenu>
+    </SettingsRow>
   );
 }
 
@@ -251,6 +237,7 @@ function AddComputerDialog({
   const [busy, setBusy] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
   const [configError, setConfigError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [idleMinutes, setIdleMinutes] = useState(15);
   const [lifetimeMinutes, setLifetimeMinutes] = useState(60);
   const base = `/api/spaces/${encodeURIComponent(spaceId)}/computers`;
@@ -282,6 +269,7 @@ function AddComputerDialog({
     setLifetimeMinutes((computer?.maxLifetimeSeconds ?? 3600) / 60);
     setConfig({});
     setConfigError("");
+    setSubmitError("");
   }, [open, computer]);
 
   useEffect(() => {
@@ -322,11 +310,12 @@ function AddComputerDialog({
     if (provider === "ssh") {
       const sshHostErr = validateSaaSSSHHost(config.host ?? "", isSaaS);
       if (sshHostErr) {
-        toast.error(sshHostErr);
+        setSubmitError(sshHostErr);
         return;
       }
     }
     setBusy(true);
+    setSubmitError("");
     try {
       const payload = Object.fromEntries(
         Object.entries(config).filter(([, v]) => v.trim() !== ""),
@@ -342,19 +331,20 @@ function AddComputerDialog({
           config: payload,
         },
       });
-      toast.success(computer ? "电脑配置已更新" : "电脑配置已添加；尚未创建运行环境");
       await onCreated();
       onOpenChange(false);
     } catch (err) {
-      toast.error(err instanceof Error ? safeConnectionText(err, [config.apiKey ?? "", config.privateKey ?? ""]) : computer ? "更新失败" : "添加失败");
+      setSubmitError(err instanceof Error ? safeConnectionText(err, [config.apiKey ?? "", config.privateKey ?? ""]) : computer ? "更新失败" : "添加失败");
     } finally {
       setBusy(false);
     }
   }
 
+  const usableNode = (n: RuntimeNode) => n.status === "online" && (provider !== "temporary" || n.capabilities.docker === true);
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="[overflow-wrap:anywhere] max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="lg" className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere">
         <DialogHeader>
           <DialogTitle>{computer ? `编辑 ${computer.name}` : "添加电脑"}</DialogTitle>
           <DialogDescription>
@@ -363,254 +353,206 @@ function AddComputerDialog({
         </DialogHeader>
 
         <form onSubmit={create}>
-          <fieldset disabled={busy || configLoading} className="min-w-0 space-y-5">
-          {configLoading && <p role="status" className="text-sm text-muted-foreground">正在加载配置…</p>}
-          {configError && <p role="alert" className="text-sm text-destructive">{configError}</p>}
-          {!computer && <div className="space-y-2">
-            <p className="text-sm font-medium">类型</p>
-            <FluidList
-              axis="xy"
-              gapClick={{ maxDistance: 16 }}
-              className="flex flex-wrap gap-1"
-              highlightClassName="rounded-[6px]"
-            >
-              {PROVIDERS.map((p) => {
-                const selected = provider === p.id;
-                return (
-                  <FluidItem key={p.id}>
-                    <button
-                      type="button"
-                      aria-pressed={selected}
-                      disabled={busy}
-                      onClick={() => pick(p.id)}
-                      className={cn(
-                        "rounded-[6px] border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-                        selected ? "border-foreground bg-muted" : "hover:bg-muted",
-                      )}
-                    >
-                      {p.label}
-                    </button>
-                  </FluidItem>
-                );
-              })}
-            </FluidList>
-          </div>}
+          <fieldset disabled={busy || configLoading} className="flex min-w-0 flex-col gap-4">
+            {configLoading ? <p role="status" className="text-caption text-muted-foreground">正在加载配置…</p> : null}
+            {configError ? <p role="alert" className="text-caption text-destructive">{configError}</p> : null}
+            {!computer ? (
+              <Field>
+                <FieldLabel htmlFor="computer-provider">类型</FieldLabel>
+                <Select value={provider} onValueChange={(value) => pick(value as AttachedProvider)}>
+                  <SelectTrigger id="computer-provider" className="w-full" />
+                  <SelectContent>
+                    {PROVIDERS.map((p, index) => (
+                      <SelectItem key={p.id} index={index} value={p.id} icon={p.icon}>
+                        {p.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  {provider === "e2b" ? "每个对话单独确认创建、计费和回收。" : PROVIDERS.find(p => p.id === provider)?.description}
+                </FieldDescription>
+              </Field>
+            ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="computer-name">名称</Label>
-            <Input
-              id="computer-name"
-              required
-              autoFocus
-              maxLength={200}
-              disabled={busy}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="例如：开发电脑"
-            />
-          </div>
+            <Field>
+              <FieldLabel htmlFor="computer-name">名称</FieldLabel>
+              <Input
+                id="computer-name"
+                required
+                autoFocus
+                maxLength={200}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：开发电脑"
+              />
+            </Field>
 
-          {provider === "ssh" && (
-            <div className="space-y-2">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="ssh-host">主机</Label>
-                  <Input
-                    id="ssh-host"
-                    required
-                    autoComplete="off"
-                    disabled={busy}
-                    value={config.host ?? ""}
-                    onChange={(e) => setField("host", e.target.value)}
-                    placeholder={isSaaS ? "host.example.com" : "10.0.0.5 或 host.example.com"}
-                  />
+            {provider === "ssh" ? (
+              <>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="ssh-host">主机</FieldLabel>
+                    <Input
+                      id="ssh-host"
+                      required
+                      autoComplete="off"
+                      value={config.host ?? ""}
+                      onChange={(e) => setField("host", e.target.value)}
+                      placeholder={isSaaS ? "host.example.com" : "10.0.0.5 或 host.example.com"}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="ssh-user">SSH 用户</FieldLabel>
+                    <Input
+                      id="ssh-user"
+                      required
+                      autoComplete="off"
+                      value={config.user ?? ""}
+                      onChange={(e) => setField("user", e.target.value)}
+                      placeholder="root"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="ssh-port">端口（可选）</FieldLabel>
+                    <Input
+                      id="ssh-port"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={config.port ?? ""}
+                      onChange={(e) => setField("port", e.target.value)}
+                      placeholder="22"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="ssh-fingerprint">主机指纹（SHA256）</FieldLabel>
+                    <Input
+                      id="ssh-fingerprint"
+                      required
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={config.hostKeyFingerprint ?? ""}
+                      onChange={(e) => setField("hostKeyFingerprint", e.target.value)}
+                    />
+                  </Field>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="ssh-user">SSH 用户</Label>
-                  <Input
-                    id="ssh-user"
-                    required
-                    autoComplete="off"
-                    disabled={busy}
-                    value={config.user ?? ""}
-                    onChange={(e) => setField("user", e.target.value)}
-                    placeholder="root"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="ssh-port">端口（可选）</Label>
-                  <Input
-                    id="ssh-port"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    disabled={busy}
-                    value={config.port ?? ""}
-                    onChange={(e) => setField("port", e.target.value)}
-                    placeholder="22"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="ssh-fingerprint">主机指纹（SHA256）</Label>
-                  <Input
-                    id="ssh-fingerprint"
-                    required
+                <Field>
+                  <FieldLabel htmlFor="ssh-key">SSH 私钥</FieldLabel>
+                  <Textarea
+                    id="ssh-key"
+                    required={!computer}
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={busy}
-                    value={config.hostKeyFingerprint ?? ""}
-                    onChange={(e) => setField("hostKeyFingerprint", e.target.value)}
+                    className="min-h-28 font-mono [-webkit-text-security:disc]"
+                    value={config.privateKey ?? ""}
+                    onChange={(e) => setField("privateKey", e.target.value)}
+                    placeholder={computer ? "留空保留现有私钥" : "-----BEGIN OPENSSH PRIVATE KEY-----"}
                   />
-                </div>
+                </Field>
+              </>
+            ) : null}
+
+            {provider === "e2b" ? (
+              <>
+                <Field>
+                  <FieldLabel htmlFor="e2b-key">API Key</FieldLabel>
+                  <Input
+                    id="e2b-key"
+                    type="password"
+                    placeholder={computer ? "留空保留现有 API Key" : ""}
+                    required={!computer}
+                    autoComplete="off"
+                    value={config.apiKey ?? ""}
+                    onChange={(e) => setField("apiKey", e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="e2b-template">模板</FieldLabel>
+                  <Input
+                    id="e2b-template"
+                    required
+                    autoComplete="off"
+                    value={config.template ?? ""}
+                    onChange={(e) => setField("template", e.target.value)}
+                  />
+                </Field>
+              </>
+            ) : null}
+
+            {provider === "e2b" || provider === "temporary" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="computer-idle">空闲回收（分钟）</FieldLabel>
+                  <Input id="computer-idle" type="number" min={1} step={1} max={lifetimeMinutes} required value={idleMinutes} onChange={event => setIdleMinutes(Number(event.target.value))} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="computer-lifetime">最长存活（分钟）</FieldLabel>
+                  <Input id="computer-lifetime" type="number" min={idleMinutes || 1} step={1} required value={lifetimeMinutes} onChange={event => setLifetimeMinutes(Number(event.target.value))} />
+                </Field>
               </div>
-              <div className="space-y-2">
-                <Label htmlFor="ssh-key">SSH 私钥</Label>
-                <Textarea
-                  id="ssh-key"
-                  required={!computer}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  className="min-h-28 font-mono text-xs [-webkit-text-security:disc]"
-                  value={config.privateKey ?? ""}
-                  onChange={(e) => setField("privateKey", e.target.value)}
-                  placeholder={computer ? "留空保留现有私钥" : "-----BEGIN OPENSSH PRIVATE KEY-----"}
-                />
-              </div>
-            </div>
-          )}
+            ) : null}
 
-          {provider === "e2b" && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="e2b-key">API Key</Label>
-                <Input
-                  id="e2b-key"
-                  type="password"
-                  placeholder={computer ? "留空保留现有 API Key" : ""}
-                  required={!computer}
-                  autoComplete="off"
-                  disabled={busy}
-                  value={config.apiKey ?? ""}
-                  onChange={(e) => setField("apiKey", e.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="e2b-template">模板</Label>
-                <Input
-                  id="e2b-template"
-                  required
-                  autoComplete="off"
-                  disabled={busy}
-                  value={config.template ?? ""}
-                  onChange={(e) => setField("template", e.target.value)}
-                />
-              </div>
-            </div>
-          )}
+            {provider === "railway" ? (
+              <p className="text-caption text-muted-foreground">
+                系统将自动生成 SSH 密钥；首次连接时记录主机指纹，之后自动校验。
+              </p>
+            ) : null}
 
-          {(provider === "e2b" || provider === "temporary") && <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="computer-idle">空闲回收（分钟）</Label>
-              <Input id="computer-idle" type="number" min={1} step={1} max={lifetimeMinutes} required disabled={busy} value={idleMinutes} onChange={event => setIdleMinutes(Number(event.target.value))} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="computer-lifetime">最长存活（分钟）</Label>
-              <Input id="computer-lifetime" type="number" min={idleMinutes || 1} step={1} required disabled={busy} value={lifetimeMinutes} onChange={event => setLifetimeMinutes(Number(event.target.value))} />
-            </div>
-          </div>}
+            {local ? (
+              <Field>
+                <FieldLabel htmlFor="computer-node">运行设备</FieldLabel>
+                {nodesLoading ? (
+                  <div role="status" className="wait-reveal h-9 rounded-[4px] bg-hover"><span className="sr-only">正在加载设备</span></div>
+                ) : nodesError ? (
+                  <div role="alert" className="flex flex-wrap items-center gap-3 text-body">
+                    <span className="min-w-0 text-destructive">{nodesError}</span>
+                    <Button type="button" variant="secondary" size="compact" onClick={() => void loadNodes()}>
+                      重试
+                    </Button>
+                  </div>
+                ) : available.length === 0 ? (
+                  <p className="text-caption text-muted-foreground">
+                    {provider === "remote_agent"
+                      ? "没有可用节点，请先在电脑与服务器页注册。"
+                      : "没有可承载的服务器或电脑节点。"}
+                  </p>
+                ) : (
+                  <Select value={node || undefined} onValueChange={(value) => setNode(value)}>
+                    <SelectTrigger id="computer-node" placeholder="选择设备" className="w-full" />
+                    <SelectContent>
+                      {available.map((n, index) => (
+                        <SelectItem key={n.id} index={index} value={n.id} disabled={!usableNode(n) && node !== n.id}>
+                          {`${n.name}（${kindLabel(n.kind)}，${statusLabel(n.status)}${n.status === "online" && !usableNode(n) ? "，Docker 不可用" : ""}）`}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </Field>
+            ) : null}
 
-          {provider === "railway" && (
-            <p className="text-xs text-muted-foreground">
-              系统将自动生成 SSH 密钥；首次连接时记录主机指纹，之后自动校验。
-            </p>
-          )}
+            {computer ? (
+              <p className="text-caption text-muted-foreground">运行中的环境保留原连接凭据。</p>
+            ) : null}
 
-          {local && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium">运行设备</p>
-              {nodesLoading ? (
-                <p className="text-sm text-muted-foreground">
-                  正在加载设备…
-                </p>
-              ) : nodesError ? (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-3 text-sm text-destructive"
-                >
-                  <span className="min-w-0 break-words">{nodesError}</span>
-                  <Button variant="outline" size="sm" onClick={() => void loadNodes()}>
-                    重试
-                  </Button>
-                </div>
-              ) : available.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  {provider === "remote_agent"
-                    ? "没有可用节点，请先在电脑与服务器页注册。"
-                    : "没有可承载的服务器或电脑节点。"}
-                </p>
-              ) : (
-                <FluidList
-                  axis="xy"
-                  gapClick={{ maxDistance: 16 }}
-                  className="grid gap-2 sm:grid-cols-2"
-                  highlightClassName="rounded-[6px]"
-                >
-                  {available.map((n) => {
-                    const online = n.status === "online";
-                    const dockerReady = provider !== "temporary" || n.capabilities.docker === true;
-                    const usable = online && dockerReady;
-                    const selected = node === n.id;
-                    return (
-                      <FluidItem key={n.id}>
-                        <button
-                          type="button"
-                          disabled={busy || (!usable && !selected)}
-                          aria-pressed={selected}
-                          onClick={() => setNode(n.id)}
-                          className={cn(
-                            "flex h-full w-full flex-col gap-2 rounded-[6px] p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                            selected ? "bg-selected/50" : "hover:bg-hover",
-                            !usable && "cursor-not-allowed opacity-60",
-                          )}
-                        >
-                          <span className="truncate text-sm font-medium" title={n.name}>
-                            {n.name}
-                          </span>
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">
-                              {kindLabel(n.kind)} · {statusLabel(n.status)}
-                              {online && !dockerReady ? " · Docker 不可用" : ""}
-                            </span>
-                          </span>
-                        </button>
-                      </FluidItem>
-                    );
-                  })}
-                </FluidList>
-              )}
-            </div>
-          )}
-
-          <p className="text-xs text-muted-foreground">
-            {computer ? "运行中的环境保留原连接凭据。" : provider === "e2b" ? "每个对话单独确认创建、计费和回收。" : PROVIDERS.find(p => p.id === provider)?.description}
-          </p>
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => handleOpenChange(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              disabled={busy || configLoading || !!configError || !name.trim() || (local && !node) || idleMinutes <= 0 || lifetimeMinutes < idleMinutes}
-            >
-              {busy ? "保存中…" : computer ? "保存修改" : "添加电脑"}
-            </Button>
-          </DialogFooter>
+            {submitError ? <p role="alert" className="text-caption text-destructive">{submitError}</p> : null}
+            <DialogFooter className="mt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => handleOpenChange(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                loading={busy}
+                disabled={configLoading || !!configError || !name.trim() || (local && !node) || idleMinutes <= 0 || lifetimeMinutes < idleMinutes}
+              >
+                {computer ? "保存" : "添加电脑"}
+              </Button>
+            </DialogFooter>
           </fieldset>
         </form>
       </DialogContent>

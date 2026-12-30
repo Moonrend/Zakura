@@ -1,13 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SettingsLoadError, SettingsRow, SettingsSection } from "@/components/settings-shell";
+import { SettingsFooter, SettingsLoadError, SettingsSaveIndicator, SettingsRow, SettingsSection, switchLabelHidden } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Switch } from "@/components/ui/switch";
 
@@ -43,6 +40,8 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedOnce, setSavedOnce] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [forbidden, setForbidden] = useState(false);
 
   const load = useCallback(async () => {
@@ -77,6 +76,7 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
 
   async function onSave() {
     setSaving(true);
+    setSaveError("");
     try {
       const body: {
         enabled: boolean;
@@ -104,10 +104,10 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
         baseUrl: saved.baseUrl,
         providerId: saved.providerId,
       }));
-      toast.success(saved.ready ? "系统发信已保存并可用" : "已保存（请确认发件地址与 API Token）");
+      setSavedOnce(true);
       onSaved?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -124,64 +124,41 @@ export function PlatformTransactionalEmailPanel({ onSaved }: { onSaved?: () => v
     );
   }
 
+  const changed = !cfg || draft.apiToken.trim() !== "" || draft.enabled !== cfg.enabled ||
+    draft.fromEmail.trim() !== cfg.fromEmail || draft.baseUrl.trim() !== cfg.baseUrl || draft.providerId.trim() !== cfg.providerId;
+
   return (
-    <SettingsSection title="系统发信（Amail）" action={
-      <span className="text-[13px] text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
-    }>
-      <div className="space-y-3">
-        <SettingsRow htmlFor="email-enabled" label="启用系统发信">
-          <Switch id="email-enabled"
-            checked={draft.enabled}
-            onCheckedChange={(v) => setDraft((d) => ({ ...d, enabled: v }))}
-          />
+    <form onSubmit={(event) => { event.preventDefault(); void onSave(); }}>
+      <SettingsSection title="系统发信（Amail）" description="发送邀请、重置密码等系统邮件。" action={
+        <span className="text-caption text-muted-foreground">{cfg?.ready ? "已就绪" : draft.enabled ? "未就绪" : "已关闭"}</span>
+      }>
+        <SettingsRow label="启用系统发信" description="关闭时不发送任何系统邮件。">
+          <Switch label="启用系统发信" className={switchLabelHidden} checked={draft.enabled}
+            onToggle={() => setDraft((d) => ({ ...d, enabled: !d.enabled }))} />
         </SettingsRow>
-        <div className="space-y-2">
-          <Label htmlFor="tx-email-from">发件地址</Label>
-          <Input
-            id="tx-email-from"
-            type="email"
-            placeholder="noreply@example.com"
-            value={draft.fromEmail}
-            onChange={(e) => setDraft((d) => ({ ...d, fromEmail: e.target.value }))}
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="tx-email-token">API Token</Label>
-          <Input
-            id="tx-email-token"
-            type="password"
-            autoComplete="new-password"
-            placeholder={cfg?.hasApiToken ? "留空则保持原 Token" : "Amail API Token"}
-            value={draft.apiToken}
-            onChange={(e) => setDraft((d) => ({ ...d, apiToken: e.target.value }))}
-          />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="tx-email-base">API Base URL（可选）</Label>
-            <Input
-              id="tx-email-base"
-              value={draft.baseUrl}
-              onChange={(e) => setDraft((d) => ({ ...d, baseUrl: e.target.value }))}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="tx-email-provider">Provider ID（可选）</Label>
-            <Input
-              id="tx-email-provider"
-              placeholder="auto"
-              value={draft.providerId}
-              onChange={(e) => setDraft((d) => ({ ...d, providerId: e.target.value }))}
-            />
-          </div>
-        </div>
-        <div className="pt-1">
-          <Button type="button" onClick={() => void onSave()} disabled={saving}>
-            {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-            保存发信设置
-          </Button>
-        </div>
-      </div>
-    </SettingsSection>
+        <SettingsRow label="发件地址" description="收件人看到的发件人。" htmlFor="tx-email-from">
+          <Input id="tx-email-from" size="compact" type="email" className="w-64 max-w-full" placeholder="noreply@example.com"
+            value={draft.fromEmail} onChange={(e) => setDraft((d) => ({ ...d, fromEmail: e.target.value }))} />
+        </SettingsRow>
+        <SettingsRow label="API Token" description={cfg?.hasApiToken ? "已保存，留空保持原值。" : "Amail 后台生成的 API Token。"} htmlFor="tx-email-token">
+          <Input id="tx-email-token" size="compact" type="password" autoComplete="new-password" className="w-64 max-w-full"
+            placeholder={cfg?.hasApiToken ? "••••••••" : undefined}
+            value={draft.apiToken} onChange={(e) => setDraft((d) => ({ ...d, apiToken: e.target.value }))} />
+        </SettingsRow>
+        <SettingsRow label="API 地址" description="可选，留空使用默认地址。" htmlFor="tx-email-base">
+          <Input id="tx-email-base" size="compact" className="w-64 max-w-full"
+            value={draft.baseUrl} onChange={(e) => setDraft((d) => ({ ...d, baseUrl: e.target.value }))} />
+        </SettingsRow>
+        <SettingsRow label="Provider ID" description="可选，默认自动选择。" htmlFor="tx-email-provider">
+          <Input id="tx-email-provider" size="compact" className="w-64 max-w-full" placeholder="auto"
+            value={draft.providerId} onChange={(e) => setDraft((d) => ({ ...d, providerId: e.target.value }))} />
+        </SettingsRow>
+        <SettingsFooter>
+          <SettingsSaveIndicator className="mr-auto" error={saveError}
+            status={saving ? "saving" : saveError ? "error" : savedOnce && !changed ? "saved" : "idle"} />
+          <Button type="submit" size="compact" loading={saving} disabled={!changed}>保存</Button>
+        </SettingsFooter>
+      </SettingsSection>
+    </form>
   );
 }

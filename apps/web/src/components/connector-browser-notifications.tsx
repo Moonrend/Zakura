@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bell, X } from "lucide-react";
+import { Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   connectorNotificationsEnabled,
@@ -119,30 +119,22 @@ export function ConnectorBrowserNotifications() {
 
   return showPrompt ? (
     <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">
-      <div className="pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border border-border/75 bg-popover p-3 text-popover-foreground shadow-surface-5">
-        <Bell className="mt-0.5 size-4 shrink-0 text-foreground" />
+      <div role="dialog" aria-label="开启浏览器通知" className="pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-surface-4">
+        <Bell aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">开启浏览器通知</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            后台时可及时收到连接器入站与 Agent 通知。默认已安装到全部 Agent。
+          <p className="text-body font-medium">开启浏览器通知</p>
+          <p className="mt-0.5 text-caption text-muted-foreground">
+            页面在后台时，也能及时收到连接器消息和 Agent 通知。
           </p>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            <Button size="sm" disabled={requesting} onClick={() => void enable()}>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="compact" loading={requesting} onClick={() => void enable()}>
               允许通知
             </Button>
-            <Button size="sm" variant="ghost" disabled={requesting} onClick={dismiss}>
+            <Button size="compact" variant="ghost" disabled={requesting} onClick={dismiss}>
               暂不
             </Button>
           </div>
         </div>
-        <button
-          type="button"
-          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label="关闭"
-          onClick={dismiss}
-        >
-          <X className="size-3.5" />
-        </button>
       </div>
     </div>
   ) : null;

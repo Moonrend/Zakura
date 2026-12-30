@@ -1,23 +1,23 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, Loader2, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { api, setSession } from "@/lib/api";
-import { SettingsHeader, SettingsSection } from "@/components/settings-shell";
+import { EmptyState, ListGroup, ListRow, PageHeader, PageShell, SettingsLoadError } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { PageLoading } from "@/components/ui/progress-linear";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -36,18 +36,23 @@ type TenantItem = {
   };
 };
 
+function errMessage(err: unknown) {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export default function TeamsSettingsPage() {
   const router = useRouter();
   const [list, setList] = useState<TenantItem[]>([]);
   const [currentId, setCurrentId] = useState("");
   const [multiTenant, setMultiTenant] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [switching, setSwitching] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [tenantsRes, platform] = await Promise.all([
         api<{
@@ -66,7 +71,7 @@ export default function TeamsSettingsPage() {
       setList(tenantsRes.tenants);
       setCurrentId(tenantsRes.currentTenantId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setLoadError(errMessage(err));
     } finally {
       setLoading(false);
     }
@@ -77,8 +82,8 @@ export default function TeamsSettingsPage() {
   }, [load]);
 
   async function switchTo(tenantId: string) {
-    if (tenantId === currentId) return;
-    setBusy(true);
+    if (tenantId === currentId || switching) return;
+    setSwitching(tenantId);
     try {
       const res = await api<{ session: string; tenant: { onboardingCompleted?: boolean } }>(
         "/api/auth/switch-tenant",
@@ -91,18 +96,106 @@ export default function TeamsSettingsPage() {
       );
       router.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(errMessage(err));
     } finally {
-      setBusy(false);
+      setSwitching(null);
     }
   }
 
-  async function createTenant() {
-    if (!name.trim()) {
-      toast.error("请填写名称");
-      return;
+  if (loading) return <PageLoading />;
+  if (!loadError && !multiTenant) return null;
+
+  if (loadError) {
+    return (
+      <PageShell width="narrow">
+        <PageHeader title="我的团队" />
+        <SettingsLoadError label="团队" error={loadError} onRetry={() => void load()} />
+      </PageShell>
+    );
+  }
+
+  return (
+    <PageShell width="narrow">
+      <PageHeader
+        title="我的团队"
+        description="你加入的所有团队。切换后，侧栏和设置都换成那个团队的。"
+        actions={
+          <Button leadingIcon={Plus} onClick={() => setOpen(true)}>
+            新建团队
+          </Button>
+        }
+      />
+
+      {list.length ? (
+        <ListGroup aria-label="我的团队">
+          {list.map((item) => {
+            const current = item.tenant.id === currentId;
+            return (
+              <ListRow
+                key={item.tenant.id}
+                title={item.tenant.name}
+                description={`${ROLE_LABELS[item.role] ?? item.role}${item.tenant.onboardingCompleted ? "" : "，未完成引导"}`}
+                meta={current ? "当前团队" : undefined}
+                actions={
+                  current ? (
+                    !item.tenant.onboardingCompleted ? (
+                      <Button size="compact" variant="secondary" render={<Link href="/onboarding" />}>
+                        继续引导
+                      </Button>
+                    ) : null
+                  ) : (
+                    <Button
+                      size="compact"
+                      variant="secondary"
+                      loading={switching === item.tenant.id}
+                      disabled={Boolean(switching) && switching !== item.tenant.id}
+                      onClick={() => void switchTo(item.tenant.id)}
+                    >
+                      切换
+                    </Button>
+                  )
+                }
+              />
+            );
+          })}
+        </ListGroup>
+      ) : (
+        <div className="rounded-xl border border-border bg-card">
+          <EmptyState
+            title="还没有团队"
+            description="新建一个团队，邀请成员一起使用。"
+            action={
+              <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => setOpen(true)}>
+                新建团队
+              </Button>
+            }
+          />
+        </div>
+      )}
+
+      <CreateTeamDialog open={open} onOpenChange={setOpen} />
+    </PageShell>
+  );
+}
+
+function CreateTeamDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setName("");
+      setBusy(false);
+      setError(null);
     }
+  }, [open]);
+
+  async function submit() {
+    if (!name.trim() || busy) return;
     setBusy(true);
+    setError(null);
     try {
       const res = await api<{ session: string }>("/api/tenants", {
         method: "POST",
@@ -110,120 +203,43 @@ export default function TeamsSettingsPage() {
       });
       setSession(res.session);
       toast.success("团队已创建");
-      setOpen(false);
+      onOpenChange(false);
       router.push("/onboarding");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setError(errMessage(err));
     } finally {
       setBusy(false);
     }
   }
 
-  if (loading) {
-    return <PageLoading />;
-  }
-
-  if (!multiTenant) return <Button variant="outline" onClick={() => void load()}>重新加载团队</Button>;
-
   return (
-    <div className="settings-page">
-      <div>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="-ml-2 text-muted-foreground"
-          nativeButton={false}
-          render={<Link href="/dashboard/settings/team" />}
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
         >
-          <ArrowLeft className="size-3.5" />
-          返回团队
-        </Button>
-      </div>
-
-      <SettingsHeader
-        title="所有团队"
-        actions={
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <Plus className="size-3.5" />
-            新建团队
-          </Button>
-        }
-      />
-
-      <SettingsSection>
-        {!list.length ? <p className="text-sm text-muted-foreground">暂无团队</p> : null}
-        <ul className="space-y-1">
-          {list.map((item) => (
-            <li
-              key={item.tenant.id}
-              className="flex items-center justify-between gap-3 py-3"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="wrap-anywhere text-sm font-medium">{item.tenant.name}</span>
-                  {item.tenant.id === currentId ? (
-                    <span className="shrink-0 text-xs text-muted-foreground">当前</span>
-                  ) : null}
-                </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {ROLE_LABELS[item.role] ?? item.role}
-                  {!item.tenant.onboardingCompleted ? " · 未完成引导" : ""}
-                </div>
-              </div>
-              <div className="flex gap-2">
-                {item.tenant.id === currentId && !item.tenant.onboardingCompleted ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    nativeButton={false}
-                    render={<Link href="/onboarding" />}
-                  >
-                    继续引导
-                  </Button>
-                ) : null}
-                {item.tenant.id !== currentId ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void switchTo(item.tenant.id)}
-                  >
-                    {item.tenant.onboardingCompleted ? "切换" : "切换并继续引导"}
-                  </Button>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
-      </SettingsSection>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <SettingsDialogContent>
           <DialogHeader>
             <DialogTitle>新建团队</DialogTitle>
-            <DialogDescription className="sr-only">
-              创建新团队并进入初始化引导
-            </DialogDescription>
+            <DialogDescription>创建后切换到新团队，并进入初始设置。</DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="tenant-name">团队名称</Label>
-            <Input
-              id="tenant-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
+          <Field>
+            <FieldLabel htmlFor="tenant-name">团队名称</FieldLabel>
+            <Input id="tenant-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
               取消
             </Button>
-            <Button disabled={busy} onClick={() => void createTenant()}>
-              {busy ? <Loader2 className="animate-spin" /> : null}
-              创建并进入引导
+            <Button type="submit" loading={busy} disabled={!name.trim()}>
+              新建团队
             </Button>
           </DialogFooter>
-        </SettingsDialogContent>
-      </Dialog>
-    </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

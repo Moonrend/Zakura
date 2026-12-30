@@ -302,6 +302,9 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 		s.settlePeerRunEnd(context.WithValue(settle, disabledToolsKey{}, disabledToolsFromContext(ctx)), req.Tenant, req.Agent, req.Session, live.id, status, errText)
 		s.startNext(settle, req.Tenant, req.Agent, req.Session)
 		s.afterACPTaskTurn(settle, req.Session, status)
+		if sess.Kind == "acp" && status == "completed" && s.postRun && req.acpDispatch == nil {
+			go s.afterACPTurn(req, agent, live.id)
+		}
 	}()
 	if err := s.store.guardRunWorkspace(ctx, req.Tenant, req.Agent, req.Session, live.id); err != nil {
 		turnErr = err
@@ -927,7 +930,7 @@ func (s *Service) runRoundTools(ctx context.Context, req TurnRequest, sess Sessi
 	if parallelToolBatch(ctx, calls, catalog) {
 		return s.runParallelTools(ctx, req, sess, runID, calls, catalog, enabled, maxResult, messages)
 	}
-	if err := s.startToolBatch(ctx, req, runID, calls); err != nil {
+	if err := s.startToolBatch(ctx, req, runID, calls, catalog); err != nil {
 		return err
 	}
 	var blocked error

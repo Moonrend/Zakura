@@ -1,17 +1,17 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useState } from "react";
+import { errorMessage } from "@/lib/admin";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 
 const PRESETS = [
@@ -21,7 +21,7 @@ const PRESETS = [
   "安全风险，待人工复核",
 ];
 
-/** 封号弹窗：可选原因，原因会展示给被封用户。 */
+/** 封号弹窗：可选原因，原因会展示给被封用户。onConfirm 抛错时错误显示在弹窗内。 */
 export function SuspendDialog({
   open,
   onOpenChange,
@@ -38,72 +38,98 @@ export function SuspendDialog({
 }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
+  const [error, setError] = useState<string | null>(null);
+  // The closing dialog keeps its text while it animates out, after the caller clears its target.
+  const [shownSubject, setShownSubject] = useState(subject);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) {
       setReason("");
       setBusy(false);
+      setError(null);
     }
-  }, [open]);
+  }
+  if (open && subject !== shownSubject) setShownSubject(subject);
 
   const label = scope === "user" ? "用户" : "团队";
 
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm(reason.trim());
+      onOpenChange(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <SettingsDialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>封禁{label}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {subject} 将立即失去访问权限，已登录的会话在下一次请求时被拒绝。
-            {scope === "tenant" ? "所有成员都将无法访问该团队。" : ""}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-7">封禁{label}</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              {shownSubject} 将立即失去访问权限，已登录的会话在下一次请求时被拒绝。
+              {scope === "tenant" ? "所有成员都将无法访问该团队。" : ""}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="space-y-2">
-          <Label htmlFor="suspend-reason">封禁原因（可选，会展示给对方）</Label>
-          <Textarea
-            id="suspend-reason"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            rows={3}
-          />
-          <div className="flex flex-wrap gap-2">
-            {PRESETS.map((preset) => (
-              <Button
-                key={preset}
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => setReason(preset)}
-              >
-                {preset}
-              </Button>
-            ))}
-          </div>
-        </div>
+          <Field>
+            <FieldLabel htmlFor="suspend-reason">原因</FieldLabel>
+            <Textarea
+              id="suspend-reason"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+              rows={3}
+            />
+            <FieldDescription>可选，会展示给对方。</FieldDescription>
+            <div className="-ml-2 flex flex-wrap gap-1">
+              {PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="compact"
+                  variant="ghost"
+                  onClick={() => setReason(preset)}
+                >
+                  {preset}
+                </Button>
+              ))}
+            </div>
+          </Field>
 
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onConfirm(reason.trim());
-                onOpenChange(false);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            确认封禁
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
+          {error ? (
+            <p role="alert" className="mt-4 text-caption text-destructive wrap-anywhere">
+              {error}
+            </p>
+          ) : null}
+
+          <DialogFooter>
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" variant="destructive" loading={busy}>
+              封禁{label}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }

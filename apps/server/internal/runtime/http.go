@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
@@ -84,6 +83,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	r.Post("/api/routines/{id}/hook", h.routineHook)
 	r.Get("/api/files/shared/{token}", h.downloadSharedFile)
 	r.Get("/api/mcp/upstream-oauth/callback", h.mcpOAuthCallback)
+	r.Get(mcpClientMetadataPath, h.mcpClientMetadataDocument)
 	r.Post("/api/runtime-nodes/installation/enroll", h.enrollComposeNode)
 	r.Get(transport.DeviceTunnelPath, h.deviceTunnel)
 	r.Post("/api/runtime-nodes/register", h.registerRuntimeNode)
@@ -232,6 +232,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Get("/agents/{id}/tool-calls/stats", h.toolCallStats)
 	h.registerInstances(r)
 	h.registerACP(r)
+	h.registerSpaceACPAgentMeta(r)
 	h.registerACPLogin(r)
 	h.registerNetwork(r)
 	h.registerPlatformServices(r)
@@ -608,15 +609,19 @@ func (h *handler) getAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := h.agentDTO(r.Context(), p.TenantID, x)
-	tools, resources, prompts, templates, e := h.scopedMCPInventory(r.Context(), p, x.SpaceID, x.ID)
-	if e != nil {
-		statusErr(w, e)
-		return
+	// The MCP inventory asks every MCP server in the Space for its lists, which
+	// can take seconds. Profile readers (the Bot settings) pass inventory=0.
+	if r.URL.Query().Get("inventory") != "0" {
+		tools, resources, prompts, templates, e := h.scopedMCPInventory(r.Context(), p, x.SpaceID, x.ID)
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
+		out["tools"] = tools
+		out["resources"] = resources
+		out["prompts"] = prompts
+		out["resourceTemplates"] = templates
 	}
-	out["tools"] = tools
-	out["resources"] = resources
-	out["prompts"] = prompts
-	out["resourceTemplates"] = templates
 	var container struct {
 		ID        string `gorm:"column:id"`
 		DockerID  string `gorm:"column:docker_id"`
@@ -797,10 +802,30 @@ func (h *handler) patchSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
+	if requested, moving := m["project"]; moving {
+		if switched, handled, err := h.patchACPProject(r.Context(), p, chi.URLParam(r, "id"), chi.URLParam(r, "sid"), requested); handled {
+			if errors.Is(err, errACPProjectSwitchBusy) {
+				httpx.JSON(w, http.StatusConflict, map[string]any{"error": "Agent 正在运行或启动，请等它结束后再切换项目。", "code": acpCodeBusy})
+				return
+			}
+			if err != nil {
+				statusErr(w, err)
+				return
+			}
+			if delete(m, "project"); len(m) == 0 {
+				httpx.JSON(w, http.StatusOK, switched)
+				return
+			}
+		}
+	}
 	x, e := h.store.UpdateSession(r.Context(), p.TenantID, chi.URLParam(r, "id"), chi.URLParam(r, "sid"), m)
 	if e != nil {
 		statusErr(w, e)
 		return
+	}
+	if title, renamed := m["title"].(string); renamed && x.Kind == "acp" {
+		h.userRenamedACPSession(r.Context(), p.TenantID, x.AgentID, x.ID, title)
+		x, _ = h.store.GetSession(r.Context(), p.TenantID, x.AgentID, x.ID)
 	}
 	httpx.JSON(w, http.StatusOK, x)
 }
@@ -1082,6 +1107,7 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		{"id": "builtin:automation", "kind": "builtin", "label": "Routine", "tools": []string{"list_routines", "create_routine", "update_routine", "pause_routine", "delete_routine", "run_routine", "list_automation_runs"}},
 		{"id": "builtin:ask-user", "kind": "builtin", "label": "Ask user", "tools": []string{"ask_user"}},
 		{"id": "builtin:delegate", "kind": "builtin", "label": "Delegate agent", "tools": []string{"delegate_agent"}},
+		{"id": "builtin:acp-agents", "kind": "builtin", "label": "ACP agents", "tools": []string{"acp_agents"}},
 	}
 	space, _ := h.store.GetSpace(r.Context(), p.TenantID, agent.SpaceID)
 	if space.EnableComputer {
@@ -1161,22 +1187,15 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		result, err := h.mcpRPC(ctx, instance, "tools/list", map[string]any{})
-		cancel()
+		// From the per-instance tools/list cache (see mcp_tools_cache.go).
+		listed, err := h.listMCPToolDefinitions(r.Context(), instance)
 		if err != nil {
 			continue
 		}
-		var listed struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		}
-		_ = json.Unmarshal(result, &listed)
-		tools := make([]string, 0, len(listed.Tools))
-		for _, tool := range listed.Tools {
-			if tool.Name != "" {
-				tools = append(tools, slugify(ref)+"__"+tool.Name)
+		tools := make([]string, 0, len(listed))
+		for _, tool := range listed {
+			if name, _ := tool["name"].(string); name != "" {
+				tools = append(tools, slugify(ref)+"__"+name)
 			}
 		}
 		if len(tools) > 0 {

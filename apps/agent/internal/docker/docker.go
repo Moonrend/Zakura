@@ -236,6 +236,23 @@ func validateLabelMap(labels map[string]string) error {
 	return nil
 }
 
+// acpShellVolumes: one whole-workspace mount, or up to four project-scoped
+// mounts below /workspace (the project and the agent's managed home).
+func acpShellVolumes(volumes []Volume) bool {
+	if len(volumes) == 1 && volumes[0].ContainerPath == "/workspace" {
+		return true
+	}
+	if len(volumes) == 0 || len(volumes) > 4 {
+		return false
+	}
+	for _, v := range volumes {
+		if !strings.HasPrefix(v.ContainerPath, "/workspace/") || v.ReadOnly {
+			return false
+		}
+	}
+	return true
+}
+
 func validateRunSpec(spec RunSpec) error {
 	if !ValidateArgToken(spec.Image) {
 		return fmt.Errorf("invalid container image")
@@ -248,7 +265,7 @@ func validateRunSpec(spec RunSpec) error {
 			return fmt.Errorf("invalid ACP image ID")
 		}
 	}
-	if spec.ACPShell && (spec.Labels["zakura.purpose"] != "acp-adapter" || spec.Labels["zakura.acp-shell"] != "v1" || len(spec.Env) > 0 || len(spec.Command) > 0 || spec.Restart != "no" || len(spec.Volumes) != 1 || spec.Volumes[0].ContainerPath != "/workspace" || !strings.HasPrefix(spec.Image, "sha256:") || spec.StdinOpen || spec.Privileged || spec.WorkingDir != "/workspace" || len(spec.Ports) != 0 || spec.Network != "") {
+	if spec.ACPShell && (spec.Labels["zakura.purpose"] != "acp-adapter" || spec.Labels["zakura.acp-shell"] != "v1" || len(spec.Env) > 0 || len(spec.Command) > 0 || spec.Restart != "no" || !acpShellVolumes(spec.Volumes) || !strings.HasPrefix(spec.Image, "sha256:") || spec.StdinOpen || spec.Privileged || spec.WorkingDir != "/workspace" || len(spec.Ports) != 0 || spec.Network != "") {
 		return fmt.Errorf("invalid ACP shell configuration")
 	}
 	if spec.Privileged {
@@ -501,7 +518,8 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 		if c.Config.Labels["zakura.acp-shell"] == "v1" && c.State.Status == "running" && c.Image == c.Config.Image && c.Path == "/bin/sleep" && c.HostConfig.ReadonlyRootfs && c.HostConfig.Tmpfs["/tmp"] != "" && c.HostConfig.Tmpfs["/home/acp"] != "" {
 			mounted, valid := false, true
 			for _, mount := range c.Mounts {
-				if mount.Destination == "/workspace" {
+				// A project-scoped shell mounts subpaths of /workspace instead.
+				if mount.Destination == "/workspace" || strings.HasPrefix(mount.Destination, "/workspace/") {
 					mounted = true
 				} else if mount.Type != "tmpfs" {
 					valid = false

@@ -8,68 +8,11 @@ export const ACP_REGISTRY_SNAPSHOT = {
   "imagePrefix": "ghcr.io/moonrend/acp-registry",
   "agents": [
     {
-      "id": "agoragentic-acp",
-      "name": "Agoragentic",
-      "version": "1.3.0",
-      "profileId": "agoragentic-acp",
-      "image": "ghcr.io/moonrend/acp-registry/agoragentic-acp:1.3.0",
-      "dist": {
-        "kind": "npx"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      }
-    },
-    {
       "id": "amp-acp",
       "name": "Amp",
-      "version": "0.9.0",
+      "version": "0.14.0",
       "profileId": "amp",
-      "image": "ghcr.io/moonrend/acp-registry/amp-acp:0.9.0",
-      "dist": {
-        "kind": "binary"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
+      "image": "ghcr.io/moonrend/acp-registry/amp-acp:0.14.0",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -106,14 +49,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认当前团队已开通 Amp，再重新连接"
-      }
-    },
-    {
-      "id": "antigravity-acp",
-      "name": "Google Antigravity",
-      "version": "1.1.1",
-      "profileId": "antigravity-acp",
-      "image": "ghcr.io/moonrend/acp-registry/antigravity-acp:1.1.1",
+      },
       "dist": {
         "kind": "binary"
       },
@@ -137,8 +73,22 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "AMP_API_KEY"
         ]
       },
+      "homepage": "https://github.com/tao12345666333/amp-acp",
+      "integration": {
+        "installHint": "该适配器依赖 Amp CLI，当前镜像未包含该程序。"
+      }
+    },
+    {
+      "id": "antigravity-acp",
+      "name": "Google Antigravity",
+      "version": "1.6.2",
+      "profileId": "antigravity-acp",
+      "image": "ghcr.io/moonrend/acp-registry/antigravity-acp:1.6.2",
       "ui": {
         "primary": "self",
         "flows": [
@@ -161,16 +111,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认账号有 Antigravity 访问权，再重新授权"
-      }
-    },
-    {
-      "id": "auggie",
-      "name": "Auggie CLI",
-      "version": "0.36.0",
-      "profileId": "auggie",
-      "image": "ghcr.io/moonrend/acp-registry/auggie:0.36.0",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
@@ -190,10 +133,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://antigravity.google/docs/ide/extensions"
+    },
+    {
+      "id": "auggie",
+      "name": "Auggie CLI",
+      "version": "1.3.1",
+      "profileId": "auggie",
+      "image": "ghcr.io/moonrend/acp-registry/auggie:1.3.1",
       "ui": {
         "primary": "self",
         "flows": [
@@ -216,14 +166,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查组织域名和席位，重新发起登录"
-      }
-    },
-    {
-      "id": "autohand",
-      "name": "Autohand Code",
-      "version": "0.2.1",
-      "profileId": "autohand",
-      "image": "ghcr.io/moonrend/acp-registry/autohand:0.2.1",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -245,10 +188,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://github.com/augmentcode/auggie"
+    },
+    {
+      "id": "autohand",
+      "name": "Autohand Code",
+      "version": "0.9.16",
+      "profileId": "autohand",
+      "image": "ghcr.io/moonrend/acp-registry/autohand:0.9.16",
       "ui": {
         "primary": "self",
         "flows": [
@@ -271,60 +221,20 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查提供商与模型是否匹配，再重试"
-      }
-    },
-    {
-      "id": "claude-acp",
-      "name": "Claude Agent",
-      "version": "0.75.1",
-      "profileId": "claude-code",
-      "image": "ghcr.io/moonrend/acp-registry/claude-acp:0.75.1",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
         "env": {
-          "HOME": "${RUNTIME_DIR}",
-          "CLAUDE_CONFIG_DIR": "${STATE_DIR}"
+          "HOME": "${RUNTIME_DIR}"
         },
         "artifacts": [
           {
-            "durable": ".claude/.credentials.json",
+            "durable": ".credentials.json",
             "runtime": ".credentials.json",
             "sync": "exit",
-            "when": [
-              "self"
-            ]
-          },
-          {
-            "durable": ".claude/settings.json",
-            "runtime": "settings.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          },
-          {
-            "durable": ".claude/settings.local.json",
-            "runtime": "settings.local.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          },
-          {
-            "durable": ".claude/CLAUDE.md",
-            "runtime": "CLAUDE.md",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          },
-          {
-            "durable": ".claude.json",
-            "runtime": ".claude.json",
-            "sync": "none",
             "when": [
               "self"
             ]
@@ -333,22 +243,87 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/autohandai/code-cli"
+    },
+    {
+      "id": "bob",
+      "name": "Bob",
+      "version": "2.2.0",
+      "profileId": "bob",
+      "image": "ghcr.io/moonrend/acp-registry/bob:2.2.0",
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 IBM Bob API Key",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "组织单点登录",
+            "steps": [
+              "使用 IBM Bob 账号完成企业登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认 IBM 组织和产品授权，重新连接"
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
           "self",
-          "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "claude-token",
-          "credential": ".claude/.credentials.json",
-          "identity": "profile",
-          "history": [
-            ".claude/projects"
-          ]
-        }
+        "apiKeyEnv": [
+          "BOB_API_KEY"
+        ]
       },
-      "integration": {
-        "sessionModeId": "default"
-      },
+      "homepage": "https://bob.ibm.com"
+    },
+    {
+      "id": "claude-acp",
+      "name": "Claude Code",
+      "version": "0.75.1",
+      "profileId": "claude-code",
+      "image": "ghcr.io/moonrend/acp-registry/claude-acp:0.75.1",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -397,27 +372,54 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "令牌被拒时检查订阅授权，或切换至 Anthropic API Key"
-      }
-    },
-    {
-      "id": "cline",
-      "name": "Cline",
-      "version": "3.0.61",
-      "profileId": "cline",
-      "image": "ghcr.io/moonrend/acp-registry/cline:3.0.61",
+      },
       "dist": {
         "kind": "npx"
       },
       "storage": {
         "mode": "files",
         "env": {
-          "HOME": "${RUNTIME_DIR}"
+          "HOME": "${RUNTIME_DIR}",
+          "CLAUDE_CONFIG_DIR": "${STATE_DIR}"
         },
         "artifacts": [
           {
-            "durable": ".credentials.json",
+            "durable": ".claude/.credentials.json",
             "runtime": ".credentials.json",
             "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          },
+          {
+            "durable": ".claude/settings.json",
+            "runtime": "settings.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          },
+          {
+            "durable": ".claude/settings.local.json",
+            "runtime": "settings.local.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          },
+          {
+            "durable": ".claude/CLAUDE.md",
+            "runtime": "CLAUDE.md",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          },
+          {
+            "durable": ".claude.json",
+            "runtime": ".claude.json",
+            "sync": "none",
             "when": [
               "self"
             ]
@@ -425,11 +427,34 @@ export const ACP_REGISTRY_SNAPSHOT = {
         ]
       },
       "auth": {
+        "account": {
+          "login": "claude-token",
+          "credential": ".claude/.credentials.json",
+          "identity": "profile",
+          "history": [
+            ".claude/projects"
+          ]
+        },
         "modes": [
           "self",
+          "oauth",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "ANTHROPIC_API_KEY"
         ]
       },
+      "homepage": "https://github.com/agentclientprotocol/claude-agent-acp",
+      "integration": {
+        "sessionModeId": "default"
+      }
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "version": "3.0.77",
+      "profileId": "cline",
+      "image": "ghcr.io/moonrend/acp-registry/cline:3.0.77",
       "ui": {
         "primary": "self",
         "flows": [
@@ -452,14 +477,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Cline 的提供商设置和模型权限"
-      }
-    },
-    {
-      "id": "codebuddy-code",
-      "name": "Codebuddy Code",
-      "version": "2.147.0",
-      "profileId": "codebuddy",
-      "image": "ghcr.io/moonrend/acp-registry/codebuddy-code:2.147.0",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -481,10 +499,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://github.com/cline/cline"
+    },
+    {
+      "id": "codebuddy-code",
+      "name": "Codebuddy Code",
+      "version": "2.192.0",
+      "profileId": "codebuddy",
+      "image": "ghcr.io/moonrend/acp-registry/codebuddy-code:2.192.0",
       "ui": {
         "primary": "self",
         "flows": [
@@ -507,86 +532,39 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查腾讯账号的团队席位与服务区域"
-      }
-    },
-    {
-      "id": "codex-acp",
-      "name": "Codex",
-      "version": "1.10.0",
-      "profileId": "codex",
-      "image": "ghcr.io/moonrend/acp-registry/codex-acp:1.10.0",
+      },
       "dist": {
         "kind": "npx"
       },
       "storage": {
         "mode": "files",
         "env": {
-          "HOME": "${RUNTIME_DIR}",
-          "CODEX_HOME": "${STATE_DIR}",
-          "CODEX_SQLITE_HOME": "${STATE_DIR}"
+          "HOME": "${RUNTIME_DIR}"
         },
         "artifacts": [
           {
-            "durable": ".codex/auth.json",
-            "runtime": "auth.json",
-            "sync": "codex_auth",
-            "when": [
-              "self",
-              "oauth"
-            ]
-          },
-          {
-            "durable": ".codex/auth.json",
-            "runtime": "auth.json",
-            "sync": "none",
-            "when": [
-              "api_key"
-            ]
-          },
-          {
-            "durable": ".codex/config.toml",
-            "runtime": "config.toml",
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
             "sync": "exit",
             "when": [
               "self"
-            ]
-          },
-          {
-            "durable": ".codex/config.toml",
-            "runtime": "config.toml",
-            "sync": "none",
-            "when": [
-              "oauth",
-              "api_key"
             ]
           }
         ]
       },
       "auth": {
         "modes": [
-          "self",
-          "oauth",
-          "api_key"
-        ],
-        "apiKeyEnv": [
-          "OPENAI_API_KEY"
-        ],
-        "noBrowserEnv": {
-          "NO_BROWSER": "1"
-        },
-        "account": {
-          "login": "codex-device",
-          "credential": ".codex/auth.json",
-          "identity": "id-token",
-          "history": [
-            ".codex/sessions",
-            ".codex/archived_sessions"
-          ]
-        }
+          "self"
+        ]
       },
-      "integration": {
-        "zakuraRoute": true
-      },
+      "homepage": "https://www.codebuddy.cn/cli/"
+    },
+    {
+      "id": "codex-acp",
+      "name": "Codex",
+      "version": "2.18.0",
+      "profileId": "codex",
+      "image": "ghcr.io/moonrend/acp-registry/codex-acp:2.18.0",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -643,6 +621,80 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "设备码过期请重新获取，文件冲突请改选独立登录目录"
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}",
+          "CODEX_HOME": "${STATE_DIR}",
+          "CODEX_SQLITE_HOME": "${STATE_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".codex/auth.json",
+            "runtime": "auth.json",
+            "sync": "codex_auth",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          },
+          {
+            "durable": ".codex/auth.json",
+            "runtime": "auth.json",
+            "sync": "none",
+            "when": [
+              "api_key"
+            ]
+          },
+          {
+            "durable": ".codex/config.toml",
+            "runtime": "config.toml",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          },
+          {
+            "durable": ".codex/config.toml",
+            "runtime": "config.toml",
+            "sync": "none",
+            "when": [
+              "oauth",
+              "api_key"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "account": {
+          "login": "codex-device",
+          "credential": ".codex/auth.json",
+          "identity": "id-token",
+          "history": [
+            ".codex/sessions",
+            ".codex/archived_sessions"
+          ]
+        },
+        "modes": [
+          "self",
+          "oauth",
+          "api_key"
+        ],
+        "apiKeyEnv": [
+          "OPENAI_API_KEY",
+          "CODEX_API_KEY"
+        ],
+        "noBrowserEnv": {
+          "NO_BROWSER": "1"
+        }
+      },
+      "homepage": "https://github.com/agentclientprotocol/codex-acp",
+      "integration": {
+        "zakuraRoute": true
       }
     },
     {
@@ -651,31 +703,6 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "version": "1.0.73",
       "profileId": "cortex-code",
       "image": "ghcr.io/moonrend/acp-registry/cortex-code:1.0.73",
-      "dist": {
-        "kind": "binary"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
       "ui": {
         "primary": "self",
         "flows": [
@@ -698,124 +725,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查账户标识、角色和仓库访问权"
-      }
-    },
-    {
-      "id": "corust-agent",
-      "name": "Corust Agent",
-      "version": "0.6.0",
-      "profileId": "corust-agent",
-      "image": "ghcr.io/moonrend/acp-registry/corust-agent:0.6.0",
-      "dist": {
-        "kind": "binary"
       },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
-      "ui": {
-        "primary": "self",
-        "flows": [
-          {
-            "mode": "self",
-            "action": "terminal",
-            "label": "终端配置",
-            "steps": [
-              "按 Corust 提示配置账号与工作区",
-              "完成后关闭终端，重新连接"
-            ],
-            "fields": []
-          }
-        ],
-        "status": {
-          "off": "未启用",
-          "unknown": "账号待验证",
-          "missing": "待填写",
-          "ready": "已登录",
-          "failed": "需要处理"
-        },
-        "recovery": "检查 Corust 服务权限，重新建立会话"
-      }
-    },
-    {
-      "id": "crow-cli",
-      "name": "crow-cli",
-      "version": "0.1.24",
-      "profileId": "crow-cli",
-      "image": "ghcr.io/moonrend/acp-registry/crow-cli:0.1.24",
-      "dist": {
-        "kind": "binary"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
-      "ui": {
-        "primary": "self",
-        "flows": [
-          {
-            "mode": "self",
-            "action": "terminal",
-            "label": "终端配置",
-            "steps": [
-              "在 crow-cli 中选择模型来源",
-              "完成后关闭终端，重新连接"
-            ],
-            "fields": []
-          }
-        ],
-        "status": {
-          "off": "未启用",
-          "unknown": "账号待验证",
-          "missing": "待填写",
-          "ready": "已登录",
-          "failed": "需要处理"
-        },
-        "recovery": "确认所选提供商有权使用该模型"
-      }
-    },
-    {
-      "id": "cursor",
-      "name": "Cursor",
-      "version": "2026.09.02",
-      "profileId": "cursor",
-      "image": "ghcr.io/moonrend/acp-registry/cursor:2026.09.02",
       "dist": {
         "kind": "binary"
       },
@@ -840,6 +750,124 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self"
         ]
       },
+      "homepage": "https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code"
+    },
+    {
+      "id": "corust-agent",
+      "name": "Corust Agent",
+      "version": "0.6.0",
+      "profileId": "corust-agent",
+      "image": "ghcr.io/moonrend/acp-registry/corust-agent:0.6.0",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "按 Corust 提示配置账号与工作区",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查 Corust 服务权限，重新建立会话"
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/Corust-ai/corust-agent-release"
+    },
+    {
+      "id": "crow-cli",
+      "name": "crow-cli",
+      "version": "0.1.56",
+      "profileId": "crow-cli",
+      "image": "ghcr.io/moonrend/acp-registry/crow-cli:0.1.56",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 crow-cli 中选择模型来源",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认所选提供商有权使用该模型"
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/crow-cli/crow-cli"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "version": "2026.12.23",
+      "profileId": "cursor",
+      "image": "ghcr.io/moonrend/acp-registry/cursor:2026.12.23",
       "ui": {
         "primary": "self",
         "flows": [
@@ -862,16 +890,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认浏览器登录的是有 CLI 权限的账号"
-      }
-    },
-    {
-      "id": "deepagents",
-      "name": "DeepAgents",
-      "version": "0.1.7",
-      "profileId": "deepagents",
-      "image": "ghcr.io/moonrend/acp-registry/deepagents:0.1.7",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
@@ -891,10 +912,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://cursor.com/docs/cli/acp"
+    },
+    {
+      "id": "deepagents",
+      "name": "DeepAgents",
+      "version": "0.1.48",
+      "profileId": "deepagents",
+      "image": "ghcr.io/moonrend/acp-registry/deepagents:0.1.48",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -929,16 +957,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "启动失败请检查适配器依赖和提供商配置"
-      }
-    },
-    {
-      "id": "devin",
-      "name": "Devin",
-      "version": "3000.6.14",
-      "profileId": "devin",
-      "image": "ghcr.io/moonrend/acp-registry/devin:3000.6.14",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "npx"
       },
       "storage": {
         "mode": "files",
@@ -960,8 +981,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "ANTHROPIC_API_KEY"
         ]
       },
+      "homepage": "https://github.com/langchain-ai/deepagentsjs"
+    },
+    {
+      "id": "devin",
+      "name": "Devin",
+      "version": "3000.18.13",
+      "profileId": "devin",
+      "image": "ghcr.io/moonrend/acp-registry/devin:3000.18.13",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -996,16 +1028,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Devin 团队授权和组织选择"
-      }
-    },
-    {
-      "id": "dimcode",
-      "name": "DimCode",
-      "version": "0.3.30",
-      "profileId": "dimcode",
-      "image": "ghcr.io/moonrend/acp-registry/dimcode:0.3.30",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
@@ -1027,8 +1052,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "DEVIN_API_KEY"
         ]
       },
+      "homepage": "https://github.com/CognitionAI/devin-cli"
+    },
+    {
+      "id": "dimcode",
+      "name": "DimCode",
+      "version": "0.5.50",
+      "profileId": "dimcode",
+      "image": "ghcr.io/moonrend/acp-registry/dimcode:0.5.50",
       "ui": {
         "primary": "self",
         "flows": [
@@ -1051,14 +1087,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "重新检查 DimCode 的账号和模型来源"
-      }
-    },
-    {
-      "id": "dirac",
-      "name": "Dirac",
-      "version": "0.5.10",
-      "profileId": "dirac",
-      "image": "ghcr.io/moonrend/acp-registry/dirac:0.5.10",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -1080,19 +1109,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
-      "integration": {
-        "zakuraRoute": true,
-        "env": {
-          "DIRAC_PROVIDER": "openai",
-          "DIRAC_API_KEY": "${managed.zakura_api_key}",
-          "DIRAC_BASE_URL": "${managed.zakura_base_url}",
-          "DIRAC_MODEL": "${managed.model}"
-        }
-      },
+      "homepage": "https://dimagent.cn/"
+    },
+    {
+      "id": "dirac",
+      "name": "Dirac",
+      "version": "0.6.9",
+      "profileId": "dirac",
+      "image": "ghcr.io/moonrend/acp-registry/dirac:0.6.9",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1137,14 +1164,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "网关失败请检查模型名称与兼容端点"
-      }
-    },
-    {
-      "id": "factory-droid",
-      "name": "Factory Droid",
-      "version": "0.213.0",
-      "profileId": "factory-droid",
-      "image": "ghcr.io/moonrend/acp-registry/factory-droid:0.213.0",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -1168,8 +1188,71 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "DIRAC_API_KEY"
         ]
       },
+      "homepage": "https://github.com/dirac-run/dirac",
+      "integration": {
+        "zakuraRoute": true,
+        "env": {
+          "DIRAC_PROVIDER": "openai",
+          "DIRAC_API_KEY": "${managed.zakura_api_key}",
+          "DIRAC_BASE_URL": "${managed.zakura_base_url}",
+          "DIRAC_MODEL": "${managed.model}"
+        }
+      }
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness（预览）",
+      "version": "0.4.0-rc.1",
+      "profileId": "dsh",
+      "image": "ghcr.io/moonrend/acp-registry/dsh:0.4.0-rc.1",
+      "lifecycle": "preview",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 DeepSeek Harness 配置提供商，再使用 ACP 配置启动",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "预览版的配置格式可能变化，请核对版本和模型路由"
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "home"
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/deepseek-ai/deepseek-harness"
+    },
+    {
+      "id": "factory-droid",
+      "name": "Factory Droid",
+      "version": "1.42.0",
+      "profileId": "factory-droid",
+      "image": "ghcr.io/moonrend/acp-registry/factory-droid:1.42.0",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1204,16 +1287,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认组织允许 Droid CLI，再重试授权"
-      }
-    },
-    {
-      "id": "fast-agent",
-      "name": "fast-agent",
-      "version": "0.10.1",
-      "profileId": "fast-agent",
-      "image": "ghcr.io/moonrend/acp-registry/fast-agent:0.10.1",
+      },
       "dist": {
-        "kind": "uvx"
+        "kind": "npx"
       },
       "storage": {
         "mode": "files",
@@ -1235,17 +1311,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "FACTORY_API_KEY"
         ]
       },
-      "integration": {
-        "zakuraRoute": true,
-        "env": {
-          "FAST_AGENT_MODEL": "generic.${managed.model}",
-          "GENERIC__API_KEY": "${managed.zakura_api_key}",
-          "GENERIC__BASE_URL": "${managed.zakura_base_url}",
-          "GENERIC__DEFAULT_MODEL": "${managed.model}"
-        }
-      },
+      "homepage": "https://factory.ai/product/cli"
+    },
+    {
+      "id": "fast-agent",
+      "name": "fast-agent",
+      "version": "0.11.7",
+      "profileId": "fast-agent",
+      "image": "ghcr.io/moonrend/acp-registry/fast-agent:0.11.7",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1292,30 +1370,22 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "启动失败请检查 fast-agent-mcp 的 ACP 入口"
-      }
-    },
-    {
-      "id": "fx-acp",
-      "name": "fx",
-      "version": "0.0.7",
-      "profileId": "fx",
-      "image": "ghcr.io/moonrend/acp-registry/fx-acp:0.0.7",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "uvx"
       },
       "storage": {
         "mode": "files",
         "env": {
-          "HOME": "${HOME_DIR}"
+          "HOME": "${RUNTIME_DIR}"
         },
         "artifacts": [
           {
-            "durable": ".fx",
-            "runtime": ".fx",
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
             "sync": "exit",
             "when": [
-              "self",
-              "oauth"
+              "self"
             ]
           }
         ]
@@ -1323,18 +1393,29 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "auth": {
         "modes": [
           "self",
-          "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "fx-login"
-        }
+        "apiKeyEnv": [
+          "OPENAI__API_KEY"
+        ]
       },
-      "description": "fx CLI（fx acp）— Vercel AI Gateway 驱动的编码代理",
-      "homepage": "https://fx.sh",
+      "homepage": "https://github.com/evalstate/fast-agent",
       "integration": {
-        "zakuraRoute": true
-      },
+        "zakuraRoute": true,
+        "env": {
+          "FAST_AGENT_MODEL": "generic.${managed.model}",
+          "GENERIC__API_KEY": "${managed.zakura_api_key}",
+          "GENERIC__BASE_URL": "${managed.zakura_base_url}",
+          "GENERIC__DEFAULT_MODEL": "${managed.model}"
+        }
+      }
+    },
+    {
+      "id": "fx-acp",
+      "name": "fx",
+      "version": "0.0.21",
+      "profileId": "fx",
+      "image": "ghcr.io/moonrend/acp-registry/fx-acp:0.0.21",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -1391,48 +1472,53 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 AI Gateway 的团队、项目与模型权限"
-      }
-    },
-    {
-      "id": "gemini",
-      "name": "Gemini CLI",
-      "version": "0.58.0",
-      "profileId": "gemini-cli",
-      "image": "ghcr.io/moonrend/acp-registry/gemini:0.58.0",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
         "env": {
-          "HOME": "${RUNTIME_DIR}"
+          "HOME": "${HOME_DIR}"
         },
         "artifacts": [
           {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
+            "durable": ".fx",
+            "runtime": ".fx",
             "sync": "exit",
             "when": [
-              "self"
+              "self",
+              "oauth"
             ]
           }
         ]
       },
       "auth": {
+        "account": {
+          "login": "fx-login"
+        },
         "modes": [
           "self",
           "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "gemini",
-          "credential": ".gemini/oauth_creds.json",
-          "identity": "id-token",
-          "history": [
-            ".gemini/tmp"
-          ]
-        }
+        "apiKeyEnv": [
+          "AI_GATEWAY_API_KEY"
+        ]
       },
+      "description": "fx CLI（fx acp）— Vercel AI Gateway 驱动的编码代理",
+      "homepage": "https://fx.sh",
+      "integration": {
+        "preinstalled": true,
+        "zakuraRoute": true
+      }
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "version": "0.74.1",
+      "profileId": "gemini-cli",
+      "image": "ghcr.io/moonrend/acp-registry/gemini:0.74.1",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -1478,24 +1564,37 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "无法回调时回到终端查看提示，或改用 Gemini API Key"
-      }
-    },
-    {
-      "id": "github-copilot-cli",
-      "name": "GitHub Copilot",
-      "version": "1.0.83",
-      "profileId": "copilot",
-      "image": "ghcr.io/moonrend/acp-registry/github-copilot-cli:1.0.83",
+      },
       "dist": {
         "kind": "npx"
       },
       "storage": {
-        "mode": "state-home",
-        "xdg": true,
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
         "artifacts": [
           {
-            "durable": "home",
-            "runtime": "home",
+            "durable": ".gemini/oauth_creds.json",
+            "runtime": ".gemini/oauth_creds.json",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          },
+          {
+            "durable": ".gemini/google_accounts.json",
+            "runtime": ".gemini/google_accounts.json",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          },
+          {
+            "durable": ".gemini/settings.json",
+            "runtime": ".gemini/settings.json",
             "sync": "exit",
             "when": [
               "self",
@@ -1505,18 +1604,32 @@ export const ACP_REGISTRY_SNAPSHOT = {
         ]
       },
       "auth": {
+        "account": {
+          "login": "gemini",
+          "credential": ".gemini/oauth_creds.json",
+          "identity": "id-token",
+          "history": [
+            ".gemini/tmp"
+          ]
+        },
         "modes": [
           "self",
           "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "copilot",
-          "history": [
-            ".copilot/session-state"
-          ]
-        }
+        "apiKeyEnv": [
+          "GEMINI_API_KEY",
+          "GOOGLE_API_KEY"
+        ]
       },
+      "homepage": "https://github.com/google-gemini/gemini-cli"
+    },
+    {
+      "id": "github-copilot-cli",
+      "name": "GitHub Copilot",
+      "version": "1.0.129",
+      "profileId": "copilot",
+      "image": "ghcr.io/moonrend/acp-registry/github-copilot-cli:1.0.129",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -1561,39 +1674,104 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Copilot 席位和组织 SSO 授权"
-      }
-    },
-    {
-      "id": "glm-acp-agent",
-      "name": "GLM Agent",
-      "version": "1.8.0",
-      "profileId": "glm-acp-agent",
-      "image": "ghcr.io/moonrend/acp-registry/glm-acp-agent:1.8.0",
+      },
       "dist": {
         "kind": "npx"
       },
       "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
+        "mode": "state-home",
+        "xdg": true,
         "artifacts": [
           {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
+            "durable": "home",
+            "runtime": "home",
             "sync": "exit",
             "when": [
-              "self"
+              "self",
+              "oauth"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "account": {
+          "login": "copilot",
+          "history": [
+            ".copilot/session-state"
+          ]
+        },
+        "modes": [
+          "self",
+          "oauth",
+          "api_key"
+        ],
+        "apiKeyEnv": [
+          "GH_TOKEN",
+          "GITHUB_TOKEN"
+        ]
+      },
+      "homepage": "https://github.com/github/copilot-cli"
+    },
+    {
+      "id": "gitlab-duo",
+      "name": "GitLab Duo",
+      "version": "10.11.0",
+      "profileId": "gitlab-duo",
+      "image": "ghcr.io/moonrend/acp-registry/gitlab-duo:10.11.0",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "使用开通 Duo 的 GitLab 实例登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认实例地址与 Duo 席位，重新授权"
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
             ]
           }
         ]
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://gitlab.com/gitlab-org/editor-extensions/gitlab-lsp"
+    },
+    {
+      "id": "glm-acp-agent",
+      "name": "GLM Agent",
+      "version": "1.21.1",
+      "profileId": "glm-acp-agent",
+      "image": "ghcr.io/moonrend/acp-registry/glm-acp-agent:1.21.1",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1628,16 +1806,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 GLM 服务区域和订阅对应的端点"
-      }
-    },
-    {
-      "id": "goose",
-      "name": "goose",
-      "version": "1.49.0",
-      "profileId": "goose",
-      "image": "ghcr.io/moonrend/acp-registry/goose:1.49.0",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "npx"
       },
       "storage": {
         "mode": "files",
@@ -1659,18 +1830,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "Z_AI_API_KEY"
         ]
       },
-      "integration": {
-        "zakuraRoute": true,
-        "env": {
-          "GOOSE_PROVIDER": "openai",
-          "GOOSE_MODEL": "${managed.model}",
-          "OPENAI_API_KEY": "${managed.zakura_api_key}",
-          "OPENAI_HOST": "${managed.zakura_base_url}",
-          "OPENAI_BASE_PATH": "chat/completions"
-        }
-      },
+      "homepage": "https://github.com/stefandevo/glm-acp-agent"
+    },
+    {
+      "id": "goose",
+      "name": "goose",
+      "version": "1.64.0",
+      "profileId": "goose",
+      "image": "ghcr.io/moonrend/acp-registry/goose:1.64.0",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1715,28 +1887,22 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查提供商是否已启用，确认模型名"
-      }
-    },
-    {
-      "id": "grok-build",
-      "name": "Grok Build",
-      "version": "1.0.24",
-      "profileId": "grok",
-      "image": "ghcr.io/moonrend/acp-registry/grok-build:1.0.24",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
-        "mode": "state-home",
-        "xdg": true,
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
         "artifacts": [
           {
-            "durable": "home",
-            "runtime": "home",
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
             "sync": "exit",
             "when": [
-              "self",
-              "oauth"
+              "self"
             ]
           }
         ]
@@ -1744,21 +1910,30 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "auth": {
         "modes": [
           "self",
-          "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "grok-device",
-          "credential": ".grok/auth.json",
-          "identity": "id-token",
-          "history": [
-            ".grok/sessions"
-          ]
-        }
+        "apiKeyEnv": [
+          "OPENAI_API_KEY"
+        ]
       },
+      "homepage": "https://github.com/block/goose",
       "integration": {
-        "zakuraRoute": true
-      },
+        "zakuraRoute": true,
+        "env": {
+          "GOOSE_PROVIDER": "openai",
+          "GOOSE_MODEL": "${managed.model}",
+          "OPENAI_API_KEY": "${managed.zakura_api_key}",
+          "OPENAI_HOST": "${managed.zakura_base_url}",
+          "OPENAI_BASE_PATH": "chat/completions"
+        }
+      }
+    },
+    {
+      "id": "grok-build",
+      "name": "Grok Build",
+      "version": "1.0.121",
+      "profileId": "grok",
+      "image": "ghcr.io/moonrend/acp-registry/grok-build:1.0.121",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -1815,39 +1990,55 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "设备授权超时请取消后重试，检查 xAI 账号权限"
-      }
-    },
-    {
-      "id": "harn",
-      "name": "Harn",
-      "version": "0.10.133",
-      "profileId": "harn",
-      "image": "ghcr.io/moonrend/acp-registry/harn:0.10.133",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "npx"
       },
       "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
+        "mode": "state-home",
+        "xdg": true,
         "artifacts": [
           {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
+            "durable": "home",
+            "runtime": "home",
             "sync": "exit",
             "when": [
-              "self"
+              "self",
+              "oauth"
             ]
           }
         ]
       },
       "auth": {
+        "account": {
+          "login": "grok-device",
+          "credential": ".grok/auth.json",
+          "identity": "id-token",
+          "history": [
+            ".grok/sessions"
+          ]
+        },
         "modes": [
           "self",
+          "oauth",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "XAI_API_KEY",
+          "GROK_API_KEY"
         ]
       },
+      "homepage": "https://x.ai/cli",
+      "integration": {
+        "zakuraRoute": true
+      }
+    },
+    {
+      "id": "harn",
+      "name": "Harn",
+      "version": "0.10.205",
+      "profileId": "harn",
+      "image": "ghcr.io/moonrend/acp-registry/harn:0.10.205",
       "ui": {
         "primary": "self",
         "flows": [
@@ -1870,7 +2061,32 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 Harn 的提供商连接与服务配置"
-      }
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/burin-labs/harn"
     },
     {
       "id": "hermes-acp",
@@ -1878,57 +2094,6 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "version": "0.19.0",
       "profileId": "hermes",
       "image": "ghcr.io/moonrend/acp-registry/hermes-acp:0.19.0",
-      "dist": {
-        "kind": "uvx"
-      },
-      "storage": {
-        "mode": "home",
-        "env": {
-          "HOME": "${HOME_DIR}",
-          "HERMES_HOME": "${HOME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": "home",
-            "runtime": "home",
-            "sync": "exit",
-            "when": [
-              "self",
-              "oauth"
-            ]
-          },
-          {
-            "durable": "home",
-            "runtime": "home",
-            "sync": "none",
-            "when": [
-              "api_key"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ],
-        "account": {
-          "login": "hermes",
-          "credential": "auth.json",
-          "identity": "profile"
-        }
-      },
-      "description": "Hermes Agent（hermes-acp）— 支持 MCP 的 Python 编码代理",
-      "homepage": "https://pypi.org/project/hermes-agent/",
-      "integration": {
-        "zakuraRoute": true,
-        "dotenv": {
-          ".env": "LLM_PROVIDER=${provider}\nLLM_MODEL=${model}\nLLM_API_KEY=${api_key}\nOPENAI_API_KEY=${api_key}\nHERMES_API_KEY=${api_key}\nOPENAI_API_TOKEN=${api_key}\nAPI_KEY=${api_key}\nLLM_BASE_URL=${base_url}\nOPENAI_BASE_URL=${base_url}\nOPENAI_API_BASE=${base_url}\nOPENAI_API_BASE_URL=${base_url}\nLLM_API_BASE=${base_url}\nLLM_API_BASE_URL=${base_url}\nHERMES_BASE_URL=${base_url}\n"
-        },
-        "runtimeFiles": {
-          "config.yaml": "model:\n  provider: ${runtime_provider}\n  default: ${model}\n  base_url: ${base_url}\n  api_key: ${api_key}\n"
-        }
-      },
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -1976,14 +2141,92 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查模型配置与环境变量是否指向同一提供商"
+      },
+      "dist": {
+        "kind": "uvx"
+      },
+      "storage": {
+        "mode": "home",
+        "env": {
+          "HOME": "${HOME_DIR}",
+          "HERMES_HOME": "${HOME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          },
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "none",
+            "when": [
+              "api_key"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "account": {
+          "login": "hermes",
+          "credential": "auth.json",
+          "identity": "profile"
+        },
+        "modes": [
+          "self",
+          "api_key"
+        ],
+        "apiKeyEnv": [
+          "LLM_API_KEY",
+          "OPENAI_API_KEY"
+        ]
+      },
+      "description": "Hermes Agent（hermes-acp）— 支持 MCP 的 Python 编码代理",
+      "homepage": "https://pypi.org/project/hermes-agent/",
+      "integration": {
+        "zakuraRoute": true,
+        "dotenv": {
+          ".env": "LLM_PROVIDER=${provider}\nLLM_MODEL=${model}\nLLM_API_KEY=${api_key}\nOPENAI_API_KEY=${api_key}\nHERMES_API_KEY=${api_key}\nOPENAI_API_TOKEN=${api_key}\nAPI_KEY=${api_key}\nLLM_BASE_URL=${base_url}\nOPENAI_BASE_URL=${base_url}\nOPENAI_API_BASE=${base_url}\nOPENAI_API_BASE_URL=${base_url}\nLLM_API_BASE=${base_url}\nLLM_API_BASE_URL=${base_url}\nHERMES_BASE_URL=${base_url}\n"
+        },
+        "runtimeFiles": {
+          "config.yaml": "model:\n  provider: ${runtime_provider}\n  default: ${model}\n  base_url: ${base_url}\n  api_key: ${api_key}\n"
+        }
       }
     },
     {
       "id": "junie",
       "name": "Junie",
-      "version": "3123.7.0",
+      "version": "4327.12.0",
       "profileId": "junie",
-      "image": "ghcr.io/moonrend/acp-registry/junie:3123.7.0",
+      "image": "ghcr.io/moonrend/acp-registry/junie:4327.12.0",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 JetBrains 授权页确认 Junie 账号",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "核对 JetBrains 许可证与组织限制"
+      },
       "dist": {
         "kind": "binary"
       },
@@ -2008,61 +2251,14 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "self"
         ]
       },
-      "ui": {
-        "primary": "self",
-        "flows": [
-          {
-            "mode": "self",
-            "action": "terminal",
-            "label": "终端配置",
-            "steps": [
-              "在 JetBrains 授权页确认 Junie 账号",
-              "完成后关闭终端，重新连接"
-            ],
-            "fields": []
-          }
-        ],
-        "status": {
-          "off": "未启用",
-          "unknown": "账号待验证",
-          "missing": "待填写",
-          "ready": "已登录",
-          "failed": "需要处理"
-        },
-        "recovery": "核对 JetBrains 许可证与组织限制"
-      }
+      "homepage": "https://github.com/JetBrains/junie-acp-release"
     },
     {
       "id": "kilo",
       "name": "Kilo",
-      "version": "7.5.16",
+      "version": "7.11.3",
       "profileId": "kilo",
-      "image": "ghcr.io/moonrend/acp-registry/kilo:7.5.16",
-      "dist": {
-        "kind": "npx"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
+      "image": "ghcr.io/moonrend/acp-registry/kilo:7.11.3",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2085,14 +2281,74 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认 Kilo 的工作区和模型来源一致"
-      }
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/Kilo-Org/kilocode"
     },
     {
-      "id": "kimi",
-      "name": "Kimi CLI",
-      "version": "1.50.0",
-      "profileId": "kimi-code",
-      "image": "ghcr.io/moonrend/acp-registry/kimi:1.50.0",
+      "id": "kimchi",
+      "name": "Kimchi",
+      "version": "1.70.1",
+      "profileId": "kimchi",
+      "image": "ghcr.io/moonrend/acp-registry/kimchi:1.70.1",
+      "ui": {
+        "primary": "api_key",
+        "flows": [
+          {
+            "mode": "api_key",
+            "action": "key",
+            "label": "API Key",
+            "steps": [
+              "填写 Kimchi API Key",
+              "保存后在新会话验证"
+            ],
+            "fields": [
+              "api_key"
+            ]
+          },
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "组织单点登录",
+            "steps": [
+              "先为 Kimchi 配置所需的模型提供商",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "分别核对参与任务的模型访问权"
+      },
       "dist": {
         "kind": "binary"
       },
@@ -2114,21 +2370,74 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "auth": {
         "modes": [
           "self",
-          "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "kimi",
-          "credential": ".kimi/credentials/kimi-code.json",
-          "identity": "profile",
-          "history": [
-            ".kimi/sessions"
-          ]
-        }
+        "apiKeyEnv": [
+          "KIMCHI_API_KEY"
+        ]
       },
-      "integration": {
-        "zakuraRoute": true
+      "homepage": "https://github.com/getkimchi/kimchi"
+    },
+    {
+      "id": "kimi-code-v2",
+      "name": "Kimi Code",
+      "version": "2.11.1",
+      "profileId": "kimi-code-v2",
+      "image": "ghcr.io/moonrend/acp-registry/kimi-code-v2:2.11.1",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "OAuth 或密钥",
+            "steps": [
+              "在 Kimi Code 中输入 /login，选择 Kimi OAuth 或 Moonshot API Key",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "在新版终端重试 /login，不要复用旧版的登录目录"
       },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/MoonshotAI/kimi-code"
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi CLI（旧版）",
+      "version": "1.52.0",
+      "profileId": "kimi-code",
+      "image": "ghcr.io/moonrend/acp-registry/kimi:1.52.0",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -2161,14 +2470,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "不要混用新版 Kimi Code 的目录，必要时选择独立目录"
-      }
-    },
-    {
-      "id": "kiro-acp",
-      "name": "Kiro CLI",
-      "version": "2.21.1",
-      "profileId": "kiro",
-      "image": "ghcr.io/moonrend/acp-registry/kiro-acp:2.21.1",
+      },
       "dist": {
         "kind": "binary"
       },
@@ -2179,20 +2481,36 @@ export const ACP_REGISTRY_SNAPSHOT = {
           {
             "durable": "home",
             "runtime": "home",
-            "sync": "exit"
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
           }
         ]
       },
       "auth": {
-        "modes": [
-          "self"
-        ],
         "account": {
-          "login": "kiro-login"
-        }
+          "login": "kimi",
+          "credential": ".kimi/credentials/kimi-code.json",
+          "identity": "profile",
+          "history": [
+            ".kimi/sessions"
+          ]
+        },
+        "modes": [
+          "self",
+          "oauth"
+        ]
       },
-      "description": "AWS Kiro CLI（kiro-cli acp）— 支持 AGENTS.md、Skills 与 MCP",
-      "homepage": "https://kiro.dev",
+      "homepage": "https://github.com/MoonshotAI/kimi-cli"
+    },
+    {
+      "id": "kiro-acp",
+      "name": "Kiro CLI",
+      "version": "3.14.0",
+      "profileId": "kiro",
+      "image": "ghcr.io/moonrend/acp-registry/kiro-acp:3.14.0",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2215,39 +2533,92 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Builder ID 或组织入口，设备码过期请重新登录"
-      }
-    },
-    {
-      "id": "minion-code",
-      "name": "Minion Code",
-      "version": "0.1.44",
-      "profileId": "minion-code",
-      "image": "ghcr.io/moonrend/acp-registry/minion-code:0.1.44",
+      },
       "dist": {
-        "kind": "uvx"
+        "kind": "binary"
       },
       "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
+        "mode": "state-home",
+        "xdg": true,
         "artifacts": [
           {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit"
+          }
+        ]
+      },
+      "auth": {
+        "account": {
+          "login": "kiro-login"
+        },
+        "modes": [
+          "self"
+        ]
+      },
+      "description": "AWS Kiro CLI（kiro-cli acp）— 支持 AGENTS.md、Skills 与 MCP",
+      "homepage": "https://kiro.dev"
+    },
+    {
+      "id": "minimax-code",
+      "name": "MiniMax Code",
+      "version": "0.9.3",
+      "profileId": "minimax-code",
+      "image": "ghcr.io/moonrend/acp-registry/minimax-code:0.9.3",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "根据 MiniMax Code 提示选择服务区域并登录",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "检查区域和 Coding Plan 访问权"
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
             "sync": "exit",
             "when": [
-              "self"
+              "self",
+              "oauth"
             ]
           }
         ]
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://agent.minimax.io"
+    },
+    {
+      "id": "minion-code",
+      "name": "Minion Code",
+      "version": "0.1.45",
+      "profileId": "minion-code",
+      "image": "ghcr.io/moonrend/acp-registry/minion-code:0.1.45",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2270,16 +2641,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "启动异常请核对 Python 协议依赖版本"
-      }
-    },
-    {
-      "id": "mistral-vibe",
-      "name": "Mistral Vibe",
-      "version": "2.24.1",
-      "profileId": "mistral-vibe",
-      "image": "ghcr.io/moonrend/acp-registry/mistral-vibe:2.24.1",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "uvx"
       },
       "storage": {
         "mode": "files",
@@ -2299,10 +2663,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://github.com/femto/minion-code"
+    },
+    {
+      "id": "mistral-vibe",
+      "name": "Mistral Vibe",
+      "version": "3.2.9",
+      "profileId": "mistral-vibe",
+      "image": "ghcr.io/moonrend/acp-registry/mistral-vibe:3.2.9",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -2337,16 +2708,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Mistral 工作区和模型权限"
-      }
-    },
-    {
-      "id": "nova",
-      "name": "Nova",
-      "version": "1.1.37",
-      "profileId": "nova",
-      "image": "ghcr.io/moonrend/acp-registry/nova:1.1.37",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
@@ -2368,8 +2732,73 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "MISTRAL_API_KEY"
         ]
       },
+      "homepage": "https://github.com/mistralai/mistral-vibe"
+    },
+    {
+      "id": "muse-code",
+      "name": "Muse Code",
+      "version": "1.5.5",
+      "profileId": "muse-code",
+      "image": "ghcr.io/moonrend/acp-registry/muse-code:1.5.5",
+      "ui": {
+        "primary": "self",
+        "flows": [
+          {
+            "mode": "self",
+            "action": "terminal",
+            "label": "终端配置",
+            "steps": [
+              "在 Muse Code 中完成账号验证",
+              "完成后关闭终端，重新连接"
+            ],
+            "fields": []
+          }
+        ],
+        "status": {
+          "off": "未启用",
+          "unknown": "账号待验证",
+          "missing": "待填写",
+          "ready": "已登录",
+          "failed": "需要处理"
+        },
+        "recovery": "确认账号具备 Muse Code 访问权"
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://dev.meta.ai/docs/muse-code"
+    },
+    {
+      "id": "nova",
+      "name": "Nova",
+      "version": "1.1.71",
+      "profileId": "nova",
+      "image": "ghcr.io/moonrend/acp-registry/nova:1.1.71",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2392,60 +2821,39 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 Nova 的区域与凭据来源"
-      }
-    },
-    {
-      "id": "opencode",
-      "name": "OpenCode",
-      "version": "1.18.29",
-      "profileId": "opencode",
-      "image": "ghcr.io/moonrend/acp-registry/opencode:1.18.29",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "npx"
       },
       "storage": {
-        "mode": "state-home",
-        "xdg": true,
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
         "artifacts": [
           {
-            "durable": "home",
-            "runtime": "home",
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
             "sync": "exit",
             "when": [
-              "self",
-              "oauth"
-            ]
-          },
-          {
-            "durable": "home",
-            "runtime": "home",
-            "sync": "none",
-            "when": [
-              "api_key"
+              "self"
             ]
           }
         ]
       },
       "auth": {
         "modes": [
-          "self",
-          "oauth",
-          "api_key"
-        ],
-        "account": {
-          "login": "opencode-auth",
-          "credential": ".local/share/opencode/auth.json",
-          "identity": "providers",
-          "history": [
-            ".local/share/opencode/opencode.db",
-            ".local/share/opencode/storage"
-          ]
-        }
+          "self"
+        ]
       },
-      "integration": {
-        "zakuraRoute": true,
-        "modelPrefix": "zakura/"
-      },
+      "homepage": "https://github.com/Compass-Agentic-Platform/nova"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "version": "2.6.7",
+      "profileId": "opencode",
+      "image": "ghcr.io/moonrend/acp-registry/opencode:2.6.7",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -2502,16 +2910,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "更换提供商后重新选择模型，避免复用旧会话"
-      }
-    },
-    {
-      "id": "pi-acp",
-      "name": "pi ACP",
-      "version": "0.0.33-zakura.1",
-      "profileId": "pi",
-      "image": "ghcr.io/moonrend/acp-registry/pi-acp:0.0.33-zakura.1",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "state-home",
@@ -2525,28 +2926,49 @@ export const ACP_REGISTRY_SNAPSHOT = {
               "self",
               "oauth"
             ]
+          },
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "none",
+            "when": [
+              "api_key"
+            ]
           }
         ]
       },
       "auth": {
+        "account": {
+          "login": "opencode-auth",
+          "credential": ".local/share/opencode/auth.json",
+          "identity": "providers",
+          "history": [
+            ".local/share/opencode/opencode.db",
+            ".local/share/opencode/storage"
+          ]
+        },
         "modes": [
           "self",
           "oauth",
           "api_key"
         ],
-        "account": {
-          "login": "pi",
-          "credential": ".pi/agent/auth.json",
-          "identity": "providers",
-          "history": [
-            ".pi/agent/sessions"
-          ]
-        }
+        "apiKeyEnv": [
+          "OPENAI_API_KEY",
+          "ANTHROPIC_API_KEY"
+        ]
       },
+      "homepage": "https://github.com/anomalyco/opencode",
       "integration": {
         "zakuraRoute": true,
         "modelPrefix": "zakura/"
-      },
+      }
+    },
+    {
+      "id": "pi-acp",
+      "name": "pi ACP",
+      "version": "0.0.36",
+      "profileId": "pi",
+      "image": "ghcr.io/moonrend/acp-registry/pi-acp:0.0.36",
       "ui": {
         "primary": "oauth",
         "flows": [
@@ -2604,6 +3026,47 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认 pi 与 pi-acp 均可用，并检查模型前缀"
+      },
+      "dist": {
+        "kind": "npx"
+      },
+      "storage": {
+        "mode": "state-home",
+        "xdg": true,
+        "artifacts": [
+          {
+            "durable": "home",
+            "runtime": "home",
+            "sync": "exit",
+            "when": [
+              "self",
+              "oauth"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "account": {
+          "login": "pi",
+          "credential": ".pi/agent/auth.json",
+          "identity": "providers",
+          "history": [
+            ".pi/agent/sessions"
+          ]
+        },
+        "modes": [
+          "self",
+          "oauth",
+          "api_key"
+        ],
+        "apiKeyEnv": [
+          "OPENAI_API_KEY"
+        ]
+      },
+      "homepage": "https://github.com/svkozak/pi-acp",
+      "integration": {
+        "zakuraRoute": true,
+        "modelPrefix": "zakura/"
       }
     },
     {
@@ -2612,31 +3075,6 @@ export const ACP_REGISTRY_SNAPSHOT = {
       "version": "1.0.16",
       "profileId": "poolside",
       "image": "ghcr.io/moonrend/acp-registry/poolside:1.0.16",
-      "dist": {
-        "kind": "binary"
-      },
-      "storage": {
-        "mode": "files",
-        "env": {
-          "HOME": "${RUNTIME_DIR}"
-        },
-        "artifacts": [
-          {
-            "durable": ".credentials.json",
-            "runtime": ".credentials.json",
-            "sync": "exit",
-            "when": [
-              "self"
-            ]
-          }
-        ]
-      },
-      "auth": {
-        "modes": [
-          "self",
-          "api_key"
-        ]
-      },
       "ui": {
         "primary": "self",
         "flows": [
@@ -2659,16 +3097,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Poolside 实例和工作区授权"
-      }
-    },
-    {
-      "id": "qoder",
-      "name": "Qoder CLI",
-      "version": "0.2.14",
-      "profileId": "qoder",
-      "image": "ghcr.io/moonrend/acp-registry/qoder:0.2.14",
+      },
       "dist": {
-        "kind": "npx"
+        "kind": "binary"
       },
       "storage": {
         "mode": "files",
@@ -2688,10 +3119,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://github.com/poolsideai/pool"
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CLI",
+      "version": "1.2.7",
+      "profileId": "qoder",
+      "image": "ghcr.io/moonrend/acp-registry/qoder:1.2.7",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -2726,14 +3164,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 Qoder 团队席位与账号区域"
-      }
-    },
-    {
-      "id": "qwen-code",
-      "name": "Qwen Code",
-      "version": "0.23.0",
-      "profileId": "qwen-code",
-      "image": "ghcr.io/moonrend/acp-registry/qwen-code:0.23.0",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -2757,11 +3188,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "QODER_PERSONAL_ACCESS_TOKEN"
         ]
       },
-      "integration": {
-        "zakuraRoute": true
-      },
+      "homepage": "https://qoder.com"
+    },
+    {
+      "id": "qwen-code",
+      "name": "Qwen Code",
+      "version": "0.33.1",
+      "profileId": "qwen-code",
+      "image": "ghcr.io/moonrend/acp-registry/qwen-code:0.33.1",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -2807,14 +3246,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "核对 DashScope 的区域、模型与密钥"
-      }
-    },
-    {
-      "id": "sigit",
-      "name": "siGit Code",
-      "version": "1.5.7",
-      "profileId": "sigit",
-      "image": "ghcr.io/moonrend/acp-registry/sigit:1.5.7",
+      },
       "dist": {
         "kind": "npx"
       },
@@ -2838,8 +3270,22 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "DASHSCOPE_API_KEY"
         ]
       },
+      "homepage": "https://github.com/QwenLM/qwen-code",
+      "integration": {
+        "zakuraRoute": true
+      }
+    },
+    {
+      "id": "sigit",
+      "name": "siGit Code",
+      "version": "1.7.13",
+      "profileId": "sigit",
+      "image": "ghcr.io/moonrend/acp-registry/sigit:1.7.13",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2862,16 +3308,9 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "确认账号的代码库访问范围与模型权限"
-      }
-    },
-    {
-      "id": "stakpak",
-      "name": "Stakpak",
-      "version": "0.3.88",
-      "profileId": "stakpak",
-      "image": "ghcr.io/moonrend/acp-registry/stakpak:0.3.88",
+      },
       "dist": {
-        "kind": "binary"
+        "kind": "npx"
       },
       "storage": {
         "mode": "files",
@@ -2891,10 +3330,17 @@ export const ACP_REGISTRY_SNAPSHOT = {
       },
       "auth": {
         "modes": [
-          "self",
-          "api_key"
+          "self"
         ]
       },
+      "homepage": "https://github.com/getsigit/sigit"
+    },
+    {
+      "id": "stakpak",
+      "name": "Stakpak",
+      "version": "0.3.88",
+      "profileId": "stakpak",
+      "image": "ghcr.io/moonrend/acp-registry/stakpak:0.3.88",
       "ui": {
         "primary": "api_key",
         "flows": [
@@ -2929,14 +3375,7 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "检查 Stakpak 组织和项目的授权范围"
-      }
-    },
-    {
-      "id": "vtcode",
-      "name": "VT Code",
-      "version": "0.96.14",
-      "profileId": "vtcode",
-      "image": "ghcr.io/moonrend/acp-registry/vtcode:0.96.14",
+      },
       "dist": {
         "kind": "binary"
       },
@@ -2960,8 +3399,19 @@ export const ACP_REGISTRY_SNAPSHOT = {
         "modes": [
           "self",
           "api_key"
+        ],
+        "apiKeyEnv": [
+          "STAKPAK_API_KEY"
         ]
       },
+      "homepage": "https://github.com/stakpak/agent"
+    },
+    {
+      "id": "vtcode",
+      "name": "VT Code",
+      "version": "0.195.2",
+      "profileId": "vtcode",
+      "image": "ghcr.io/moonrend/acp-registry/vtcode:0.195.2",
       "ui": {
         "primary": "self",
         "flows": [
@@ -2984,8 +3434,33 @@ export const ACP_REGISTRY_SNAPSHOT = {
           "failed": "需要处理"
         },
         "recovery": "请确认使用 Linux 版并启用 ACP 支持"
-      }
+      },
+      "dist": {
+        "kind": "binary"
+      },
+      "storage": {
+        "mode": "files",
+        "env": {
+          "HOME": "${RUNTIME_DIR}"
+        },
+        "artifacts": [
+          {
+            "durable": ".credentials.json",
+            "runtime": ".credentials.json",
+            "sync": "exit",
+            "when": [
+              "self"
+            ]
+          }
+        ]
+      },
+      "auth": {
+        "modes": [
+          "self"
+        ]
+      },
+      "homepage": "https://github.com/vinhnx/VTCode"
     }
   ],
-  "digest": "40250a6a71b76b64"
+  "digest": "748e39832f610562"
 } as AcpCuratedIndex;

@@ -1,27 +1,22 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useState } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  ChevronDown,
-  Loader2,
-} from "lucide-react";
-import { toast } from "sonner";
 import { McpImportPanel } from "@/components/mcp/import-panel";
 import { McpInstallDialog } from "@/components/mcp/install-dialog";
 import type { McpInstallPhase } from "@/components/mcp/install-flow";
 import { SpaceConnectPanel } from "@/components/space-connect-panel";
+import {
+  OnboardingAdvanced,
+  OnboardingNav,
+  StepMessage,
+} from "@/components/onboarding/onboarding-stepper";
+import { ListGroup, ListRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import {
   CURATED_OAUTH_MCPS,
-  oauthTierBadge,
   type UnifiedMcpConfig,
 } from "@/lib/mcp-config";
-import { cn } from "@/lib/utils";
 
 type InstalledRow = {
   id: string;
@@ -80,7 +75,7 @@ export function StepMcpSetup({
 }: Props) {
   const [installed, setInstalled] = useState<InstalledRow[]>([]);
   const [binding, setBinding] = useState(false);
-  const [gatewayOpen, setGatewayOpen] = useState(false);
+  const [bindError, setBindError] = useState<string | null>(null);
   const [importVisited, setImportVisited] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -101,12 +96,12 @@ export function StepMcpSetup({
 
   async function complete(instanceIds: string[]) {
     setBinding(true);
+    setBindError(null);
     try {
       await onInstalled(instanceIds);
       await refresh();
-      toast.success("MCP 工具已添加到空间");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setBindError(err instanceof Error ? err.message : String(err));
     } finally {
       setBinding(false);
     }
@@ -116,22 +111,10 @@ export function StepMcpSetup({
   const equippedCount = installed.length;
 
   return (
-    <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">添加后，「{space?.name ?? "默认空间"}」将获得工具使用权限。</p>
-      <Tabs
-        defaultValue="featured"
-        className="space-y-4"
-        onValueChange={(value) => {
-          if (value === "upstream") setImportVisited(true);
-        }}
-      >
-        <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
-          <TabsTrigger value="featured">精选服务</TabsTrigger>
-          <TabsTrigger value="upstream">导入配置</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="featured" className="mt-0">
-          <SettingsSection contentClassName="space-y-1">
+    <div className="flex flex-1 flex-col gap-8">
+      <SettingsSection title="精选服务" plain>
+        <div className="flex flex-col gap-2">
+          <ListGroup aria-label="精选 MCP 服务">
             {featured.map((mcp) => (
               <FeaturedMcpRow
                 key={mcp.id}
@@ -141,74 +124,58 @@ export function StepMcpSetup({
                 onInstalled={(id) => void complete([id])}
               />
             ))}
-          </SettingsSection>
-        </TabsContent>
+          </ListGroup>
+          {bindError ? <StepMessage>{bindError}</StepMessage> : null}
+        </div>
+      </SettingsSection>
 
-        <TabsContent value="upstream" keepMounted={importVisited} className="mt-0">
-          <McpImportPanel
-            embedded
-            isSaaS={isSaaS}
-            onComplete={({ instanceIds }) => void complete(instanceIds)}
-          />
-        </TabsContent>
-      </Tabs>
-
-      {space ? (
-        <SettingsSection>
-          <button
-            type="button"
-            aria-expanded={gatewayOpen}
-            onClick={() => setGatewayOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-hover"
-          >
-            <span className="min-w-0 text-sm">配置 {space.name} 的 MCP 网关</span>
-            <ChevronDown
-              className={cn(
-                "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-fluid",
-                gatewayOpen && "rotate-180",
-              )}
+      <div className="flex flex-col gap-1">
+        <OnboardingAdvanced
+          label="导入已有配置"
+          onOpenChange={(open) => {
+            if (open) setImportVisited(true);
+          }}
+        >
+          {importVisited ? (
+            <McpImportPanel
+              embedded
+              isSaaS={isSaaS}
+              onComplete={({ instanceIds }) => void complete(instanceIds)}
             />
-          </button>
+          ) : null}
+        </OnboardingAdvanced>
 
-          <div className="disclosure" inert={!gatewayOpen} data-open={gatewayOpen ? "" : undefined}>
-            <div className="disclosure-inner">
-              <div className="pt-3">
-                <SpaceConnectPanel
-                  spaceId={space.id}
-                  spaceSlug={space.slug}
-                  spaceName={space.name}
-                  mcpUrl={space.mcpUrl}
-                  compact
-                  disabled={binding || busy}
-                  onConfigured={onGatewayConfigured}
-                />
-              </div>
+        {space ? (
+          <OnboardingAdvanced>
+            <div className="flex flex-col gap-3">
+              <p className="text-caption text-muted-foreground">
+                配置「{space.name}」的 MCP 网关。
+              </p>
+              <SpaceConnectPanel
+                spaceId={space.id}
+                spaceSlug={space.slug}
+                spaceName={space.name}
+                mcpUrl={space.mcpUrl}
+                compact
+                disabled={binding || busy}
+                onConfigured={onGatewayConfigured}
+              />
             </div>
-          </div>
-        </SettingsSection>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={binding || busy}
-          onClick={onBack}
-        >
-          <ArrowLeft className="size-4" />
-          上一步
-        </Button>
-
-        <Button
-          type="button"
-          disabled={binding || busy}
-          onClick={onContinue}
-        >
-          {binding ? <Loader2 className="animate-spin" /> : null}
-          {equippedCount > 0 ? "下一步" : "跳过此步"}
-          {!binding ? <ArrowRight className="size-4" /> : null}
-        </Button>
+          </OnboardingAdvanced>
+        ) : null}
       </div>
+
+      <OnboardingNav
+        disabled={binding || busy}
+        onBack={onBack}
+        onSkip={equippedCount > 0 ? undefined : onContinue}
+        next={{
+          label: "下一步",
+          disabled: equippedCount === 0,
+          loading: binding,
+          onClick: onContinue,
+        }}
+      />
     </div>
   );
 }
@@ -227,27 +194,29 @@ function FeaturedMcpRow({
   const [open, setOpen] = useState(false);
   const [phase, setPhase] = useState<McpInstallPhase>("idle");
   const [installedLocal, setInstalledLocal] = useState(installed);
-  const tier = oauthTierBadge(mcp);
   const installing = phase === "creating" || phase === "awaiting_oauth" || phase === "verifying";
 
   useEffect(() => setInstalledLocal(installed), [installed]);
 
   return (
     <>
-      <div className="flex items-center justify-between gap-4 py-3 text-sm">
-        <div className="min-w-0">
-          <p>{mcp.name}<span className="ml-2 text-xs text-muted-foreground">{tier.label}</span></p>
-          {mcp.description && <p className="mt-1 text-muted-foreground">{mcp.description}</p>}
-        </div>
-        <Button
-          variant="outline"
-          aria-label={`${installedLocal ? "已添加" : "添加"} ${mcp.name}`}
-          disabled={disabled || installing || installedLocal}
-          onClick={() => setOpen(true)}
-        >
-          {installedLocal ? "已添加" : installing ? "添加中…" : "添加"}
-        </Button>
-      </div>
+      <ListRow
+        title={mcp.name}
+        description={mcp.description}
+        meta={mcp.oauth?.tier === "C" ? "需要自备凭证" : undefined}
+        actions={
+          <Button
+            variant="secondary"
+            size="compact"
+            aria-label={`${installedLocal ? "已添加" : "添加"} ${mcp.name}`}
+            loading={installing}
+            disabled={disabled || installedLocal}
+            onClick={() => setOpen(true)}
+          >
+            {installedLocal ? "已添加" : "添加"}
+          </Button>
+        }
+      />
       <McpInstallDialog
         open={open}
         onOpenChange={setOpen}

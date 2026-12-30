@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { resolveDashboardHub } from "@/components/dashboard-hub-subnav";
+import { activeSettingsLink, infrastructureNav, settingsNav } from "@/lib/settings-nav";
 import { SpaceSettingsSection } from "@/components/space-settings-section";
 import { SettingsHeader, SettingsRow, SettingsSection } from "@/components/settings-shell";
 
@@ -10,25 +10,24 @@ const member = { multiTenant: true, isPlatformAdmin: false, role: "member" };
 
 test("dashboard navigation keeps detail routes with their parent, without leaking admin navigation", () => {
   for (const [route, tab] of [
-    ["people/person", "team"], ["settings/teams", "team"], ["settings/usage/person", "usage"],
+    ["people/person", "team"], ["settings/teams", "teams"], ["settings/usage/person", "usage"],
     ["keys", "keys"], ["settings/oauth-clients", "oauth"], ["settings/identity", "identity"],
-    ["settings/account", "account"], ["settings/audit", "audit"],
+    ["settings/account", "account"], ["settings/security", "security"], ["settings/audit", "audit"],
+    ["settings/team", "team"],
   ]) {
-    const hub = resolveDashboardHub(`/dashboard/${route}`, { ...member, role: "admin" });
-    assert.ok(hub);
-    assert.equal(hub.tabs[hub.activeIndex].id, tab);
+    assert.equal(activeSettingsLink(`/dashboard/${route}`, { ...member, role: "admin" })?.id, tab);
   }
-  assert.equal(resolveDashboardHub("/dashboard/admin/users", member), null);
+  assert.equal(activeSettingsLink("/dashboard/admin/users", member), undefined);
   const services = "/dashboard/platform-services";
   const showsServices = (options: typeof member) =>
-    resolveDashboardHub("/dashboard/runners", options)?.tabs.some((tab) => tab.href === services);
+    infrastructureNav(options).some((item) => item.href === services);
   assert.equal(showsServices(member), false);
   assert.equal(showsServices({ ...member, isPlatformAdmin: true }), true);
   assert.equal(showsServices({ ...member, multiTenant: false }), true);
 });
 
 test("settings distinguish team management, platform audit access and personal usage", () => {
-  const tabs = (options: typeof member) => resolveDashboardHub("/dashboard/settings/account", options)!.tabs;
+  const tabs = (options: typeof member) => settingsNav(options).flatMap((group) => group.items);
   assert.ok(!tabs(member).some((tab) => tab.id === "identity" || tab.id === "audit"));
   assert.equal(tabs(member).find((tab) => tab.id === "usage")?.label, "我的用量");
   const platform = tabs({ ...member, isPlatformAdmin: true });
@@ -68,9 +67,9 @@ test("Space and dashboard group related rows once and omit an empty heading", ()
       })),
     }));
     assert.match(html, /<section[^>]+aria-label="访问控制"/);
-    assert.equal(html.match(/data-slot="card"/g)?.length, 1);
+    assert.equal(html.match(/data-settings-row/g)?.length, 2);
     assert.equal(html.match(/data-slot="label"/g)?.length, 2);
-    assert.doesNotMatch(html, /card-header|<h2|divide-y|border-t\b/);
+    assert.doesNotMatch(html, /data-slot="card"|<h2/);
   }
 });
 
@@ -81,6 +80,6 @@ test("a table with its own surface keeps its heading and action without another 
     children: createElement("table"),
   }));
   assert.match(html, /id="members"/);
-  assert.match(html, /<h2>成员<\/h2>.*添加成员.*<table/);
+  assert.match(html, /<h2[^>]*>成员<\/h2>.*添加成员.*<table/);
   assert.doesNotMatch(html, /data-slot="card"/);
 });

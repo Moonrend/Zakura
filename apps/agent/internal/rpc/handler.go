@@ -125,7 +125,7 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		if p.ACPCapabilities {
-			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "privateHomeV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced}}
+			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "privateHomeV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced, "acpProjectMountV2": docker.SupportsVolumeSubpath(ctx)}}
 		} else if p.Light {
 			result = sys.VersionInfo()
 		} else {
@@ -265,6 +265,8 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		result, err = docker.Inspect(ctx, p.ID)
 	case "docker.exec":
 		result, err = h.dockerExec(ctx, msg.Params)
+	case "docker.verifyWorkspaceMounts":
+		result, err = h.verifyWorkspaceMounts(ctx, msg.Params)
 	case "docker.logs":
 		var p struct {
 			ID   string `json:"id"`

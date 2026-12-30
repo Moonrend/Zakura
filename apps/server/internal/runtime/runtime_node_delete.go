@@ -12,6 +12,7 @@ import (
 )
 
 var errRuntimeNodeBound = errors.New("delete or move the current workspaces before removing this node")
+var errRuntimeNodeHasComputers = errors.New("remove the computers attached to this node before removing it")
 
 func (h *handler) deleteRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	p, id := principal(r), chi.URLParam(r, "id")
@@ -21,9 +22,12 @@ func (h *handler) deleteRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	}
 	err := h.removeRuntimeNode(r.Context(), p.TenantID, id)
 	if err != nil {
-		if errors.Is(err, errRuntimeNodeBound) {
-			httpx.Error(w, http.StatusConflict, err.Error())
-		} else {
+		switch {
+		case errors.Is(err, errRuntimeNodeBound):
+			runtimeNodeError(w, http.StatusConflict, codeRuntimeNodeBound, "这台设备上还有工作区，请先删除或迁移这些工作区")
+		case errors.Is(err, errRuntimeNodeHasComputers):
+			runtimeNodeError(w, http.StatusConflict, codeRuntimeNodeHasComputers, "还有电脑绑定在这台设备上，请先在空间设置中移除这些电脑")
+		default:
 			statusErr(w, err)
 		}
 		return
@@ -52,6 +56,13 @@ func (h *handler) removeRuntimeNode(ctx context.Context, tenant, id string) erro
 		}
 		if bound != 0 {
 			return errRuntimeNodeBound
+		}
+		// Server computers follow their Space; attached ones name the node directly.
+		if err := tx.Table("computers").Where("tenant_id=? AND runtime_node_id=? AND role<>'server' AND deletion_pending=FALSE", tenant, id).Count(&bound).Error; err != nil {
+			return err
+		}
+		if bound != 0 {
+			return errRuntimeNodeHasComputers
 		}
 		if err := tx.Exec(`UPDATE node_installations SET revoked=TRUE WHERE tenant_id=? AND node_id=?`, tenant, id).Error; err != nil {
 			return err

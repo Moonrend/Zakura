@@ -3,6 +3,7 @@
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   type StoreInstallPreview,
   type StoreServerLike,
@@ -21,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { cn } from "@/lib/utils";
 
@@ -94,6 +96,9 @@ export function McpInstallDialog({
   // 安装中 / 出错待重试：保持 Dialog 树挂载，避免关闭后中断请求或丢失错误态
   const dialogMounted = open || busy || phase === "error";
   const showChrome = open;
+  // Closed while installing: still mounted so the flow keeps going, but not shown.
+  const hiddenAlive = dialogMounted && !showChrome;
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
 
   const headerTitle = title ?? (config ? `安装 ${config.name}` : "安装 MCP");
   const headerDesc = description?.trim() || null;
@@ -132,73 +137,90 @@ export function McpInstallDialog({
     }
   }
 
-  return (
-    <Dialog open={dialogMounted} modal={showChrome} onOpenChange={handleOpenChange}>
-      <DialogContent
-        showOverlay={showChrome}
-        inert={!showChrome}
-        className={cn(
-          "min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-lg sm:p-6 [overflow-wrap:anywhere]",
-          !showChrome &&
-            "pointer-events-none fixed left-[-9999px] top-0 opacity-0",
-        )}
-        // 隐藏态不显示关闭按钮，避免误触
-        showCloseButton={showChrome}
-      >
-        {showChrome ? (
-          <DialogHeader className="min-w-0 gap-1 pr-8">
-            <DialogTitle className="text-xl leading-tight font-normal">{headerTitle}</DialogTitle>
-            {headerDesc ? (
-              <DialogDescription>{headerDesc}</DialogDescription>
-            ) : null}
-          </DialogHeader>
-        ) : null}
+  const showPicker = showChrome && hasPreviewPicker && (phase === "idle" || phase === "error" || phase === "creating");
+  const activeOption = config
+    ? visiblePreviewOptions.find((opt) =>
+        config.storeMeta?.prefer === opt.prefer &&
+        (opt.prefer === "http"
+          ? config.storeMeta.remoteUrl === opt.remoteUrl
+          : config.storeMeta.packageIndex === opt.packageIndex))
+    : undefined;
 
-        {loading || !config ? (
-          showChrome ? (
-            <PageLoading />
-          ) : null
-        ) : (
-          <div className={cn("space-y-4", !showChrome && "sr-only")}>
-            {showChrome && hasPreviewPicker && (phase === "idle" || phase === "error") ? (
-              <fieldset className="min-w-0 space-y-1">
-                <legend className="mb-1 font-medium">安装方式</legend>
-                {visiblePreviewOptions.map((opt) => {
-                  const active = config.storeMeta?.prefer === opt.prefer &&
-                    (opt.prefer === "http"
-                      ? config.storeMeta.remoteUrl === opt.remoteUrl
-                      : config.storeMeta.packageIndex === opt.packageIndex);
-                  return (
-                    <label key={opt.id} className="flex cursor-pointer items-start gap-3 rounded-xl p-3 transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:ring-2 has-focus-visible:ring-ring">
-                      <input type="radio" name="mcp-install-method" checked={active}
-                        className="mt-0.5 size-4 shrink-0 accent-foreground" onChange={() => onSelectPreview(opt)} />
-                      <span className="min-w-0">
-                        {opt.label}
-                        <span className="mt-1 block text-muted-foreground">{safeConnectionText(opt.summary)}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </fieldset>
-            ) : null}
-            <McpInstallFlow
-              key={`${selectedId ?? config.id}:${targetScopeKey}`}
-              config={config}
-              hasPreviewPicker={hasPreviewPicker}
-              targetScope={targetScope}
-              spaces={spaces}
-              onPhaseChange={handlePhaseChange}
-              onComplete={(result) => {
-                const dialogWasOpen = openRef.current;
-                setPhase("done");
-                onPhaseChange?.("done");
-                onComplete?.(result, { dialogWasOpen });
-                if (dialogWasOpen) onOpenChange(false);
-              }}
-            />
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+  return (
+    <>
+      {/* The dialog renders into its own layer so an install that keeps running
+          after the user closes it can stay mounted while invisible and inert. */}
+      {createPortal(
+        <div
+          ref={setLayer}
+          inert={hiddenAlive || undefined}
+          className={cn(
+            "pointer-events-none fixed inset-0 z-50",
+            hiddenAlive ? "invisible" : "[&>*]:pointer-events-auto",
+          )}
+        />,
+        document.body,
+      )}
+      {layer ? (
+        <Dialog open={dialogMounted} modal={showChrome} onOpenChange={handleOpenChange}>
+          <DialogContent
+            container={layer}
+            size="lg"
+            showCloseButton={showChrome}
+            className="max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto wrap-anywhere"
+          >
+            <DialogHeader className="min-w-0 pr-8">
+              <DialogTitle>{headerTitle}</DialogTitle>
+              {headerDesc ? <DialogDescription>{headerDesc}</DialogDescription> : null}
+            </DialogHeader>
+
+            {loading || !config ? (
+              showChrome ? <PageLoading /> : null
+            ) : (
+              <div className="flex min-w-0 flex-col gap-6">
+                {showPicker ? (
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <p id="mcp-install-method" className="text-body text-muted-foreground">安装方式</p>
+                    <RadioGroup
+                      aria-labelledby="mcp-install-method"
+                      value={activeOption?.id ?? ""}
+                      onValueChange={(id) => {
+                        const opt = visiblePreviewOptions.find((o) => o.id === id);
+                        if (opt && opt !== activeOption) onSelectPreview(opt);
+                      }}
+                      className={cn("-mx-3 w-auto", phase === "creating" && "pointer-events-none opacity-50")}
+                      aria-disabled={phase === "creating" || undefined}
+                    >
+                      {visiblePreviewOptions.map((opt, i) => (
+                        <RadioItem key={opt.id} index={i} value={opt.id} label={opt.label} />
+                      ))}
+                    </RadioGroup>
+                    {activeOption?.summary ? (
+                      <p className="font-mono text-caption text-muted-foreground">{safeConnectionText(activeOption.summary)}</p>
+                    ) : null}
+                  </div>
+                ) : null}
+                <McpInstallFlow
+                  key={`${selectedId ?? config.id}:${targetScopeKey}`}
+                  config={config}
+                  hasPreviewPicker={hasPreviewPicker}
+                  targetScope={targetScope}
+                  spaces={spaces}
+                  onPhaseChange={handlePhaseChange}
+                  onCancel={() => handleOpenChange(false)}
+                  onComplete={(result) => {
+                    const dialogWasOpen = openRef.current;
+                    setPhase("done");
+                    onPhaseChange?.("done");
+                    onComplete?.(result, { dialogWasOpen });
+                    if (dialogWasOpen) onOpenChange(false);
+                  }}
+                />
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
   );
 }

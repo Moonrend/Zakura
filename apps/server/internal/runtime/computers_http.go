@@ -40,6 +40,8 @@ func (h *handler) registerComputers(r chi.Router) {
 	r.Get("/spaces/{id}/computers/{cid}/config", h.computerConfiguration)
 	r.Delete("/spaces/{id}/computers/{cid}", h.deleteComputer)
 	r.Post("/spaces/{id}/computers/{cid}/terminal-ticket", h.computerTerminalTicket)
+	r.Post("/spaces/{id}/computers/{cid}/desktop-ticket", h.computerDesktopTicket)
+	r.Get("/agents/{id}/cloud/computer-access", h.getComputerAccess)
 	r.Post("/spaces/{id}/computers/{cid}/runtimes", h.reserveComputerRuntime)
 	r.Get("/spaces/{id}/computers/{cid}/runtimes/{rid}", h.getComputerRuntime)
 	r.Post("/spaces/{id}/computers/{cid}/runtimes/{rid}/approve", h.approveComputerRuntime)
@@ -50,6 +52,8 @@ func (h *handler) registerComputers(r chi.Router) {
 	r.Get("/agents/{id}/cloud/sessions/{sid}/computers", h.listSessionComputers)
 	r.Get("/agents/{id}/cloud/sessions/{sid}/computer", h.getSessionComputer)
 	r.Put("/agents/{id}/cloud/sessions/{sid}/computer", h.setSessionComputer)
+	r.Get("/agents/{id}/cloud/sessions/{sid}/resources", h.getSessionResources)
+	r.Post("/agents/{id}/cloud/sessions/{sid}/resources/acknowledge", h.acknowledgeSessionResources)
 }
 
 // Restricted keys must not escape their bound Space or agent through the new
@@ -69,9 +73,9 @@ func computerScopeAllowed(p httpx.Principal, space, agent string) bool {
 func computerStatusError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		httpx.Error(w, 404, "computer not found")
+		writeComputerError(w, 404, computers.CodeDeleted, "computer not found", nil)
 	case errors.Is(err, computers.ErrServerComputerManaged), errors.Is(err, computers.ErrComputerInUse), errors.Is(err, computers.ErrSpaceDefaultFixed), errors.Is(err, computers.ErrOwnerDeleting), errors.Is(err, computers.ErrTransitionConflict), errors.Is(err, errOwnerDeletionUncertain), errors.Is(err, errWorkspaceStarting), errors.Is(err, errWorkspaceLeaseLost):
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeComputerError(w, http.StatusConflict, computers.ErrorCode(err), err.Error(), nil)
 	default:
 		statusErr(w, err)
 	}
@@ -201,6 +205,10 @@ func (h *handler) setSessionComputer(w http.ResponseWriter, r *http.Request) {
 	s := h.computerStore()
 	p := principal(r)
 	sid := chi.URLParam(r, "sid")
+	if h.isACPConversation(r.Context(), p.TenantID, sid) {
+		writeACPComputerFixed(w)
+		return
+	}
 	if value != nil {
 		c, err := s.Get(r.Context(), p.TenantID, space, id)
 		if err != nil {
@@ -221,6 +229,8 @@ func (h *handler) setSessionComputer(w http.ResponseWriter, r *http.Request) {
 		computerStatusError(w, err)
 		return
 	}
+	// Choosing a computer answers any deletion notice for this chat.
+	_ = h.acknowledgeComputerNotice(r.Context(), sid)
 	out, err := h.sessionComputerResponse(r, space, sid)
 	if err != nil {
 		computerStatusError(w, err)

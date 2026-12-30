@@ -1,6 +1,6 @@
 "use client";
 
-import { SettingsHeader } from "@/components/settings-shell";
+import { PageHeader, PageShell } from "@/components/settings-shell";
 import { PlatformHeadscalePanel } from "@/components/platform-headscale-panel";
 import { PlatformTransactionalEmailPanel } from "@/components/platform-transactional-email-panel";
 import { PlatformSkillTokenPanel } from "@/components/skills/platform-skill-token-panel";
@@ -9,12 +9,12 @@ import { PlatformConnectorProvisionPanel } from "@/components/connections/platfo
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminPlatformPage() {
   return (
-    <div className="settings-page">
-      <SettingsHeader title="平台服务" />
+    <PageShell width="narrow">
+      <PageHeader title="平台服务" />
       <PlatformHeadscalePanel />
       <PlatformTransactionalEmailPanel />
       <PlatformSkillTokenPanel />
       <PlatformConnectorProvisionPanel />
-    </div>
+    </PageShell>
   );
 }

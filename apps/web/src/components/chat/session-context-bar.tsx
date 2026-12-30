@@ -1,5 +1,6 @@
 "use client";
 
+import { Tooltip } from "@/components/ui/tooltip";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Check, ChevronDown, FolderGit2 } from "lucide-react";
 import { acpAdapterId, acpAgentByProfile } from "@zakura/shared";
@@ -62,6 +63,8 @@ export function SessionContextBar({
   onRuntimeChange,
   flashProject,
   flashRuntime,
+  projectDisabled = false,
+  projectDisabledHint,
 }: {
   project: string | null;
   projects: string[];
@@ -74,6 +77,9 @@ export function SessionContextBar({
   onRuntimeChange: (id: string) => void;
   flashProject?: number;
   flashRuntime?: number;
+  /** The project can't change right now (an ACP Agent is running a turn). */
+  projectDisabled?: boolean;
+  projectDisabledHint?: string;
 }) {
   const current = runtimes.find((r) => r.id === runtimeId) ?? { id: runtimeId, label: runtimeId };
   const groups = new Map<string, SessionRuntimeOption[]>();
@@ -129,7 +135,21 @@ export function SessionContextBar({
         </DropdownMenu>
       )}
 
-      {projectNames.length > 0 ? (
+      {projectNames.length > 0 && projectDisabled ? (
+        // A disabled button gets no pointer events in some browsers, so the
+        // tooltip sits on a focusable wrapper of the same size.
+        <Tooltip content={projectDisabledHint ?? "现在不能换项目"}>
+          <span tabIndex={0} aria-label={projectDisabledHint} className="inline-flex h-7 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+            <ContextTrigger
+              aria-label="选择项目"
+              disabled
+              icon={<FolderGit2 className="size-3.5 shrink-0" />}
+              label={project ?? "项目"}
+              className="pointer-events-none"
+            />
+          </span>
+        </Tooltip>
+      ) : projectNames.length > 0 ? (
         <DropdownMenu key={flashProject ? `project-${flashProject}` : "project"}>
           <DropdownMenuTrigger
             render={

@@ -172,6 +172,8 @@ func (h *handler) registerMCP(r chi.Router) {
 	r.Post("/mcp/resources/read", h.mcpResource)
 	r.Post("/mcp/prompts/get", h.mcpPrompt)
 	r.Post("/mcp/complete", h.mcpComplete)
+	r.Post("/agents/{id}/sessions/{sid}/mcp/elicitations", h.resolveMCPElicitationHTTP)
+	h.registerMCPApps(r)
 	r.Get("/mcp/store/sources", h.listMCPSources)
 	r.Post("/mcp/store/sources", h.createMCPSource)
 	r.Delete("/mcp/store/sources/{id}", h.deleteMCPSource)
@@ -224,7 +226,10 @@ func (h *handler) getMCPInstance(ctx context.Context, tenant, id string) (mcpIns
 	x.TenantID = tenant
 	return x, e
 }
-func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, params any) (json.RawMessage, error) {
+
+// mcpRPCOnce performs one MCP request over the instance's transport, choosing
+// the protocol era. It returns the raw result; mcpRPC completes it.
+func (h *handler) mcpRPCOnce(ctx context.Context, inst mcpInstance, method string, params any) (json.RawMessage, error) {
 	if err := requireStdioOCIConfigApproval(inst.Config); err != nil {
 		return nil, err
 	}
@@ -243,6 +248,8 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		BridgeToken       string            `json:"bridgeToken"`
 		BridgeCertificate string            `json:"bridgeCertificate"`
 		Enc               string            `json:"enc"`
+		RefreshToken      string            `json:"refresh_token"`
+		ExpiresAt         int64             `json:"expires_at"`
 	}
 	if json.Unmarshal(inst.Config, &cfg) != nil || cfg.URL == "" {
 		return nil, errors.New("MCP instance has no HTTP URL")
@@ -279,6 +286,9 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		if json.Unmarshal(raw, &sec) != nil {
 			return nil, errors.New("invalid MCP credential payload")
 		}
+	}
+	if cfg.RuntimeNodeID == "" && sec.RefreshToken != "" && sec.ExpiresAt > 0 && time.Now().Add(mcpTokenRefreshSkew).Unix() >= sec.ExpiresAt {
+		return nil, errMCPTokenExpired
 	}
 	var safe *url.URL
 	client := h.service.gateway.providerHTTPClient()
@@ -327,47 +337,13 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		defer client.CloseIdleConnections()
 	}
 	relay, _ := ctx.Value(mcpRelayKey{}).(*mcpCallRelay)
-	caps := map[string]any{}
-	if relay != nil {
-		h.mcpMu.Lock()
-		sess := h.mcpSessions[relay.session]
-		h.mcpMu.Unlock()
-		if sess.Elicit {
-			caps["elicitation"] = map[string]any{}
-		}
-		if relay.progress != nil {
-			if p, ok := params.(map[string]any); ok && method == "tools/call" {
-				p["_meta"] = map[string]any{"progressToken": relay.progress}
-			}
-		}
+	broker := h.mcpBrokerFrom(ctx)
+	if relay != nil && relay.progress != nil && method == "tools/call" {
+		params = mcpMergeMeta(mcpParamsMap(params), map[string]any{"progressToken": relay.progress})
 	}
-	type callResult struct {
-		result json.RawMessage
-		sid    string
-		status int
-		body   []byte
-	}
-	call := func(callMethod string, callParams any, sid string, notification bool) (callResult, error) {
-		if cfg.WorkspaceTarget != nil {
-			if _, _, err := h.workspaceStore().Resolve(ctx, *cfg.WorkspaceTarget); err != nil {
-				return callResult{}, err
-			}
-		}
-		requestID := any(h.store.id())
-		if notification {
-			requestID = nil
-		}
-		payload, _ := json.Marshal(rpcEnvelope{JSONRPC: "2.0", ID: requestID, Method: callMethod, Params: callParams})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, safe.String(), bytes.NewReader(payload))
-		if err != nil {
-			return callResult{}, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
-		if sid != "" {
-			req.Header.Set("Mcp-Session-Id", sid)
-		}
+	caps, modernCaps, logLevel := mcpRequestCapabilities(ctx, broker, relay != nil, method)
+	endpoint := safe.String()
+	authorize := func(req *http.Request) {
 		for k, v := range cfg.Headers {
 			req.Header.Set(k, v)
 		}
@@ -395,6 +371,64 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 			}
 			req.Header.Set("Authorization", authVal)
 		}
+	}
+	type callResult struct {
+		result json.RawMessage
+		sid    string
+		status int
+		body   []byte
+	}
+	// version is the MCP-Protocol-Version header ("" omits it, as on a legacy
+	// initialize); modern adds the request metadata headers.
+	call := func(callMethod string, callParams any, sid, version string, modern, notification bool) (callResult, error) {
+		if cfg.WorkspaceTarget != nil {
+			if _, _, err := h.workspaceStore().Resolve(ctx, *cfg.WorkspaceTarget); err != nil {
+				return callResult{}, err
+			}
+		}
+		requestID := any(h.store.id())
+		if notification {
+			requestID = nil
+		}
+		payload, _ := json.Marshal(rpcEnvelope{JSONRPC: "2.0", ID: requestID, Method: callMethod, Params: callParams})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return callResult{}, err
+		}
+		authorize(req)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			req.Header.Set("MCP-Protocol-Version", version)
+		}
+		if modern {
+			req.Header.Set("Mcp-Method", callMethod)
+			if p, ok := callParams.(map[string]any); ok {
+				if name, ok := mcpRequestName(callMethod, p); ok {
+					req.Header.Set("Mcp-Name", mcpEncodeHeaderValue(name))
+				}
+				if callMethod == "tools/call" {
+					name, _ := p["name"].(string)
+					if cached, ok := mcpToolHeaderCache.Load(mcpToolHeaderKey(endpoint, name)); ok {
+						args := map[string]any{}
+						switch v := p["arguments"].(type) {
+						case map[string]any:
+							args = v
+						case json.RawMessage:
+							_ = json.Unmarshal(v, &args)
+						}
+						for header, path := range cached.(map[string][]string) {
+							if value, ok := mcpHeaderParamValue(args, path); ok {
+								req.Header.Set("Mcp-Param-"+header, value)
+							}
+						}
+					}
+				}
+			}
+		}
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return callResult{}, err
@@ -406,7 +440,7 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 		var raw []byte
 		var readErr error
 		if !notification && resp.StatusCode/100 == 2 && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-			raw, readErr = readMCPStream(resp.Body, requestID, mcpUpstreamEvents(ctx, client, req, resp.Header, relay, callMethod))
+			raw, readErr = readMCPStream(resp.Body, requestID, mcpUpstreamEvents(ctx, client, req, resp.Header, relay, broker, inst, callMethod))
 		} else {
 			raw, readErr = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		}
@@ -422,86 +456,154 @@ func (h *handler) mcpRPC(ctx context.Context, inst mcpInstance, method string, p
 			return result, readErr
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if detail := boundedMCPErrorDetail(raw); detail != "" {
-				return result, fmt.Errorf("MCP status %d: %s", resp.StatusCode, detail)
-			}
-			return result, fmt.Errorf("MCP status %d", resp.StatusCode)
+			return result, &mcpHTTPStatusError{Status: resp.StatusCode, Detail: boundedMCPErrorDetail(raw)}
 		}
 		if notification || len(bytes.TrimSpace(raw)) == 0 {
 			return result, nil
 		}
 		var out struct {
 			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
+			Error  *mcpRPCError    `json:"error"`
 		}
 		if json.Unmarshal(raw, &out) != nil {
 			return result, errors.New("invalid MCP JSON-RPC response")
 		}
 		if out.Error != nil {
-			return result, fmt.Errorf("MCP %d: %s", out.Error.Code, boundedMCPErrorDetail([]byte(out.Error.Message)))
+			return result, out.Error
 		}
 		result.result = out.Result
 		return result, nil
 	}
-	direct, directErr := call(method, params, "", false)
-	if directErr == nil || method == "initialize" {
-		return direct.result, directErr
+	finish := func(result json.RawMessage) (json.RawMessage, error) {
+		if method == "tools/list" {
+			_, includeAppOnly := ctx.Value(mcpAppToolsKey{}).(bool)
+			result = mcpProcessListedTools(endpoint, inst.ID, includeAppOnly, result)
+		}
+		return result, nil
 	}
-	if direct.status != http.StatusBadRequest || !strings.Contains(strings.ToLower(string(direct.body)), "session") {
-		return nil, directErr
+	modernRequest := func(callParams any) map[string]any {
+		out := mcpModernParams(callParams, mcpProtocolVersion, modernCaps)
+		if logLevel != "" {
+			out["_meta"].(map[string]any)[mcpMetaLogLevel] = logLevel
+		}
+		return out
 	}
-	initialized, initErr := call("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": caps, "clientInfo": map[string]any{"name": "zakura-go", "version": "1"}}, "", false)
-	if initErr != nil || initialized.sid == "" {
-		if initErr != nil {
-			return nil, initErr
-		}
-		return nil, directErr
-	}
-	sid := initialized.sid
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(h.deps.RunContext(), 5*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(cleanupCtx, http.MethodDelete, safe.String(), nil)
-		req.Header.Set("Mcp-Session-Id", sid)
-		for k, v := range cfg.Headers {
-			req.Header.Set(k, v)
-		}
-		for k, v := range sec.Headers {
-			req.Header.Set(k, v)
-		}
-		token := sec.Token
-		if token == "" {
-			token = sec.AccessToken
-		}
-		if token == "" {
-			token = sec.AccessTokenCamel
-		}
-		if token == "" {
-			token = sec.APIKey
-		}
-		if cfg.RuntimeNodeID != "" && sec.BridgeToken != "" {
-			token = sec.BridgeToken
-		}
-		if token != "" {
-			authVal := strings.TrimSpace(token)
-			lower := strings.ToLower(authVal)
-			if !strings.HasPrefix(lower, "bearer ") && !strings.HasPrefix(lower, "basic ") {
-				authVal = "Bearer " + authVal
+
+	// Modern first, as a dual-era client: a recognized modern error means the
+	// server is modern; any other 400/404/405 (or a failed server/discover
+	// probe) means it expects the initialize handshake.
+	if cached, legacy := mcpUpstreamLegacy.Load(endpoint); legacy {
+		// Known legacy server: stateless legacy servers answer without a
+		// session, so try that before paying for a full handshake.
+		if method != "initialize" {
+			res, err := call(method, params, "", cached.(string), false, false)
+			if err == nil {
+				return finish(res.result)
 			}
-			req.Header.Set("Authorization", authVal)
+			lower := strings.ToLower(string(res.body))
+			if res.status != http.StatusBadRequest || !strings.Contains(lower, "session") && !strings.Contains(lower, "initializ") {
+				return nil, err
+			}
 		}
-		if resp, err := client.Do(req); err == nil {
-			_ = resp.Body.Close()
+	} else {
+		modernMethod, modernParams := method, params
+		if method == "initialize" {
+			modernMethod, modernParams = "server/discover", nil
 		}
-	}()
-	if _, err := call("notifications/initialized", map[string]any{}, sid, true); err != nil {
+		fallback := false
+		for attempt := 0; ; attempt++ {
+			res, err := call(modernMethod, modernRequest(modernParams), "", mcpProtocolVersion, true, false)
+			if err == nil {
+				if method == "initialize" {
+					var discovered struct {
+						SupportedVersions []string `json:"supportedVersions"`
+					}
+					_ = json.Unmarshal(res.result, &discovered)
+					if slices.Contains(discovered.SupportedVersions, mcpProtocolVersion) {
+						return mcpDiscoverAsInitialize(res.result, mcpProtocolVersion), nil
+					}
+					// Not a DiscoverResult for this revision: the server is
+					// legacy (or answers unknown methods leniently).
+					if _, ok := mcpSelectVersion(discovered.SupportedVersions); !ok && len(discovered.SupportedVersions) > 0 {
+						return nil, fmt.Errorf("MCP server supports no protocol version Zakura speaks (%s)", strings.Join(discovered.SupportedVersions, ", "))
+					}
+					break
+				}
+				return finish(res.result)
+			}
+			if res.status == 0 {
+				return nil, err
+			}
+			if modernErr := mcpModernError(res.status, res.body); modernErr != nil {
+				if modernErr.Code == mcpErrUnsupportedProtocol {
+					if v, ok := mcpSelectVersion(mcpUnsupportedVersions(modernErr)); ok && mcpIsLegacyVersion(v) {
+						fallback = true
+						break
+					}
+					return nil, fmt.Errorf("MCP server supports no protocol version Zakura speaks (%s)", strings.Join(mcpUnsupportedVersions(modernErr), ", "))
+				}
+				if modernErr.Code == mcpErrHeaderMismatch && method == "tools/call" && attempt == 0 {
+					// Refresh x-mcp-header mappings, then retry once.
+					if listed, listErr := call("tools/list", mcpModernParams(nil, mcpProtocolVersion, modernCaps), "", mcpProtocolVersion, true, false); listErr == nil {
+						mcpFilterListedTools(endpoint, listed.result)
+						continue
+					}
+				}
+				return nil, err
+			}
+			switch res.status {
+			case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed:
+				fallback = true
+			default:
+				fallback = method == "initialize" && res.status/100 == 2
+			}
+			if !fallback {
+				return nil, err
+			}
+			break
+		}
+	}
+
+	initialized, initErr := call("initialize", map[string]any{"protocolVersion": mcpLegacyProtocolVersion, "capabilities": caps, "clientInfo": mcpImplementationInfo()}, "", "", false, false)
+	if initErr != nil {
+		mcpUpstreamLegacy.Delete(endpoint)
+		return nil, initErr
+	}
+	var negotiated struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(initialized.result, &negotiated)
+	if !mcpIsLegacyVersion(negotiated.ProtocolVersion) {
+		mcpUpstreamLegacy.Delete(endpoint)
+		return nil, fmt.Errorf("MCP server negotiated unsupported protocol version %q", negotiated.ProtocolVersion)
+	}
+	version := negotiated.ProtocolVersion
+	mcpUpstreamLegacy.Store(endpoint, version)
+	sid := initialized.sid
+	if sid != "" {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(h.deps.RunContext(), 5*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(cleanupCtx, http.MethodDelete, endpoint, nil)
+			authorize(req)
+			req.Header.Set("Mcp-Session-Id", sid)
+			req.Header.Set("MCP-Protocol-Version", version)
+			if resp, err := client.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	if method == "initialize" {
+		return initialized.result, nil
+	}
+	if _, err := call("notifications/initialized", map[string]any{}, sid, version, false, true); err != nil {
 		return nil, err
 	}
-	result, err := call(method, params, sid, false)
-	return result.result, err
+	result, err := call(method, params, sid, version, false, false)
+	if err != nil {
+		return nil, err
+	}
+	return finish(result.result)
 }
 func (h *handler) listInstanceTools(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
@@ -516,15 +618,12 @@ func (h *handler) listInstanceTools(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	result, e := h.mcpRPC(r.Context(), inst, "tools/list", map[string]any{})
+	listed, e := h.listMCPToolDefinitions(r.Context(), inst)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
-	var v struct {
-		Tools []map[string]any `json:"tools"`
-	}
-	_ = json.Unmarshal(result, &v)
+	v := struct{ Tools []map[string]any }{Tools: listed}
 	for _, tool := range v.Tools {
 		name, _ := tool["name"].(string)
 		tool["enabled"] = true
@@ -697,7 +796,7 @@ func (h *handler) probeMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := json.Marshal(map[string]any{"url": b.URL, "headers": headers})
-	result, e := h.mcpRPC(r.Context(), mcpInstance{ID: "probe", Config: cfg, Secret: json.RawMessage(`{}`)}, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "zakura", "version": "go-rewrite"}})
+	result, e := h.mcpRPC(r.Context(), mcpInstance{ID: "probe", Config: cfg, Secret: json.RawMessage(`{}`)}, "initialize", nil)
 	if e != nil {
 		statusErr(w, e)
 		return
@@ -1540,6 +1639,7 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 	if last != nil {
 		return last
 	}
+	negotiated := ""
 	post := func(method string, params any, sid string, notification bool) (*http.Response, []byte, error) {
 		id := any(h.store.id())
 		if notification {
@@ -1549,7 +1649,9 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		if method != "initialize" {
+			req.Header.Set("MCP-Protocol-Version", negotiated)
+		}
 		if bridgeToken != "" {
 			req.Header.Set("Authorization", "Bearer "+bridgeToken)
 		}
@@ -1564,7 +1666,7 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 		_ = resp.Body.Close()
 		return resp, raw, err
 	}
-	initResp, initRaw, err := post("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "zakura-go-probe", "version": "1"}}, "", false)
+	initResp, initRaw, err := post("initialize", map[string]any{"protocolVersion": mcpLegacyProtocolVersion, "capabilities": map[string]any{}, "clientInfo": mcpImplementationInfo()}, "", false)
 	if err != nil {
 		return err
 	}
@@ -1579,6 +1681,10 @@ func (h *handler) probeStdioBridge(ctx context.Context, endpoint string, client 
 	if decodeErr != nil || json.Unmarshal(initResult, &initialized) != nil || initialized.ProtocolVersion == "" || initialized.Capabilities == nil {
 		return errors.New("invalid stdio MCP initialize result")
 	}
+	if !mcpIsLegacyVersion(initialized.ProtocolVersion) {
+		return fmt.Errorf("stdio MCP server negotiated unsupported protocol version %q", initialized.ProtocolVersion)
+	}
+	negotiated = initialized.ProtocolVersion
 	sid := initResp.Header.Get("Mcp-Session-Id")
 	if sid != "" {
 		if notifyResp, _, notifyErr := post("notifications/initialized", map[string]any{}, sid, true); notifyErr != nil || notifyResp.StatusCode < 200 || notifyResp.StatusCode >= 300 {
@@ -1716,7 +1822,7 @@ func (h *handler) mcpOperation(w http.ResponseWriter, r *http.Request, method st
 	}
 	result, e := h.authorizedMCPRPC(r, p, space, inst, method, callParams)
 	if e != nil {
-		statusErr(w, e)
+		writeMCPError(w, e)
 		return
 	}
 	var v any

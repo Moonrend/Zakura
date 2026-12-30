@@ -3,14 +3,8 @@
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
-import {
-  AlertTriangle,
-  ArrowRight,
-  Loader2,
-  RefreshCw,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import type { AgentListItem } from "@/lib/agents";
 import { api } from "@/lib/api";
 import {
@@ -36,27 +30,21 @@ import {
   type SkillStoreId,
 } from "@/lib/skills";
 import type { SpaceProviderOptions } from "@/lib/spaces";
+import {
+  EmptyState,
+  ListGroup,
+  SettingsRow,
+  SettingsSection,
+  switchLabelHidden,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { PageLoading } from "@/components/ui/progress-linear";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import {
-  MarketplacePluginRow,
-  PluginGrid,
-  PluginIconTile,
-  PluginRowSkeleton,
-} from "@/components/plugins/plugin-row-card";
-import { cn } from "@/lib/utils";
+import { ListSkeleton, MarketplacePluginRow } from "@/components/plugins/plugin-row-card";
 
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
 const SKILL_PAGE_SIZE = 24;
+const ALL_REPOS = "__all__";
 
 const EMPTY_SKILL_PAGE: SkillSearchPage = {
   store: DEFAULT_SKILL_STORE,
@@ -66,6 +54,15 @@ const EMPTY_SKILL_PAGE: SkillSearchPage = {
   limit: SKILL_PAGE_SIZE,
   hasMore: false,
 };
+
+function Toolbar({ children, trailing }: { children: React.ReactNode; trailing?: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+      {trailing ? <span className="text-caption text-muted-foreground tabular-nums">{trailing}</span> : null}
+    </div>
+  );
+}
 
 export function SkillsMarketplaceSection({
   scope,
@@ -89,6 +86,7 @@ export function SkillsMarketplaceSection({
   const [page, setPage] = useState<SkillSearchPage>(EMPTY_SKILL_PAGE);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
   const reqIdRef = useRef(0);
 
   const repoSpaceId =
@@ -113,6 +111,7 @@ export function SkillsMarketplaceSection({
   const load = useCallback(async () => {
     const id = ++reqIdRef.current;
     setLoading(true);
+    setError("");
     try {
       const res = await searchSkills(searchQuery, store, {
         spaceId: searchSpaceId,
@@ -125,7 +124,7 @@ export function SkillsMarketplaceSection({
     } catch (err) {
       if (id !== reqIdRef.current) return;
       setPage({ ...EMPTY_SKILL_PAGE, store });
-      toast.error(safeConnectionText(err));
+      setError(safeConnectionText(err));
     } finally {
       if (id === reqIdRef.current) setLoading(false);
     }
@@ -171,167 +170,93 @@ export function SkillsMarketplaceSection({
     }
   }
 
-  const reduceMotion = useReducedMotion();
+  const repoItems = [
+    { value: ALL_REPOS, label: "全部仓库" },
+    ...repos.map((r) => ({
+      value: r.slug,
+      label: syncingSlug === r.slug ? `${r.name}（同步中）` : r.pending ? `${r.name}（待同步）` : r.name,
+    })),
+  ];
+
   return (
-    <div className="space-y-4 pb-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            role="group"
-            aria-label="技能来源"
-            className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1"
+    <div className="flex min-w-0 flex-col gap-3">
+      <Toolbar trailing={!loading && page.total > 0 ? `${page.total} 项` : undefined}>
+        <Select
+          size="compact"
+          value={store}
+          onValueChange={(value) => {
+            setStore(value as SkillStoreId);
+            if (value !== "curated") setRepoSlug(null);
+          }}
+        >
+          <SelectTrigger aria-label="技能来源" className="w-40" placeholder="技能来源" />
+          <SelectContent>
+            {SKILL_STORES.map((s, index) => (
+              <SelectItem key={s.id} index={index} value={s.id}>{s.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {store === "curated" && repos.length > 0 ? (
+          <Select
+            size="compact"
+            value={repoSlug ?? ALL_REPOS}
+            onValueChange={(value) => void selectRepo(value === ALL_REPOS ? null : value)}
           >
-            {SKILL_STORES.map((s) => {
-              const active = store === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setStore(s.id);
-                    if (s.id !== "curated") setRepoSlug(null);
-                  }}
-                  className={cn(
-                    "min-h-9 rounded-lg px-2 py-2 text-xs transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active @md:px-3 @md:text-sm dark:aria-pressed:bg-surface-5",
-                    active
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {s.name}
-                </button>
-              );
-            })}
-          </div>
-
-        {!loading && page.total > 0 ? (
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {page.total} 项
-          </span>
+            <SelectTrigger aria-label="技能仓库" className="w-48" placeholder="全部仓库" />
+            <SelectContent>
+              {repoItems.map((item, index) => (
+                <SelectItem key={item.value} index={index} value={item.value}>{item.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         ) : null}
-      </div>
-
-      {store === "curated" && repos.length > 0 ? (
-        <div className="scrollbar-subtle scrollbar-x-compact -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
-          <button
-            type="button"
-            aria-pressed={repoSlug === null}
-            onClick={() => void selectRepo(null)}
-            className={cn(
-              "shrink-0 rounded-lg px-2.5 py-1 text-xs transition-colors",
-              repoSlug === null
-                ? "bg-selected font-medium text-foreground"
-                : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
-            )}
-          >
-            全部仓库
-          </button>
-          {repos.map((r) => (
-            <button
-              key={r.repoKey}
-              type="button"
-              aria-pressed={repoSlug === r.slug}
-              onClick={() => void selectRepo(r.slug)}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors",
-                repoSlug === r.slug
-                  ? "bg-selected font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
-              )}
-            >
-              <span className="max-w-44 truncate">{r.name}</span>
-              <span className="tabular-nums opacity-60">
-                {syncingSlug === r.slug ? (
-                  <RefreshCw className="size-3 animate-spin" />
-                ) : r.pending ? (
-                  "同步"
-                ) : (
-                  r.skillCount
-                )}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+      </Toolbar>
 
       {page.direct && page.store === store ? (
-        <button
-          type="button"
-          onClick={() => onOpenInstall(page.direct!.installSpec)}
-          className="flex w-full items-center gap-2.5 rounded-lg bg-surface-2/80 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-2 dark:bg-surface-3"
-        >
-          <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            直接解析并安装 {safeConnectionText(page.direct.source)}
-          </span>
-          <span className="shrink-0 text-xs text-muted-foreground">预览</span>
-        </button>
+        <ListGroup>
+          <MarketplacePluginRow
+            category="skills"
+            title={`安装 ${safeConnectionText(page.direct.source)}`}
+            description="直接从这个地址解析技能。"
+            onClick={() => onOpenInstall(page.direct!.installSpec)}
+          />
+        </ListGroup>
       ) : null}
 
-      <AnimatePresence mode="wait" initial={false}>
-        {loading ? (
-          <motion.div
-            key={`${store}:${repoSlug ?? "all"}:loading`}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.14, ease: FLUID_EASE }}
-          >
-            <PluginRowSkeleton count={8} />
-          </motion.div>
-        ) : page.items.length === 0 ? (
-          <motion.div
-            key={`${store}:${repoSlug ?? "all"}:empty`}
-            initial={{ opacity: 0, y: reduceMotion ? 0 : 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.15, ease: FLUID_EASE }}
-            className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]"
-          >
-            {searchQuery
-              ? `没有匹配的技能`
-              : "当前来源暂无可安装技能"}
-          </motion.div>
-        ) : (
-          <motion.div
-            key={`${store}:${repoSlug ?? "all"}`}
-            initial={{ opacity: 0, y: reduceMotion ? 0 : 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.16, ease: FLUID_EASE }}
-            className="space-y-4"
-          >
-            <PluginGrid>
-              {page.items.map((item: SkillSearchItem) => (
-                <MarketplacePluginRow
-                  key={item.id}
-                  category="skills"
-                  title={item.name}
-                  description={item.description || safeConnectionText(item.source)}
-                  installed={installedNames.has(item.name.toLowerCase())}
-                  onClick={() => onOpenInstall(item.installSpec)}
-                />
-              ))}
-            </PluginGrid>
-
-            {page.hasMore ? (
-              <div className="flex justify-center pt-1">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={loadingMore}
-                  onClick={() => void loadMore()}
-                >
-                  {loadingMore ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : null}
-                  加载更多
-                </Button>
-              </div>
-            ) : null}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {loading ? (
+        <ListSkeleton rows={6} label="正在加载技能" />
+      ) : error ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-body">
+          <span className="min-w-0 text-destructive wrap-anywhere">{error}</span>
+          <Button variant="secondary" size="compact" onClick={() => void load()}>重试</Button>
+        </div>
+      ) : page.items.length === 0 ? (
+        <ListGroup>
+          <EmptyState title={searchQuery ? "没有匹配的技能" : "这个来源暂无可安装的技能"} />
+        </ListGroup>
+      ) : (
+        <>
+          <ListGroup aria-label="可安装的技能">
+            {page.items.map((item: SkillSearchItem) => (
+              <MarketplacePluginRow
+                key={item.id}
+                category="skills"
+                title={item.name}
+                description={item.description || safeConnectionText(item.source)}
+                installed={installedNames.has(item.name.toLowerCase())}
+                onClick={() => onOpenInstall(item.installSpec)}
+              />
+            ))}
+          </ListGroup>
+          {page.hasMore ? (
+            <div className="flex justify-center">
+              <Button variant="secondary" size="compact" loading={loadingMore} onClick={() => void loadMore()}>
+                加载更多
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -356,6 +281,12 @@ const STORE_SHORT_LABEL: Record<string, string> = {
   "mcpservers-org": "中文站",
   "awesome-mcp": "Awesome",
 };
+
+const KIND_ITEMS = [
+  { value: "all", label: "全部类型" },
+  { value: "http", label: "HTTP" },
+  { value: "stdio", label: "Stdio" },
+] as const;
 
 export function McpMarketplaceSection({
   scope,
@@ -389,10 +320,12 @@ export function McpMarketplaceSection({
   const [communityItems, setCommunityItems] = useState<CommunityStoreServer[]>([]);
   const [communityTotal, setCommunityTotal] = useState(0);
   const [loadingCommunity, setLoadingCommunity] = useState(false);
+  const [communityError, setCommunityError] = useState("");
 
   const loadCommunity = useCallback(
     async (targetStore: string) => {
       setLoadingCommunity(true);
+      setCommunityError("");
       try {
         const res = await api<{
           total: number;
@@ -405,7 +338,7 @@ export function McpMarketplaceSection({
         setCommunityTotal(res.total ?? 0);
         if (res.sources?.length) setSources(res.sources);
       } catch (err) {
-        toast.error(safeConnectionText(err));
+        setCommunityError(safeConnectionText(err));
       } finally {
         setLoadingCommunity(false);
       }
@@ -458,76 +391,59 @@ export function McpMarketplaceSection({
     [instances],
   );
 
-  const tabs = [
-    { id: "curated", label: "官方精选" },
+  const sourceItems = [
+    { value: "curated", label: "官方精选" },
     ...sources.map((s) => ({
-      id: s.id,
+      value: s.id,
       label: STORE_SHORT_LABEL[s.id] ?? s.name,
     })),
   ];
 
   return (
-    <div className="space-y-4 pb-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            role="group"
-            aria-label="MCP 来源"
-            className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1"
-          >
-            {tabs.map((t) => {
-              const active = source === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setSource(t.id)}
-                  className={cn(
-                    "min-h-9 rounded-lg px-2 py-2 text-xs transition-colors ease-fluid aria-pressed:bg-card aria-pressed:shadow-surface-1 active:bg-active @md:px-3 @md:text-sm dark:aria-pressed:bg-surface-5",
-                    active
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-
-        {isTenantScope ? (
-          <p className="text-sm text-muted-foreground">安装 Stdio 服务需选择空间或 Agent。</p>
-        ) : (
-          <div className="flex items-center gap-1">
-            {(["all", "http", "stdio"] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={effectiveKindFilter === k}
-                onClick={() => setKindFilter(k)}
-                className={cn(
-                  "rounded-lg px-2.5 py-1 text-xs transition-colors",
-                  effectiveKindFilter === k
-                    ? "bg-selected font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
-                )}
-              >
-                {k === "all" ? "全部" : k === "http" ? "HTTP" : "Stdio"}
-              </button>
+    <div className="flex min-w-0 flex-col gap-3">
+      <Toolbar
+        trailing={
+          isTenantScope
+            ? "团队只能安装 HTTP 服务。Stdio 服务请在空间或 Agent 中安装。"
+            : source !== "curated" && !loadingCommunity && communityTotal > 0
+              ? `${communityTotal} 项`
+              : undefined
+        }
+      >
+        <Select size="compact" value={source} onValueChange={setSource}>
+          <SelectTrigger aria-label="MCP 来源" className="w-40" placeholder="MCP 来源" />
+          <SelectContent>
+            {sourceItems.map((item, index) => (
+              <SelectItem key={item.value} index={index} value={item.value}>{item.label}</SelectItem>
             ))}
-          </div>
-        )}
-      </div>
+          </SelectContent>
+        </Select>
+        {!isTenantScope ? (
+          <Select
+            size="compact"
+            value={kindFilter}
+            onValueChange={(value) => setKindFilter(value as "all" | "http" | "stdio")}
+          >
+            <SelectTrigger aria-label="服务类型" className="w-32" placeholder="全部类型" />
+            <SelectContent>
+              {KIND_ITEMS.map((item, index) => (
+                <SelectItem key={item.value} index={index} value={item.value}>{item.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+      </Toolbar>
 
       {source === "curated" ? (
         filteredCurated.length === 0 ? (
-          <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-            {effectiveKindFilter === "stdio"
-              ? "请切换来源查看 Stdio 服务"
-              : `没有匹配的精选 MCP 服务`}
-          </div>
+          <ListGroup>
+            <EmptyState
+              title={effectiveKindFilter === "stdio" ? "官方精选只有 HTTP 服务" : "没有匹配的精选服务"}
+              description={effectiveKindFilter === "stdio" ? "切换到其他来源查看 Stdio 服务。" : undefined}
+            />
+          </ListGroup>
         ) : (
-          <PluginGrid>
+          <ListGroup aria-label="官方精选 MCP 服务">
             {filteredCurated.map((mcp) => (
               <MarketplacePluginRow
                 key={mcp.id}
@@ -539,21 +455,25 @@ export function McpMarketplaceSection({
                 onClick={() => onSelectCurated(mcp)}
               />
             ))}
-          </PluginGrid>
+          </ListGroup>
         )
       ) : loadingCommunity ? (
-        <PluginRowSkeleton count={8} />
-      ) : visibleCommunityItems.length === 0 ? (
-        <div className="py-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-          {searchQuery
-            ? `没有匹配的社区 MCP 服务`
-            : isTenantScope
-              ? "此来源暂无 HTTP 服务"
-              : "暂无结果，请在插件源设置中同步"}
+        <ListSkeleton rows={6} label="正在加载 MCP 服务" />
+      ) : communityError ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-body">
+          <span className="min-w-0 text-destructive wrap-anywhere">{communityError}</span>
+          <Button variant="secondary" size="compact" onClick={() => void loadCommunity(source)}>重试</Button>
         </div>
+      ) : visibleCommunityItems.length === 0 ? (
+        <ListGroup>
+          <EmptyState
+            title={searchQuery ? "没有匹配的服务" : isTenantScope ? "这个来源暂无 HTTP 服务" : "这个来源暂无结果"}
+            description={searchQuery || isTenantScope ? undefined : "在插件源设置中同步后再试。"}
+          />
+        </ListGroup>
       ) : (
-        <div className="space-y-2">
-          <PluginGrid>
+        <>
+          <ListGroup aria-label="社区 MCP 服务">
             {visibleCommunityItems.map((item) => {
               const title = item.title || item.name.split("/").pop() || item.name;
               const installed =
@@ -570,20 +490,20 @@ export function McpMarketplaceSection({
                 />
               );
             })}
-          </PluginGrid>
+          </ListGroup>
           {communityTotal > visibleCommunityItems.length ? (
-            <p className="pt-1 text-center text-xs text-muted-foreground">
-              已显示前 {visibleCommunityItems.length} 项（共 {communityTotal} 项），可通过搜索精确筛选
+            <p className="text-caption text-muted-foreground">
+              显示前 {visibleCommunityItems.length} 项，共 {communityTotal} 项。搜索可以缩小范围。
             </p>
           ) : null}
-        </div>
+        </>
       )}
     </div>
   );
 }
 
 function summarizeSpaceWeb(opts: SpaceProviderOptions | null): string {
-  if (!opts) return "未能获取网页检索设置，请刷新重试";
+  if (!opts) return "无法读取网页检索设置，请刷新重试。";
   const web = opts.web;
   const searchReady =
     web?.searchConfigured ?? opts.webSearch?.status === "ready";
@@ -597,19 +517,19 @@ function summarizeSpaceWeb(opts: SpaceProviderOptions | null): string {
     opts.webFetch?.tenantDefaultBackendName ||
     web?.defaultBackend ||
     opts.webFetch?.tenantDefaultBackend;
-  const s = searchReady ? `搜索：${searchName || "已就绪"}` : "搜索：未配置";
-  const f = fetchReady ? `抓取：${fetchName || "已就绪"}` : "抓取：未配置";
-  return `${s} · ${f}`;
+  const s = searchReady ? `搜索使用 ${searchName || "团队默认"}` : "团队尚未配置搜索";
+  const f = fetchReady ? `抓取使用 ${fetchName || "团队默认"}` : "团队尚未配置抓取";
+  return `${s}，${f}。`;
 }
 
 function summarizeSpaceMemory(opts: SpaceProviderOptions | null): string {
-  if (!opts?.memory) return "使用团队默认记忆服务";
+  if (!opts?.memory) return "使用团队默认记忆服务。";
   if (opts.memory.defaultProviderName) {
-    return `默认服务：${opts.memory.defaultProviderName}`;
+    return `使用团队默认记忆服务 ${opts.memory.defaultProviderName}。`;
   }
   return opts.memory.configured === false
-    ? "团队尚未配置记忆服务"
-    : "使用团队默认记忆服务";
+    ? "团队尚未配置记忆服务。"
+    : "使用团队默认记忆服务。";
 }
 
 export function SpaceCapabilityPanel({
@@ -630,24 +550,29 @@ export function SpaceCapabilityPanel({
   onSwitchToTenant: () => void;
 }) {
   const isWeb = kind === "web";
-  const title = isWeb ? "网页检索与正文抓取" : "长期记忆";
+  const title = isWeb ? "网页检索" : "长期记忆";
   const summary = isWeb
     ? summarizeSpaceWeb(providers)
     : summarizeSpaceMemory(providers);
 
   return (
-    <Card className="items-start px-5">
-      <div className="flex w-full items-start gap-3">
-        <PluginIconTile title={title} category={kind} />
-        <div className="min-w-0 flex-1 space-y-1">
-          <h2 className="font-medium">{title}</h2>
-          <p className="text-sm text-muted-foreground">{summary}</p>
-        </div>
-        <Switch checked={enabled} disabled={saving || !providers}
-          aria-label={`在 ${spaceName} 启用${title}`} onCheckedChange={onToggle} />
-      </div>
-      <Button size="sm" variant="outline" onClick={onSwitchToTenant}>团队设置</Button>
-    </Card>
+    <SettingsSection title={title}>
+      <SettingsRow
+        label={isWeb ? "允许网页检索" : "启用长期记忆"}
+        description={isWeb ? "本空间的 Agent 可以搜索网页并读取正文。" : "本空间的 Agent 可以读写长期记忆。"}
+      >
+        <Switch
+          label={`在 ${spaceName} ${isWeb ? "允许网页检索" : "启用长期记忆"}`}
+          className={switchLabelHidden}
+          checked={enabled}
+          disabled={saving || !providers}
+          onToggle={() => onToggle(!enabled)}
+        />
+      </SettingsRow>
+      <SettingsRow label={isWeb ? "搜索与抓取服务" : "记忆服务"} description={summary}>
+        <Button variant="secondary" size="compact" onClick={onSwitchToTenant}>团队设置</Button>
+      </SettingsRow>
+    </SettingsSection>
   );
 }
 
@@ -816,7 +741,6 @@ export function AgentMemoryCapabilityPanel({
         method: "PATCH",
         json: { enableMemory: next },
       });
-      toast.success(`已为「${agentName}」${next ? "启用" : "停用"}长期记忆`);
       onChanged?.();
     } catch (err) {
       setEnableMemory(!next);
@@ -838,9 +762,6 @@ export function AgentMemoryCapabilityPanel({
         method: "PATCH",
         json: { memoryProviderId: nextId },
       });
-      toast.success(
-        nextId ? "已切换该 Agent 的记忆服务" : "已恢复跟随团队默认记忆服务",
-      );
       onChanged?.();
     } catch (err) {
       setMemoryProviderId(prev);
@@ -851,92 +772,61 @@ export function AgentMemoryCapabilityPanel({
   }
 
   if (loading) {
-    return <PluginRowSkeleton count={2} />;
+    return <PageLoading rows={3} />;
   }
 
   return (
-    <Card className="agent-memory px-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <PluginIconTile title="长期记忆" category="memory" />
-        <div className="min-w-0 flex-1 basis-40">
-          <h2 className="font-medium">{agentName}的长期记忆</h2>
-          {!defaultProvider && <p className="mt-1 text-sm text-muted-foreground">请先配置团队记忆服务。</p>}
-          {resolvedSpaceId && !spaceProviders && (
-            <p className="mt-1 text-sm text-muted-foreground">无法确认空间「{spaceName}」的记忆状态，请检查空间设置。</p>
-          )}
-        </div>
-        <div className="shrink-0">
-          <Switch
-            checked={enableMemory}
-            disabled={savingToggle}
-            aria-label={`为 ${agentName} 启用长期记忆`}
-            onCheckedChange={(next) => void handleToggle(next)}
-          />
-        </div>
-      </div>
-
-      {resolvedSpaceId && !spaceMemoryEnabled ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-foreground">
-          <span className="inline-flex min-w-0 items-start gap-2">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <span>
-              空间「{spaceName}」已关闭长期记忆。请先在空间中开启，Agent 才能读写记忆。
+    <SettingsSection title="长期记忆">
+      <SettingsRow
+        label="启用长期记忆"
+        description={
+          resolvedSpaceId && !spaceMemoryEnabled ? (
+            <span className="inline-flex items-start gap-1.5">
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+              空间「{spaceName}」已关闭长期记忆，开启后 {agentName} 才能读写记忆。
             </span>
-          </span>
-          {onSwitchToSpace ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => onSwitchToSpace(resolvedSpaceId)}
-            >
-              空间记忆设置
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="max-w-lg space-y-2">
-        <div className="flex items-center justify-between">
-          <Label>记忆服务</Label>
-          {savingProvider ? (
-            <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-          ) : null}
-        </div>
+          ) : resolvedSpaceId && !spaceProviders ? (
+            `无法确认空间「${spaceName}」的记忆状态。`
+          ) : (
+            `${agentName} 可以在对话之间记住信息。`
+          )
+        }
+      >
+        <Switch
+          label={`为 ${agentName} 启用长期记忆`}
+          className={switchLabelHidden}
+          checked={enableMemory}
+          disabled={savingToggle}
+          onToggle={() => void handleToggle(!enableMemory)}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label="记忆服务"
+        description={defaultProvider ? "默认跟随团队设置。" : "团队尚未配置记忆服务。"}
+      >
         <Select
           value={memoryProviderId || FOLLOW_TEAM_DEFAULT_MEMORY}
           onValueChange={(v) => void handleProviderChange(v)}
           disabled={savingProvider || memoryProviders.length === 0}
-          items={selectItems}
         >
-          <SelectTrigger aria-label="记忆服务" className="w-full min-w-0 bg-background">
-            <SelectValue placeholder="跟随团队默认" />
-          </SelectTrigger>
+          <SelectTrigger aria-label="记忆服务" className="w-56" placeholder="跟随团队默认" />
           <SelectContent>
-            {selectItems.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
+            {selectItems.map((item, index) => (
+              <SelectItem key={item.value} index={index} value={item.value}>
                 {item.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {resolvedSpaceId && spaceMemoryEnabled && onSwitchToSpace ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => onSwitchToSpace(resolvedSpaceId)}
-            >
-              空间记忆设置
-            </Button>
-          ) : null}
-          <Button size="xs" variant="outline" onClick={onSwitchToTenant}>
-            管理团队记忆服务
+      </SettingsRow>
+      <SettingsRow label="更多设置" description="空间开关和团队记忆服务在各自的设置中。">
+        {resolvedSpaceId && onSwitchToSpace ? (
+          <Button variant="secondary" size="compact" onClick={() => onSwitchToSpace(resolvedSpaceId)}>
+            空间设置
           </Button>
-        </div>
-      </div>
-    </Card>
+        ) : null}
+        <Button variant="secondary" size="compact" onClick={onSwitchToTenant}>团队设置</Button>
+      </SettingsRow>
+    </SettingsSection>
   );
 }

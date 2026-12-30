@@ -1,11 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { Brain, Cable, Check, Globe, Plug, Puzzle, Terminal, Zap, type LucideIcon } from "lucide-react";
-import { BrandIcon } from "@/components/brand-icon";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
-import { Skeleton } from "@/components/ui/skeleton";
+import { useState } from "react";
+import { Brain, Cable, Globe, MoreHorizontal, Plug, Puzzle, Terminal, Zap, type LucideIcon } from "lucide-react";
+import { brandIconUrl } from "@/components/brand-icon";
+import { Button } from "@/components/ui/button";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { ListRow, switchLabelHidden } from "@/components/settings-shell";
 import { Switch } from "@/components/ui/switch";
 import type { PluginCategory } from "@/lib/plugins";
 import { cn } from "@/lib/utils";
@@ -20,139 +21,170 @@ export const categoryIcons: Record<PluginCategory, LucideIcon> = {
   memory: Brain,
 };
 
-const iconColors: Record<PluginCategory, string> = {
-  all: "bg-muted text-muted-foreground",
-  skills: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  mcp: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  acp: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-  connectors: "bg-teal-500/10 text-teal-700 dark:text-teal-400",
-  web: "bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  memory: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-400",
-};
-
-type PluginIdentity = {
+/** A 20px mark for a ListRow `leading`: the brand favicon for public catalog entries, else the category glyph. */
+export function PluginIcon({ title, category, homepage, iconUrl }: {
   title: string;
   category: PluginCategory;
   homepage?: string;
   iconUrl?: string;
-};
-
-export function PluginIconTile({ title, category, homepage, iconUrl }: PluginIdentity) {
-  const Icon = categoryIcons[category];
+}) {
   // Only public catalog URLs should reach the favicon service, never custom MCP endpoints.
-  if (iconUrl || homepage) {
-    return (
-      <BrandIcon key={iconUrl || homepage} name={title} homepage={homepage} iconUrl={iconUrl}
-        className="rounded-xl border-transparent bg-surface-2 dark:bg-surface-4" />
-    );
+  const src = iconUrl || faviconFor(homepage);
+  return <IconImage key={src ?? category} src={src} title={title} category={category} />;
+}
+
+function faviconFor(homepage?: string): string | null {
+  if (!homepage) return null;
+  try {
+    return brandIconUrl(new URL(homepage).hostname.replace(/^www\./, ""), 64);
+  } catch {
+    return null;
+  }
+}
+
+function IconImage({ src, category }: { src: string | null; title: string; category: PluginCategory }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    const Icon = categoryIcons[category];
+    return <Icon aria-hidden="true" className="size-4" />;
   }
   return (
-    <span aria-hidden className={cn("grid size-10 shrink-0 place-items-center rounded-xl", iconColors[category])}>
-      <Icon className="size-5" />
-    </span>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      className="size-4 rounded-[2px] object-contain"
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
   );
 }
 
-export function PluginGroup({ title, action, children }: {
-  title: ReactNode;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <Card className="@container min-w-0 gap-3 pb-2 sm:pb-3">
-      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-base font-medium">{title}</h2>
-        {action}
-      </CardHeader>
-      <CardContent className="min-w-0">{children}</CardContent>
-    </Card>
-  );
-}
-
-const gridClass = "-mx-2 grid grid-cols-1 gap-1 @min-[38rem]:grid-cols-2";
-
-export function PluginGrid({ children }: { children: ReactNode }) {
-  return (
-    <FluidList data-plugin-grid="" axis="xy" gapClick={false} className={gridClass}
-      highlightClassName="rounded-xl bg-hover [@media(hover:none)]:hidden">
-      {children}
-    </FluidList>
-  );
-}
-
-const rowButton = "flex min-w-0 items-center gap-3 rounded-xl p-2.5 text-left outline-none transition-colors duration-150 ease-fluid active:bg-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
-
+/** An installed plugin: the row opens it, the switch beside it enables it, ⋯ holds the rest. */
 export function InstalledPluginRow({
-  provenance, provenanceTone, statusSuffix, checked, switchDisabled, onToggle, onOpen, ...identity
-}: PluginIdentity & {
-  provenance: string;
-  provenanceTone?: "inherited" | "muted" | "error";
-  statusSuffix?: string | null;
+  title, category, homepage, iconUrl, description, status, error, checked, switchDisabled, onToggle, href, onOpen, menu = [],
+}: {
+  title: string;
+  category: PluginCategory;
+  homepage?: string;
+  iconUrl?: string;
+  description?: string;
+  status?: string;
+  error?: boolean;
   checked?: boolean;
   switchDisabled?: boolean;
   onToggle?: (next: boolean) => void;
-  onOpen: () => void;
+  href?: string;
+  onOpen?: () => void;
+  menu?: RowMenuItem[];
 }) {
   return (
-    <FluidItem className="flex min-w-0 items-center rounded-xl">
-      <button type="button" onClick={onOpen}
-        className={cn(rowButton, "flex-1 after:absolute after:inset-0 after:rounded-xl")}>
-        <PluginIconTile {...identity} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium" title={identity.title}>{identity.title}</span>
-          <span className="mt-0.5 block text-[13px] text-muted-foreground">
-            <span className={cn(provenanceTone === "error" && "text-destructive",
-              provenanceTone === "inherited" && "text-success")}>{provenance}</span>
-            {statusSuffix}
-          </span>
-        </span>
-      </button>
-      {typeof checked === "boolean" && onToggle && (
-        <div className="relative z-10 flex min-h-11 shrink-0 items-center px-3">
-          <Switch checked={checked} disabled={switchDisabled} aria-label={`切换 ${identity.title}`}
-            onCheckedChange={onToggle} />
-        </div>
-      )}
-    </FluidItem>
+    <ListRow
+      leading={<PluginIcon title={title} category={category} homepage={homepage} iconUrl={iconUrl} />}
+      title={title}
+      description={description}
+      meta={status ? <span className={error ? "text-destructive" : undefined}>{status}</span> : undefined}
+      href={href}
+      onClick={href ? undefined : onOpen}
+      aria-haspopup={href ? undefined : "dialog"}
+      actions={
+        typeof checked === "boolean" && onToggle || menu.length > 0 ? (
+          <>
+            {typeof checked === "boolean" && onToggle ? (
+              <Switch
+                label={`启用 ${title}`}
+                className={switchLabelHidden}
+                checked={checked}
+                disabled={switchDisabled}
+                onToggle={() => onToggle(!checked)}
+              />
+            ) : null}
+            <RowMenu label={`${title} 的更多操作`} items={menu} />
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 
-export function MarketplacePluginRow({ description, installed, onClick, ...identity }: PluginIdentity & {
-  description: string;
+/** A catalog entry: the row opens its install dialog; 安装 beside it does the same until it is installed. */
+export function MarketplacePluginRow({ title, category, homepage, iconUrl, description, installed, onClick }: {
+  title: string;
+  category: PluginCategory;
+  homepage?: string;
+  iconUrl?: string;
+  description?: string;
   installed?: boolean;
   onClick: () => void;
 }) {
   return (
-    <FluidItem className="min-w-0">
-      <button type="button" onClick={onClick} className={cn(rowButton, "h-full w-full")}>
-        <PluginIconTile {...identity} />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="truncate font-medium" title={identity.title}>{identity.title}</span>
-            {installed && (
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-success">
-                <Check aria-hidden className="size-3" />已安装
-              </span>
-            )}
-          </span>
-          <span className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground" title={description}>
-            {description}
-          </span>
-        </span>
-      </button>
-    </FluidItem>
+    <ListRow
+      leading={<PluginIcon title={title} category={category} homepage={homepage} iconUrl={iconUrl} />}
+      title={title}
+      description={description}
+      meta={installed ? "已安装" : undefined}
+      aria-haspopup="dialog"
+      onClick={onClick}
+      actions={installed ? undefined : (
+        <Button variant="secondary" size="compact" aria-label={`安装 ${title}`} onClick={onClick}>
+          安装
+        </Button>
+      )}
+    />
   );
 }
 
-export function PluginRowSkeleton({ count = 6 }: { count?: number }) {
+export type RowMenuItem = {
+  label: string;
+  onSelect: () => void;
+  destructive?: boolean;
+  disabled?: boolean;
+};
+
+/** The ⋯ menu beside a list row. */
+export function RowMenu({ label, items }: { label: string; items: RowMenuItem[] }) {
+  if (items.length === 0) return null;
   return (
-    <div role="status" aria-label="正在加载插件" data-plugin-grid="" className={gridClass}>
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i} aria-hidden className="flex items-center gap-3 p-2.5">
-          <Skeleton className="size-10 shrink-0 rounded-xl" />
-          <div className="min-w-0 flex-1 space-y-2">
-            <Skeleton className="h-3.5 w-2/5 rounded-md" />
-            <Skeleton className="h-3 w-4/5 rounded-md" />
+    <DropdownMenu size="compact">
+      <DropdownTrigger
+        render={
+          <Button variant="ghost" size="icon-compact" aria-label={label}>
+            <MoreHorizontal />
+          </Button>
+        }
+      />
+      <DropdownContent align="end">
+        {items.map((item, index) => (
+          <MenuItem
+            key={item.label}
+            index={index}
+            label={item.label}
+            destructive={item.destructive}
+            disabled={item.disabled}
+            onSelect={item.onSelect}
+          />
+        ))}
+      </DropdownContent>
+    </DropdownMenu>
+  );
+}
+
+/** Placeholder rows shaped like a ListGroup. Appear only after a 300ms wait. */
+export function ListSkeleton({ rows = 3, label = "正在加载", className }: {
+  rows?: number;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div role="status" className={cn("wait-reveal flex flex-col gap-0.5 rounded-xl border border-border bg-card p-1", className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} aria-hidden="true" className="flex min-h-11 items-center gap-3 px-3 py-2">
+          <div className="size-4 shrink-0 rounded-[4px] bg-hover" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div className={cn("h-3 rounded-[4px] bg-hover", i % 2 ? "w-1/3" : "w-2/5")} />
+            <div className={cn("h-2.5 rounded-[4px] bg-hover", i % 2 ? "w-3/5" : "w-1/2")} />
           </div>
         </div>
       ))}

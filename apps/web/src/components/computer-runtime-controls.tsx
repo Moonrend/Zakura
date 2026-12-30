@@ -4,8 +4,9 @@ import { useRef, useState } from "react";
 import { Terminal } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
+import { apiErrorCode, apiErrorRuntime, computerErrorMessage } from "@/lib/session-resources";
 
 // Providers whose transport actually attaches an interactive shell, mirroring
 // the backend capability grants.
@@ -64,8 +65,15 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
     setError("");
     try {
       if (action === "reserve") {
-        // Intent only: retrying recovers the same persisted operation.
-        setRuntime(await api<Runtime>(root, { method: "POST" }));
+        // Intent only: retrying recovers the same persisted operation. An ended
+        // runtime comes back as a coded error carrying it, to be replaced.
+        try {
+          setRuntime(await api<Runtime>(root, { method: "POST" }));
+        } catch (e) {
+          const ended = apiErrorCode(e) === "computer_runtime_ended" ? apiErrorRuntime<Runtime>(e) : null;
+          if (!ended) throw e;
+          setRuntime(ended);
+        }
       } else if (runtime) {
         if (action === "refresh") await read(runtime);
         else {
@@ -79,8 +87,14 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "运行环境操作失败");
-      if (runtime && (action === "approve" || action === "reconcile" || action === "replace")) {
+      const code = apiErrorCode(e);
+      const latest = apiErrorRuntime<Runtime>(e);
+      // The state line already says an outcome is uncertain or changed.
+      if (code !== "computer_creation_uncertain" && code !== "computer_state_changed") setError(computerErrorMessage(e, "运行环境操作失败"));
+      if (latest) {
+        setRuntime(latest);
+        setUncertain(false);
+      } else if (runtime && (action === "approve" || action === "reconcile" || action === "replace")) {
         // Read-only recovery; never silently resend a creation request.
         try { await read(runtime); } catch { setUncertain(true); }
       }
@@ -89,25 +103,34 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
   const manifest = runtime?.manifest;
   const deadline = manifest?.deadline ? remainingLabel(manifest.deadline) : "";
   const terminal = runtime?.state === "ready" && TERMINAL_PROVIDERS.has(provider);
-  return <div className="mt-3 space-y-3">
-    {runtime && <p role="status" className="text-xs text-muted-foreground"><span className="text-foreground">{uncertain ? "状态未确认，请刷新" : states[runtime.state] ?? "状态待确认"}</span>{!runtime.executionAvailable && <span className="ml-2">执行通道尚未接通</span>}</p>}
-    {manifest && (manifest.preview || manifest.claim || deadline) && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-      {manifest.preview && <a href={manifest.preview} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">预览</a>}
-      {manifest.claim && <a href={manifest.claim} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:text-foreground">认领</a>}
+  // Sits on the control side of a SettingsRow: status text, then the buttons.
+  return <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-2">
+    {runtime ? <span role="status" className="text-caption text-muted-foreground">{uncertain ? "状态未确认，请刷新" : states[runtime.state] ?? "状态待确认"}{!runtime.executionAvailable ? "，执行通道尚未接通" : ""}</span> : null}
+    {manifest && (manifest.preview || manifest.claim || deadline) ? <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
+      {manifest.preview && <a href={manifest.preview} target="_blank" rel="noopener noreferrer" className="rounded-[2px] text-foreground underline underline-offset-2">预览</a>}
+      {manifest.claim && <a href={manifest.claim} target="_blank" rel="noopener noreferrer" className="rounded-[2px] text-foreground underline underline-offset-2">认领</a>}
       {deadline && <span>{deadline}</span>}
-    </p>}
-    {error && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
-    <div className="flex flex-wrap gap-2">
-      {!runtime ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("reserve")}>{busy ? "读取中…" : "准备 / 查看运行环境"}</Button> : <>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("refresh")}>刷新状态</Button>
-        {runtime.state === "pending_approval" && !uncertain && <Button size="sm" disabled={busy} onClick={() => setConfirm(true)}>创建运行环境</Button>}
-        {["unknown", "creating"].includes(runtime.state) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("reconcile")}>核实创建结果</Button>}
-        {terminal && <Button size="sm" variant="outline" onClick={() => setTerminalOpen(true)}><Terminal className="size-4" />终端</Button>}
+    </span> : null}
+    <span className="flex flex-wrap items-center gap-2">
+      {!runtime ? <Button size="compact" variant="secondary" loading={busy} onClick={() => void act("reserve")}>查看运行环境</Button> : <>
+        <Button size="compact" variant="ghost" disabled={busy} onClick={() => void act("refresh")}>刷新状态</Button>
+        {runtime.state === "pending_approval" && !uncertain && <Button size="compact" variant="secondary" disabled={busy} onClick={() => setConfirm(true)}>创建运行环境</Button>}
+        {["unknown", "creating"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy} onClick={() => void act("reconcile")}>核实创建结果</Button>}
+        {["expired", "destroyed", "failed"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy} onClick={() => void act("replace")}>重新创建</Button>}
+        {terminal && <Button size="compact" variant="secondary" leadingIcon={Terminal} onClick={() => setTerminalOpen(true)}>打开终端</Button>}
       </>}
-    </div>
+    </span>
+    {error ? <p role="alert" className="w-full text-right text-caption text-destructive wrap-anywhere">{error}</p> : null}
     <Dialog open={confirm} onOpenChange={value => { if (!busy) setConfirm(value); }}>
-      <DialogContent className="rounded-[6px] shadow-none overflow-y-auto"><DialogHeader><DialogTitle>创建 {name} 的运行环境？</DialogTitle><DialogDescription>{provider === "railway" || provider === "e2b" ? "将在云服务中创建环境，可能产生费用。" : "将连接这台电脑并准备执行环境。"}</DialogDescription></DialogHeader>
-        <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>取消</Button><Button disabled={busy || uncertain || runtime?.state !== "pending_approval"} onClick={() => void act("approve")}>确认创建</Button></div>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>创建 {name} 的运行环境？</DialogTitle>
+          <DialogDescription>{provider === "railway" || provider === "e2b" ? "将在云服务中创建环境，可能产生费用。" : "将连接这台电脑并准备执行环境。"}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={() => setConfirm(false)}>取消</Button>
+          <Button loading={busy} disabled={uncertain || runtime?.state !== "pending_approval"} onClick={() => void act("approve")}>创建运行环境</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
     <WorkspaceTerminalDialog

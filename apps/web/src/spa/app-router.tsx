@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import AppError from "@/app/error";
+import { AuthScreen } from "@/components/auth-screen";
+import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   RedirectError,
@@ -216,16 +218,11 @@ class RedirectAndErrorBoundary extends Component<
 function NotFoundView() {
   const router = useRouter();
   return (
-    <main className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
-      <h1 className="text-[28px] font-normal sm:text-[34px]">页面不存在</h1>
-      <button
-        type="button"
-        onClick={() => router.replace("/")}
-        className="inline-flex h-10 items-center justify-center rounded-[6px] bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/80"
-      >
+    <AuthScreen title="页面不存在" description="地址可能有误，或这个页面已经移走。">
+      <Button className="w-full" onClick={() => router.replace("/")}>
         返回首页
-      </button>
-    </main>
+      </Button>
+    </AuthScreen>
   );
 }
 

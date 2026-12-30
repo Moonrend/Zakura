@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -7,6 +7,8 @@ import { apiBase, stripForwardingHeaders } from "./src/lib/transport.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const emptyModule = path.resolve(__dirname, "src/lib/empty-module.js");
+// stream-diffs 自己依赖的那份 @pierre/diffs（pnpm 里与 stream-diffs 同级）
+const pierreDiffsDist = path.join(realpathSync(path.resolve(__dirname, "node_modules/stream-diffs")), "../@pierre/diffs/dist");
 
 export default defineConfig(({ command, mode, isPreview }) => {
   const env = loadEnv(mode, __dirname, ["VITE_", "NEXT_PUBLIC_", "ZAKURA_"]);
@@ -57,16 +59,20 @@ export default defineConfig(({ command, mode, isPreview }) => {
     }],
     envPrefix: ["VITE_", "NEXT_PUBLIC_"],
     resolve: {
-      alias: {
-        "@": path.resolve(__dirname, "src"),
-        "next/navigation": path.resolve(__dirname, "src/spa/navigation.tsx"),
-        "next/link": path.resolve(__dirname, "src/spa/link.tsx"),
-        "next/dynamic": path.resolve(__dirname, "src/spa/dynamic.tsx"),
-        "@terrastruct/d2": emptyModule,
-        "@antv/infographic": emptyModule,
-        mermaid: emptyModule,
-        "stream-monaco": emptyModule,
-      },
+      alias: [
+        ...Object.entries({
+          "@": path.resolve(__dirname, "src"),
+          "next/navigation": path.resolve(__dirname, "src/spa/navigation.tsx"),
+          "next/link": path.resolve(__dirname, "src/spa/link.tsx"),
+          "next/dynamic": path.resolve(__dirname, "src/spa/dynamic.tsx"),
+          "@d2lang/d2": emptyModule,
+          "@antv/infographic": emptyModule,
+          mermaid: emptyModule,
+        }).map(([find, replacement]) => ({ find, replacement })),
+        // 聊天代码块只需要 @pierre/diffs 的单文件高亮：精简入口见 src/components/markdown/pierre-diffs.js
+        { find: /^@pierre\/diffs$/, replacement: path.resolve(__dirname, "src/components/markdown/pierre-diffs.js") },
+        { find: /^pierre-diffs-dist\//, replacement: `${pierreDiffsDist}/` },
+      ],
     },
     server: listener,
     preview: listener,

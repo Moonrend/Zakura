@@ -2,13 +2,20 @@
 
 import { useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
-import { toast } from "sonner";
 import { ModelRouteSelector } from "@/components/models/model-route-selector";
-import { SettingsRow } from "@/components/settings-shell";
+import {
+  PageHeader,
+  PageShell,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSaveIndicator,
+} from "@/components/settings-shell";
 import { useSpaceSettings } from "@/components/space-settings-layout";
-import { SpaceSettingsSection } from "@/components/space-settings-section";
+import { modelSelectTriggerClass, SpaceSettingsSection } from "@/components/space-settings-section";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { Tooltip } from "@/components/ui/tooltip";
+import type { SaveStatus } from "@/hooks/use-auto-save";
 import { api } from "@/lib/api";
 import { listModelsByCapability, type ChatModelOption, type ModelCapabilityFilter } from "@/lib/cloud-agent";
 import { safeConnectionText } from "@/lib/connection-text";
@@ -48,6 +55,8 @@ function ModelSettings({ spaceId }: { spaceId: string }) {
   const [config, setConfig] = useState<Config | null>(null);
   const [models, setModels] = useState<Inventory>({});
   const [saving, setSaving] = useState("");
+  const [status, setStatus] = useState<SaveStatus>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
 
@@ -66,60 +75,91 @@ function ModelSettings({ spaceId }: { spaceId: string }) {
     return () => { active = false; };
   }, [path, reload]);
 
+  useEffect(() => {
+    if (status !== "saved") return;
+    const timer = window.setTimeout(() => setStatus("idle"), 1600);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
   async function save(key: string, alias: string | null, route: string | null) {
     setSaving(key);
+    setStatus("saving");
+    setSaveError(null);
     try {
       setConfig(await api<Config>(path, { method: "PUT", json: { [key]: alias, [`${key}RouteId`]: route } }));
+      setStatus("saved");
     } catch (err) {
-      toast.error(safeConnectionText(err));
+      setSaveError(safeConnectionText(err));
+      setStatus("error");
     } finally {
       setSaving("");
     }
   }
 
-  if (error) return <div role="alert" className="settings-page">{error}<Button onClick={() => setReload(reload + 1)}>重试</Button></div>;
-  if (!config) return <PageLoading />;
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
-      <header className="space-y-2">
-        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">默认模型</h1>
-        <p className="text-sm text-muted-foreground">更改仅对当前 Space 生效。重置后恢复该用途的默认行为。</p>
-      </header>
-      {groups.map(([group, rows]) => (
-        <SpaceSettingsSection key={group} title={group}>
-          {rows.map(([key, capability, label, description, fallback]) => {
-            const list = models[capability] ?? [];
-            const alias = config.cloud[key];
-            const route = config.cloud[`${key}RouteId`];
-            const selected = list.find((m) => route ? m.providers.some((p) => p.id === route) : m.alias === alias);
-            const pinned = selected?.providers.find((p) => p.id === route);
-            const configured = Boolean(alias || route);
-            const missing = configured && !selected;
-            return (
-              <SettingsRow key={key} label={label} description={<>{description}
-                {missing && <span className="block text-destructive">{alias || route} 已不可用，请重新选择或重置。</span>}
-                {pinned && <span className="block">固定提供商 · {pinned.name}</span>}
-              </>}>
-                <div className="flex max-w-full items-center gap-1" aria-busy={saving === key}>
-                  <ModelRouteSelector
-                    ariaLabel={`选择${label.endsWith("模型") ? label : `${label}模型`}`}
-                    items={list.map((m) => ({ value: m.alias, label: m.name, providers: m.providers, hint: m.upstream, keywords: [m.alias, m.upstream ?? ""] }))}
-                    value={selected?.alias ?? null}
-                    routeId={route ?? null}
-                    placeholder={missing ? "选择其他模型" : list.length ? fallback : "暂无可用模型"}
-                    disabled={!!saving || !list.length}
-                    onSelectionChange={(value, id) => void save(key, value, id)}
-                    className="h-9 w-52 max-w-full justify-between rounded-md border border-input px-3 font-normal text-foreground sm:w-64"
-                  />
-                  <Button variant="ghost" size="icon" aria-label={`重置${label}`} title={fallback} disabled={!configured || !!saving} onClick={() => void save(key, null, null)}>
-                    <RotateCcw className="size-3.5" />
-                  </Button>
-                </div>
-              </SettingsRow>
-            );
-          })}
-        </SpaceSettingsSection>
-      ))}
-    </div>
+    <PageShell width="narrow">
+      <PageHeader
+        title="模型"
+        description="每种用途在当前空间使用的默认模型。重置后恢复该用途的默认行为。"
+        actions={<SettingsSaveIndicator status={status} error={saveError} />}
+      />
+      {error ? (
+        <SettingsLoadError label="模型设置" error={error} onRetry={() => setReload(reload + 1)} />
+      ) : !config ? (
+        <PageLoading rows={6} />
+      ) : (
+        groups.map(([group, rows]) => (
+          <SpaceSettingsSection key={group} title={group}>
+            {rows.map(([key, capability, label, description, fallback]) => {
+              const list = models[capability] ?? [];
+              const alias = config.cloud[key];
+              const route = config.cloud[`${key}RouteId`];
+              const selected = list.find((m) => route ? m.providers.some((p) => p.id === route) : m.alias === alias);
+              const pinned = selected?.providers.find((p) => p.id === route);
+              const configured = Boolean(alias || route);
+              const missing = configured && !selected;
+              return (
+                <SettingsRow
+                  key={key}
+                  label={label}
+                  description={
+                    <>
+                      {description}
+                      {missing ? <span className="block text-destructive">{alias || route} 已不可用，请重新选择或重置。</span> : null}
+                      {pinned ? <span className="block">固定提供商：{pinned.name}</span> : null}
+                    </>
+                  }
+                >
+                  <div className="flex max-w-full items-center gap-1" aria-busy={saving === key}>
+                    <ModelRouteSelector
+                      ariaLabel={`选择${label.endsWith("模型") ? label : `${label}模型`}`}
+                      items={list.map((m) => ({ value: m.alias, label: m.name, providers: m.providers, hint: m.upstream, keywords: [m.alias, m.upstream ?? ""] }))}
+                      value={selected?.alias ?? null}
+                      routeId={route ?? null}
+                      placeholder={missing ? "选择其他模型" : list.length ? fallback : "暂无可用模型"}
+                      disabled={!!saving || !list.length}
+                      onSelectionChange={(value, id) => void save(key, value, id)}
+                      align="end"
+                      className={modelSelectTriggerClass}
+                    />
+                    <Tooltip content={`重置为${fallback}`}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`重置${label}`}
+                        disabled={!configured || !!saving}
+                        onClick={() => void save(key, null, null)}
+                      >
+                        <RotateCcw />
+                      </Button>
+                    </Tooltip>
+                  </div>
+                </SettingsRow>
+              );
+            })}
+          </SpaceSettingsSection>
+        ))
+      )}
+    </PageShell>
   );
 }

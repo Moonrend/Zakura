@@ -3,7 +3,7 @@
 /**
  * 项目配置：AGENTS.md / 项目技能 / hooks。文件系统为真相源。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import {
@@ -29,10 +29,9 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsItem, TabsPanel } from "@/components/ui/tabs";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   createProjectSkill,
@@ -60,7 +59,8 @@ export function ProjectConfigPanel({
   const { confirm } = useConfirmDialog();
   const [config, setConfig] = useState<ProjectConfigSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState("instructions");
+  const [tab, setTab] = useState(0);
+  const tabsId = useId();
   const [instructions, setInstructions] = useState("");
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [hooks, setHooks] = useState<AgentHooksByEvent>({});
@@ -212,14 +212,13 @@ export function ProjectConfigPanel({
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1">
-        <TabsList variant="line" className="w-full justify-start">
-          <TabsTrigger value="instructions">指令</TabsTrigger>
-          <TabsTrigger value="skills">技能 {config.skills.length ? `(${config.skills.length})` : ""}</TabsTrigger>
-          <TabsTrigger value="hooks">Hooks</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="instructions" className="mt-3 space-y-3">
+      <Tabs selectedIndex={tab} onSelect={setTab} idPrefix={tabsId} size="compact">
+        <TabsItem index={0} label="指令" />
+        <TabsItem index={1} label={config.skills.length ? `技能 (${config.skills.length})` : "技能"} />
+        <TabsItem index={2} label="Hooks" />
+      </Tabs>
+      <div className="min-h-0 flex-1">
+        <TabsPanel index={0} selectedIndex={tab} idPrefix={tabsId} className="mt-3 space-y-3">
           <p className="text-xs text-muted-foreground">
             {config.instructions.claudeFallback
               ? "当前使用 CLAUDE.md，保存会保留原文件；AGENTS.md 存在时优先使用。"
@@ -230,22 +229,21 @@ export function ProjectConfigPanel({
           <Textarea
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
-            className="min-h-48 font-mono text-xs"
+            size="compact"
+            className="min-h-48 max-h-none font-mono"
             placeholder="# 项目说明&#10;写给 Agent 的约定、构建方式、不要动的目录…"
           />
-          <Button size="sm" onClick={() => void saveInstructions()} disabled={savingInstructions}>
-            {savingInstructions ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          <Button size="compact" variant="primary" onClick={() => void saveInstructions()} loading={savingInstructions}>
             保存 {config.instructions.file ?? "AGENTS.md"}
           </Button>
-        </TabsContent>
+        </TabsPanel>
 
-        <TabsContent value="skills" className="mt-3 space-y-3">
+        <TabsPanel index={1} selectedIndex={tab} idPrefix={tabsId} className="mt-3 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">
               项目技能在 <code>.agents/skills/</code> 或 <code>.claude/skills/</code>，只对绑定本项目的会话可见。
             </p>
-            <Button size="sm" variant="outline" onClick={() => setNewSkillOpen(true)}>
-              <Plus className="size-3.5" />
+            <Button size="compact" variant="secondary" leadingIcon={Plus} onClick={() => setNewSkillOpen(true)}>
               新建技能
             </Button>
           </div>
@@ -263,8 +261,8 @@ export function ProjectConfigPanel({
                     <div className="text-sm font-medium">{s.title}</div>
                     <div className="truncate text-xs text-muted-foreground">{s.description || s.path}</div>
                   </button>
-                  <Button size="icon-sm" variant="ghost" onClick={() => void removeSkill(s.name)}>
-                    <Trash2 className="size-3.5" />
+                  <Button size="icon-compact" variant="ghost" aria-label={`删除 ${s.name}`} onClick={() => void removeSkill(s.name)}>
+                    <Trash2 />
                   </Button>
                 </li>
               ))}
@@ -272,7 +270,7 @@ export function ProjectConfigPanel({
           )}
 
           <Dialog open={newSkillOpen} onOpenChange={setNewSkillOpen}>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent size="sm">
               <DialogHeader>
                 <DialogTitle>新建项目技能</DialogTitle>
                 <DialogDescription className="sr-only">在当前项目目录创建新的 SKILL.md</DialogDescription>
@@ -299,11 +297,10 @@ export function ProjectConfigPanel({
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => setNewSkillOpen(false)}>
+                <Button variant="secondary" onClick={() => setNewSkillOpen(false)}>
                   取消
                 </Button>
-                <Button onClick={() => void addSkill()} disabled={creatingSkill}>
-                  {creatingSkill ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                <Button variant="primary" onClick={() => void addSkill()} loading={creatingSkill}>
                   创建
                 </Button>
               </DialogFooter>
@@ -319,7 +316,7 @@ export function ProjectConfigPanel({
               }
             }}
           >
-            <DialogContent className="sm:max-w-2xl">
+            <DialogContent size="lg">
               <DialogHeader>
                 <DialogTitle>{editingSkill} / SKILL.md</DialogTitle>
                 <DialogDescription className="sr-only">编辑项目技能文件内容</DialogDescription>
@@ -333,7 +330,8 @@ export function ProjectConfigPanel({
                       setPreviewSkill({ name: editingSkill, body: parseSkillBody(e.target.value) });
                     }
                   }}
-                  className="min-h-48 font-mono text-xs"
+                  size="compact"
+            className="min-h-48 max-h-none font-mono"
                 />
                 {previewSkill ? (
                   <div className="max-h-48 overflow-y-auto rounded-xl border border-border/60 bg-surface-2/60 p-3">
@@ -343,7 +341,7 @@ export function ProjectConfigPanel({
               </div>
               <DialogFooter>
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => {
                     setEditingSkill(null);
                     setPreviewSkill(null);
@@ -351,28 +349,26 @@ export function ProjectConfigPanel({
                 >
                   关闭
                 </Button>
-                <Button onClick={() => void saveSkill()} disabled={savingSkill}>
-                  {savingSkill ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                <Button variant="primary" onClick={() => void saveSkill()} loading={savingSkill}>
                   保存
                 </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
-        </TabsContent>
+        </TabsPanel>
 
-        <TabsContent value="hooks" className="mt-3 space-y-3">
+        <TabsPanel index={2} selectedIndex={tab} idPrefix={tabsId} className="mt-3 space-y-3">
           <p className="text-xs text-muted-foreground">
             {config.hooks.file
               ? `当前写入 ${config.hooks.file}${config.hooks.sources.length > 1 ? `（另外还从 ${config.hooks.sources.slice(1).map((s) => s.file).join("、")} 加载）` : ""}。`
               : "保存后写入 .agents/hooks.json。command 型需要开启电脑；prompt 型会注入上下文。"}
           </p>
           <HooksEditor events={hooks} onChange={setHooks} />
-          <Button size="sm" onClick={() => void saveHooks()} disabled={savingHooks}>
-            {savingHooks ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          <Button size="compact" variant="primary" onClick={() => void saveHooks()} loading={savingHooks}>
             保存 Hooks
           </Button>
-        </TabsContent>
-      </Tabs>
+        </TabsPanel>
+      </div>
     </div>
   );
 }
@@ -405,8 +401,7 @@ function HooksEditor({
           <div key={event} className="rounded-lg border border-border p-2.5">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="text-sm font-medium">{event}</div>
-              <Button size="sm" variant="ghost" onClick={() => addGroup(event)}>
-                <Plus className="size-3.5" />
+              <Button size="compact" variant="ghost" leadingIcon={Plus} onClick={() => addGroup(event)}>
                 添加
               </Button>
             </div>
@@ -457,21 +452,18 @@ function HookGroupEditor({
           value={group.matcher ?? ""}
           onChange={(e) => onChange({ ...group, matcher: e.target.value || undefined })}
           placeholder="matcher（工具名正则，可空）"
-          className="h-8 text-xs"
+          size="compact"
         />
-        <Button size="icon-sm" variant="ghost" onClick={onRemove}>
-          <Trash2 className="size-3.5" />
+        <Button size="icon-compact" variant="ghost" aria-label="删除这组 hook" onClick={onRemove}>
+          <Trash2 />
         </Button>
       </div>
       {group.hooks.map((action, i) => (
         <div key={i} className="space-y-1.5">
           <div className="flex items-center gap-2">
             <Select
+              size="compact"
               value={action.type}
-              items={[
-                { value: "prompt", label: "prompt" },
-                { value: "command", label: "command" },
-              ]}
               onValueChange={(v) =>
                 setAction(i, {
                   ...action,
@@ -479,22 +471,21 @@ function HookGroupEditor({
                 })
               }
             >
-              <SelectTrigger size="sm" className="w-32 text-xs">
-                <SelectValue />
-              </SelectTrigger>
+              <SelectTrigger className="w-32 min-w-32" />
               <SelectContent>
-                <SelectItem value="prompt">prompt</SelectItem>
-                <SelectItem value="command">command</SelectItem>
+                <SelectItem index={0} value="prompt">prompt</SelectItem>
+                <SelectItem index={1} value="command">command</SelectItem>
               </SelectContent>
             </Select>
             <Button
-              size="icon-sm"
+              size="icon-compact"
               variant="ghost"
+              aria-label="删除动作"
               onClick={() =>
                 onChange({ ...group, hooks: group.hooks.filter((_, j) => j !== i) })
               }
             >
-              <Trash2 className="size-3.5" />
+              <Trash2 />
             </Button>
           </div>
           {action.type === "command" ? (
@@ -502,24 +493,25 @@ function HookGroupEditor({
               value={action.command ?? ""}
               onChange={(e) => setAction(i, { ...action, command: e.target.value })}
               placeholder="shell 命令，cwd 为项目目录"
-              className="font-mono text-xs"
+              size="compact"
+              className="font-mono"
             />
           ) : (
             <Textarea
               value={action.prompt ?? ""}
               onChange={(e) => setAction(i, { ...action, prompt: e.target.value })}
               placeholder="注入到上下文的提示"
-              className="min-h-16 text-xs"
+              size="compact"
             />
           )}
         </div>
       ))}
       <Button
-        size="sm"
+        size="compact"
         variant="ghost"
+        leadingIcon={Plus}
         onClick={() => onChange({ ...group, hooks: [...group.hooks, { type: "prompt", prompt: "" }] })}
       >
-        <Plus className="size-3.5" />
         动作
       </Button>
     </div>

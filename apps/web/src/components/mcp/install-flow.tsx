@@ -2,7 +2,7 @@
 
 import { safeConnectionText } from "@/lib/connection-text";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { McpAuthFields, McpConnectionError, type HeaderPreset } from "./connection-fields";
 import { api } from "@/lib/api";
@@ -30,6 +30,8 @@ import {
 } from "@/components/space-target-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { cn } from "@/lib/utils";
 
 export type McpTargetScope =
@@ -60,6 +62,8 @@ type McpInstallFlowProps = {
   spaces?: SpaceItem[];
   defaultSpaceIds?: string[];
   targetScope?: McpTargetScope;
+  /** Shows 取消 before the primary action. */
+  onCancel?: () => void;
 };
 
 export function McpInstallFlow({
@@ -71,7 +75,9 @@ export function McpInstallFlow({
   spaces: spacesProp,
   defaultSpaceIds,
   targetScope,
+  onCancel,
 }: McpInstallFlowProps) {
+  const idPrefix = useId();
   const [config] = useState(initial);
   const providerHint = useMemo(
     () =>
@@ -539,7 +545,7 @@ export function McpInstallFlow({
   async function installHttpWithMode(mode: "apiKey" | "none") {
     const cleanKey = apiKeyValue.trim();
     if (mode === "apiKey" && !cleanKey) {
-      toast.error("请先填写 API Key 或访问令牌");
+      setError("请先填写 API Key 或访问令牌");
       return;
     }
     const headerName = effectiveHeaderName();
@@ -627,6 +633,7 @@ export function McpInstallFlow({
 
   const envHints = config.envHints ?? [];
   const editable = phase === "idle" || phase === "error";
+  const showForm = editable || phase === "creating";
   const modes: McpAuthMode[] = config.auth === "none" && config.source === "curated"
     ? ["none", "apiKey"]
     : config.source === "custom" ? ["none", "apiKey", "oauth"] : ["apiKey", "oauth"];
@@ -640,15 +647,46 @@ export function McpInstallFlow({
   const endpoint = isStdio
     ? [config.command, ...(config.args ?? [])].join(" ").trim()
     : config.mcpUrl;
+  const primaryLabel = authMode === "oauth"
+    ? instanceId ? "重新授权" : "安装并授权"
+    : instanceId ? "重试连接" : "安装并启用";
+  const missingInput = isStdio
+    ? envHints.some((hint) => hint.isRequired && !envValues[hint.name]?.trim())
+    : authMode === "apiKey" && (!apiKeyValue.trim() || (headerPreset === "custom" && !customHeaderName.trim()));
+
+  function envField(hint: (typeof envHints)[number]) {
+    const fieldId = `${idPrefix}-env-${hint.name}`;
+    return (
+      <Field key={hint.name}>
+        <FieldLabel htmlFor={fieldId}>{hint.name}{hint.isRequired ? "（必填）" : ""}</FieldLabel>
+        <Input
+          id={fieldId}
+          type={hint.isSecret || /key|secret|token|password|credential/i.test(hint.name) ? "password" : "text"}
+          autoComplete="off"
+          required={hint.isRequired}
+          value={envValues[hint.name] ?? ""}
+          onChange={(e) => setEnvValues((prev) => ({ ...prev, [hint.name]: e.target.value }))}
+        />
+        {hint.description ? <FieldDescription>{hint.description}</FieldDescription> : null}
+      </Field>
+    );
+  }
+  const requiredEnv = envHints.filter((hint) => hint.isRequired);
+  const optionalEnv = envHints.filter((hint) => !hint.isRequired);
+
+  const cancelButton = onCancel ? (
+    <Button variant="secondary" onClick={onCancel}>取消</Button>
+  ) : null;
+
   return (
-    <div className={cn("min-w-0 space-y-4 [overflow-wrap:anywhere]", className)}>
-      {editable ? (
-        <>
+    <div className={cn("flex min-w-0 flex-col gap-6 wrap-anywhere", className)}>
+      {showForm ? (
+        <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
           {!hasPreviewPicker && endpoint ? (
-            <p className="text-muted-foreground">{safeConnectionText(endpoint)}</p>
+            <p className="font-mono text-caption text-muted-foreground">{safeConnectionText(endpoint)}</p>
           ) : null}
           {targetScope ? (
-            <p>
+            <p className="text-body">
               {targetScope.kind === "tenant"
                 ? isStdio ? "请切换到空间或 Agent 安装本地服务。" : "安装到团队，所有空间和 Agent 均可使用。"
                 : targetScope.kind === "agent"
@@ -659,25 +697,28 @@ export function McpInstallFlow({
             <SpaceTargetPicker spaces={spaces} value={spaceTarget} onChange={setSpaceTarget} disabled={busy} />
           )}
           {invalidTarget && targetScope && targetScope.kind !== "tenant" ? (
-            <p role="alert" className="text-destructive">请先选择{targetScope.kind === "agent" ? "有所属空间的 Agent" : "空间"}。</p>
+            <p role="alert" className="text-body text-destructive">请先选择{targetScope.kind === "agent" ? "有所属空间的 Agent" : "空间"}。</p>
           ) : null}
-          {isStdio ? envHints.map((hint) => (
-            <label key={hint.name} className="block min-w-0 space-y-1">
-              <span>{hint.name}{hint.isRequired ? "（必填）" : ""}</span>
-              {hint.description ? <span className="block text-muted-foreground">{hint.description}</span> : null}
-              <Input
-                type={hint.isSecret || /key|secret|token|password|credential/i.test(hint.name) ? "password" : "text"}
-                autoComplete="off"
-                required={hint.isRequired}
-                value={envValues[hint.name] ?? ""}
-                onChange={(e) => setEnvValues((prev) => ({ ...prev, [hint.name]: e.target.value }))}
-              />
-            </label>
-          )) : (
+          {isStdio ? (
+            <>
+              {requiredEnv.map(envField)}
+              {optionalEnv.length ? (
+                <Accordion type="single" collapsible className="-mx-3 w-auto max-w-none">
+                  <AccordionItem value="advanced" highlight="trigger">
+                    <AccordionTrigger>高级</AccordionTrigger>
+                    <AccordionContent>
+                      <div className="flex flex-col gap-4 pt-2 text-foreground">{optionalEnv.map(envField)}</div>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              ) : null}
+            </>
+          ) : (
             <McpAuthFields
               modes={modes}
               mode={authMode}
               onModeChange={(next) => { setAuthMode(next); setError(null); }}
+              disabled={busy}
               hint={providerHint}
               apiKey={apiKeyValue}
               onKeyChange={setApiKeyValue}
@@ -694,40 +735,47 @@ export function McpInstallFlow({
               onClientSecretChange={setByoClientSecret}
             />
           )}
-          {error ? <McpConnectionError error={error} secrets={[apiKeyValue, byoClientSecret, ...Object.values(envValues)]} /> : null}
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            {config.docsUrl && (authMode !== "apiKey" || config.docsUrl !== providerHint.keyPortalUrl) ? (
-              <a className="mr-auto underline underline-offset-4" href={config.docsUrl} target="_blank" rel="noreferrer">接入文档</a>
-            ) : null}
-            <Button
-              disabled={invalidTarget || (isStdio
-                ? envHints.some((hint) => hint.isRequired && !envValues[hint.name]?.trim())
-                : authMode === "apiKey" && (!apiKeyValue.trim() || (headerPreset === "custom" && !customHeaderName.trim())))}
-              onClick={() => void startInstall()}
-            >
-              {authMode === "oauth"
-                ? instanceId ? "重新授权" : "安装并授权"
-                : instanceId ? "重试连接" : "安装并启用"}
-            </Button>
-          </div>
-        </>
+        </fieldset>
       ) : (
-        <p role="status">
-          {phase === "awaiting_oauth" ? "请在新窗口完成授权。"
+        <p role="status" className="text-body">
+          {phase === "awaiting_oauth" ? "请在新打开的页面完成授权，完成后这里会自动继续。"
             : phase === "verifying" ? "正在验证授权…"
-              : phase === "done" ? "已启用" : "正在安装…"}
+              : "已启用。"}
         </p>
       )}
-      {phase === "awaiting_oauth" ? (
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => {
-            unsubRef.current?.();
-            setPhase("idle");
-            setAuthMode("apiKey");
-          }}>改用 API Key</Button>
-          <Button onClick={() => void installOauth()}>重新打开授权窗口</Button>
-        </div>
-      ) : null}
+
+      <div className="flex flex-col gap-2">
+        {phase === "awaiting_oauth" ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="ghost" className="mr-auto" onClick={() => {
+              unsubRef.current?.();
+              setPhase("idle");
+              setAuthMode("apiKey");
+            }}>改用 API Key</Button>
+            {cancelButton}
+            <Button onClick={() => void installOauth()}>重新打开授权页</Button>
+          </div>
+        ) : phase !== "done" ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {config.docsUrl && (authMode !== "apiKey" || config.docsUrl !== providerHint.keyPortalUrl) ? (
+              <a className="mr-auto text-caption text-muted-foreground underline underline-offset-4 hover:text-foreground" href={config.docsUrl} target="_blank" rel="noreferrer">接入文档</a>
+            ) : null}
+            {cancelButton}
+            <Button
+              loading={busy}
+              disabled={invalidTarget || missingInput}
+              onClick={() => void startInstall()}
+            >
+              {primaryLabel}
+            </Button>
+          </div>
+        ) : null}
+        {error && editable ? (
+          <div className="text-right">
+            <McpConnectionError error={error} secrets={[apiKeyValue, byoClientSecret, ...Object.values(envValues)]} />
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

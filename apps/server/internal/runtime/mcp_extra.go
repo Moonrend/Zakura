@@ -421,65 +421,6 @@ func (h *handler) fetchOAuthJSON(ctx context.Context, rawURL string, out any) bo
 	return json.Unmarshal(body, out) == nil
 }
 
-func (h *handler) discoverMCPOAuthEndpoints(ctx context.Context, mcpURL *url.URL) (authEndpoint, tokenEndpoint, regEndpoint string, err error) {
-	origin := mcpURL.Scheme + "://" + mcpURL.Host
-	authServers := []string{}
-
-	var prm struct {
-		AuthorizationServers []string `json:"authorization_servers"`
-	}
-	prmCandidates := []string{}
-	if mcpURL.Path != "" && mcpURL.Path != "/" {
-		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+mcpURL.Path)
-	}
-	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
-	for _, cand := range prmCandidates {
-		if h.fetchOAuthJSON(ctx, cand, &prm) && len(prm.AuthorizationServers) > 0 {
-			authServers = append(authServers, prm.AuthorizationServers...)
-			break
-		}
-	}
-	authServers = append(authServers, origin)
-
-	var meta struct {
-		AuthorizationEndpoint string `json:"authorization_endpoint"`
-		TokenEndpoint         string `json:"token_endpoint"`
-		RegistrationEndpoint  string `json:"registration_endpoint"`
-	}
-	for _, srv := range uniqueStrings(authServers) {
-		u, parseErr := url.Parse(strings.TrimRight(srv, "/"))
-		if parseErr != nil || u.Scheme == "" || u.Host == "" {
-			continue
-		}
-		base := u.Scheme + "://" + u.Host
-		metaCandidates := []string{}
-		if u.Path != "" && u.Path != "/" {
-			metaCandidates = append(
-				metaCandidates,
-				base+"/.well-known/oauth-authorization-server"+u.Path,
-				base+"/.well-known/openid-configuration"+u.Path,
-				base+u.Path+"/.well-known/openid-configuration",
-			)
-		}
-		metaCandidates = append(
-			metaCandidates,
-			base+"/.well-known/oauth-authorization-server",
-			base+"/.well-known/openid-configuration",
-		)
-		for _, cand := range metaCandidates {
-			meta = struct {
-				AuthorizationEndpoint string `json:"authorization_endpoint"`
-				TokenEndpoint         string `json:"token_endpoint"`
-				RegistrationEndpoint  string `json:"registration_endpoint"`
-			}{}
-			if h.fetchOAuthJSON(ctx, cand, &meta) && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
-				return meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint, nil
-			}
-		}
-	}
-	return "", "", "", errors.New("该服务未公开标准 OAuth 授权端点，请改用 API Key / 访问令牌进行认证")
-}
-
 func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal, b mcpOAuthStartInput) (mcpOAuthPrepared, int, error) {
 	requestedTokenEndpoint := strings.TrimSpace(b.TokenEndpoint)
 	if b.ClientID == "" {
@@ -494,6 +435,8 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 	}
 	usedStoredSecret := false
 	storedTokenEndpoint := ""
+	instanceClientIssuer := ""
+	var savedRegistrationEndpoint *string
 
 	var storedInst *mcpInstance
 	if b.InstanceID != "" {
@@ -512,8 +455,10 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 			AuthorizationEndpoint string `json:"oauthAuthorizationEndpoint"`
 			TokenEndpoint         string `json:"oauthTokenEndpoint"`
 			Scopes                string `json:"oauthScopes"`
+			OAuthIssuer           string `json:"oauthIssuer"`
 		}
 		_ = json.Unmarshal(inst.Config, &cfg)
+		instanceClientIssuer = cfg.OAuthIssuer
 		storedTokenEndpoint = strings.TrimSpace(cfg.TokenEndpoint)
 		storedURL := strings.TrimSpace(cfg.URL)
 		if storedURL == "" {
@@ -580,6 +525,7 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 			Take(&saved).Error; qErr == nil && strings.TrimSpace(saved.ClientID) != "" {
 			b.ClientID = strings.TrimSpace(saved.ClientID)
 			clientSource = saved.Source
+			savedRegistrationEndpoint = saved.RegistrationEndpoint
 			if b.Scope == "" && strings.TrimSpace(saved.Scope) != "" {
 				b.Scope = strings.TrimSpace(saved.Scope)
 			}
@@ -597,26 +543,60 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 		return mcpOAuthPrepared{}, http.StatusBadRequest, errors.New("tokenEndpoint cannot be overridden when reusing stored OAuth credentials")
 	}
 
-	var registrationEndpoint string
+	prm, prmErr := h.discoverMCPProtectedResource(ctx, mcpURL)
+	if prmErr != nil {
+		return mcpOAuthPrepared{}, http.StatusBadGateway, prmErr
+	}
+	var as mcpAuthorizationServer
 	if b.AuthorizationEndpoint == "" || b.TokenEndpoint == "" {
-		authEp, tokEp, regEp, discErr := h.discoverMCPOAuthEndpoints(ctx, mcpURL)
+		discovered, discErr := h.discoverMCPAuthorizationServer(ctx, prm.AuthorizationServers)
 		if discErr != nil {
 			return mcpOAuthPrepared{}, http.StatusBadGateway, discErr
 		}
+		as = discovered
 		if b.AuthorizationEndpoint == "" {
-			b.AuthorizationEndpoint = authEp
+			b.AuthorizationEndpoint = as.AuthorizationEndpoint
 		}
 		if b.TokenEndpoint == "" {
-			b.TokenEndpoint = tokEp
+			b.TokenEndpoint = as.TokenEndpoint
 		}
-		registrationEndpoint = regEp
+	} else if prm.FromMetadata {
+		// Configured endpoints: only bind the issuer when they belong to the
+		// advertised authorization server.
+		if discovered, discErr := h.discoverMCPAuthorizationServer(ctx, prm.AuthorizationServers); discErr == nil && discovered.AuthorizationEndpoint == b.AuthorizationEndpoint && discovered.TokenEndpoint == b.TokenEndpoint {
+			as = discovered
+		}
 	}
+	// Client credentials are bound to the authorization server that issued
+	// them; re-register instead of reusing them with a different one.
+	staleClient := false
+	switch clientSource {
+	case "instance":
+		staleClient = instanceClientIssuer != "" && as.Issuer != "" && instanceClientIssuer != as.Issuer
+	case "dcr":
+		staleClient = savedRegistrationEndpoint != nil && *savedRegistrationEndpoint != "" && as.RegistrationEndpoint != "" && *savedRegistrationEndpoint != as.RegistrationEndpoint
+	}
+	if staleClient {
+		b.ClientID, clientSource = "", ""
+		if usedStoredSecret {
+			b.ClientSecret, usedStoredSecret = "", false
+		}
+	}
+	b.Scope = mcpSelectScope(b.Scope, prm)
+	registrationEndpoint := as.RegistrationEndpoint
 
+	if b.ClientID == "" && as.CIMDSupported {
+		if metadataURL := h.mcpClientMetadataURL(); metadataURL != "" {
+			b.ClientID = metadataURL
+			clientSource = "cimd"
+		}
+	}
 	if b.ClientID == "" && registrationEndpoint != "" {
 		if regURL, regErr := h.providerURL(registrationEndpoint, ""); regErr == nil {
 			regBody, _ := json.Marshal(map[string]any{
 				"client_name":                "Zakura MCP",
 				"redirect_uris":              []string{redirect},
+				"application_type":           "web",
 				"grant_types":                []string{"authorization_code", "refresh_token"},
 				"response_types":             []string{"code"},
 				"token_endpoint_auth_method": "none",
@@ -627,53 +607,53 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 				regReq.Header.Set("Content-Type", "application/json")
 				regReq.Header.Set("Accept", "application/json")
 				if regResp, doErr := h.egressHTTPClient().Do(regReq); doErr == nil {
-				regRaw, _ := io.ReadAll(io.LimitReader(regResp.Body, 1<<20))
-				_ = regResp.Body.Close()
-				if regResp.StatusCode >= 200 && regResp.StatusCode < 300 {
-					var dcr struct {
-						ClientID     string `json:"client_id"`
-						ClientSecret string `json:"client_secret"`
-					}
-					if json.Unmarshal(regRaw, &dcr) == nil && strings.TrimSpace(dcr.ClientID) != "" {
-						b.ClientID = strings.TrimSpace(dcr.ClientID)
-						if b.ClientSecret == "" {
-							b.ClientSecret = strings.TrimSpace(dcr.ClientSecret)
+					regRaw, _ := io.ReadAll(io.LimitReader(regResp.Body, 1<<20))
+					_ = regResp.Body.Close()
+					if regResp.StatusCode >= 200 && regResp.StatusCode < 300 {
+						var dcr struct {
+							ClientID     string `json:"client_id"`
+							ClientSecret string `json:"client_secret"`
 						}
-						clientSource = "dcr"
-						if p.TenantID != "" {
-							recID := h.store.id()
-							var secEnc *string
-							if b.ClientSecret != "" {
-								if enc, e := secretBox(h.deps.Secret, "upstream-oauth:"+recID, []byte(b.ClientSecret)); e == nil {
-									secEnc = &enc
+						if json.Unmarshal(regRaw, &dcr) == nil && strings.TrimSpace(dcr.ClientID) != "" {
+							b.ClientID = strings.TrimSpace(dcr.ClientID)
+							if b.ClientSecret == "" {
+								b.ClientSecret = strings.TrimSpace(dcr.ClientSecret)
+							}
+							clientSource = "dcr"
+							if p.TenantID != "" {
+								recID := h.store.id()
+								var secEnc *string
+								if b.ClientSecret != "" {
+									if enc, e := secretBox(h.deps.Secret, "upstream-oauth:"+recID, []byte(b.ClientSecret)); e == nil {
+										secEnc = &enc
+									}
 								}
+								now := runtimeTimeString(h.store.now())
+								var instPtr *string
+								if b.InstanceID != "" {
+									idCopy := b.InstanceID
+									instPtr = &idCopy
+								}
+								regCopy := registrationEndpoint
+								_ = h.deps.Gorm.WithContext(ctx).Create(&models.UpstreamOauthClient{
+									ID:                   &recID,
+									TenantID:             p.TenantID,
+									McpURL:               b.MCPURL,
+									Host:                 mcpURL.Host,
+									ClientID:             b.ClientID,
+									SecretEnc:            secEnc,
+									ClientName:           "Zakura MCP",
+									Source:               "dcr",
+									RegistrationEndpoint: &regCopy,
+									Scope:                b.Scope,
+									InstanceID:           instPtr,
+									CreatedAt:            now,
+									UpdatedAt:            now,
+								}).Error
 							}
-							now := runtimeTimeString(h.store.now())
-							var instPtr *string
-							if b.InstanceID != "" {
-								idCopy := b.InstanceID
-								instPtr = &idCopy
-							}
-							regCopy := registrationEndpoint
-							_ = h.deps.Gorm.WithContext(ctx).Create(&models.UpstreamOauthClient{
-								ID:                   &recID,
-								TenantID:             p.TenantID,
-								McpURL:               b.MCPURL,
-								Host:                 mcpURL.Host,
-								ClientID:             b.ClientID,
-								SecretEnc:            secEnc,
-								ClientName:           "Zakura MCP",
-								Source:               "dcr",
-								RegistrationEndpoint: &regCopy,
-								Scope:                b.Scope,
-								InstanceID:           instPtr,
-								CreatedAt:            now,
-								UpdatedAt:            now,
-							}).Error
 						}
 					}
 				}
-			}
 			}
 			cancel()
 		}
@@ -692,6 +672,9 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 
 	if storedInst != nil && (clientSource == "dcr" || clientSource == "byo") {
 		patchMap := map[string]any{"oauthClientId": b.ClientID}
+		if as.Issuer != "" {
+			patchMap["oauthIssuer"] = as.Issuer
+		}
 		if b.ClientSecret != "" {
 			patchMap["clientSecret"] = b.ClientSecret
 		}
@@ -718,13 +701,10 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 	if err != nil {
 		return mcpOAuthPrepared{}, http.StatusInternalServerError, errors.New("failed to generate OAuth state")
 	}
-	secretEnc := ""
-	if b.ClientSecret != "" {
-		enc, encErr := secretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, []byte(b.ClientSecret))
-		if encErr != nil {
-			return mcpOAuthPrepared{}, http.StatusInternalServerError, encErr
-		}
-		secretEnc = enc
+	stateSecret, _ := json.Marshal(mcpOAuthStateSecret{Version: 2, ClientSecret: b.ClientSecret, Issuer: as.Issuer, IssRequired: as.IssParameterSupported, Resource: prm.Resource})
+	secretEnc, encErr := secretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, stateSecret)
+	if encErr != nil {
+		return mcpOAuthPrepared{}, http.StatusInternalServerError, encErr
 	}
 	now := h.store.now()
 	expiresAt := now.Add(10 * time.Minute).Unix()
@@ -755,6 +735,7 @@ func (h *handler) prepareMCPUpstreamOAuth(ctx context.Context, p httpx.Principal
 	q.Set("state", state)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
+	q.Set("resource", prm.Resource)
 	if b.Scope != "" {
 		q.Set("scope", b.Scope)
 	}
@@ -870,6 +851,21 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		Secure:   strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.deps.PublicURL)), "https://"),
 		MaxAge:   -1,
 	})
+	flow := mcpOAuthStateSecret{}
+	if state.SecretEnc != "" {
+		plain, decErr := openSecretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, state.SecretEnc)
+		if decErr != nil {
+			h.redirectMCPOAuthResult(w, r, false, state.InstanceID, "failed to decrypt OAuth client credentials")
+			return
+		}
+		flow = decodeMCPOAuthStateSecret(plain)
+	}
+	// RFC 9207: check iss before acting on the response, including its error
+	// fields, which must not be shown when the issuer does not match.
+	if issErr := mcpValidateAuthorizationIssuer(r.URL.Query(), flow); issErr != nil {
+		h.redirectMCPOAuthResult(w, r, false, state.InstanceID, issErr.Error())
+		return
+	}
 	if upstreamErr := strings.TrimSpace(r.URL.Query().Get("error")); upstreamErr != "" {
 		desc := strings.TrimSpace(r.URL.Query().Get("error_description"))
 		msg := upstreamErr
@@ -889,15 +885,7 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		h.redirectMCPOAuthResult(w, r, false, state.InstanceID, e.Error())
 		return
 	}
-	clientSecret := ""
-	if state.SecretEnc != "" {
-		plain, decErr := openSecretBox(h.deps.Secret, "mcp-oauth-state:"+stateID, state.SecretEnc)
-		if decErr != nil {
-			h.redirectMCPOAuthResult(w, r, false, state.InstanceID, "failed to decrypt OAuth client credentials")
-			return
-		}
-		clientSecret = string(plain)
-	}
+	clientSecret := flow.ClientSecret
 	form := url.Values{
 		"grant_type":   []string{"authorization_code"},
 		"code":         []string{code},
@@ -906,6 +894,9 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if state.CodeVerifier != "" {
 		form.Set("code_verifier", state.CodeVerifier)
+	}
+	if flow.Resource != "" {
+		form.Set("resource", flow.Resource)
 	}
 	if clientSecret != "" {
 		form.Set("client_secret", clientSecret)
@@ -956,6 +947,20 @@ func (h *handler) mcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		if at, ok := token["access_token"].(string); ok && strings.TrimSpace(at) != "" {
 			merged["token"] = strings.TrimSpace(at)
 		}
+		// What refreshing needs later: the issuing token endpoint, client,
+		// RFC 8707 resource, and the absolute expiry.
+		merged["oauthTokenEndpoint"], merged["oauthClientId"] = safeTokenURL.String(), state.ClientID
+		if flow.Resource != "" {
+			merged["oauthResource"] = flow.Resource
+		}
+		if clientSecret != "" {
+			merged["oauthClientSecret"] = clientSecret
+		}
+		delete(merged, "expires_at")
+		if seconds, ok := token["expires_in"].(float64); ok && seconds > 0 {
+			merged["expires_at"] = time.Now().Unix() + int64(seconds)
+		}
+		merged["oauthRefreshedAt"] = time.Now().UnixMilli()
 		mergedRaw, _ := json.Marshal(merged)
 		enc, e := secretBox(h.deps.Secret, "mcp:"+state.InstanceID, mergedRaw)
 		if e != nil {
@@ -1008,12 +1013,13 @@ type mcpSessionOwner struct {
 }
 
 type spaceMCPSession struct {
-	Watching bool
-	Elicit   bool
-	Pending  map[string]chan json.RawMessage
-	Done     chan struct{}
-	Owner    mcpSessionOwner
-	Expires  time.Time
+	Watching  bool
+	Elicit    bool // form-mode elicitation
+	ElicitURL bool // url-mode elicitation (2025-11-25 clients)
+	Pending   map[string]chan json.RawMessage
+	Done      chan struct{}
+	Owner     mcpSessionOwner
+	Expires   time.Time
 }
 
 func (h *handler) createSpaceMCPSession(owner mcpSessionOwner, elicit bool) string {
@@ -1186,7 +1192,9 @@ func (h *handler) exposedMCPTools(r *http.Request, p httpx.Principal, agentID, s
 	definitions := make([][]map[string]any, len(instances))
 	jobs := make(chan int)
 	var workers sync.WaitGroup
-	for range min(4, len(instances)) {
+	// Lists come from the per-instance cache; a cold or slow upstream costs at
+	// most mcpToolsColdWait, in parallel with the others.
+	for range min(16, len(instances)) {
 		workers.Go(func() {
 			for index := range jobs {
 				definitions[index], _ = h.listMCPToolDefinitions(ctx, instances[index])
@@ -1501,13 +1509,13 @@ func (h *handler) mcpEntry(w http.ResponseWriter, r *http.Request) {
 			r = clone
 		}
 	}
-	if r.Header.Get("Authorization") == "" {
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, strings.TrimRight(h.deps.PublicURL, "/")))
-	}
 	if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") && strings.HasPrefix(fields[1], "acpm_") {
 		h.acpMCPGateway(w, r)
 		return
 	}
+	// RFC 9728: the metadata URL is derived from the endpoint the client used,
+	// so its `resource` matches that endpoint (per Space as well as /mcp).
+	w = &mcpChallengeWriter{ResponseWriter: w, challenge: mcpBearerChallenge(h.deps.PublicURL, r.URL.EscapedPath())}
 	httpx.Auth(h.deps)(http.HandlerFunc(h.mcpServer)).ServeHTTP(w, r)
 }
 
@@ -1584,29 +1592,68 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	if req.Method == "initialize" {
-		if sessionID != "" {
-			httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "initialize must not reuse a session"}})
+	// Dual-era endpoint: initialize selects session-based legacy semantics; a
+	// request carrying a modern protocol version is served statelessly.
+	reqParams, _ := req.Params.(map[string]any)
+	reqMeta, _ := reqParams["_meta"].(map[string]any)
+	_, hasModernMeta := reqMeta[mcpMetaProtocolVersion]
+	headerVersion := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version"))
+	modern := req.Method != "initialize" && (hasModernMeta || mcpIsModernVersion(headerVersion))
+	if modern {
+		if status, rpcErr := mcpModernRequestError(r, req.Method, reqParams); rpcErr != nil {
+			httpx.JSON(w, status, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": rpcErr})
 			return
 		}
-		params, _ := req.Params.(map[string]any)
-		caps, _ := params["capabilities"].(map[string]any)
-		_, elicit := caps["elicitation"].(map[string]any)
-		sessionID = h.createSpaceMCPSession(owner, elicit)
-		w.Header().Set("Mcp-Session-Id", sessionID)
-	} else if req.Method != "ping" && !h.validateSpaceMCPSession(sessionID, owner) {
-		httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "Invalid or missing session ID"}})
-		return
-	}
-	if req.Method == "notifications/initialized" {
-		w.WriteHeader(http.StatusAccepted)
-		return
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		// Sessions do not exist in this revision; server requests (elicitation)
+		// are never sent on a modern response stream.
+		sessionID = ""
+	} else {
+		if headerVersion != "" && req.Method != "initialize" && !mcpIsLegacyVersion(headerVersion) {
+			httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": mcpUnsupportedVersionError(headerVersion)})
+			return
+		}
+		if req.Method == "initialize" {
+			if sessionID != "" {
+				httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "initialize must not reuse a session"}})
+				return
+			}
+			caps, _ := reqParams["capabilities"].(map[string]any)
+			elicitation, hasElicitation := caps["elicitation"].(map[string]any)
+			_, form := elicitation["form"]
+			_, urlMode := elicitation["url"]
+			// An empty elicitation capability means form mode only.
+			sessionID = h.createSpaceMCPSession(owner, hasElicitation && (form || !urlMode))
+			if hasElicitation && urlMode {
+				h.mcpMu.Lock()
+				if sess, ok := h.mcpSessions[sessionID]; ok {
+					sess.ElicitURL = true
+					h.mcpSessions[sessionID] = sess
+				}
+				h.mcpMu.Unlock()
+			}
+			w.Header().Set("Mcp-Session-Id", sessionID)
+		} else if req.Method != "ping" && !h.validateSpaceMCPSession(sessionID, owner) {
+			httpx.JSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "Invalid or missing session ID"}})
+			return
+		}
+		if req.ID == nil {
+			// notifications/initialized, cancelled, roots changes, and any
+			// unknown notification are accepted and otherwise ignored.
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 	}
 	var relay *mcpCallRelay
 	reply := func(result any, rpcErr any) {
 		response := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if rpcErr != nil {
 			response["error"] = rpcErr
+		} else if modern {
+			response["result"] = mcpModernResult(req.Method, result)
 		} else {
 			response["result"] = result
 		}
@@ -1614,12 +1661,48 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 			_ = relay.emit(response)
 			return
 		}
-		httpx.JSON(w, 200, response)
+		status := http.StatusOK
+		if modern {
+			if e, _ := rpcErr.(map[string]any); e != nil && e["code"] == -32601 {
+				status = http.StatusNotFound
+			}
+		}
+		httpx.JSON(w, status, response)
+	}
+	if _, acp := acpMCPCallerFrom(r.Context()); modern && !acp && mcpInputCapable(req.Method) {
+		// Modern clients answer upstream input requests themselves (MRTR
+		// pass-through); see mcp_passthrough.go.
+		pass, err := h.mcpNewPassthrough(mcpPassthroughBinding{Tenant: p.TenantID, User: p.UserID, Key: p.APIKeyID, Agent: p.AgentID, Space: spaceID}, reqParams)
+		if err != nil {
+			reply(nil, map[string]any{"code": -32602, "message": err.Error()})
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), mcpPassthroughKey{}, pass))
+	}
+	inputReply := func(err error) bool {
+		if result, ok := mcpPassthroughReply(err); ok {
+			reply(result, nil)
+			return true
+		}
+		return false
 	}
 	switch req.Method {
 	case "initialize":
-		reply(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{"listChanged": true}, "resources": map[string]any{"subscribe": false, "listChanged": false}, "prompts": map[string]any{"listChanged": false}, "completions": map[string]any{}}, "serverInfo": map[string]any{"name": "zakura", "version": "go-rewrite"}}, nil)
+		requested, _ := reqParams["protocolVersion"].(string)
+		reply(map[string]any{"protocolVersion": mcpNegotiateLegacyVersion(requested), "capabilities": mcpServerCapabilities(), "serverInfo": mcpImplementationInfo()}, nil)
+	case "server/discover":
+		reply(mcpDiscoverResult(), nil)
+	case "subscriptions/listen":
+		if !modern {
+			reply(nil, map[string]any{"code": -32601, "message": "method not found"})
+			return
+		}
+		h.listenMCPSubscriptions(w, r, p, spaceID, req.ID, reqParams, 15*time.Second)
 	case "ping":
+		if modern {
+			reply(nil, map[string]any{"code": -32601, "message": "method not found"})
+			return
+		}
 		reply(map[string]any{}, nil)
 	case "tools/list":
 		exposed, e := h.exposedMCPTools(r, p, "", spaceID)
@@ -1734,6 +1817,9 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		}
 		result, e := h.callExposedMCPTool(r, p, spaceID, exposed, pms.Name, pms.Arguments)
 		if e != nil {
+			if inputReply(e) {
+				return
+			}
 			reply(nil, map[string]any{"code": -32602, "message": e.Error()})
 			return
 		}
@@ -1776,7 +1862,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 					}
 					item["uriTemplate"] = qualifyMCPResourceTemplate(instance.ID, template)
 				}
-				item["_meta"] = map[string]any{"instanceId": instance.ID, "providerId": instance.Ref}
+				mcpSetMeta(item, map[string]any{"instanceId": instance.ID, "providerId": instance.Ref})
 				items = append(items, item)
 			}
 		}
@@ -1799,6 +1885,9 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := h.authorizedMCPRPC(r, p, spaceID, instance, "resources/read", map[string]any{"uri": upstreamURI})
 		if err != nil {
+			if inputReply(err) {
+				return
+			}
 			reply(nil, map[string]any{"code": -32000, "message": err.Error()})
 			return
 		}
@@ -1830,7 +1919,7 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					item["name"] = slugify(instance.Ref) + "__" + local
-					item["_meta"] = map[string]any{"instanceId": instance.ID, "localName": local}
+					mcpSetMeta(item, map[string]any{"instanceId": instance.ID, "localName": local})
 					items = append(items, item)
 				}
 			}
@@ -1853,6 +1942,9 @@ func (h *handler) mcpServer(w http.ResponseWriter, r *http.Request) {
 			if ok {
 				result, err := h.authorizedMCPRPC(r, p, spaceID, instance, "prompts/get", map[string]any{"name": local, "arguments": params.Arguments})
 				if err != nil {
+					if inputReply(err) {
+						return
+					}
 					reply(nil, map[string]any{"code": -32000, "message": err.Error()})
 					return
 				}

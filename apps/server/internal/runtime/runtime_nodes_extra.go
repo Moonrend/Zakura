@@ -260,6 +260,18 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	var revision string
 	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
+	if _, dev := h.devRunnerControlURL(); token == "" && dev {
+		rotated, err := h.rotateDevRunnerToken(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
+		if errors.Is(err, errDevRunnerConnected) {
+			installFailure(w, http.StatusConflict, codeRunnerDevReconnect, "这台设备已连接过，请用原命令重新启动本地代理，或删除后重新添加")
+			return
+		}
+		if err != nil {
+			installFailure(w, http.StatusConflict, "runner_install_changed", "device or installation changed; reload installation information")
+			return
+		}
+		token = rotated
+	}
 	if token == "" {
 		s, ok := h.installSnapshot(w, r)
 		if !ok {
@@ -332,7 +344,13 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	pkg := map[string]any{"compose": "", "filename": "install.sh", "script": "", "dockerRun": "", "enableTailscale": enableTailscale, "tsHostname": tsHostname, "slug": slug, "hasAuthKey": enableTailscale, "meshConnected": enableTailscale, "needsReinstall": false}
 	control, server, ok := h.runnerInstallURLs()
 	if !ok {
-		return pkg // No legacy HTTP command, even in local development.
+		// No HTTP installer script. A loopback dev server still accepts runner
+		// tokens over plain HTTP, so offer a from-source command instead.
+		if dev, isDev := h.devRunnerControlURL(); isDev && strings.HasPrefix(token, "rnr_") && !enableTailscale {
+			pkg["mode"], pkg["nodeId"], pkg["devToken"] = "dev", id, token
+			pkg["devCommand"] = devRunnerCommand(dev, id, kind, token)
+		}
+		return pkg
 	}
 	base := control + "/api/runtime-nodes/" + url.PathEscape(id)
 	shURL, psURL := base+"/install.sh"+query, base+"/install.ps1?kind="+kind

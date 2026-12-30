@@ -94,8 +94,16 @@ func TestACPWarmDomain(t *testing.T) {
 	files[0] = 0
 	image = "sha256:" + strings.Repeat("b", 64)
 	changed("digest")
-	if !p.put(slot) || p.put(&acpShell{key: slot.key}) || p.put(get()) {
+	if !p.put(slot) || p.put(&acpShell{key: slot.key}) {
 		t.Fatal("slot bound violated")
+	}
+	// A full pool keeps the most recent domain (e.g. the latest project).
+	other := get()
+	if !p.put(other) || len(p.idle) != 1 || p.take(slot.key) != nil || p.take(other.key) != other {
+		t.Fatal("LRU did not evict the oldest slot")
+	}
+	if !p.put(slot) {
+		t.Fatal("cannot park after eviction")
 	}
 	var hits atomic.Int32
 	var wg sync.WaitGroup

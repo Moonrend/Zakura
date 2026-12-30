@@ -1,13 +1,12 @@
 "use client";
 
-import { Card } from "@/components/ui/card";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { X } from "lucide-react";
 import { api, setSession } from "@/lib/api";
 import { defaultChatHref } from "@/lib/default-chat-mode";
 import { isSafeInternalPath } from "@/lib/safe-url";
+import { AuthScreen, secondFactorHref, takeLoginNext } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -41,17 +40,14 @@ function CallbackInner() {
           mfaTicket?: string;
           methods?: string[];
           mfaEnrollmentRequired?: boolean;
+          mfaEnrollmentTicket?: string;
         }>(`/api/auth/oauth/${encodeURIComponent(provider)}/callback`, {
           method: "POST",
           json: { code, state },
         });
-        if (res.mfaRequired && res.mfaTicket) {
-          router.replace(
-            `/login?mfa_ticket=${encodeURIComponent(res.mfaTicket)}&mfa_methods=${encodeURIComponent(res.methods?.join(",") ?? "")}`,
-          );
-          return;
-        } else if (res.mfaEnrollmentRequired) {
-          setError("该账号需要先完成双因素认证初始化，请用已配置的登录方式在设置中启用。");
+        const handoff = secondFactorHref(res);
+        if (handoff) {
+          router.replace(handoff);
           return;
         }
         if (!res.session) {
@@ -64,9 +60,10 @@ function CallbackInner() {
             ? "/onboarding"
             : defaultChatHref(res.tenant?.onboardingSteps);
         const next =
-          res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
+          takeLoginNext() ??
+          (res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
             ? res.next
-            : fallback;
+            : fallback);
         router.replace(next);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -75,24 +72,22 @@ function CallbackInner() {
   }, [params, provider, router]);
 
   if (!error) {
-    // 成功路径：静默加载，浏览器进度条已足够反馈
-    return <PageLoading />;
+    return (
+      <AuthScreen
+        title="正在登录"
+        description={<span role="status" className="wait-reveal">正在完成登录…</span>}
+      >
+        {null}
+      </AuthScreen>
+    );
   }
 
   return (
-    <div className="grid min-h-svh place-items-center p-6">
-      <Card className="w-full max-w-sm items-center px-5 text-center animate-in-page">
-        <div className="flex items-center justify-center">
-          <div className="flex size-10 items-center justify-center rounded-lg border border-destructive/30 text-destructive">
-            <X className="size-4" />
-          </div>
-        </div>
-        <p className="text-sm text-muted-foreground">{error}</p>
-        <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/login" />}>
-          返回登录
-        </Button>
-      </Card>
-    </div>
+    <AuthScreen title="登录未完成" description={error}>
+      <Button className="w-full" render={<Link href="/login" />}>
+        返回登录
+      </Button>
+    </AuthScreen>
   );
 }
 

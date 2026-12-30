@@ -16,6 +16,7 @@ import type {
   CloudAgentEvent,
 } from "@zakura/shared";
 import { describeAcpRuntimeError } from "@/lib/acp-auth-errors";
+import { describeAcpRuntimeFailure, type AcpStartAction } from "@/lib/acp-start-errors";
 import {
   SESSION_KIND_LABELS,
   type ChatModelOption,
@@ -135,6 +136,13 @@ export function matchesVisibleKinds(
   return visibleKinds.includes(session.kind);
 }
 
+/** 默认标题（含旧版「ACP · X」）统一显示为「新对话」；库里存的标题不变。 */
+export function displaySessionTitle(title: string | null | undefined): string {
+  const t = title?.trim() ?? "";
+  if (!t || t === "New conversation" || t === "新对话" || t.startsWith("ACP · ")) return "新对话";
+  return t;
+}
+
 export type SessionKindBadge = {
   variant: "acp" | "delegate" | "subagent" | "bot" | "automation" | "system" | "gateway";
   label: string;
@@ -160,7 +168,7 @@ export function resolveSessionKindBadge(
     return {
       variant: "acp",
       label: runtimeLabel,
-      tooltip: runtimeLabel === "ACP" ? "ACP 对话" : `ACP · ${runtimeLabel}`,
+      tooltip: runtimeLabel === "ACP" ? "ACP 对话" : `${runtimeLabel}（ACP）`,
     };
   }
   if (session.kind === "delegate") {
@@ -384,7 +392,20 @@ export function buildContextWindowInfo(
         ? estimateTokensFromChars(compactionPayload.afterChars)
         : 0;
 
+  // An ACP Agent reports the conversation's running cost with its usage.
+  let cost: ContextWindowInfo["cost"];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type !== "run_log") continue;
+    const raw = (ev.payload as { data?: { cost?: { amount?: unknown; currency?: unknown } } }).data?.cost;
+    if (raw && typeof raw.amount === "number" && Number.isFinite(raw.amount) && typeof raw.currency === "string" && raw.currency) {
+      cost = { amount: raw.amount, currency: raw.currency };
+      break;
+    }
+  }
+
   return {
+    cost,
     usedTokens: Math.max(0, Math.round(usedTokens)),
     limitTokens,
     ratio: limitTokens > 0 ? usedTokens / limitTokens : 0,
@@ -427,6 +448,39 @@ export type ChatAcpAuthStatus = Omit<
   availableCommands?: ChatAcpCommand[];
 };
 
+export type AcpConfinedReason = "host_workspace" | "custom_command" | "runner_update_required" | "docker_update_required";
+export type AcpAuthStatus = { state: "authenticated" | "unauthenticated" | "unknown"; accounts: Array<{ label: string; active: boolean }> };
+export type AcpSpeed =
+  | { type: "select"; currentId?: string; available: Array<{ id: string; name: string }>; configId: string }
+  | { type: "boolean"; current: boolean; configId: string };
+
+const CONFINED_REASONS = new Set(["host_workspace", "custom_command", "runner_update_required", "docker_update_required"]);
+
+export function parseAcpAuthStatus(raw: unknown): AcpAuthStatus | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const v = raw as { state?: unknown; accounts?: unknown };
+  const state = v.state === "authenticated" || v.state === "unauthenticated" ? v.state : "unknown";
+  const accounts = Array.isArray(v.accounts)
+    ? v.accounts.flatMap((a) => {
+        const account = a as { label?: unknown; active?: unknown } | null;
+        return account && typeof account.label === "string" && account.label.trim()
+          ? [{ label: account.label.trim(), active: account.active === true }]
+          : [];
+      })
+    : [];
+  return { state, accounts };
+}
+
+export function parseAcpSpeed(raw: unknown): AcpSpeed | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const v = raw as { type?: unknown; configId?: unknown; current?: unknown; currentId?: unknown; available?: unknown };
+  if (typeof v.configId !== "string" || !v.configId) return undefined;
+  if (v.type === "boolean") return { type: "boolean", current: v.current === true, configId: v.configId };
+  const available = normalizeAcpOptionList(v.available);
+  if (!available.length) return undefined;
+  return { type: "select", currentId: typeof v.currentId === "string" ? v.currentId : available[0]!.id, available, configId: v.configId };
+}
+
 export type ChatAcpRuntimeView = {
   state?: ChatAcpAuthStatus["state"];
   authMethods?: ChatAcpAuthMethod[];
@@ -435,6 +489,20 @@ export type ChatAcpRuntimeView = {
   mcpReconnectRequired?: boolean;
   mcpGrantExpired?: boolean;
   error?: string;
+  /** Stable code of the start failure (acp_login_required, …), when the server sent one. */
+  errorCode?: string;
+  /** Raw server text behind the error, for a tooltip only. */
+  errorDetail?: string;
+  /** Started without its MCP tools (mcpAttached false): the Chinese warning to show. */
+  mcpWarning?: string;
+  /** The Agent sees only its project directory (false: host-mode Space or a command-only agent). */
+  confined?: boolean;
+  /** Why a project conversation still sees the whole workspace. */
+  confinedReason?: AcpConfinedReason;
+  /** Sign-in state before the first prompt (auth/status). */
+  authStatus?: AcpAuthStatus;
+  /** The Agent's speed option: a select or a 快速 toggle. */
+  speed?: AcpSpeed;
   modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
   availableCommands?: ChatAcpCommand[];
   models?: {
@@ -495,7 +563,18 @@ export function normalizeAcpCommands(raw: unknown): ChatAcpCommand[] | undefined
 
 export function mergeAcpRuntime(
   prev: ChatAcpRuntimeView | null,
-  next: Partial<ChatAcpAuthStatus> & { configOptions?: unknown },
+  next: Partial<ChatAcpAuthStatus> & {
+    configOptions?: unknown;
+    code?: unknown;
+    errorDetail?: unknown;
+    mcpWarning?: unknown;
+    mcpAttached?: unknown;
+    confined?: unknown;
+    confinedReason?: unknown;
+    authStatus?: unknown;
+    speed?: unknown;
+    projectSwitch?: unknown;
+  },
   opts?: { authoritative?: boolean },
 ): ChatAcpRuntimeView {
   const nextModesAvail = normalizeAcpOptionList(next.modes?.available);
@@ -542,7 +621,8 @@ export function mergeAcpRuntime(
       ? parsedCommands
       : prev?.availableCommands;
 
-  const nextIsHealthy = next.state === "idle" || next.state === "active";
+  // A close for a project switch is planned: not an error, not a disconnect.
+  const nextIsHealthy = next.state === "idle" || next.state === "active" || Boolean(next.projectSwitch);
   const error = nextIsHealthy
     ? undefined
     : next.error !== undefined
@@ -554,10 +634,45 @@ export function mergeAcpRuntime(
         ? undefined
         : prev?.error;
 
+  // The code and detail belong to the error they came with.
+  const fresh = next.error !== undefined;
+  const errorCode = !error
+    ? undefined
+    : fresh
+      ? (typeof next.code === "string" && next.code ? next.code : undefined)
+      : prev?.errorCode;
+  const errorDetail = !error
+    ? undefined
+    : fresh
+      ? (typeof next.errorDetail === "string" && next.errorDetail.trim() ? next.errorDetail.trim() : undefined)
+      : prev?.errorDetail;
+  // A degraded start stays visible while MCP isn't attached; an authoritative
+  // snapshot without the warning (or attached again) clears it.
+  const mcpWarning = next.mcpAttached === true
+    ? undefined
+    : typeof next.mcpWarning === "string" && next.mcpWarning.trim()
+      ? next.mcpWarning.trim()
+      : opts?.authoritative && next.mcpAttached !== false
+        ? undefined
+        : prev?.mcpWarning;
+
   return {
     ...prev,
     ...(next.state !== undefined ? { state: next.state } : {}),
     error,
+    errorCode,
+    errorDetail,
+    mcpWarning,
+    confined: typeof next.confined === "boolean" ? next.confined : prev?.confined,
+    // The reason only applies while unconfined; a confined snapshot clears it.
+    confinedReason: typeof next.confined === "boolean"
+      ? (!next.confined && typeof next.confinedReason === "string" && CONFINED_REASONS.has(next.confinedReason)
+          ? (next.confinedReason as AcpConfinedReason)
+          : undefined)
+      : prev?.confinedReason,
+    authStatus: next.authStatus !== undefined ? parseAcpAuthStatus(next.authStatus) : prev?.authStatus,
+    // A snapshot without speed (authoritative) means the Agent has none.
+    speed: next.speed !== undefined ? parseAcpSpeed(next.speed) : opts?.authoritative && next.state !== undefined ? undefined : prev?.speed,
     ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
     ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
     routeWarning: next.routeWarning !== undefined || opts?.authoritative
@@ -576,7 +691,15 @@ export function mergeAcpRuntime(
   };
 }
 
-export type AcpComposerBar = { text: string; needsLogin: boolean; failed: boolean };
+export type AcpComposerBar = {
+  text: string;
+  needsLogin: boolean;
+  failed: boolean;
+  /** Server text behind a failure, for a tooltip; never the visible sentence. */
+  detail?: string;
+  /** The one action a coded failure offers besides 重试 (acp-start-errors). */
+  action?: AcpStartAction | null;
+};
 
 /**
  * The bar above the composer only asks for what the user must do: sign in, or
@@ -588,12 +711,33 @@ export function acpComposerBar(
   opts: { label: string; detail?: string | null; signingIn?: boolean; reconnectError?: string | null },
 ): AcpComposerBar | null {
   const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required");
-  const failure = opts.reconnectError
-    ?? (runtime?.state === "error" && !needsLogin ? describeAcpRuntimeError(runtime.error ?? "") : null);
+  const startFailed = runtime?.state === "error" && !needsLogin;
+  // A coded failure gets its mapped sentence. Without a code, only errors we
+  // recognize are spelled out; other server text stays in the tooltip.
+  let failure: string | null = null;
+  let detail: string | undefined;
+  let action: AcpStartAction | null | undefined;
+  if (opts.reconnectError) {
+    failure = `Agent 启动失败：${opts.reconnectError}`;
+  } else if (startFailed) {
+    const raw = runtime?.error?.trim() ?? "";
+    if (runtime?.errorCode) {
+      const mapped = describeAcpRuntimeFailure({ code: runtime.errorCode, error: raw, errorDetail: runtime.errorDetail });
+      failure = mapped.message;
+      detail = mapped.detail;
+      action = mapped.action;
+    } else {
+      const recognized = raw ? describeAcpRuntimeError(raw) : "";
+      failure = recognized && recognized !== raw ? `Agent 启动失败：${recognized}` : "Agent 启动失败";
+      detail = runtime?.errorDetail ?? (raw && recognized === raw ? raw : undefined);
+    }
+  }
   const text = opts.detail
     || (opts.signingIn || needsLogin ? `${opts.label} 需要登录` : null)
-    || (failure === null ? null : failure ? `Agent 启动失败：${failure}` : "Agent 启动失败");
-  return text ? { text, needsLogin, failed: failure !== null } : null;
+    || failure;
+  return text
+    ? { text, needsLogin, failed: failure !== null, ...(detail ? { detail } : {}), ...(action !== undefined ? { action } : {}) }
+    : null;
 }
 
 export function shouldReportAcpStartupError(

@@ -930,15 +930,25 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		IsShared                                bool `json:"isShared"`
 		EnableTailscale                         bool `json:"enableTailscale"`
 	}
-	if httpx.DecodeJSON(r, &b) != nil || b.Name == "" {
-		httpx.Error(w, 400, "name required")
+	if httpx.DecodeJSON(r, &b) != nil {
+		runtimeNodeError(w, http.StatusBadRequest, codeRuntimeNodeNameRequired, "请填写设备名称")
 		return
 	}
-	if b.Slug == "" {
-		b.Slug = slugify(b.Name)
+	b.Name, b.Slug = strings.TrimSpace(b.Name), strings.TrimSpace(b.Slug)
+	if b.Name == "" {
+		runtimeNodeError(w, http.StatusBadRequest, codeRuntimeNodeNameRequired, "请填写设备名称")
+		return
+	}
+	explicitSlug := b.Slug != ""
+	if explicitSlug && (len(b.Slug) > runtimeNodeSlugMax || !runtimeNodeSlugPattern.MatchString(b.Slug)) {
+		runtimeNodeError(w, http.StatusBadRequest, codeRuntimeNodeSlugInvalid, "设备标识只能包含小写字母、数字和连字符")
+		return
 	}
 	if b.Kind == "" {
 		b.Kind = "computer"
+	}
+	if !explicitSlug {
+		b.Slug = runtimeNodeSlugBase(b.Name, b.Kind)
 	}
 	if b.Kind != "computer" && b.Kind != "server" || b.StorageRoot != "" {
 		httpx.Error(w, http.StatusBadRequest, "runtime nodes must use the managed Agent installation")
@@ -949,6 +959,10 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.IsShared && !p.IsPlatformAdmin {
 		httpx.Error(w, 403, "platform admin required for shared nodes")
+		return
+	}
+	if h.runnerEnrollmentUnavailable() {
+		runtimeNodeError(w, http.StatusServiceUnavailable, codeRunnerListenerMissing, "服务器未配置设备接入地址，请设置 ZAKURA_RUNNER_URL 和 ZAKURA_RUNNER_CA_FILE 后重启")
 		return
 	}
 	now := h.store.now()
@@ -967,14 +981,22 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	if b.Endpoint != "" {
 		rn.Endpoint = &b.Endpoint
 	}
-	if e = h.deps.Gorm.WithContext(r.Context()).Create(&rn).Error; e != nil {
-		statusErr(w, e)
+	if e = h.insertRuntimeNode(r.Context(), &rn, explicitSlug); e != nil {
+		if errors.Is(e, errRuntimeNodeSlugTaken) {
+			runtimeNodeError(w, http.StatusConflict, codeRuntimeNodeSlugTaken, e.Error())
+			return
+		}
+		logRuntimeNodeError("runtime node create failed", e)
+		runtimeNodeError(w, http.StatusInternalServerError, codeRuntimeNodeCreateFailed, "创建设备失败，请稍后重试")
 		return
 	}
 	if h.deps.DeviceIssuer != nil {
 		token, e = h.issueRunnerGrant(r.Context(), p, id)
 		if e != nil {
-			statusErr(w, e)
+			// Never leave a device that has no way to obtain an install grant.
+			_ = h.deps.Gorm.WithContext(context.WithoutCancel(r.Context())).Where("tenant_id=? AND id=? AND connection_generation=0 AND last_seen_at IS NULL", p.TenantID, id).Delete(&models.RuntimeNode{}).Error
+			logRuntimeNodeError("runtime node install grant failed", e)
+			runtimeNodeError(w, http.StatusInternalServerError, codeRuntimeNodeInstallFailed, "无法生成设备安装授权，请稍后重试")
 			return
 		}
 	} else {

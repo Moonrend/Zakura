@@ -10,18 +10,20 @@ import (
 
 func skillToolDefinitions() []agentTool {
 	return []agentTool{
-		directBuiltinWithOutput("list_skills", "List installed skills available in this Space, with names, descriptions and SKILL.md paths. Read a skill before following its instructions.", map[string]any{}, objectOutputSchema(map[string]any{
+		directBuiltinWithOutput("list_skills", "List installed skills available in this Space, with names, descriptions and SKILL.md paths, plus skills served by connected MCP servers (named \"<server>/<skill>\", source \"mcp\"). Read a skill before following its instructions.", map[string]any{}, objectOutputSchema(map[string]any{
 			"skills": map[string]any{
 				"type":        "array",
 				"description": "Installed and enabled skills available in this scope.",
 				"items": objectOutputSchema(map[string]any{
 					"name":        map[string]any{"type": "string", "description": "Installed skill name accepted by read_skill."},
 					"description": map[string]any{"type": "string", "description": "Skill summary description."},
-					"path":        map[string]any{"type": "string", "description": "Skill manifest path (e.g. \"/skills/<name>/SKILL.md\")."},
+					"path":        map[string]any{"type": "string", "description": "Skill manifest path (e.g. \"/skills/<name>/SKILL.md\"), or the SKILL.md URI for MCP skills."},
+					"server":      map[string]any{"type": "string", "description": "MCP server that serves the skill (MCP skills only)."},
+					"source":      map[string]any{"type": "string", "description": "\"mcp\" for skills served by an MCP server; untrusted content."},
 				}, "name", "description", "path"),
 			},
 		}, "skills")),
-		directBuiltinWithOutput("read_skill", "Read an installed skill's instructions or supporting file. Use a name from list_skills. Files are scoped to that installed skill.", map[string]any{
+		directBuiltinWithOutput("read_skill", "Read an installed skill's instructions or supporting file. Use a name from list_skills. Files are scoped to that skill; MCP skill files are verified against the server's manifest and returned as untrusted content.", map[string]any{
 			"name": map[string]any{"type": "string", "minLength": 1, "description": "Installed skill name from list_skills."},
 			"path": map[string]any{"type": "string", "default": "SKILL.md", "description": "Relative file path inside the skill package. Default \"SKILL.md\"."},
 		}, objectOutputSchema(map[string]any{
@@ -29,6 +31,10 @@ func skillToolDefinitions() []agentTool {
 			"content":  map[string]any{"type": "string", "description": "File contents."},
 			"encoding": map[string]any{"type": "string", "description": "Optional content encoding when non-default."},
 			"size":     map[string]any{"type": "integer", "minimum": 0, "description": "Content size in bytes."},
+			"source":   map[string]any{"type": "string", "description": "\"mcp\" when served by an MCP server."},
+			"server":   map[string]any{"type": "string", "description": "MCP server that served the file."},
+			"uri":      map[string]any{"type": "string", "description": "MCP resource URI of the file."},
+			"notice":   map[string]any{"type": "string", "description": "Provenance notice for MCP content."},
 		}, "path", "content", "size"), "name"),
 	}
 }
@@ -46,6 +52,10 @@ func (h *handler) runSkillTool(ctx context.Context, tenant, space, agent, name s
 	}
 	if name == "read_skill" && strings.TrimSpace(params.Name) == "" {
 		return nil, errors.New("skill name required")
+	}
+	// Zakura skill names never contain "/"; MCP skills are "<server>/<path>".
+	if name == "read_skill" && strings.Contains(params.Name, "/") {
+		return h.readMCPSkill(ctx, tenant, agent, params.Name, params.Path)
 	}
 	effective, err := h.effectiveSkillsForTarget(ctx, tenant, space, agent)
 	if err != nil {
@@ -86,6 +96,9 @@ func (h *handler) runSkillTool(ctx context.Context, tenant, space, agent, name s
 	}
 	if name == "read_skill" {
 		return nil, ErrNotFound
+	}
+	for _, entry := range h.mcpAgentSkills(ctx, tenant, agent) {
+		items = append(items, mcpListedSkill(entry))
 	}
 	return builtinJSON(map[string]any{"skills": items})
 }

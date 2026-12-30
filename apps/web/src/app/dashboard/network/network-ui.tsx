@@ -1,10 +1,9 @@
 "use client";
 
-import { SettingsHeader } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsLoadError } from "@/components/settings-shell";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { safeConnectionText as networkMessage } from "@/lib/connection-text";
 import { useMe } from "@/components/me-context";
-import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
 export function useNetworkAdmin() {
@@ -12,21 +11,19 @@ export function useNetworkAdmin() {
   return me.role === "owner" || me.role === "admin" || me.isPlatformAdmin === true;
 }
 
-export function NetworkPage({ title, actions, children }: {
+export function NetworkPage({ title, description, actions, children }: {
   title: string;
+  description?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <div className="settings-page min-w-0 text-sm [overflow-wrap:anywhere]">
-      <SettingsHeader title={title} actions={actions} />
+    <PageShell width="narrow">
+      <PageHeader title={title} description={description} actions={actions} />
       {children}
-    </div>
+    </PageShell>
   );
 }
-
-export const buttonClass = "h-9 px-3 font-normal md:h-8";
-export const inputClass = "h-9 px-3";
 
 export const providerNames = new Map([
   ["cloudflare-named", "Cloudflare Tunnel"],
@@ -38,7 +35,7 @@ export const providerNames = new Map([
 
 export { networkMessage };
 
-export function useNetworkData<T>(fetchData: () => Promise<T>) {
+export function useNetworkData<T>(fetchData: () => Promise<T>, label = "数据") {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -63,10 +60,7 @@ export function useNetworkData<T>(fetchData: () => Promise<T>) {
   }, [load]);
 
   const feedback = error ? (
-    <div role="alert" className="flex flex-wrap items-center gap-3 py-3">
-      <p className="min-w-0 flex-1">{error}</p>
-      <Button className={buttonClass} variant="outline" onClick={() => void load()}>重试</Button>
-    </div>
+    <SettingsLoadError label={label} error={error} onRetry={() => void load()} />
   ) : loading && !data ? <PageLoading /> : null;
 
   return { data, setData, load, loading, feedback };

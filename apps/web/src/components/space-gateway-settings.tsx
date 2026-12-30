@@ -1,18 +1,14 @@
 "use client";
 
-import { safeConnectionText } from "@/lib/connection-text";
-
-import { SpaceSettingsSection } from "@/components/space-settings-section";
-
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { safeConnectionText } from "@/lib/connection-text";
 import { api } from "@/lib/api";
 import type { SaveStatus } from "@/hooks/use-auto-save";
 import {
   SettingsRow,
   SettingsSaveIndicator,
+  SettingsSection,
 } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,8 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Textarea } from "@/components/ui/textarea";
-
-const FLUID_EASE = [0.32, 0.72, 0, 1] as const;
+import { Tooltip } from "@/components/ui/tooltip";
 
 type ModelMapRow = { id: string; from: string; to: string };
 type GatewayConfig = {
@@ -51,6 +46,7 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   const [defaultsDraft, setDefaultsDraft] = useState("");
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
+  const [defaultsError, setDefaultsError] = useState("");
 
   useEffect(() => {
     return () => {
@@ -85,7 +81,6 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
     const message = safeConnectionText(err);
     setSaveError(message);
     setSaveStatus("error");
-    toast.error(message);
   }
 
   useEffect(() => {
@@ -158,11 +153,18 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
   }
 
   async function saveDefaults() {
-    setSavingDefaults(true);
-    markSaving();
+    let value: unknown;
     try {
       const trimmed = defaultsDraft.trim();
-      const value = trimmed ? JSON.parse(trimmed) : null;
+      value = trimmed ? JSON.parse(trimmed) : null;
+    } catch {
+      setDefaultsError("不是有效的 JSON。");
+      return;
+    }
+    setSavingDefaults(true);
+    setDefaultsError("");
+    markSaving();
+    try {
       await api(`/api/spaces/${spaceId}/gateway/config`, {
         method: "PUT",
         json: { gatewayRequestDefaults: value },
@@ -172,145 +174,115 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
       setDefaultsDraft(normalized);
       setDefaultsOpen(false);
       markSaved();
-      toast.success("请求默认参数已保存");
     } catch (err) {
       markSaveError(err);
+      setDefaultsError(safeConnectionText(err));
     } finally {
       setSavingDefaults(false);
     }
   }
 
-  if (loading) return <PageLoading />;
+  if (loading) return <PageLoading rows={2} />;
   if (error) {
     return (
-      <p role="alert" className="text-sm text-muted-foreground">
-        模型设置加载失败：{error}
+      <p role="alert" className="text-body text-destructive">
+        网关设置加载失败：{error}
       </p>
     );
   }
 
+  const configuredDefaults = defaults.trim()
+    ? Object.keys(JSON.parse(defaults) as Record<string, unknown>).join("、")
+    : "";
+
   return (
     <>
-      <SpaceSettingsSection
+      <SettingsSection
         title="网关模型"
-        action={saveStatus !== "idle" && <SettingsSaveIndicator status={saveStatus} error={saveError} />}
+        description="只影响通过 AI Gateway 发来的请求。"
+        action={<SettingsSaveIndicator status={saveStatus} error={saveError} />}
       >
-        <SettingsRow label="网关请求参数">
+        <SettingsRow
+          label="请求默认参数"
+          description={configuredDefaults ? `已为 ${configuredDefaults} 设置默认参数。` : "按协议补充客户端未传入的参数。"}
+        >
           <Button
             type="button"
-            size="sm"
-            variant="outline"
+            size="compact"
+            variant="secondary"
             onClick={() => {
               setDefaultsDraft(defaults);
+              setDefaultsError("");
               setDefaultsOpen(true);
             }}
           >
-            默认请求参数
+            编辑
           </Button>
         </SettingsRow>
 
-        <div className="space-y-3 rounded-xl bg-surface-2 p-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-sm font-medium text-foreground">
-                模型名转发
-              </div>
-              <p className="text-xs text-muted-foreground">
-                未匹配时使用客户端请求的模型名。
-              </p>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={savingMap}
-              onClick={() => {
-                setMapRows((rows) => [
-                  ...rows,
-                  { id: crypto.randomUUID(), from: "", to: "" },
-                ]);
-              }}
-            >
-              <Plus className="size-3.5" />
-              添加映射
-            </Button>
-          </div>
-
-          <AnimatePresence initial={false}>
-            {mapRows.length > 0 ? (
-              <motion.div
-                key="gateway-map-list"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2, ease: FLUID_EASE }}
-                className="overflow-hidden"
+        <SettingsRow label="模型名转发" description="把客户端请求的模型名换成实际模型。未匹配时使用原名。">
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            leadingIcon={Plus}
+            disabled={savingMap}
+            onClick={() => {
+              setMapRows((rows) => [
+                ...rows,
+                { id: crypto.randomUUID(), from: "", to: "" },
+              ]);
+            }}
+          >
+            添加转发
+          </Button>
+        </SettingsRow>
+        {mapRows.map((row) => (
+          <div key={row.id} className="flex items-center gap-2">
+            <Input
+              aria-label="客户端模型名"
+              value={row.from}
+              placeholder="客户端模型名"
+              className="min-w-0 flex-1 font-mono"
+              onChange={(event) =>
+                updateRow(row.id, { from: event.target.value })
+              }
+              onBlur={() => void saveMap(mapRowsRef.current)}
+            />
+            <span aria-hidden="true" className="shrink-0 text-caption text-muted-foreground">
+              转为
+            </span>
+            <Input
+              aria-label="实际模型名"
+              value={row.to}
+              placeholder="实际模型名"
+              className="min-w-0 flex-1 font-mono"
+              onChange={(event) =>
+                updateRow(row.id, { to: event.target.value })
+              }
+              onBlur={() => void saveMap(mapRowsRef.current)}
+            />
+            <Tooltip content="删除转发">
+              <Button
+                type="button"
+                size="icon-compact"
+                variant="ghost"
+                disabled={savingMap}
+                aria-label="删除转发"
+                onClick={() => {
+                  const next = mapRowsRef.current.filter(
+                    (item) => item.id !== row.id,
+                  );
+                  setMapRows(next);
+                  void saveMap(next);
+                }}
               >
-                <div className="space-y-2">
-                  <AnimatePresence initial={false}>
-                    {mapRows.map((row) => (
-                      <motion.div
-                        key={row.id}
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: "auto", opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.18, ease: FLUID_EASE }}
-                        className="overflow-hidden"
-                      >
-                        <div className="flex items-center gap-2 py-0.5">
-                          <Input
-                            aria-label="客户端模型名"
-                            value={row.from}
-                            placeholder="客户端模型名"
-                            className="min-w-0 flex-1 bg-background text-sm"
-                            onChange={(event) =>
-                              updateRow(row.id, { from: event.target.value })
-                            }
-                            onBlur={() => void saveMap(mapRowsRef.current)}
-                          />
-                          <span
-                            aria-hidden="true"
-                            className="shrink-0 text-xs text-muted-foreground"
-                          >
-                            →
-                          </span>
-                          <Input
-                            aria-label="实际模型名"
-                            value={row.to}
-                            placeholder="实际模型名"
-                            className="min-w-0 flex-1 bg-background text-sm"
-                            onChange={(event) =>
-                              updateRow(row.id, { to: event.target.value })
-                            }
-                            onBlur={() => void saveMap(mapRowsRef.current)}
-                          />
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            disabled={savingMap}
-                            aria-label="删除转发"
-                            className="shrink-0 text-muted-foreground hover:text-destructive"
-                            onClick={() => {
-                              const next = mapRowsRef.current.filter(
-                                (item) => item.id !== row.id,
-                              );
-                              setMapRows(next);
-                              void saveMap(next);
-                            }}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </div>
-                      </motion.div>
-                    ))}
-                  </AnimatePresence>
-                </div>
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </div>
-      </SpaceSettingsSection>
+                <Trash2 />
+              </Button>
+            </Tooltip>
+          </div>
+        ))}
+      </SettingsSection>
 
       <Dialog
         open={defaultsOpen}
@@ -318,28 +290,29 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
           if (!savingDefaults) setDefaultsOpen(open);
         }}
       >
-        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
+        <DialogContent size="lg">
           <DialogHeader>
-            <DialogTitle>协议请求默认参数</DialogTitle>
+            <DialogTitle>请求默认参数</DialogTitle>
             <DialogDescription>
-              按 chat、responses、messages 分别设置 JSON
-              默认参数。客户端显式传入的参数优先；留空保存可清除默认值。
+              按 chat、responses、messages 分别设置 JSON 默认参数。客户端显式传入的参数优先；留空保存可清除默认值。
             </DialogDescription>
           </DialogHeader>
           <Textarea
-            aria-label="协议请求默认参数 JSON"
+            aria-label="请求默认参数 JSON"
             rows={7}
-            className="font-mono text-xs"
+            className="font-mono"
             value={defaultsDraft}
+            aria-invalid={Boolean(defaultsError) || undefined}
             onChange={(event) => setDefaultsDraft(event.target.value)}
             placeholder={
               '{\n  "chat": { "response_format": { "type": "json_object" } },\n  "responses": { "text": { "format": { "type": "json_object" } } }\n}'
             }
           />
+          {defaultsError ? <p role="alert" className="mt-2 text-caption text-destructive">{defaultsError}</p> : null}
           <DialogFooter>
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               disabled={savingDefaults}
               onClick={() => setDefaultsOpen(false)}
             >
@@ -347,10 +320,10 @@ export function SpaceGatewaySettings({ spaceId }: { spaceId: string }) {
             </Button>
             <Button
               type="button"
-              disabled={savingDefaults}
+              loading={savingDefaults}
               onClick={() => void saveDefaults()}
             >
-              {savingDefaults ? "保存中…" : "保存"}
+              保存
             </Button>
           </DialogFooter>
         </DialogContent>

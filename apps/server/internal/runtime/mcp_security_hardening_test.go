@@ -22,6 +22,11 @@ func TestMCPUpstreamOAuthServerSideStateCookieBindingAndReplay(t *testing.T) {
 	var tokenCalls atomic.Int32
 	var gotVerifier, gotClientSecret string
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			// MCP endpoint probe and RFC 9728/8414 discovery: nothing published.
+			http.NotFound(w, r)
+			return
+		}
 		tokenCalls.Add(1)
 		_ = r.ParseForm()
 		gotVerifier = r.Form.Get("code_verifier")

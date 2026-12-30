@@ -92,11 +92,9 @@ export function FaviconStack({
  */
 export function WebSourceChip({
   source,
-  index = 0,
   className,
 }: {
   source: WebSource;
-  index?: number;
   className?: string;
 }) {
   const label = source.title && source.title !== source.domain ? source.title : source.domain;
@@ -106,9 +104,8 @@ export function WebSourceChip({
       target="_blank"
       rel="noreferrer"
       title={`${source.title || source.domain}\n${source.url}`}
-      style={{ animationDelay: `${Math.min(index, 9) * 26}ms` }}
       className={cn(
-        "animate-rise inline-flex max-w-[16rem] items-center gap-1.5 rounded-full border border-border/60 bg-background py-[3px] pr-2.5 pl-[3px] text-[11.5px] text-muted-foreground",
+        "inline-flex max-w-[16rem] items-center gap-1.5 rounded-full border border-border/60 bg-background py-[3px] pr-2.5 pl-[3px] text-[11.5px] text-muted-foreground",
         "transition-[background-color,border-color,color] duration-150 ease-out-soft",
         "hover:border-border hover:bg-muted/60 hover:text-foreground",
         className,
@@ -132,7 +129,7 @@ export function WebSourceChips({
   return (
     <div className={cn("flex flex-wrap gap-1.5", className)}>
       {sources.map((s, i) => (
-        <WebSourceChip key={`${s.url}-${i}`} source={s} index={i} />
+        <WebSourceChip key={`${s.url}-${i}`} source={s} />
       ))}
     </div>
   );

@@ -1,93 +1,4 @@
-.editor {
-  --sans: Geist, "Geist Sans", Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  color: var(--foreground);
-  font-family: var(--sans);
-  font-feature-settings:
-    "calt" 0,
-    "rlig",
-    "ss11";
-}
-
-.editor :is(button, a, summary) {
-  cursor: pointer;
-}
-.editor :disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-.editor :is(button, a, summary):focus-visible,
-.choice:has(:focus-visible) {
-  outline: 2px solid var(--foreground);
-  outline-offset: 2px;
-}
-
-.caption {
-  color: var(--muted-foreground);
-  font:
-    500 13px/20px "Geist Mono",
-    var(--sans);
-}
-
-.field,
-.name {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-lg);
-  background: var(--popover);
-  padding: 8px 12px;
-  line-height: 24px;
-  transition: border-color 140ms;
-}
-
-.name {
-  padding: 4px 8px;
-  border-color: transparent;
-  background: transparent;
-  font-size: 26px;
-  font-weight: 450;
-  line-height: 36px;
-  letter-spacing: -0.035em;
-  text-align: center;
-  text-overflow: ellipsis;
-}
-
-.name:focus {
-  text-overflow: clip;
-  background: var(--popover);
-}
-:is(.name, .field):hover {
-  border-color: var(--muted-foreground);
-}
-:is(.name, .field):focus {
-  outline: none;
-  border-color: var(--foreground);
-}
-
-.action,
-.primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 36px;
-  min-width: 36px;
-  padding: 0 8px;
-  border-radius: var(--radius-lg);
-}
-.action:hover:not(:disabled) {
-  background: var(--muted);
-}
-.primary {
-  padding: 0 16px;
-  background: var(--foreground);
-  color: var(--popover);
-}
-.primary:hover {
-  opacity: 0.88;
-}
-
+/* Swatches in the Bot appearance picker: a native radio fills each choice. */
 .choice,
 .dot {
   display: grid;
@@ -96,14 +7,19 @@
   border: 1px solid transparent;
 }
 .choice {
-  min-height: 44px;
-  border-radius: var(--radius-lg);
+  min-height: 40px;
+  border-radius: 4px;
+  cursor: pointer;
 }
 .choice:has(:checked):not(:has(.dot)) {
-  border-color: var(--foreground);
+  border-color: var(--border);
 }
 .choice:hover {
-  background: var(--muted);
+  background: var(--hover);
+}
+.choice:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .choice input {
   position: absolute;
@@ -119,18 +35,5 @@
   height: 24px;
   border-radius: 50%;
   border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
-  font:
-    500 12px/1 "Geist Mono",
-    monospace;
-}
-
-@media (max-width: 767px) {
-  .field {
-    font-size: 16px;
-  }
-  .primary,
-  .action {
-    min-width: 44px;
-    min-height: 44px;
-  }
+  font: 500 12px/1 "Geist Mono", monospace;
 }

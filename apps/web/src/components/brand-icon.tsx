@@ -45,7 +45,7 @@ export function brandIconUrl(domain: string, size = 128): string {
 export type BrandIconProps = {
   brandId?: string | null;
   name?: string | null;
-  /** 字母回退时的背景色 */
+  /** @deprecated 字母回退不再着色，保留以兼容调用方。 */
   accent?: string | null;
   homepage?: string | null;
   mcpUrl?: string | null;
@@ -81,11 +81,10 @@ export function BrandIcon({
     return (
       <div
         className={cn(
-          "flex shrink-0 items-center justify-center rounded-lg font-semibold text-white",
+          "flex shrink-0 items-center justify-center rounded-lg border border-border bg-background font-medium text-muted-foreground",
           SIZE[size],
           className,
         )}
-        style={{ background: accent || "#334155" }}
         aria-hidden
       >
         {letter}

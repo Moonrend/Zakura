@@ -1,7 +1,5 @@
 "use client";
 
-import { SpaceSettingsSection } from "@/components/space-settings-section";
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Plus, X } from "lucide-react";
@@ -17,13 +15,18 @@ import {
 import { fetchSpaceApprovals, saveSpaceApprovals } from "@/lib/spaces";
 import { api } from "@/lib/api";
 import { useSpaceSettings } from "@/components/space-settings-layout";
+import { modelSelectTriggerClass, SpaceSettingsSection } from "@/components/space-settings-section";
 import {
   ModelRouteSelector,
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
 import {
+  PageHeader,
+  PageShell,
+  SettingsLoadError,
   SettingsRow,
   SettingsSaveIndicator,
+  switchLabelHidden,
 } from "@/components/settings-shell";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Button } from "@/components/ui/button";
@@ -35,7 +38,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Disclosure } from "@/components/ui/disclosure";
 import { Input } from "@/components/ui/input";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
@@ -43,10 +45,10 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip } from "@/components/ui/tooltip";
 
 const POLICIES: Array<{ value: ToolApprovalPolicy; label: string }> = [
   { value: "allow_all", label: "自动允许" },
@@ -115,22 +117,24 @@ export default function SpaceApprovalsPage() {
     [models],
   );
 
+  const header = (
+    <PageHeader
+      title="审批"
+      description="Bot 调用工具前是否需要确认。"
+      actions={<SettingsSaveIndicator status={status} error={error} />}
+    />
+  );
+
   if (!config) {
-    return loadError ? (
-      <div className="space-y-3">
-        <p role="alert" className="text-sm text-destructive">
-          {loadError}
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setReload((v) => v + 1)}
-        >
-          重试
-        </Button>
-      </div>
-    ) : (
-      <PageLoading />
+    return (
+      <PageShell width="narrow">
+        {header}
+        {loadError ? (
+          <SettingsLoadError label="审批设置" error={loadError} onRetry={() => setReload((v) => v + 1)} />
+        ) : (
+          <PageLoading rows={4} />
+        )}
+      </PageShell>
     );
   }
 
@@ -152,129 +156,118 @@ export default function SpaceApprovalsPage() {
     (gate?.provider === "llm" || Boolean(gate?.llmModel));
 
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
-      <header className="flex items-center justify-between gap-2">
-        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">审批</h1>
-        {status !== "idle" && <SettingsSaveIndicator status={status} error={error} />}
-      </header>
+    <PageShell width="narrow">
+      {header}
 
-      <SpaceSettingsSection>
-        <div>
-          <SettingsRow label="执行策略">
+      <SpaceSettingsSection aria-label="执行策略">
+        <SettingsRow label="执行策略" description="AI 智能审批会先让模型判断，只把拿不准的调用交给你。">
+          <Select
+            value={config.policy}
+            onValueChange={(value) => {
+              if (
+                value === "allow_all" ||
+                value === "ai" ||
+                value === "always_ask"
+              ) {
+                update({ policy: value });
+              }
+            }}
+          >
+            <SelectTrigger aria-label="执行策略" className="w-56" />
+            <SelectContent>
+              {POLICIES.map((option, index) => (
+                <SelectItem key={option.value} index={index} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+
+        {config.policy === "ai" ? (
+          <SettingsRow
+            label="审批模型"
+            description="模型无法确定或建议拒绝时，转为人工确认。"
+          >
+            {evalItems.length > 0 ? (
+              <ModelRouteSelector
+                ariaLabel="选择审批模型"
+                items={[{ value: "__inherit__", label: spaceModel ? `Space 默认（${spaceModel}）` : "跟随 Space（人工确认）" }, ...evalItems]}
+                value={selectedRouteId || (!legacyLlm && !gate?.routeAlias ? "__inherit__" : undefined)}
+                placeholder={
+                  legacyLlm
+                    ? `原模型：${gate?.llmModel || "传统模型"}`
+                    : selectedRouteId
+                      ? "已选模型不可用"
+                      : "选择评估模型"
+                }
+                align="end"
+                className={modelSelectTriggerClass}
+                onSelectionChange={(routeId) => {
+                  if (routeId === "__inherit__") {
+                    update({ aiGate: { ...gate, provider: "jev", routeId: "", routeAlias: "", llmModel: "" } });
+                    return;
+                  }
+                  const model = models.find((item) =>
+                    item.providers.some((route) => route.id === routeId),
+                  );
+                  if (!routeId || !model) return;
+                  const aiGate = {
+                    ...config.aiGate,
+                    provider: "jev" as const,
+                    routeId,
+                    routeAlias: model.alias,
+                  };
+                  update({ aiGate });
+                }}
+              />
+            ) : (
+              <Button
+                variant="secondary"
+                size="compact"
+                render={<Link href="/dashboard/models/upstreams?provider=typesafe" />}
+              >
+                添加评估模型
+              </Button>
+            )}
+          </SettingsRow>
+        ) : null}
+
+        {config.policy === "ai" ? (
+          <SettingsRow label="审查范围" description="只审查有风险的调用更快，全部审查更稳妥。">
             <Select
-              value={config.policy}
-              items={POLICIES}
+              value={config.scope}
               onValueChange={(value) => {
-                if (
-                  value === "allow_all" ||
-                  value === "ai" ||
-                  value === "always_ask"
-                ) {
-                  update({ policy: value });
+                if (value === "risky" || value === "all") {
+                  update({ scope: value });
                 }
               }}
             >
-              <SelectTrigger aria-label="执行策略" className="w-44">
-                <SelectValue />
-              </SelectTrigger>
+              <SelectTrigger aria-label="审查范围" className="w-56" />
               <SelectContent>
-                {POLICIES.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
+                {SCOPES.map((item, index) => (
+                  <SelectItem key={item.value} index={index} value={item.value}>
+                    {item.label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </SettingsRow>
+        ) : null}
 
-          <Disclosure open={config.policy === "ai"}>
-            <div className="mt-3 rounded-xl bg-surface-2 p-3 sm:p-4">
-              <SettingsRow
-                label="审批模型"
-                description="模型无法确定或建议拒绝时，转为人工确认。"
-              >
-                {evalItems.length > 0 ? (
-                  <ModelRouteSelector
-                    items={[{ value: "__inherit__", label: spaceModel ? `Space 默认 · ${spaceModel}` : "跟随 Space（人工确认）" }, ...evalItems]}
-                    value={selectedRouteId || (!legacyLlm && !gate?.routeAlias ? "__inherit__" : undefined)}
-                    placeholder={
-                      legacyLlm
-                        ? `原模型：${gate?.llmModel || "传统模型"}`
-                        : selectedRouteId
-                          ? "已选模型不可用"
-                          : "选择评估模型"
-                    }
-                    onSelectionChange={(routeId) => {
-                      if (routeId === "__inherit__") {
-                        update({ aiGate: { ...gate, provider: "jev", routeId: "", routeAlias: "", llmModel: "" } });
-                        return;
-                      }
-                      const model = models.find((item) =>
-                        item.providers.some((route) => route.id === routeId),
-                      );
-                      if (!routeId || !model) return;
-                      const aiGate = {
-                        ...config.aiGate,
-                        provider: "jev" as const,
-                        routeId,
-                        routeAlias: model.alias,
-                      };
-                      update({ aiGate });
-                    }}
-                  />
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    nativeButton={false}
-                    render={
-                      <Link href="/dashboard/models/upstreams?provider=typesafe" />
-                    }
-                  >
-                    添加评估模型
-                  </Button>
-                )}
-              </SettingsRow>
-
-              <SettingsRow label="审查范围">
-                <Select
-                  value={config.scope}
-                  items={SCOPES}
-                  onValueChange={(value) => {
-                    if (value === "risky" || value === "all") {
-                      update({ scope: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger aria-label="审查范围" className="w-52">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SCOPES.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </SettingsRow>
-
-              <SettingsRow
-                htmlFor="approval-read-only"
-                label="自动放行已知只读工具"
-                description="读取文件、目录、技能、会话和网页可免审。命令和外部工具仍需审查。"
-              >
-                <Switch
-                  id="approval-read-only"
-                  checked={config.autoAllowReadOnly !== false}
-                  onCheckedChange={(value) =>
-                    update({ autoAllowReadOnly: Boolean(value) })
-                  }
-                />
-              </SettingsRow>
-            </div>
-          </Disclosure>
-        </div>
+        {config.policy === "ai" ? (
+          <SettingsRow
+            label="自动放行已知只读工具"
+            description="读取文件、目录、技能、会话和网页可免审。命令和外部工具仍需审查。"
+          >
+            <Switch
+              label="自动放行已知只读工具"
+              className={switchLabelHidden}
+              checked={config.autoAllowReadOnly !== false}
+              onToggle={() => update({ autoAllowReadOnly: config.autoAllowReadOnly === false })}
+            />
+          </SettingsRow>
+        ) : null}
       </SpaceSettingsSection>
 
       <MatcherEditor
@@ -296,7 +289,7 @@ export default function SpaceApprovalsPage() {
         placeholder={"mcp__docs__search\nmcp__docs__get_page"}
         onSave={(safeTools) => update({ safeTools })}
       />
-    </div>
+    </PageShell>
   );
 }
 
@@ -340,8 +333,8 @@ function MatcherEditor({
         description={description}
         action={
           <Button
-            size="sm"
-            variant="outline"
+            size="compact"
+            variant="secondary"
             aria-label={`批量编辑${label}`}
             onClick={() => {
               setDraft(value.join("\n"));
@@ -352,44 +345,38 @@ function MatcherEditor({
           </Button>
         }
       >
-        {value.length > 0 ? (
-          <ul className="space-y-1 text-sm">
-            {value.map((matcher) => (
-              <li key={matcher} className="flex items-center justify-between gap-2 py-1">
-                <code className="min-w-0 whitespace-pre-wrap">{matcher}</code>
-                <Button size="icon" variant="ghost" aria-label={`移除 ${matcher}`} onClick={() => removeSingleRule(matcher)}>
-                  <X />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        {value.map((matcher) => (
+          <div key={matcher} className="flex items-center justify-between gap-2">
+            <code className="min-w-0 font-mono text-caption whitespace-pre-wrap">{matcher}</code>
+            <Tooltip content="移除">
+              <Button size="icon-compact" variant="ghost" aria-label={`移除 ${matcher}`} onClick={() => removeSingleRule(matcher)}>
+                <X />
+              </Button>
+            </Tooltip>
+          </div>
+        ))}
 
-        <form
-          onSubmit={addSingleRule}
-          className="flex flex-wrap items-center gap-2 pt-1"
-        >
+        <form onSubmit={addSingleRule} className="flex items-center gap-2">
           <Input
             aria-label={`添加${label}规则`}
             value={inlineRule}
             onChange={(event) => setInlineRule(event.target.value)}
             placeholder={inlinePlaceholder}
-            className="h-9 min-w-0 max-w-md flex-1 font-mono text-sm"
+            className="min-w-0 flex-1 font-mono"
           />
           <Button
             type="submit"
-            size="sm"
-            variant="outline"
+            variant="secondary"
+            leadingIcon={Plus}
             disabled={!inlineRule.trim()}
           >
-            <Plus className="size-3.5" />
             添加
           </Button>
         </form>
       </SpaceSettingsSection>
 
       <Dialog open={editing} onOpenChange={setEditing}>
-        <DialogContent className="overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
+        <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
             <DialogDescription>
@@ -401,13 +388,13 @@ function MatcherEditor({
             value={draft}
             rows={6}
             placeholder={placeholder}
-            className="font-mono text-xs"
+            className="font-mono"
             onChange={(event) => setDraft(event.target.value)}
           />
           <DialogFooter>
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               onClick={() => setEditing(false)}
             >
               取消

@@ -71,12 +71,21 @@ func (p Provisioner) ApproveAndCreate(ctx context.Context, t Target, operation, 
 	if err != nil {
 		return r, err
 	}
-	if r.CreateOperationID != operation || r.State != PendingApproval {
+	if r.CreateOperationID != operation {
 		return r, ErrTransitionConflict
+	}
+	if r.State != PendingApproval {
+		return p.approvedOutcome(r)
 	}
 	if err = p.Store.ApproveCreation(ctx, t, operation, actor, p.now()); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return r, ErrTransitionConflict
+			// Another tab or request won the approval. Report its outcome instead
+			// of a conflict; this caller never reaches Create.
+			current, readErr := p.Store.GetRuntime(ctx, t)
+			if readErr != nil || current.State == PendingApproval || current.CreateOperationID != operation {
+				return r, ErrTransitionConflict
+			}
+			return p.approvedOutcome(current)
 		}
 		return r, err
 	}
@@ -95,10 +104,49 @@ func (p Provisioner) ApproveAndCreate(ctx context.Context, t Target, operation, 
 		// Provider errors may contain credentials or signed URLs. Never surface them.
 		return r, ErrCreationUncertain
 	}
-	if err = p.Store.CompleteCreation(persist, t, operation, result, p.now()); err != nil {
+	completed, err := p.completeObserved(persist, t, operation, result)
+	if err != nil {
 		return r, fmt.Errorf("record provider instance (reconcile before retry): %w", err)
 	}
-	return p.Store.GetRuntime(persist, t)
+	return completed, nil
+}
+
+// completeObserved records an observed instance. Losing the race to a
+// reconciler that recorded the very same instance is success; a different
+// provider ID is never accepted.
+func (p Provisioner) completeObserved(ctx context.Context, t Target, operation string, result CreationResult) (Runtime, error) {
+	err := p.Store.CompleteCreation(ctx, t, operation, result, p.now())
+	if errors.Is(err, ErrTransitionConflict) {
+		current, readErr := p.Store.GetRuntime(ctx, t)
+		if readErr == nil && current.State == Ready && current.ExternalID == result.ExternalID {
+			return current, nil
+		}
+	}
+	if err != nil {
+		return Runtime{}, err
+	}
+	return p.Store.GetRuntime(ctx, t)
+}
+
+// approvedOutcome answers a repeated approval of an operation that is no
+// longer pending. It never calls Create: a ready instance is returned as is, an
+// in-flight creation reports ErrCreationInProgress, an uncertain one
+// ErrCreationUncertain and an ended one ErrRuntimeEnded.
+func (p Provisioner) approvedOutcome(r Runtime) (Runtime, error) {
+	switch r.State {
+	case Ready, Disconnected, Stopping:
+		return r, nil
+	case Creating:
+		// Usually another request's Create is still running. A Creating left by
+		// a crash is settled by ReconcileCreation, not by repeating approval.
+		return r, ErrCreationInProgress
+	case Unknown:
+		// Approval is never a reconciliation: the caller verifies explicitly.
+		return r, ErrCreationUncertain
+	case Expired, Destroyed, Failed:
+		return r, ErrRuntimeEnded
+	}
+	return r, ErrTransitionConflict
 }
 
 // ReconcileCreation is safe after restarts and ambiguous network failures. It
@@ -108,11 +156,18 @@ func (p Provisioner) ReconcileCreation(ctx context.Context, t Target) (Runtime, 
 	if err != nil {
 		return r, err
 	}
-	if r.State == Ready {
+	switch r.State {
+	case Ready:
 		return r, nil
-	}
-	if r.State == PendingApproval {
+	case Disconnected, Stopping:
+		// Creation already settled; the instance lifecycle has moved on.
+		if r.ExternalID != "" {
+			return r, nil
+		}
+	case PendingApproval:
 		return r, ErrApprovalRequired
+	case Expired, Destroyed, Failed:
+		return r, ErrRuntimeEnded
 	}
 	if (r.State != Creating && r.State != Unknown) || r.ExternalID != "" {
 		return r, ErrTransitionConflict
@@ -129,22 +184,16 @@ func (p Provisioner) ReconcileCreation(ctx context.Context, t Target) (Runtime, 
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	err = p.Store.CompleteCreation(persist, t, r.CreateOperationID, result, p.now())
-	if errors.Is(err, ErrTransitionConflict) {
-		// Another reconciler may have completed the same observation. Accept only
-		// that exact instance; never treat a different provider ID as success.
-		current, readErr := p.Store.GetRuntime(persist, t)
-		if readErr == nil && current.State == Ready && current.ExternalID == result.ExternalID {
-			return current, nil
-		}
-	}
+	// Another reconciler may have completed the same observation. Accept only
+	// that exact instance; never treat a different provider ID as success.
+	current, err := p.completeObserved(persist, t, r.CreateOperationID, result)
 	if err != nil {
 		return r, err
 	}
-	return p.Store.GetRuntime(persist, t)
+	return current, nil
 }
 
-// PrepareReplacement resolves a terminal (unknown or failed) runtime and, only
+// PrepareReplacement resolves a terminal (unknown, failed, expired or destroyed) runtime and, only
 // for providers whose Find can definitively report the instance is gone, reserves
 // a fresh pending runtime so the active slot is freed. An instance Find still
 // observes is completed in place instead, so a live container is never
@@ -156,7 +205,21 @@ func (p Provisioner) PrepareReplacement(ctx context.Context, t Target, actor str
 	if err != nil {
 		return r, err
 	}
-	if r.State != Unknown && r.State != Failed {
+	switch r.State {
+	case Unknown:
+	case Failed, Expired, Destroyed:
+		// Another tab may already have replaced this runtime: return that one
+		// instead of reporting a conflict.
+		if active, readErr := p.Store.ActiveRuntime(ctx, r.TenantID, r.SpaceID, r.ComputerID, r.SessionScope); readErr == nil && active.ID != r.ID {
+			return active, nil
+		}
+		if r.State != Failed {
+			// A deliberate end: the instance was destroyed or its removal is a
+			// durable cleanup intent, so nothing is uncertain and no provider is
+			// read. The fresh runtime still needs the normal approval.
+			return p.Store.ReserveReplacementRuntime(ctx, r.TenantID, r.SpaceID, r.ComputerID, r.SessionScope, p.now())
+		}
+	default:
 		return r, ErrTransitionConflict
 	}
 	var provider Provider

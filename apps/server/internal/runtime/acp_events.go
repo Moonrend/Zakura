@@ -37,6 +37,7 @@ type acpUpdateEffect struct {
 	configOptions   any
 	hasConfig       bool
 	sessionTitle    string
+	planID          string
 }
 
 var acpKindToolName = map[string]string{"read": "fs_read", "edit": "fs_write", "write": "fs_write", "delete": "fs_delete", "move": "fs_move", "search": "search", "execute": "shell_exec", "fetch": "web_fetch", "think": "think", "switch_mode": "switch_mode"}
@@ -372,15 +373,64 @@ func translateACPUpdate(update map[string]any, assistantID, thoughtID string) ac
 			effect.runStatus = "tool"
 		}
 	case "plan", "plan_update", "plan_removed":
-		entries := []any{}
-		if kind != "plan_removed" {
-			list, _ := update["entries"].([]any)
+		// "plan" is the session's single unnamed checklist. With the plan
+		// capability, plan_update replaces the identified plan {"plan":{"type":
+		// "items"|"markdown","planId",...}} and plan_removed drops it by planId.
+		entriesOf := func(source map[string]any) []any {
+			entries := []any{}
+			list, _ := source["entries"].([]any)
 			for _, raw := range list {
 				entry, _ := raw.(map[string]any)
+				if entry == nil {
+					continue
+				}
 				entries = append(entries, map[string]any{"content": acpText(entry["content"]), "status": entry["status"], "priority": entry["priority"]})
 			}
+			return entries
 		}
-		emit("acp_plan", map[string]any{"entries": entries})
+		switch kind {
+		case "plan":
+			emit("acp_plan", map[string]any{"entries": entriesOf(update)})
+		case "plan_update":
+			plan, _ := update["plan"].(map[string]any)
+			effect.planID = strings.TrimSpace(acpText(plan["planId"]))
+			if effect.planID == "" {
+				return effect
+			}
+			payload := map[string]any{"planId": acpTruncate(effect.planID, 200)}
+			switch acpText(plan["type"]) {
+			case "items":
+				payload["type"], payload["entries"] = "items", entriesOf(plan)
+			case "markdown":
+				payload["type"], payload["content"] = "markdown", acpTruncate(acpText(plan["content"]), 20_000)
+				if p := strings.TrimSpace(acpText(plan["path"])); p != "" {
+					payload["path"] = acpTruncate(p, 500)
+				}
+			default:
+				effect.planID = ""
+				return effect // an unknown plan type is ignored
+			}
+			emit("acp_plan", payload)
+		case "plan_removed":
+			effect.planID = strings.TrimSpace(acpText(update["planId"]))
+			if effect.planID != "" {
+				emit("acp_plan", map[string]any{"planId": acpTruncate(effect.planID, 200), "removed": true})
+			}
+		}
+	case "notice":
+		// A live notice (session.notices) is not conversation content. The chat
+		// UI presents run_log entries with data.source "acp-notice".
+		if title := strings.TrimSpace(acpText(update["title"])); title != "" {
+			level := "info"
+			if severity := acpText(update["severity"]); severity == "warning" || severity == "error" {
+				level = map[string]string{"warning": "warn", "error": "error"}[severity]
+			}
+			message := title
+			if description := strings.TrimSpace(acpText(update["description"])); description != "" {
+				message += ": " + description
+			}
+			emit("run_log", map[string]any{"level": level, "message": acpTruncate(message, 2000), "data": map[string]any{"source": "acp-notice", "severity": acpText(update["severity"])}})
+		}
 	case "usage_update":
 		emit("run_log", map[string]any{"level": "info", "message": "ACP 用量", "data": map[string]any{"promptTokens": update["used"], "contextLimit": update["size"], "cost": update["cost"]}})
 	case "available_commands_update":
@@ -573,7 +623,7 @@ func parseACPConfigOptions(raw any) acpModelState {
 			state.models = map[string]any{"currentId": current, "available": available, "configId": id}
 		case category == "thought_level" || acpReasonPattern.MatchString(id):
 			state.reasoning = map[string]any{"current": current, "available": available, "configId": id}
-		case fallback == nil && category != "mode" && !acpModeLike.MatchString(id+" "+label):
+		case fallback == nil && category != "mode" && category != "speed" && category != "model_config" && !acpModeLike.MatchString(id+" "+label):
 			fallback = map[string]any{"currentId": current, "available": available, "configId": id}
 		}
 	}

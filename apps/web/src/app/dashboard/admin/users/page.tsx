@@ -1,129 +1,91 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import {
-  Ban,
-  CircleCheck,
-  Loader2,
-  MoreHorizontal,
-  Plus,
-  RotateCcw,
-  Settings2,
-  Trash2,
-} from "lucide-react";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { api } from "@/lib/api";
 import {
   ROLE_LABEL,
+  errorMessage,
   suspendUser,
   unsuspendUser,
   type AdminUserRow,
 } from "@/lib/admin";
 import { formatAbsolute, formatRelative } from "@/lib/format";
 import { usePagedList } from "@/hooks/use-paged-list";
-import { SettingsHeader, TableActions } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsLoadError, switchLabelHidden } from "@/components/settings-shell";
 import { SuspendDialog } from "@/components/admin/suspend-dialog";
-import { Button } from "@/components/ui/button";
+import { EditUserDialog } from "@/components/admin/edit-user-dialog";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
 import {
-  DataTablePagination,
-  ListToolbar,
-  SortableTableHead,
-  TableEmpty,
-} from "@/components/ui/data-table";
+  FilterSelect,
+  TableLoadingRows,
+  openRowOnClick,
+  useBusyRows,
+  useClampPage,
+} from "@/components/admin/admin-table";
+import { useMe } from "@/components/me-context";
+import { DataTablePagination, ListToolbar, SortableTableHead } from "@/components/ui/data-table";
+import { SearchField } from "@/components/ui/search-field";
+import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  DropdownContent,
+  DropdownLabel,
   DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  DropdownSeparator,
+  DropdownTrigger,
+} from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { SearchField } from "@/components/ui/search-field";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
   TableCell,
+  TableEmpty,
   TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
 
 const COL_COUNT = 6;
-const EMPTY_OPTION_SENTINEL = "__all__";
 
-function FilterSelect({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
-}) {
-  const normalized = options.map((o) => ({
-    value: o.value === "" ? EMPTY_OPTION_SENTINEL : o.value,
-    label: o.label,
-  }));
-  return (
-    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-      <span className="shrink-0">{label}</span>
-      <Select
-        value={value === "" ? EMPTY_OPTION_SENTINEL : value}
-        items={normalized}
-        onValueChange={(next) => {
-          if (next) {
-            onChange(next === EMPTY_OPTION_SENTINEL ? "" : next);
-          }
-        }}
-      >
-        <SelectTrigger
-          aria-label={label}
-          className="min-w-24 text-xs text-foreground"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {normalized.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
+const STATUS_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  { value: "active", label: "正常" },
+  { value: "suspended", label: "已封禁" },
+];
+
+const ROLE_OPTIONS = [
+  { value: "all", label: "全部身份" },
+  { value: "admin", label: "平台管理员" },
+  { value: "user", label: "普通用户" },
+];
 
 /** SaaS-only — stripped from OSS builds. */
 export default function AdminUsersPage() {
+  const router = useRouter();
   const { confirm } = useConfirmDialog();
+  const myId = useMe().user?.id;
 
   // 从概览页的「已封禁」链接进入时预选筛选项。
   // 用惰性初始值读一次即可，避免 useSearchParams 强制要求 Suspense 边界。
   const [status, setStatus] = useState(() => {
     if (typeof window === "undefined") return "all";
-    return new URLSearchParams(window.location.search).get("status") ?? "all";
+    const param = new URLSearchParams(window.location.search).get("status");
+    return STATUS_OPTIONS.some((o) => o.value === param) ? param! : "all";
   });
   const [role, setRole] = useState("all");
   const filters = useMemo(() => ({ status, role }), [status, role]);
@@ -134,50 +96,48 @@ export default function AdminUsersPage() {
     filters,
   });
 
-  const [busyId, setBusyId] = useState<string | null>(null);
+  useClampPage(list);
+  const busy = useBusyRows();
   const [suspendTarget, setSuspendTarget] = useState<AdminUserRow | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<AdminUserRow | null>(null);
 
-  const patchRow = list.patchItem;
+  // Patch the row at once, then refetch: the change may move it out of the
+  // current filter or sort order.
+  const { patchItem, reload } = list;
+  function patchRow(id: string, patch: Partial<AdminUserRow>) {
+    patchItem((u) => u.id === id, patch);
+    reload();
+  }
 
-  const togglePermission = useCallback(
-    async (user: AdminUserRow, patch: { canUseLocalRunner?: boolean; isPlatformAdmin?: boolean }) => {
-      setBusyId(user.id);
+  function rowAction(user: AdminUserRow, action: () => Promise<void>) {
+    return busy.run(user.id, async () => {
       try {
-        const res = await api<{ user: AdminUserRow }>(`/api/admin/users/${user.id}`, {
-          method: "PATCH",
-          json: patch,
-        });
-        patchRow((u) => u.id === user.id, {
-          isPlatformAdmin: res.user.isPlatformAdmin,
-          canUseLocalRunner: res.user.canUseLocalRunner,
-        });
-        toast.success("已更新用户权限");
+        await action();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusyId(null);
+        toast.error(errorMessage(err));
       }
-    },
-    [patchRow],
-  );
+    });
+  }
 
-  async function handleUnsuspend(user: AdminUserRow) {
-    setBusyId(user.id);
-    try {
-      await unsuspendUser(user.id);
-      patchRow((u) => u.id === user.id, {
-        suspended: false,
-        suspendedAt: null,
-        suspendedReason: null,
+  function toggleAdmin(user: AdminUserRow) {
+    return rowAction(user, async () => {
+      const res = await api<{ user: AdminUserRow }>(`/api/admin/users/${user.id}`, {
+        method: "PATCH",
+        json: { isPlatformAdmin: !user.isPlatformAdmin },
       });
-      toast.success(`已解封 ${user.email}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+      patchRow(user.id, {
+        isPlatformAdmin: res.user.isPlatformAdmin,
+        canUseLocalRunner: res.user.canUseLocalRunner,
+      });
+    });
+  }
+
+  function handleUnsuspend(user: AdminUserRow) {
+    return rowAction(user, async () => {
+      await unsuspendUser(user.id);
+      patchRow(user.id, { suspended: false, suspendedAt: null, suspendedReason: null });
+    });
   }
 
   async function handleDelete(user: AdminUserRow) {
@@ -185,233 +145,158 @@ export default function AdminUsersPage() {
       title: `删除用户 ${user.email}？`,
       description:
         "该用户及其数据将被永久删除；只有该用户一人的团队会被一并删除。此操作不可撤销。",
-      confirmLabel: "删除",
+      confirmLabel: "删除用户",
     });
     if (!ok) return;
-    setBusyId(user.id);
-    try {
+    await rowAction(user, async () => {
       const res = await api<{ deletedTenants: number }>(`/api/admin/users/${user.id}`, {
         method: "DELETE",
       });
       toast.success(
-        res.deletedTenants
-          ? `已删除用户，并清理 ${res.deletedTenants} 个空团队`
-          : "已删除用户",
+        res.deletedTenants ? `已删除用户，并清理 ${res.deletedTenants} 个空团队` : "已删除用户",
       );
-      list.reload();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+      reload();
+    });
   }
 
-  async function applyAgentDefaults(user: AdminUserRow) {
-    setBusyId(user.id);
-    try {
+  function applyAgentDefaults(user: AdminUserRow) {
+    return rowAction(user, async () => {
       const result = await api<{ updated: number }>(
         `/api/admin/users/${user.id}/agent-defaults/apply`,
         { method: "POST" },
       );
-      toast.success(`已为该用户回溯启用 ${result.updated} 个 Agent`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+      toast.success(`已为 ${result.updated} 个 Agent 应用默认网页服务`);
+    });
   }
 
+  const showSkeleton = list.loading && !list.items.length;
+
   return (
-    <div className="settings-page">
-      <SettingsHeader
+    <PageShell>
+      <PageHeader
         title="用户"
         actions={
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus />
+          <Button leadingIcon={Plus} onClick={() => setCreateOpen(true)}>
             新建用户
           </Button>
         }
       />
 
-      <ListToolbar>
-        <SearchField
-          value={list.query}
-          onValueChange={list.setQuery}
-          placeholder="搜索邮箱或姓名…"
-          className="w-full sm:w-64"
-          aria-label="搜索用户"
-        />
-        <FilterSelect
-          label="状态"
-          value={status}
-          onChange={setStatus}
-          options={[
-            { value: "all", label: "全部" },
-            { value: "active", label: "正常" },
-            { value: "suspended", label: "已封禁" },
-          ]}
-        />
-        <FilterSelect
-          label="身份"
-          value={role}
-          onChange={setRole}
-          options={[
-            { value: "all", label: "全部" },
-            { value: "admin", label: "平台管理员" },
-            { value: "user", label: "普通用户" },
-          ]}
-        />
-      </ListToolbar>
+      <div className="flex min-w-0 flex-col gap-3">
+        <ListToolbar>
+          <SearchField
+            size="compact"
+            value={list.query}
+            onValueChange={list.setQuery}
+            placeholder="搜索邮箱或姓名"
+            aria-label="搜索用户"
+            className="w-64 max-w-full"
+          />
+          <FilterSelect label="状态" value={status} onChange={setStatus} options={STATUS_OPTIONS} />
+          <FilterSelect label="身份" value={role} onChange={setRole} options={ROLE_OPTIONS} />
+        </ListToolbar>
 
-      {list.error ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-sm text-destructive">{list.error}</p>
-          <Button size="sm" variant="outline" onClick={() => list.reload()}>重试</Button>
-        </div>
-      ) : (
-        <Table data-records data-actions>
-          <TableHeader>
-            <TableRow>
-              <SortableTableHead
-                columnKey="email"
-                state={list.sortState}
-                onSortChange={list.setSortState}
-              >
-                用户
-              </SortableTableHead>
-              <TableHead>状态</TableHead>
-              <TableHead>团队</TableHead>
-              <TableHead className="w-24">平台管理员</TableHead>
-              <SortableTableHead
-                columnKey="createdAt"
-                state={list.sortState}
-                onSortChange={list.setSortState}
-              >
-                注册时间
-              </SortableTableHead>
-              <TableHead className="w-12"><span className="sr-only">操作</span></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {list.loading || !list.items.length ? (
-              <TableEmpty
-                colSpan={COL_COUNT}
-                loading={list.loading}
-                message={list.query ? `没有匹配「${list.query}」的用户` : "暂无用户"}
-              />
-            ) : (
-              list.items.map((u) => {
-                const busy = busyId === u.id;
-                return (
-                  <TableRow key={u.id}>
-                    <TableCell>
-                      <Link
-                        href={`/dashboard/admin/users/${u.id}`}
-                        className="font-medium hover:underline"
-                      >
-                        {u.name || u.email}
-                      </Link>
-                      {u.name && <div className="text-[13px] text-muted-foreground">{u.email}</div>}
-                    </TableCell>
-                    <TableCell data-label="状态">
-                      {u.suspended ? (
-                        <span className="text-destructive" title={u.suspendedReason ?? undefined}>已封禁</span>
-                      ) : <span className="text-[13px] text-muted-foreground">正常</span>}
-                    </TableCell>
-                    <TableCell data-label="团队" className="max-w-56 text-xs text-muted-foreground">
-                      {u.tenants.length ? (
-                        <span className="wrap-anywhere">
-                          {u.tenants
-                            .map((t) => `${t.name}(${ROLE_LABEL[t.role] ?? t.role})`)
-                            .join("、")}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                    <TableCell data-label="平台管理员">
-                      <Switch
-                        aria-label={`${u.email} 的平台管理员权限`}
-                        checked={u.isPlatformAdmin}
-                        disabled={busy || u.suspended}
-                        onCheckedChange={(v) =>
-                          void togglePermission(u, { isPlatformAdmin: v })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell data-label="注册时间"
-                      className="text-xs text-muted-foreground"
-                      title={formatAbsolute(u.createdAt)}
+        {list.error ? (
+          <SettingsLoadError label="用户列表" error={list.error} onRetry={list.reload} />
+        ) : (
+          <div className="min-w-0 overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <SortableTableHead columnKey="email" state={list.sortState} onSortChange={list.setSortState}>
+                    用户
+                  </SortableTableHead>
+                  <TableHead className="w-24">状态</TableHead>
+                  <TableHead>团队</TableHead>
+                  <TableHead className="w-28">身份</TableHead>
+                  <SortableTableHead
+                    columnKey="createdAt"
+                    state={list.sortState}
+                    onSortChange={list.setSortState}
+                    className="w-32"
+                  >
+                    注册时间
+                  </SortableTableHead>
+                  <TableHead className="w-12">
+                    <span className="sr-only">操作</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {showSkeleton ? (
+                  <TableLoadingRows columns={COL_COUNT} />
+                ) : !list.items.length ? (
+                  <TableEmpty
+                    columns={COL_COUNT}
+                    title={list.query.trim() || status !== "all" || role !== "all" ? "没有符合条件的用户" : "没有用户"}
+                  />
+                ) : (
+                  list.items.map((u, index) => (
+                    <TableRow
+                      key={u.id}
+                      index={index}
+                      className="cursor-pointer"
+                      onClick={openRowOnClick(() => router.push(`/dashboard/admin/users/${u.id}`))}
                     >
-                      {formatRelative(u.createdAt)}
-                    </TableCell>
-                    <TableCell>
-                      <TableActions>
-                        {busy ? (
-                          <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                      <TableCell className="max-w-72">
+                        <Link
+                          href={`/dashboard/admin/users/${u.id}`}
+                          className="block truncate font-medium text-foreground outline-none focus-visible:underline"
+                        >
+                          {u.name || u.email}
+                        </Link>
+                        {u.name ? <div className="truncate text-caption">{u.email}</div> : null}
+                      </TableCell>
+                      <TableCell>
+                        {u.suspended ? (
+                          <span className="text-destructive" title={u.suspendedReason ?? undefined}>
+                            已封禁
+                          </span>
                         ) : (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button size="icon-sm" variant="ghost" aria-label={`${u.email} 的用户操作`} />
-                              }
-                            >
-                              <MoreHorizontal />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
-                              <DropdownMenuItem onClick={() => setEditTarget(u)}>
-                                <Settings2 />
-                                编辑资料
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => void applyAgentDefaults(u)}>
-                                <RotateCcw />
-                                回溯启用网页
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              {u.suspended ? (
-                                <DropdownMenuItem onClick={() => void handleUnsuspend(u)}>
-                                  <CircleCheck />
-                                  解除封禁
-                                </DropdownMenuItem>
-                              ) : (
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onClick={() => setSuspendTarget(u)}
-                                >
-                                  <Ban />
-                                  封禁用户
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onClick={() => void handleDelete(u)}
-                              >
-                                <Trash2 />
-                                删除用户
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                          "正常"
                         )}
-                      </TableActions>
-                    </TableCell>
-                  </TableRow>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-      )}
+                      </TableCell>
+                      <TableCell className="max-w-64">
+                        <span className="line-clamp-2 wrap-anywhere">
+                          {u.tenants.length
+                            ? u.tenants.map((t) => `${t.name}（${ROLE_LABEL[t.role] ?? t.role}）`).join("、")
+                            : "—"}
+                        </span>
+                      </TableCell>
+                      <TableCell>{u.isPlatformAdmin ? "平台管理员" : "普通用户"}</TableCell>
+                      <TableCell title={formatAbsolute(u.createdAt)}>{formatRelative(u.createdAt)}</TableCell>
+                      <TableCell className="text-right">
+                        <UserRowMenu
+                          user={u}
+                          busy={busy.isBusy(u.id)}
+                          isSelf={u.id === myId}
+                          onEdit={() => setEditTarget(u)}
+                          onApplyDefaults={() => void applyAgentDefaults(u)}
+                          onToggleAdmin={() => void toggleAdmin(u)}
+                          onSuspend={() => setSuspendTarget(u)}
+                          onUnsuspend={() => void handleUnsuspend(u)}
+                          onDelete={() => void handleDelete(u)}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        )}
 
-      {!list.error && (list.total > list.pageSize || list.page > 1) ? (
-        <DataTablePagination
-          page={list.page}
-          pageSize={list.pageSize}
-          total={list.total}
-          loading={list.loading}
-          onPageChange={list.setPage}
-          onPageSizeChange={list.setPageSize}
-        />
-      ) : null}
+        {!list.error && (list.total > list.pageSize || list.page > 1) ? (
+          <DataTablePagination
+            page={list.page}
+            pageSize={list.pageSize}
+            total={list.total}
+            loading={list.loading}
+            onPageChange={list.setPage}
+            onPageSizeChange={list.setPageSize}
+          />
+        ) : null}
+      </div>
 
       <SuspendDialog
         open={!!suspendTarget}
@@ -420,36 +305,86 @@ export default function AdminUsersPage() {
         scope="user"
         onConfirm={async (reason) => {
           if (!suspendTarget) return;
-          try {
-            const res = await suspendUser(suspendTarget.id, reason || undefined);
-            patchRow((u) => u.id === suspendTarget.id, {
-              suspended: true,
-              suspendedAt: res.user.suspendedAt,
-              suspendedReason: res.user.suspendedReason,
-            });
-            toast.success(`已封禁 ${suspendTarget.email}`);
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err));
-            throw err;
-          }
+          const res = await suspendUser(suspendTarget.id, reason || undefined);
+          patchRow(suspendTarget.id, {
+            suspended: true,
+            suspendedAt: res.user.suspendedAt,
+            suspendedReason: res.user.suspendedReason,
+          });
         }}
       />
 
-      <CreateUserDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        onCreated={() => list.reload()}
-      />
+      <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={() => list.reload()} />
 
       <EditUserDialog
         user={editTarget}
+        open={!!editTarget}
         onOpenChange={(open) => !open && setEditTarget(null)}
-        onSaved={(patch) => {
-          if (editTarget) patchRow((u) => u.id === editTarget.id, patch);
-          setEditTarget(null);
+        onSaved={(saved) => {
+          if (editTarget && saved) patchRow(editTarget.id, saved);
         }}
       />
-    </div>
+    </PageShell>
+  );
+}
+
+function UserRowMenu({
+  user,
+  busy,
+  isSelf,
+  onEdit,
+  onApplyDefaults,
+  onToggleAdmin,
+  onSuspend,
+  onUnsuspend,
+  onDelete,
+}: {
+  user: AdminUserRow;
+  busy: boolean;
+  /** The signed-in admin's own row: no locking themselves out. */
+  isSelf: boolean;
+  onEdit: () => void;
+  onApplyDefaults: () => void;
+  onToggleAdmin: () => void;
+  onSuspend: () => void;
+  onUnsuspend: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <DropdownMenu size="compact">
+      <DropdownTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-compact"
+            loading={busy}
+            aria-label={`${user.email} 的操作`}
+          >
+            <MoreHorizontal />
+          </Button>
+        }
+      />
+      <DropdownContent align="end">
+        <MenuItem index={0} label="编辑资料" onSelect={onEdit} />
+        <MenuItem index={1} label="应用默认网页服务" onSelect={onApplyDefaults} />
+        <MenuItem
+          index={2}
+          label={user.isPlatformAdmin ? "取消平台管理员" : "设为平台管理员"}
+          disabled={user.suspended || (isSelf && user.isPlatformAdmin)}
+          onSelect={onToggleAdmin}
+        />
+        <DropdownSeparator />
+        {user.suspended ? (
+          <MenuItem index={3} label="解除封禁" onSelect={onUnsuspend} />
+        ) : (
+          <MenuItem index={3} label="封禁用户" destructive disabled={isSelf} onSelect={onSuspend} />
+        )}
+        <MenuItem index={4} label="删除用户" destructive disabled={isSelf} onSelect={onDelete} />
+        {isSelf ? (
+          <DropdownLabel className="max-w-56">这是你自己的账号，不能封禁、删除或取消平台管理员。</DropdownLabel>
+        ) : null}
+      </DropdownContent>
+    </DropdownMenu>
   );
 }
 
@@ -470,17 +405,24 @@ function CreateUserDialog({
     isPlatformAdmin: false,
   });
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   function reset() {
     setForm({ email: "", password: "", name: "", tenantName: "", isPlatformAdmin: false });
+    setError(null);
   }
 
   async function submit() {
-    if (!form.email.trim() || form.password.length < 8) {
-      toast.error("请填写邮箱，密码至少 8 位");
+    if (!form.email.trim()) {
+      setError("请填写邮箱");
+      return;
+    }
+    if (form.password.length < 8) {
+      setError("初始密码至少 8 位");
       return;
     }
     setBusy(true);
+    setError(null);
     try {
       await api("/api/admin/users", {
         method: "POST",
@@ -492,12 +434,11 @@ function CreateUserDialog({
           isPlatformAdmin: form.isPlatformAdmin,
         },
       });
-      toast.success("用户已创建");
       reset();
       onOpenChange(false);
       onCreated();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -505,176 +446,85 @@ function CreateUserDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <SettingsDialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>新建用户</DialogTitle>
-          <DialogDescription className="sr-only">
-            创建新的平台账号并初始化默认团队
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="space-y-2">
-            <Label htmlFor="new-user-email">邮箱</Label>
-            <Input
-              id="new-user-email"
-              type="email"
-              value={form.email}
-              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-              autoComplete="off"
-            />
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-7">新建用户</DialogTitle>
+            <DialogDescription>用邮箱和初始密码创建账号，并为其建立一个团队。</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="new-user-email">邮箱</FieldLabel>
+              <Input
+                id="new-user-email"
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                autoComplete="off"
+                autoFocus
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-user-password">初始密码</FieldLabel>
+              <Input
+                id="new-user-password"
+                type="password"
+                value={form.password}
+                onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+                autoComplete="new-password"
+              />
+              <FieldDescription>至少 8 位。</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-user-name">姓名</FieldLabel>
+              <Input
+                id="new-user-name"
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              />
+              <FieldDescription>可选。</FieldDescription>
+            </Field>
+            <AdvancedFields>
+              <Field>
+                <FieldLabel htmlFor="new-user-tenant">初始团队名</FieldLabel>
+                <Input
+                  id="new-user-tenant"
+                  value={form.tenantName}
+                  onChange={(e) => setForm((f) => ({ ...f, tenantName: e.target.value }))}
+                />
+                <FieldDescription>留空则用邮箱前缀生成。</FieldDescription>
+              </Field>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-body font-medium">设为平台管理员</span>
+                <Switch
+                  label="设为平台管理员"
+                  className={switchLabelHidden}
+                  checked={form.isPlatformAdmin}
+                  onToggle={() => setForm((f) => ({ ...f, isPlatformAdmin: !f.isPlatformAdmin }))}
+                />
+              </div>
+            </AdvancedFields>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="new-user-password">初始密码（至少 8 位）</Label>
-            <Input
-              id="new-user-password"
-              type="password"
-              value={form.password}
-              onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-              autoComplete="new-password"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="new-user-name">姓名（可选）</Label>
-            <Input
-              id="new-user-name"
-              value={form.name}
-              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="new-user-tenant">初始团队名（可选）</Label>
-            <Input
-              id="new-user-tenant"
-              value={form.tenantName}
-              onChange={(e) => setForm((f) => ({ ...f, tenantName: e.target.value }))}
-              placeholder="留空则用邮箱前缀自动生成"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-1">
-            <Label htmlFor="new-user-admin">设为平台管理员</Label>
-            <Switch
-              id="new-user-admin"
-              checked={form.isPlatformAdmin}
-              onCheckedChange={(v) => setForm((f) => ({ ...f, isPlatformAdmin: v }))}
-            />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button disabled={busy} onClick={() => void submit()}>
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            创建
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
-  );
-}
-
-function EditUserDialog({
-  user,
-  onOpenChange,
-  onSaved,
-}: {
-  user: AdminUserRow | null;
-  onOpenChange: (open: boolean) => void;
-  onSaved: (patch: Partial<AdminUserRow>) => void;
-}) {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [initialisedFor, setInitialisedFor] = useState<string | null>(null);
-
-  // 打开时用当前行初始化一次，之后交给本地状态
-  if (user && initialisedFor !== user.id) {
-    setInitialisedFor(user.id);
-    setName(user.name ?? "");
-    setEmail(user.email);
-    setPassword("");
-  }
-  if (!user && initialisedFor !== null) setInitialisedFor(null);
-
-  async function submit() {
-    if (!user) return;
-    setBusy(true);
-    try {
-      const json: Record<string, unknown> = {};
-      if (name !== (user.name ?? "")) json.name = name;
-      if (email !== user.email) json.email = email.trim();
-      if (password) json.password = password;
-      if (!Object.keys(json).length) {
-        onOpenChange(false);
-        return;
-      }
-      const res = await api<{ user: AdminUserRow }>(`/api/admin/users/${user.id}`, {
-        method: "PATCH",
-        json,
-      });
-      toast.success("已保存");
-      onSaved({
-        name: res.user.name,
-        email: res.user.email,
-        hasPassword: res.user.hasPassword,
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open={!!user} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <SettingsDialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>编辑用户</DialogTitle>
-          <DialogDescription className="sr-only">
-            修改用户邮箱、姓名或重置登录密码
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="space-y-2">
-            <Label htmlFor="edit-user-email">邮箱</Label>
-            <Input
-              id="edit-user-email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="edit-user-name">姓名</Label>
-            <Input
-              id="edit-user-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="edit-user-password">重置密码（留空不改）</Label>
-            <Input
-              id="edit-user-password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-              placeholder="至少 8 位"
-            />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button disabled={busy} onClick={() => void submit()}>
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            保存
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
+          {error ? (
+            <p role="alert" className="mt-4 text-caption text-destructive wrap-anywhere">
+              {error}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" loading={busy}>
+              新建用户
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }

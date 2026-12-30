@@ -1,10 +1,10 @@
 "use client";
 
-import { Card } from "@/components/ui/card";
-import { useId } from "react";
-import Link from "next/link";
-import { MessageSquare, Pencil } from "lucide-react";
+import { Pencil } from "lucide-react";
 import { BotAvatar } from "@/components/chat/bot-avatar";
+import { ListRow } from "@/components/settings-shell";
+import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import type { AgentListItem } from "@/lib/agents";
 import { chatAgentHref } from "@/lib/nav";
 
@@ -24,6 +24,7 @@ function previewDescription(agent: AgentListItem) {
   return text;
 }
 
+/** One Bot in a ListGroup: the row opens its chat, the pencil opens its settings. */
 export function AgentCard({
   agent,
   onSelect,
@@ -32,8 +33,7 @@ export function AgentCard({
   onSelect: () => void;
 }) {
   const workspaceUnavailable = agent.workspaceStatus === "error" || agent.workspace?.status === "error";
-  const descriptionId = useId();
-  const description = workspaceUnavailable ? "工作区不可用" : previewDescription(agent);
+  const description = previewDescription(agent);
   const avatarColor =
     agent.avatarColor ||
     (typeof agent.config?.avatarColor === "string"
@@ -46,44 +46,32 @@ export function AgentCard({
       : null);
 
   return (
-    <Card className="flex-row items-center gap-0 overflow-visible py-0 pr-1 hover:shadow-surface-3">
-      <Link
-        href={chatAgentHref(agent.id)}
-        aria-label={`与 ${agent.name} 对话`}
-        aria-describedby={description ? descriptionId : undefined}
-        title={`与 ${agent.name} 对话`}
-        className="group flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-2xl px-3 py-2 transition-colors hover:bg-hover active:bg-selected focus-visible:outline-2 focus-visible:outline-ring"
-      >
+    <ListRow
+      href={chatAgentHref(agent.id)}
+      leading={
         <BotAvatar
           name={agent.name}
           url={agent.avatarUrl}
           color={avatarColor}
           shape={avatarShape}
-          className="size-10 shrink-0"
+          className="size-6 shrink-0"
         />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium sm:text-[15px]">{agent.name}</span>
-          {description && (
-            <span
-              id={descriptionId}
-              role={workspaceUnavailable ? "status" : undefined}
-              className={`block truncate text-xs ${workspaceUnavailable ? "text-destructive" : "text-muted-foreground"}`}
-            >
-              {description}
-            </span>
-          )}
-        </span>
-        <MessageSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
-      </Link>
-      <button
-        type="button"
-        onClick={onSelect}
-        title="编辑 Bot"
-        aria-label={`编辑 ${agent.name}`}
-        className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:size-11"
-      >
-        <Pencil aria-hidden="true" className="size-4" />
-      </button>
-    </Card>
+      }
+      title={agent.name}
+      description={description}
+      meta={workspaceUnavailable ? <span role="status" className="text-destructive">工作区不可用</span> : null}
+      actions={
+        <Tooltip content="编辑 Bot">
+          <Button
+            variant="ghost"
+            size="icon-compact"
+            aria-label={`编辑 ${agent.name}`}
+            onClick={onSelect}
+          >
+            <Pencil />
+          </Button>
+        </Tooltip>
+      }
+    />
   );
 }

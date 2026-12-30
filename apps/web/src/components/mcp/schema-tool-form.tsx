@@ -1,17 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 
 type JsonSchema = {
   type?: string | string[];
@@ -78,6 +72,7 @@ export function SchemaToolForm({
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
 }) {
+  const id = useId();
   const normalized = schema as JsonSchema;
   const properties = useMemo(
     () => normalized.properties ?? {},
@@ -88,11 +83,13 @@ export function SchemaToolForm({
   const entries = Object.entries(properties);
   if (!entries.length) {
     return (
-      <div className="space-y-1.5">
-        <Label>参数（JSON）</Label>
+      <Field>
+        <FieldLabel htmlFor={`${id}-json`}>参数（JSON）</FieldLabel>
         <Textarea
-          className="font-mono text-xs"
+          id={`${id}-json`}
+          className="font-mono"
           rows={6}
+          spellCheck={false}
           value={JSON.stringify(value, null, 2)}
           onChange={(e) => {
             try {
@@ -103,55 +100,51 @@ export function SchemaToolForm({
             }
           }}
         />
-      </div>
+      </Field>
     );
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-4">
       {entries.map(([name, field]) => {
         const widget = guessWidget(name, field);
         const label = field.title || name;
         const current = value[name];
         const isRequired = required.has(name);
+        const fieldId = `${id}-${name}`;
+
+        if (widget === "boolean") {
+          return (
+            <Field key={name}>
+              <Switch
+                label={label}
+                checked={Boolean(current)}
+                onToggle={() => onChange({ ...value, [name]: !current })}
+                className="px-0"
+              />
+              {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+            </Field>
+          );
+        }
 
         return (
-          <div key={name} className="space-y-1.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <Label>
-                {label}
-                {isRequired ? <span className="text-destructive"> *</span> : null}
-              </Label>
-              <span className="text-[10px] text-muted-foreground">{widget}</span>
-            </div>
-            {field.description ? (
-              <p className="text-[11px] text-muted-foreground">{field.description}</p>
-            ) : null}
-
-            {widget === "boolean" ? (
-              <Switch
-                checked={Boolean(current)}
-                onCheckedChange={(v) => onChange({ ...value, [name]: v })}
-              />
-            ) : null}
+          <Field key={name}>
+            <FieldLabel htmlFor={fieldId}>
+              {label}
+              {isRequired ? "（必填）" : null}
+            </FieldLabel>
 
             {widget === "enum" ? (
               <Select
                 value={current != null ? String(current) : ""}
                 onValueChange={(v) => {
-                  if (v != null) onChange({ ...value, [name]: v });
+                  if (v) onChange({ ...value, [name]: v });
                 }}
-                items={(field.enum ?? []).map((opt) => ({
-                  value: String(opt),
-                  label: String(opt),
-                }))}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder="选择…" />
-                </SelectTrigger>
+                <SelectTrigger id={fieldId} className="w-full" placeholder="选择…" />
                 <SelectContent>
-                  {(field.enum ?? []).map((opt) => (
-                    <SelectItem key={String(opt)} value={String(opt)}>
+                  {(field.enum ?? []).map((opt, i) => (
+                    <SelectItem key={String(opt)} index={i} value={String(opt)}>
                       {String(opt)}
                     </SelectItem>
                   ))}
@@ -161,6 +154,7 @@ export function SchemaToolForm({
 
             {widget === "number" ? (
               <Input
+                id={fieldId}
                 type="number"
                 value={current == null ? "" : String(current)}
                 min={field.minimum}
@@ -179,8 +173,10 @@ export function SchemaToolForm({
 
             {widget === "textarea" || widget === "json" ? (
               <Textarea
-                className={widget === "json" ? "font-mono text-xs" : "text-sm"}
+                id={fieldId}
+                className={widget === "json" ? "font-mono" : undefined}
                 rows={widget === "json" ? 5 : 3}
+                spellCheck={widget === "json" ? false : undefined}
                 value={
                   widget === "json"
                     ? typeof current === "string"
@@ -209,7 +205,9 @@ export function SchemaToolForm({
             widget === "password" ||
             widget === "path" ? (
               <Input
+                id={fieldId}
                 type={widget === "password" ? "password" : widget === "url" ? "url" : "text"}
+                autoComplete={widget === "password" ? "off" : undefined}
                 placeholder={
                   widget === "path"
                     ? "/data/…"
@@ -229,7 +227,9 @@ export function SchemaToolForm({
                 }}
               />
             ) : null}
-          </div>
+
+            {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
+          </Field>
         );
       })}
     </div>

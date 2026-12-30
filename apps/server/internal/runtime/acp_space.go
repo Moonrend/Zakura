@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -133,31 +134,34 @@ func acpConfigResponse(raw map[string]any) map[string]any {
 func acpRuntimeProfile(raw map[string]any, id string) (map[string]any, error) {
 	cfg := parseACPConfig(raw)
 	setup, ok := cfg.Agents[id]
-	if !ok || !setup.Enabled {
+	if !ok {
 		return nil, ErrNotFound
+	}
+	if !setup.Enabled {
+		return nil, errACPProfileDisabled
 	}
 	profile := acpProfileForSetup(setup)
 	if reason, unsupported := acpZakuraRouteUnsupported[acpAdapterID(id)]; unsupported && setup.ModelProvider == "zakura" && setup.Command == "" {
-		return nil, errors.New(profile.DisplayName + " cannot use the Zakura route: " + reason + "; switch it to its own API key or sign-in")
+		return nil, acpProfileInvalidError{profile.DisplayName + " cannot use the Zakura route: " + reason + "; switch it to its own API key or sign-in"}
 	}
 	if setup.ModelProvider == "zakura" && (setup.Managed["zakura_api_key"] == "" || setup.Managed["zakura_base_url"] == "") {
-		return nil, errors.New("ACP Zakura route requires a Space gateway key and base URL")
+		return nil, acpProfileInvalidError{"ACP Zakura route requires a Space gateway key and base URL"}
 	}
 	if setup.Command == "" {
 		if field := missingRequiredACPField(profile, setup); field != nil {
-			return nil, errors.New("ACP profile requires " + field.Label)
+			return nil, acpProfileInvalidError{"ACP profile requires " + field.Label}
 		}
 	}
 	for key, raw := range setup.Managed {
 		if (key == "base_url" || key == "zakura_base_url") && raw != "" {
 			if _, err := transport.BaseURL(strings.TrimSpace(raw)); err != nil {
-				return nil, errors.New("ACP provider requires a trusted HTTPS base URL")
+				return nil, acpProfileInvalidError{"ACP provider requires a trusted HTTPS base URL"}
 			}
 		}
 	}
 	launch := resolveACPLaunch(profile, setup)
 	if strings.TrimSpace(launch.Command) == "" {
-		return nil, errors.New("ACP profile command required")
+		return nil, acpProfileInvalidError{"ACP profile command required"}
 	}
 	out := map[string]any{"id": id, "command": launch.Command, "args": launch.Args, "env": launch.Env, "displayName": profile.DisplayName, "forceHttpMcp": profile.ForceHTTPMcp, "setup": setup}
 	if setup.Command == "" {
@@ -195,21 +199,43 @@ func isACPLoopbackHost(host string) bool {
 	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
 }
 
-func acpZakuraGatewayBaseURL(publicURL string, containerAdapter bool) string {
+var (
+	errACPPublicURLMissing  = errors.New("PUBLIC_BASE_URL is not configured")
+	errACPPublicURLInsecure = errors.New("PUBLIC_BASE_URL must be an https URL reachable from the runner")
+)
+
+// acpRunnerReachableBaseURL is PublicURL as an ACP adapter reaches it, shared by
+// the Zakura model route and the Zakura MCP gateway. A containerized adapter
+// needs https. The only exception is the local dev listener (ZAKURA_DEV_HTTP)
+// on loopback, which Docker Desktop and OrbStack forward to the host through
+// host.docker.internal. Host-mode adapters keep the loopback address.
+func acpRunnerReachableBaseURL(publicURL string, containerAdapter, devHTTP bool) (*url.URL, error) {
 	trimmed := strings.TrimSpace(publicURL)
 	if trimmed == "" {
-		return ""
+		return nil, errACPPublicURLMissing
 	}
 	u, err := transport.BaseURL(trimmed)
-	if err != nil || containerAdapter && u.Scheme != "https" {
-		return ""
+	if err != nil {
+		return nil, errACPPublicURLInsecure
 	}
-	if containerAdapter && isACPLoopbackHost(u.Hostname()) {
+	loopback := isACPLoopbackHost(u.Hostname())
+	if containerAdapter && u.Scheme != "https" && !(devHTTP && u.Scheme == "http" && loopback) {
+		return nil, errACPPublicURLInsecure
+	}
+	if containerAdapter && loopback {
 		if port := u.Port(); port != "" {
 			u.Host = net.JoinHostPort("host.docker.internal", port)
 		} else {
 			u.Host = "host.docker.internal"
 		}
+	}
+	return u, nil
+}
+
+func acpZakuraGatewayBaseURL(publicURL string, containerAdapter, devHTTP bool) string {
+	u, err := acpRunnerReachableBaseURL(publicURL, containerAdapter, devHTTP)
+	if err != nil {
+		return ""
 	}
 	u.RawQuery, u.Fragment = "", ""
 	base := strings.TrimRight(u.String(), "/")
@@ -345,7 +371,7 @@ func (h *handler) ensureSpaceACPZakuraRoutes(ctx context.Context, actor httpx.Pr
 				changed = true
 			}
 		}
-		expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
+		expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup), h.deps.DevHTTP)
 		baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
 		if expectedBaseURL != "" && baseURL != expectedBaseURL {
 			setup.Managed["zakura_base_url"] = expectedBaseURL
@@ -370,7 +396,7 @@ func (h *handler) healSpaceACPZakuraRoute(ctx context.Context, s Space, cfg map[
 	if setup.ModelProvider == "zakura" && !acpSetupCanAutoZakuraRoute(setup) {
 		return raw, nil
 	}
-	expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup))
+	expectedBaseURL := acpZakuraGatewayBaseURL(h.deps.PublicURL, acpSetupRunsInContainer(s, setup), h.deps.DevHTTP)
 	key := strings.TrimSpace(setup.Managed["zakura_api_key"])
 	baseURL := strings.TrimSpace(setup.Managed["zakura_base_url"])
 	keyActive := h.acpManagedGatewayKeyActive(ctx, s.TenantID, s.ID, key)

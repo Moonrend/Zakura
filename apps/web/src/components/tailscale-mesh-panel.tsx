@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ExternalLink, Loader2 } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import {
   connectMeshOauth,
   ensureMeshAclTags,
@@ -11,10 +11,10 @@ import {
   type MeshPayload,
 } from "@/lib/network";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { cn } from "@/lib/utils";
 
 export type TailscaleMeshReady = {
   /** 可用 Tailscale 安装 Runner */
@@ -49,55 +49,36 @@ export function TailscaleOauthConnectForm({
   onTagsChange,
   onOpenCreateClient,
   onConnect,
-  compact,
 }: ConnectFormProps) {
   return (
-    <div className={compact ? "space-y-2.5" : "space-y-3"}>
-      <Button size="sm" variant="outline" onClick={onOpenCreateClient}>
-        <ExternalLink className="size-3.5" />
-        打开 Tailscale 创建 OAuth Client
-      </Button>
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label>Client ID</Label>
-          <Input
-            className="font-mono text-xs"
-            value={clientId}
-            onChange={(e) => onClientIdChange(e.target.value)}
-            autoComplete="off"
-          />
-        </div>
-        <div className="space-y-1">
-          <Label>Client Secret</Label>
-          <Input
-            type="password"
-            className="font-mono text-xs"
-            value={clientSecret}
-            onChange={(e) => onClientSecretChange(e.target.value)}
-            autoComplete="off"
-          />
-        </div>
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="ts-client-id">Client ID</FieldLabel>
+          <Input id="ts-client-id" className="font-mono" value={clientId} autoComplete="off"
+            onChange={(e) => onClientIdChange(e.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="ts-client-secret">Client Secret</FieldLabel>
+          <Input id="ts-client-secret" type="password" className="font-mono" value={clientSecret} autoComplete="off"
+            onChange={(e) => onClientSecretChange(e.target.value)} />
+        </Field>
       </div>
-      <div className="space-y-1">
-        <Label>Tags</Label>
-        <Input
-          className="font-mono text-xs"
-          value={tags}
-          onChange={(e) => onTagsChange(e.target.value)}
-          placeholder="tag:zakura"
-        />
-        <p className="text-[11px] text-muted-foreground">
-          与 OAuth Client Tags 一致
-        </p>
+      <Field>
+        <FieldLabel htmlFor="ts-tags">设备标签</FieldLabel>
+        <Input id="ts-tags" className="font-mono" value={tags} placeholder="tag:zakura"
+          onChange={(e) => onTagsChange(e.target.value)} />
+        <FieldDescription>与 OAuth Client 的标签一致。</FieldDescription>
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="secondary" size="compact" loading={busy}
+          disabled={!clientId.trim() || !clientSecret.trim() || !tags.trim()} onClick={onConnect}>
+          连接 Tailscale
+        </Button>
+        <Button type="button" size="compact" variant="ghost" trailingIcon={ExternalLink} onClick={onOpenCreateClient}>
+          创建 OAuth Client
+        </Button>
       </div>
-      <Button
-        size="sm"
-        disabled={busy || !clientId.trim() || !clientSecret.trim() || !tags.trim()}
-        onClick={onConnect}
-      >
-        {busy ? <Loader2 className="animate-spin" /> : null}
-        连接 Tailscale
-      </Button>
     </div>
   );
 }
@@ -214,7 +195,6 @@ export function TailscaleMeshPanel({
       } catch {
         /* ignore */
       }
-      toast.success("Tailscale 已连接");
       emit(next);
       onConnectedRef.current?.(next);
     } catch (err) {
@@ -234,11 +214,9 @@ export function TailscaleMeshPanel({
 
   if (!mesh) {
     return (
-      <div className={className}>
-        <p className="text-sm text-destructive">无法加载组网状态</p>
-        <Button size="sm" variant="outline" className="mt-2" onClick={() => void load()}>
-          重试
-        </Button>
+      <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2", className)} role="alert">
+        <span className="text-body text-destructive">无法加载组网状态</span>
+        <Button type="button" size="compact" variant="secondary" onClick={() => void load()}>重试</Button>
       </div>
     );
   }
@@ -246,42 +224,17 @@ export function TailscaleMeshPanel({
   const status = deriveReady(mesh);
   const oauthConnected = mesh.oauth?.status === "connected";
 
-  if (status.platformMode) {
+  if (status.platformMode || status.ready || oauthConnected) {
     return (
-      <div className={className}>
-        <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <Badge>平台组网</Badge>
-            <span className="text-xs text-muted-foreground">Headscale 已托管</span>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (status.ready || oauthConnected) {
-    return (
-      <div className={className}>
-        <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <Badge>已连接</Badge>
-            {mesh.oauth?.displayName ? (
-              <span className="text-xs text-muted-foreground">{mesh.oauth.displayName}</span>
-            ) : null}
-          </div>
-        </div>
-      </div>
+      <p role="status" className={cn("text-body text-muted-foreground", className)}>
+        {status.platformMode ? "平台组网已托管，设备会自动加入。" : `Tailscale 已连接${mesh.oauth?.displayName ? `：${mesh.oauth.displayName}` : ""}`}
+      </p>
     );
   }
 
   return (
-    <div className={className}>
-      <div className="mb-2.5">
-        <div className="flex items-center gap-2">
-          <Badge variant="secondary">未连接</Badge>
-          <span className="text-xs text-muted-foreground">连接 Tailscale 账号</span>
-        </div>
-      </div>
+    <div className={cn("flex min-w-0 flex-col gap-3", className)}>
+      <p className="text-body text-muted-foreground">尚未连接 Tailscale。填写 OAuth Client 后即可组网。</p>
       <TailscaleOauthConnectForm
         compact={compact}
         clientId={clientId}

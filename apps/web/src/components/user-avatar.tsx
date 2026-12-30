@@ -52,7 +52,8 @@ export function IdenticonSvg({
   userId: string;
   className?: string;
 }) {
-  const { cells, color } = identiconFromId(userId);
+  // Only the pattern tells people apart; the hue is dropped to keep the UI monochrome.
+  const { cells } = identiconFromId(userId);
   return (
     <svg
       viewBox="-0.5 -0.5 6 6"
@@ -69,7 +70,7 @@ export function IdenticonSvg({
             y={Math.floor(i / 5)}
             width="1"
             height="1"
-            fill={color}
+            className="fill-muted-foreground"
           />
         ) : null,
       )}

@@ -1,26 +1,27 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Check,
-  Loader2,
-  Pipette,
-  RotateCcw,
-} from "lucide-react";
+import { Check, Pipette, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
+import { AuthField, authQuietLinkClass } from "@/components/auth-screen";
 import { AgentCharacter } from "@/components/chat/agent-character";
 import type { Mood } from "@/components/chat/agent-character/state";
 import {
   ModelRouteSelector,
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
+import {
+  ChoiceList,
+  OnboardingAdvanced,
+  OnboardingNav,
+} from "@/components/onboarding/onboarding-stepper";
+import {
+  SettingsRow,
+  SettingsSection,
+  switchLabelHidden,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -95,7 +96,6 @@ export function StepCreateAgent({
 }: Props) {
   const [models, setModels] = useState<ChatModelOption[]>([]);
   const [manualMoodIdx, setManualMoodIdx] = useState(0);
-  const [typingMood, setTypingMood] = useState<Mood | null>(null);
   const [hopKey, setHopKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
@@ -162,7 +162,7 @@ export function StepCreateAgent({
   const hasCustomAppearance =
     Boolean(draft.avatarColor) || activeShape !== "blob";
   const activeMood: Mood =
-    typingMood ?? CLICK_MOODS[manualMoodIdx % CLICK_MOODS.length] ?? "idle";
+    CLICK_MOODS[manualMoodIdx % CLICK_MOODS.length] ?? "idle";
   const isBotDefault = draft.defaultChatMode === "bot";
   const leaving = Boolean(busy || submitting);
 
@@ -181,168 +181,144 @@ export function StepCreateAgent({
     }
   }
 
+  const swatchClass =
+    "relative inline-flex size-6 items-center justify-center rounded-full ring-1 ring-black/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 dark:ring-white/15";
+  const swatchSelected = "ring-2 ring-foreground ring-offset-2 ring-offset-card dark:ring-foreground";
+
   return (
     <form
       onSubmit={handleFormSubmit}
       aria-busy={leaving}
-      className="space-y-6"
+      className="flex flex-1 flex-col gap-8"
     >
-      <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_300px]">
-        <SettingsSection>
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">默认使用方式</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {DEFAULT_MODE_OPTIONS.map((option) => (
-                <label
-                  key={option.value}
-                  className="flex cursor-pointer items-start gap-2 rounded-xl p-3 text-sm transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:ring-2 has-focus-visible:ring-ring"
-                >
-                  <input
-                    type="radio"
-                    name="default-mode"
-                    className="mt-1 accent-foreground"
-                    value={option.value}
-                    checked={draft.defaultChatMode === option.value}
-                    disabled={leaving}
-                    onChange={() => {
-                      onDraftChange({ defaultChatMode: option.value });
-                      setHopKey((k) => k + 1);
-                    }}
-                  />
-                  <span>{option.title}<span className="block text-muted-foreground">{option.description}</span></span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+      <SettingsSection title="使用方式" plain>
+        <ChoiceList
+          label="默认使用方式"
+          value={draft.defaultChatMode}
+          disabled={leaving}
+          onChange={(mode) => onDraftChange({ defaultChatMode: mode })}
+          options={DEFAULT_MODE_OPTIONS.map((option) => ({
+            value: option.value,
+            title: option.title,
+            description: option.description,
+          }))}
+        />
+      </SettingsSection>
 
-          <div
-            className={cn(
-              "grid gap-4",
-              !isBotDefault && "sm:grid-cols-2",
-            )}
+      <SettingsSection title="助手">
+        <SettingsRow label="名称" htmlFor="onboarding-agent-name">
+          <Input
+            id="onboarding-agent-name"
+            className="w-60"
+            value={draft.name}
+            disabled={leaving}
+            onChange={(e) => onDraftChange({ name: e.target.value })}
+            placeholder="Zakura"
+            required
+          />
+        </SettingsRow>
+        {!isBotDefault ? (
+          <SettingsRow
+            label="你的称呼"
+            description="选填。进入对话后，助手会用它和你打招呼。"
+            htmlFor="onboarding-user-nickname"
           >
-            <div className="space-y-2">
-              <Label htmlFor="onboarding-agent-name">助手名称</Label>
-              <Input
-                id="onboarding-agent-name"
-                value={draft.name}
-                disabled={leaving}
-                onFocus={() => setTypingMood("listening")}
-                onBlur={() => setTypingMood(null)}
-                onChange={(e) => onDraftChange({ name: e.target.value })}
-                placeholder="Zakura"
-                required
-              />
-            </div>
-
-            {!isBotDefault ? (
-              <div className="space-y-2">
-                <Label htmlFor="onboarding-user-nickname">
-                  你的称呼
-                  <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    （选填）
-                  </span>
-                </Label>
-                <Input
-                  id="onboarding-user-nickname"
-                  value={draft.userNickname}
-                  disabled={leaving}
-                  onFocus={() => setTypingMood("listening")}
-                  onBlur={() => setTypingMood(null)}
-                  onChange={(e) =>
-                    onDraftChange({ userNickname: e.target.value })
-                  }
-                  placeholder="例如 小林"
-                  autoComplete="nickname"
-                />
-              </div>
-            ) : null}
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="onboarding-agent-desc">
-              职责简介
-              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                （选填）
-              </span>
-            </Label>
-            <Textarea
-              id="onboarding-agent-desc"
-              rows={2}
-              className="min-h-10"
-              value={draft.description}
+            <Input
+              id="onboarding-user-nickname"
+              className="w-60"
+              value={draft.userNickname}
               disabled={leaving}
-              onFocus={() => setTypingMood("writing")}
-              onBlur={() => setTypingMood(null)}
-              onChange={(e) => onDraftChange({ description: e.target.value })}
+              onChange={(e) => onDraftChange({ userNickname: e.target.value })}
+              placeholder="例如 小林"
+              autoComplete="nickname"
             />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="onboarding-agent-prompt">
-              系统提示词
-              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                （选填）
-              </span>
-            </Label>
-            <Textarea
-              id="onboarding-agent-prompt"
-              rows={5}
-              value={draft.systemPrompt}
+          </SettingsRow>
+        ) : null}
+        <SettingsRow
+          label="对话模型"
+          description={modelReady ? "默认跟随空间的默认模型。" : "还没有连接模型。"}
+        >
+          {modelReady ? (
+            <ModelRouteSelector
+              items={modelItems}
+              value={draft.model || DEFAULT_MODEL_VALUE}
+              routeId={draft.model ? draft.modelRouteId : null}
+              onSelectionChange={(selectedValue, selectedRouteId) => {
+                const nextModel =
+                  !selectedValue || selectedValue === DEFAULT_MODEL_VALUE
+                    ? ""
+                    : selectedValue;
+                onDraftChange({
+                  model: nextModel,
+                  modelRouteId: nextModel ? selectedRouteId : null,
+                });
+              }}
+              disabled={leaving || (!models.length && !draft.model)}
+              placeholder="跟随默认"
+              className="h-9 w-60 max-w-full justify-between rounded-[4px] border border-border bg-transparent px-3 text-body text-foreground hover:bg-hover"
+            />
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
               disabled={leaving}
-              onFocus={() => setTypingMood("writing")}
-              onBlur={() => setTypingMood(null)}
-              onChange={(e) => onDraftChange({ systemPrompt: e.target.value })}
-              placeholder="留空使用默认提示词"
-            />
-          </div>
-        </SettingsSection>
-        <SettingsSection>
-          <div className="space-y-4">
-            <div className="flex flex-col items-center pt-1 text-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setManualMoodIdx((idx) => (idx + 1) % CLICK_MOODS.length);
-                  setHopKey((k) => k + 1);
-                }}
-                title="点击互动"
-                aria-label="点击切换助手动作"
-                className="press group relative flex size-20 items-center justify-center rounded-[6px]"
-              >
-                <AgentCharacter
-                  mood={activeMood}
-                  characterMode="onboarding"
-                  followPointer
-                  hopKey={hopKey}
-                  name={displayName}
-                  color={draft.avatarColor}
-                  shape={activeShape}
-                  className="size-18"
-                  svgClassName="size-16"
-                />
-              </button>
-
-              {hasCustomAppearance && (
-                <button
-                  type="button"
-                  disabled={leaving}
-                  onClick={() => {
-                    onDraftChange({ avatarColor: null, avatarShape: null });
-                    setHopKey((k) => k + 1);
-                  }}
-                  className="text-sm underline underline-offset-4"
-                >
-                  重置外观
-                </button>
-              )}
-            </div>
-
-            <div
-              role="radiogroup"
-              aria-label="助手配色"
-              className="flex flex-wrap items-center justify-center gap-1"
+              onClick={onConfigureAi}
             >
+              连接模型
+            </Button>
+          )}
+        </SettingsRow>
+        <SettingsRow label="长期记忆" description="记住对话中的偏好和事实。">
+          <Switch
+            label="长期记忆"
+            className={switchLabelHidden}
+            checked={draft.enableMemory}
+            disabled={leaving}
+            onToggle={() => onDraftChange({ enableMemory: !draft.enableMemory })}
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
+        title="外观"
+        action={
+          hasCustomAppearance ? (
+            <button
+              type="button"
+              disabled={leaving}
+              onClick={() => onDraftChange({ avatarColor: null, avatarShape: null })}
+              className={authQuietLinkClass + " text-body"}
+            >
+              恢复默认
+            </button>
+          ) : null
+        }
+      >
+        <div className="flex flex-wrap items-start gap-6">
+          <button
+            type="button"
+            onClick={() => {
+              setManualMoodIdx((idx) => (idx + 1) % CLICK_MOODS.length);
+              setHopKey((k) => k + 1);
+            }}
+            aria-label="点击切换助手动作"
+            className="flex size-20 shrink-0 items-center justify-center rounded-[4px] focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <AgentCharacter
+              mood={activeMood}
+              characterMode="onboarding"
+              hopKey={hopKey}
+              name={displayName}
+              color={draft.avatarColor}
+              shape={activeShape}
+              className="size-18"
+              svgClassName="size-16"
+            />
+          </button>
+
+          <div className="flex min-w-0 flex-1 basis-64 flex-col gap-4">
+            <div role="radiogroup" aria-label="助手配色" className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 role="radio"
@@ -352,22 +328,13 @@ export function StepCreateAgent({
                 disabled={leaving}
                 onClick={() => onDraftChange({ avatarColor: null })}
                 style={{ backgroundColor: autoColor }}
-                className={cn(
-                  "press relative inline-flex size-6 items-center justify-center rounded-full ring-1 ring-black/10 transition-transform dark:ring-white/15",
-                  !draft.avatarColor &&
-                    "ring-2 ring-foreground ring-offset-2 ring-offset-card",
-                )}
+                className={cn(swatchClass, !draft.avatarColor && swatchSelected)}
               >
-                <RotateCcw
-                  className="size-2.5"
-                  style={{ color: resolveBotEyeColor(autoColor) }}
-                />
+                <RotateCcw className="size-2.5" style={{ color: resolveBotEyeColor(autoColor) }} />
               </button>
 
               {BOT_COLOR_PRESETS.slice(0, 8).map((preset) => {
-                const selected =
-                  activeColorNorm === preset.value.toLowerCase();
-                const checkColor = resolveBotEyeColor(preset.value);
+                const selected = activeColorNorm === preset.value.toLowerCase();
                 return (
                   <button
                     key={preset.id}
@@ -379,17 +346,10 @@ export function StepCreateAgent({
                     disabled={leaving}
                     onClick={() => onDraftChange({ avatarColor: preset.value })}
                     style={{ backgroundColor: preset.value }}
-                    className={cn(
-                      "press relative inline-flex size-6 items-center justify-center rounded-full ring-1 ring-black/10 transition-transform dark:ring-white/15",
-                      selected &&
-                        "ring-2 ring-foreground ring-offset-2 ring-offset-card",
-                    )}
+                    className={cn(swatchClass, selected && swatchSelected)}
                   >
                     {selected ? (
-                      <Check
-                        className="size-3 stroke-[2.5]"
-                        style={{ color: checkColor }}
-                      />
+                      <Check className="size-3 stroke-[2.5]" style={{ color: resolveBotEyeColor(preset.value) }} />
                     ) : null}
                   </button>
                 );
@@ -397,169 +357,96 @@ export function StepCreateAgent({
 
               <label
                 title="自定义颜色"
-                aria-label="自定义颜色"
-                style={
-                  isCustomColor ? { backgroundColor: resolvedColor } : undefined
-                }
+                style={isCustomColor ? { backgroundColor: resolvedColor } : undefined}
                 className={cn(
-                  "press relative inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-colors hover:text-foreground",
-                  isCustomColor &&
-                    "ring-2 ring-foreground ring-offset-2 ring-offset-card",
+                  swatchClass,
+                  "cursor-pointer bg-background text-muted-foreground ring-border hover:text-foreground has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring",
+                  isCustomColor && swatchSelected,
                 )}
               >
                 <input
                   type="color"
                   aria-label="选择自定义颜色"
                   disabled={leaving}
-                  value={
-                    /^#[0-9a-fA-F]{6}$/.test(resolvedColor)
-                      ? resolvedColor
-                      : "#228aff"
-                  }
-                  onChange={(e) =>
-                    onDraftChange({ avatarColor: e.target.value })
-                  }
+                  value={/^#[0-9a-fA-F]{6}$/.test(resolvedColor) ? resolvedColor : "#228aff"}
+                  onChange={(e) => onDraftChange({ avatarColor: e.target.value })}
                   className="sr-only"
                 />
                 <Pipette
                   className="size-2.5"
-                  style={
-                    isCustomColor
-                      ? { color: resolveBotEyeColor(resolvedColor) }
-                      : undefined
-                  }
+                  style={isCustomColor ? { color: resolveBotEyeColor(resolvedColor) } : undefined}
                 />
               </label>
             </div>
 
-            <FluidList
-              axis="xy"
-              gapClick={{ maxDistance: 8 }}
-              highlightClassName="rounded-[6px]"
-              role="radiogroup"
-              aria-label="助手造型"
-              className="grid grid-cols-4 gap-1"
-            >
+            <div role="radiogroup" aria-label="助手造型" className="grid grid-cols-4 gap-1 sm:grid-cols-8">
               {BOT_SHAPE_PRESETS.slice(0, 8).map((preset) => {
                 const selected = activeShape === preset.id;
                 return (
-                  <FluidItem key={preset.id}>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={leaving}
-                      onClick={() => {
-                        onDraftChange({
-                          avatarShape:
-                            preset.id === "blob" ? null : preset.id,
-                        });
-                        setHopKey((k) => k + 1);
-                      }}
-                      className={cn(
-                        "press flex w-full flex-col items-center gap-1 rounded-[6px] px-1 py-1.5 text-xs transition-colors",
-                        selected
-                          ? "bg-card font-medium text-foreground ring-1 ring-inset ring-foreground/40"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <AgentCharacter
-                        mood="idle"
-                        staticFrame
-                        ariaHidden
-                        name={displayName}
-                        color={draft.avatarColor}
-                        shape={preset.id}
-                        className="size-6"
-                        svgClassName="size-6"
-                      />
-                      <span className="truncate leading-tight">
-                        {preset.label}
-                      </span>
-                    </button>
-                  </FluidItem>
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={leaving}
+                    onClick={() =>
+                      onDraftChange({ avatarShape: preset.id === "blob" ? null : preset.id })
+                    }
+                    className="flex min-w-0 flex-col items-center gap-1 rounded-[4px] px-1 py-1.5 text-caption text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50 aria-checked:bg-selected aria-checked:font-medium aria-checked:text-foreground"
+                  >
+                    <AgentCharacter
+                      mood="idle"
+                      staticFrame
+                      ariaHidden
+                      name={displayName}
+                      color={draft.avatarColor}
+                      shape={preset.id}
+                      className="size-6"
+                      svgClassName="size-6"
+                    />
+                    <span className="max-w-full truncate">{preset.label}</span>
+                  </button>
                 );
               })}
-            </FluidList>
-          </div>
-
-          <div className="space-y-1 text-sm">
-            <div className="flex items-center justify-between gap-3 py-3">
-              <span className="shrink-0 text-muted-foreground">对话模型</span>
-              {modelReady ? (
-                <div className="min-w-0 max-w-44 flex-1">
-                  <ModelRouteSelector
-                    items={modelItems}
-                    value={draft.model || DEFAULT_MODEL_VALUE}
-                    routeId={draft.model ? draft.modelRouteId : null}
-                    onSelectionChange={(selectedValue, selectedRouteId) => {
-                      const nextModel =
-                        !selectedValue || selectedValue === DEFAULT_MODEL_VALUE
-                          ? ""
-                          : selectedValue;
-                      onDraftChange({
-                        model: nextModel,
-                        modelRouteId: nextModel ? selectedRouteId : null,
-                      });
-                    }}
-                    disabled={leaving || (!models.length && !draft.model)}
-                    placeholder="跟随默认"
-                    className="h-9 w-full max-w-none justify-between rounded-[6px] border bg-background px-2 text-sm font-normal text-foreground"
-                  />
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">未连接</span>
-                  <button
-                    type="button"
-                    disabled={leaving}
-                    onClick={onConfigureAi}
-                    className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-                  >
-                    连接模型
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3">
-              <Label
-                htmlFor="onboarding-agent-memory"
-                className="cursor-pointer text-sm font-normal text-muted-foreground"
-              >
-                长期记忆
-              </Label>
-              <Switch
-                className="mr-3"
-                id="onboarding-agent-memory"
-                checked={draft.enableMemory}
-                disabled={leaving}
-                onCheckedChange={(checked) =>
-                  onDraftChange({ enableMemory: Boolean(checked) })
-                }
-              />
             </div>
           </div>
-        </SettingsSection>
-      </div>
+        </div>
+      </SettingsSection>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={leaving}
-          onClick={onBack}
-        >
-          <ArrowLeft className="size-4" />
-          上一步
-        </Button>
+      <OnboardingAdvanced>
+        <div className="flex flex-col gap-4">
+          <AuthField label="职责简介" htmlFor="onboarding-agent-desc" action={<span className="text-muted-foreground">选填</span>}>
+            <Textarea
+              id="onboarding-agent-desc"
+              rows={2}
+              value={draft.description}
+              disabled={leaving}
+              onChange={(e) => onDraftChange({ description: e.target.value })}
+            />
+          </AuthField>
+          <AuthField label="系统提示词" htmlFor="onboarding-agent-prompt" action={<span className="text-muted-foreground">选填</span>}>
+            <Textarea
+              id="onboarding-agent-prompt"
+              rows={5}
+              value={draft.systemPrompt}
+              disabled={leaving}
+              onChange={(e) => onDraftChange({ systemPrompt: e.target.value })}
+              placeholder="留空使用默认提示词"
+            />
+          </AuthField>
+        </div>
+      </OnboardingAdvanced>
 
-        <Button type="submit" disabled={!draft.name.trim() || leaving}>
-          {leaving ? <Loader2 className="animate-spin" /> : null}
-          {leaving ? "正在进入…" : isBotDefault ? "进入 Bot" : "进入 Agent"}
-          {!leaving ? <ArrowRight className="size-4" /> : null}
-        </Button>
-      </div>
+      <OnboardingNav
+        disabled={leaving}
+        onBack={onBack}
+        next={{
+          label: "完成",
+          type: "submit",
+          loading: leaving,
+          disabled: !draft.name.trim(),
+        }}
+      />
     </form>
   );
 }

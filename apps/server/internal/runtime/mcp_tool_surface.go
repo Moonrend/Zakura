@@ -24,6 +24,7 @@ func mcpDiscoveryCatalog(exposed []exposedMCPTool) agentCatalog {
 			Name: mcpToolModelName(item.Instance.Ref, item.Instance.Name, item.LocalName),
 			Kind: "mcp", InstanceID: item.Instance.ID, LocalName: item.LocalName,
 			Description: description, InputSchema: normalizeToolSchema(schema), OutputSchema: normalizeOutputSchema(outputSchema),
+			Title: mcpToolTitle(item.Tool), Annotations: mcpToolAnnotations(item.Tool), Icons: mcpToolIcons(item.Tool),
 			Exposure:   toolExposureOf(cfg, item.LocalName),
 			ServerName: item.Instance.Name, ServerRef: item.Instance.Ref, ServerDescription: serverDescription,
 		})
@@ -36,6 +37,95 @@ func mcpListedTool(tool agentTool) map[string]any {
 	out := map[string]any{"name": tool.Name, "description": tool.Description, "inputSchema": schema}
 	if outputSchema := normalizeOutputSchema(tool.OutputSchema); len(outputSchema) > 0 {
 		out["outputSchema"] = outputSchema
+	}
+	if tool.Title != "" {
+		out["title"] = tool.Title
+	}
+	if len(tool.Annotations) > 0 {
+		out["annotations"] = tool.Annotations
+	}
+	if len(tool.Icons) > 0 {
+		out["icons"] = tool.Icons
+	}
+	return out
+}
+
+// mcpToolEventMeta adds an MCP tool's display metadata to a tool_call_start
+// payload. Built-in tools and absent fields add nothing.
+func mcpToolEventMeta(payload map[string]any, tool agentTool) map[string]any {
+	if tool.Kind != "mcp" {
+		return payload
+	}
+	if tool.Title != "" {
+		payload["title"] = tool.Title
+	}
+	if len(tool.Annotations) > 0 {
+		payload["annotations"] = tool.Annotations
+	}
+	if len(tool.Icons) > 0 {
+		payload["icons"] = tool.Icons
+	}
+	if ref := mcpToolAppRef(tool); ref != nil {
+		payload["mcpApp"] = ref
+	}
+	return payload
+}
+
+// mcpToolTitle prefers the top-level title (2025-06-18+) over the older
+// annotations.title.
+func mcpToolTitle(tool map[string]any) string {
+	if title, _ := tool["title"].(string); strings.TrimSpace(title) != "" {
+		return strings.TrimSpace(title)
+	}
+	annotations, _ := tool["annotations"].(map[string]any)
+	title, _ := annotations["title"].(string)
+	return strings.TrimSpace(title)
+}
+
+// mcpToolAnnotations keeps the spec's behavior hints. They are untrusted
+// display hints from the upstream server, never policy input.
+func mcpToolAnnotations(tool map[string]any) map[string]any {
+	annotations, _ := tool["annotations"].(map[string]any)
+	out := map[string]any{}
+	for _, key := range []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} {
+		if v, ok := annotations[key].(bool); ok {
+			out[key] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// mcpToolIcons keeps icons whose src is https or an image data: URI (SEP-973
+// requires clients to reject other schemes), at most 8.
+func mcpToolIcons(tool map[string]any) []any {
+	icons, _ := tool["icons"].([]any)
+	out := []any{}
+	for _, raw := range icons {
+		icon, _ := raw.(map[string]any)
+		src, _ := icon["src"].(string)
+		lower := strings.ToLower(strings.TrimSpace(src))
+		if len(src) > 64<<10 || !(strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "data:image/")) {
+			continue
+		}
+		clean := map[string]any{"src": src}
+		for _, key := range []string{"mimeType", "theme"} {
+			if v, ok := icon[key].(string); ok && v != "" {
+				clean[key] = v
+			}
+		}
+		if sizes, ok := icon["sizes"].([]any); ok {
+			clean["sizes"] = sizes
+		}
+		out = append(out, clean)
+		if len(out) == 8 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -104,7 +194,51 @@ func (h *handler) callExposedMCPTool(r *http.Request, p httpx.Principal, space s
 		if toolExposureOf(cfg, item.LocalName) == "hidden" {
 			return nil, ErrNotFound
 		}
-		return h.authorizedMCPRPC(r, p, space, inst, "tools/call", map[string]any{"name": item.LocalName, "arguments": json.RawMessage(args)})
+		result, err := h.authorizedMCPRPC(r, p, space, inst, "tools/call", map[string]any{"name": item.LocalName, "arguments": json.RawMessage(args)})
+		if err != nil {
+			return nil, err
+		}
+		return qualifyMCPToolResultResources(inst.ID, result), nil
 	}
 	return nil, fmt.Errorf("unknown tool %q; use tool_search to discover available tools", name)
+}
+
+// qualifyMCPToolResultResources rewrites resource_link and embedded resource
+// URIs in a CallToolResult to gateway URIs, so a client can resources/read
+// them through Zakura (reads are authorized again at that point).
+func qualifyMCPToolResultResources(instanceID string, raw json.RawMessage) json.RawMessage {
+	var result map[string]json.RawMessage
+	if json.Unmarshal(raw, &result) != nil {
+		return raw
+	}
+	var content []map[string]any
+	if json.Unmarshal(result["content"], &content) != nil {
+		return raw
+	}
+	changed := false
+	for _, block := range content {
+		switch block["type"] {
+		case "resource_link":
+			if uri, _ := block["uri"].(string); uri != "" {
+				block["uri"] = encodeMCPResourceURI(instanceID, uri)
+				changed = true
+			}
+		case "resource":
+			if resource, _ := block["resource"].(map[string]any); resource != nil {
+				if uri, _ := resource["uri"].(string); uri != "" {
+					resource["uri"] = encodeMCPResourceURI(instanceID, uri)
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	result["content"], _ = json.Marshal(content)
+	out, err := json.Marshal(result)
+	if err != nil {
+		return raw
+	}
+	return out
 }

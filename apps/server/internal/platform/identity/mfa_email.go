@@ -284,20 +284,8 @@ func (s *Service) disableMyEmailMFA(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "请先关闭两步验证")
 		return
 	}
-	if methodsIncludes(methods, "totp") {
-		if err := s.verifySecondFactor(r.Context(), p.UserID, b.TOTP, b.RecoveryCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-	} else if b.EmailCode != "" {
-		if err := s.verifyChallengeEmailCode(r.Context(), p.UserID, b.EmailCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-	} else if pw := firstText(b.CurrentPassword, b.Password); pw != "" && s.verifyUserPassword(r.Context(), p.UserID, pw) {
-		// Password verified.
-	} else {
-		httpx.Error(w, 400, "verification required")
+	if err := s.verifyReauth(r.Context(), p.UserID, methods, reauthProof{TOTP: b.TOTP, RecoveryCode: b.RecoveryCode, EmailCode: b.EmailCode, Password: firstText(b.CurrentPassword, b.Password)}); err != nil {
+		writeReauthError(w, err)
 		return
 	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"email_mfa_enabled_at": nil, "updated_at": s.now()}).Error

@@ -125,3 +125,15 @@ func mustCapabilities(caps []Capability) string {
 	}
 	return string(raw)
 }
+
+// ProviderSupports reports whether a provider implements a channel once its
+// runtime is ready, independent of what a not-yet-provisioned computer has been
+// granted. No attached provider implements Desktop today.
+func ProviderSupports(p Provider, cap Capability) bool {
+	for _, c := range computerCapabilities[p] {
+		if c == cap {
+			return true
+		}
+	}
+	return false
+}

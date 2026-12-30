@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"net"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -200,35 +200,72 @@ func (h *handler) acpConfiguredMCPCount(ctx context.Context, tenantID, spaceID, 
 	return count, err
 }
 
-func acpMCPGatewayURL(publicURL string, containerized bool) (string, error) {
-	base, err := transport.BaseURL(strings.TrimSpace(publicURL))
-	if err != nil || containerized && base.Scheme != "https" {
-		return "", errors.New("ACP MCP requires a configured runner-reachable PublicURL")
-	}
-	if containerized && isACPLoopbackHost(base.Hostname()) {
-		if port := base.Port(); port != "" {
-			base.Host = net.JoinHostPort("host.docker.internal", port)
-		} else {
-			base.Host = "host.docker.internal"
-		}
+// acpMCPUnreachable means the adapter cannot reach Zakura's MCP gateway at
+// all. The session starts without Zakura's tools and shows warning instead.
+type acpMCPUnreachable struct {
+	cause   error
+	warning string
+}
+
+func (e acpMCPUnreachable) Error() string {
+	return "ACP MCP requires a configured runner-reachable PublicURL: " + e.cause.Error()
+}
+func (e acpMCPUnreachable) Unwrap() error { return e.cause }
+
+const (
+	acpMCPPublicURLWarning = "Zakura 的工具（MCP）暂时无法提供给此 Agent：服务器的 PUBLIC_BASE_URL 不是 Runner 可访问的 https 地址。请把 PUBLIC_BASE_URL 设为 Runner 能通过 https 访问的地址，然后重新连接此 Agent。"
+	acpMCPLinuxDevWarning  = "Zakura 的工具（MCP）暂时无法提供给此 Agent：开发服务器只监听本机回环地址，Linux 上的 Docker 容器无法通过 host.docker.internal 访问它（Docker Desktop 和 OrbStack 可以）。请把 PUBLIC_BASE_URL 设为容器能通过 https 访问的地址，或改用宿主机模式运行此 Agent，然后重新连接。"
+)
+
+func acpMCPGatewayURL(publicURL string, containerized, devHTTP bool) (string, error) {
+	base, err := acpRunnerReachableBaseURL(publicURL, containerized, devHTTP)
+	if err != nil {
+		return "", acpMCPUnreachable{cause: err, warning: acpMCPPublicURLWarning}
 	}
 	return strings.TrimRight(base.String(), "/") + "/mcp", nil
+}
+
+// mcpGatewayURL adds the one case the URL alone cannot decide: a Linux Docker
+// engine does not forward host.docker.internal to the host's loopback listener.
+func (rt *acpLiveRuntime) mcpGatewayURL(ctx context.Context) (string, error) {
+	h := rt.manager.h
+	containerized := rt.isContainerized()
+	gateway, err := acpMCPGatewayURL(h.deps.PublicURL, containerized, h.deps.DevHTTP)
+	if err != nil {
+		return "", err
+	}
+	if containerized && h.deps.DevHTTP {
+		if base, parseErr := transport.BaseURL(strings.TrimSpace(h.deps.PublicURL)); parseErr == nil && isACPLoopbackHost(base.Hostname()) && rt.runnerPlatform(ctx) == "linux" {
+			return "", acpMCPUnreachable{cause: errors.New("loopback dev listener is unreachable from Linux containers"), warning: acpMCPLinuxDevWarning}
+		}
+	}
+	return gateway, nil
 }
 
 func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) {
 	h := rt.manager.h
 	rt.revokeMCPGrant()
+	rt.mu.Lock()
+	rt.mcpWarning = ""
+	rt.mu.Unlock()
 	// A text-only worker receives no separate MCP grant. A grant for the
 	// full agent catalog could restore tools excluded from the originating run.
 	if strings.HasPrefix(rt.sid, acpTaskPrefix) {
 		return []any{}, nil
 	}
-	// Preserve no-MCP adapters and tests, without requiring an invented actor.
+	// Zakura's own tools are attached to every ACP conversation. Without a
+	// third-party MCP, a session whose actor cannot be established keeps its
+	// earlier behavior (no tools, no error); with one, the actor is required.
 	count, err := h.acpConfiguredMCPCount(ctx, rt.tenantID, rt.spaceID, rt.agentID)
 	if err != nil {
 		return nil, err
 	}
-	if count == 0 {
+	required := count > 0
+	skip := func(err error) ([]any, error) {
+		if required {
+			return nil, acpMCPUnavailableError{err}
+		}
+		slog.Debug("ACP session starts without Zakura tools", "session", rt.sid, "reason", err)
 		return []any{}, nil
 	}
 	var actor httpx.Principal
@@ -237,33 +274,34 @@ func (rt *acpLiveRuntime) mcpSessionServers(ctx context.Context) ([]any, error) 
 		// Never borrow the creator/previous actor when an explicit caller fails.
 		actor = current
 		if rt.mcpActor != nil && !sameACPMCPActor(current, *rt.mcpActor) {
-			return nil, errors.New("ACP MCP original actor changed; reopen the runtime")
+			return skip(errors.New("ACP MCP original actor changed; reopen the runtime"))
 		}
 	} else if rt.mcpActor != nil {
 		actor = *rt.mcpActor
 	} else {
 		sess, err := h.store.GetSession(ctx, rt.tenantID, rt.agentID, rt.sid)
 		if err != nil || sess.CreatedByUserID == nil || *sess.CreatedByUserID == "" {
-			return nil, errors.New("ACP Space MCP unavailable: background session has no reliable actor")
+			return skip(errors.New("ACP Space MCP unavailable: background session has no reliable actor"))
 		}
 		actor = httpx.Principal{TenantID: rt.tenantID, UserID: *sess.CreatedByUserID}
 		persisted = true
 	}
-	principal, err := rt.currentMCPActor(ctx, actor, persisted)
-	if err != nil {
-		return nil, err
+	if _, err := rt.currentMCPActor(ctx, actor, persisted); err != nil {
+		return skip(err)
 	}
-	req, _ := http.NewRequestWithContext(httpx.WithPrincipal(ctx, principal), http.MethodPost, "/internal/acp/mcp", nil)
-	instances, err := h.accessibleMCPInstances(req, principal, rt.spaceID)
+	gateway, err := rt.mcpGatewayURL(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if len(instances) == 0 {
-		return []any{}, nil
-	}
-	gateway, err := acpMCPGatewayURL(h.deps.PublicURL, rt.isContainerized())
-	if err != nil {
-		return nil, err
+		var unreachable acpMCPUnreachable
+		if errors.As(err, &unreachable) {
+			// No grant exists yet. Start without Zakura's tools rather than
+			// failing the Agent, and tell the user once (see openSession).
+			rt.mu.Lock()
+			rt.mcpWarning = unreachable.warning
+			rt.mu.Unlock()
+			slog.Warn("ACP MCP gateway unreachable; starting without Zakura tools", "tenant", rt.tenantID, "session", rt.sid, "profile", rt.profileID, "error", err)
+			return []any{}, nil
+		}
+		return nil, acpMCPUnavailableError{err}
 	}
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
@@ -353,7 +391,7 @@ func (h *handler) acpMCPGateway(w http.ResponseWriter, r *http.Request) {
 	// Only this exact route recognizes acpm_ grants. Forward in-process to the
 	// SAME handler; current policies, bindings, encrypted credentials and audit
 	// remain owned by the existing MCP path. No upstream secret reaches ACP.
-	forwardCtx := httpx.WithPrincipal(r.Context(), actor)
+	forwardCtx := withACPMCPCaller(httpx.WithPrincipal(r.Context(), actor), rt.mcpCaller(grant))
 	if rt.remote != nil && rt.remote.workspace != nil {
 		target := rt.remote.workspace.Target
 		forwardCtx = context.WithValue(forwardCtx, workspaceRequestTargetKey{}, Space{ID: target.SpaceID, TenantID: target.TenantID, CurrentWorkspaceInstanceID: &target.InstanceID, WorkspaceGeneration: target.Generation})

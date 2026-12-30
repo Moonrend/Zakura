@@ -15,7 +15,7 @@ func isBuiltinToolName(name string) bool {
 	case "list_computers", "memory_search", "memory_remember", "fs_list", "fs_read", "fs_write", "shell_exec",
 		"list_sessions", "search_sessions", "get_messages", "import_session",
 		"list_routines", "create_routine", "update_routine", "pause_routine", "delete_routine", "run_routine",
-		"list_automation_runs", "delegate_agent", "space_bots", "apply_patch",
+		"list_automation_runs", "delegate_agent", "space_bots", "acp_agents", "apply_patch",
 		"computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info",
 		"browser_open", "browser_click", "browser_type", "web_search", "web_fetch",
 		"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
@@ -33,6 +33,9 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 	if policyErr != nil {
 		return nil, policyErr
 	}
+	// Upstream MCP input requests (elicitation, task input) reach this run's
+	// user, when the run has one.
+	ctx = h.withMCPRunBroker(ctx, tenant, agent, session, toolCallID)
 	if toolDisabled(ctx, name) {
 		return nil, fmt.Errorf("tool %s is disabled for this run", name)
 	}
@@ -97,7 +100,7 @@ func (h *handler) dispatchAgentTool(ctx context.Context, tenant, agent, session,
 		if e != nil {
 			return nil, e
 		}
-		return h.capToolResultJSON(ctx, tenant, agent, result, sanitizeToolName(parts[1])), nil
+		return h.capToolResultJSON(ctx, tenant, agent, qualifyMCPToolResultResources(inst.ID, result), sanitizeToolName(parts[1])), nil
 	}
 }
 
@@ -264,7 +267,7 @@ func (h *handler) runCatalogMCPTool(ctx context.Context, tenant, agent, name str
 		if err != nil {
 			return nil, err
 		}
-		return h.capToolResultJSON(ctx, tenant, agent, result, sanitizeToolName(tool.LocalName)), nil
+		return h.capToolResultJSON(ctx, tenant, agent, qualifyMCPToolResultResources(inst.ID, result), sanitizeToolName(tool.LocalName)), nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", name)
 }

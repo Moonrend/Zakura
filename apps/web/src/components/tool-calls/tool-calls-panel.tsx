@@ -1,25 +1,20 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
-import { AgentSelect } from "@/components/agent-select";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, Search } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { safeConnectionText, safeToolPayload } from "@/lib/connection-text";
 import { api } from "@/lib/api";
 import { fetchAgents } from "@/lib/agents";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { BuiltinToolDetail, toolFields } from "@/components/chat/builtin-tool-detail";
+import { PageHeader, PageShell, SettingsLoadError, tableGroupClass } from "@/components/settings-shell";
+import { DataTablePagination, ListToolbar } from "@/components/ui/data-table";
+import { PageLoading } from "@/components/ui/progress-linear";
+import { SearchField } from "@/components/ui/search-field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 export type ToolCallItem = {
   id: string;
@@ -98,62 +93,105 @@ function prettyResultJson(raw: string): string {
   }
 }
 
+const tableBox =
+  tableGroupClass;
+
+const STATUS_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  { value: "ok", label: "仅成功" },
+  { value: "error", label: "仅失败" },
+] as const;
+
 function CallRow({
   item,
+  index,
   showAgent,
   spaceId,
 }: {
   item: ToolCallItem;
+  index: number;
   showAgent: boolean;
   spaceId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const label = builtinToolLabel(item.qualifiedName);
-
   const agent = item.agentName || item.agentSlug || (item.agentId ? "Agent" : "团队");
+  const columns = showAgent ? 6 : 5;
+
   return (
-    <li className="py-1">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="flex min-h-10 w-full items-center gap-2 rounded-lg text-left text-sm transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring active:bg-selected">
-        <span className="min-w-0 flex-1 font-medium">{label ?? item.qualifiedName}</span>
-        <span className={item.isError ? "text-destructive" : "text-muted-foreground"}>
+    <Fragment>
+      <TableRow index={index} className="cursor-pointer" onClick={() => setOpen(!open)}>
+        <TableCell>
+          <button
+            type="button"
+            aria-expanded={open}
+            className="flex min-w-0 items-center gap-1.5 text-left font-medium text-foreground outline-none focus-visible:underline"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(!open);
+            }}
+          >
+            {open ? <ChevronDown aria-hidden className="size-3.5 shrink-0" /> : <ChevronRight aria-hidden className="size-3.5 shrink-0" />}
+            <span className="min-w-0 wrap-anywhere">{label ?? item.qualifiedName}</span>
+          </button>
+        </TableCell>
+        <TableCell className={item.isError ? "text-destructive group-[.is-active]/row:text-destructive" : undefined}>
           {item.isError ? "失败" : "成功"}
-        </span>
-        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-      </button>
-      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-        <time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>{formatTime(item.createdAt)}</time>
-        <span>{formatDuration(item.durationMs)}</span>
-        {showAgent && (item.agentId && spaceId ? (
-          <Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}?agent=${encodeURIComponent(item.agentId)}`}
-            className="underline underline-offset-2 hover:text-foreground">{agent}</Link>
-        ) : <span>{agent}</span>)}
-        {item.apiKeyName && <span>{item.apiKeyName}</span>}
-      </div>
-      {open && (
-        <div className="mt-3 min-w-0 rounded-xl bg-surface-2 p-3 text-sm">
-          {label ? (
-            <BuiltinToolDetail name={item.qualifiedName.replace(/^re_/, "")}
-              args={toolFields(safeToolPayload(item.argsJson))}
-              result={safeToolPayload(prettyResultJson(item.resultJson))} failed={item.isError} />
-          ) : (
-            <dl className="grid gap-4 md:grid-cols-2">
-              {[["参数", item.argsJson], ["结果", prettyResultJson(item.resultJson)]].map(([name, value]) => (
-                <div className="min-w-0" key={name}>
-                  <dt className="text-muted-foreground">{name}</dt>
-                  <dd><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-[13px]">{safeToolPayload(value)}</pre></dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </div>
-      )}
-    </li>
+        </TableCell>
+        {showAgent ? (
+          <TableCell>
+            {item.agentId && spaceId ? (
+              <Link
+                href={`/dashboard/spaces/${encodeURIComponent(spaceId)}?agent=${encodeURIComponent(item.agentId)}`}
+                className="underline decoration-foreground/25 underline-offset-[3px] hover:text-foreground hover:decoration-foreground"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {agent}
+              </Link>
+            ) : (
+              agent
+            )}
+          </TableCell>
+        ) : null}
+        <TableCell>{item.apiKeyName || "—"}</TableCell>
+        <TableCell className="text-right tabular-nums">{formatDuration(item.durationMs)}</TableCell>
+        <TableCell>
+          <time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>
+            {formatTime(item.createdAt)}
+          </time>
+        </TableCell>
+      </TableRow>
+      {open ? (
+        <tr>
+          <td colSpan={columns} className="border-b border-accent/40 px-3 pt-1 pb-4 text-body">
+            {label ? (
+              <BuiltinToolDetail
+                name={item.qualifiedName.replace(/^re_/, "")}
+                args={toolFields(safeToolPayload(item.argsJson))}
+                result={safeToolPayload(prettyResultJson(item.resultJson))}
+                failed={item.isError}
+              />
+            ) : (
+              <dl className="grid gap-4 md:grid-cols-2">
+                {[["参数", item.argsJson], ["结果", prettyResultJson(item.resultJson)]].map(([name, value]) => (
+                  <div className="min-w-0" key={name}>
+                    <dt className="text-caption text-muted-foreground">{name}</dt>
+                    <dd>
+                      <pre className="mt-1 max-h-64 overflow-auto font-mono text-caption whitespace-pre-wrap">{safeToolPayload(value)}</pre>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </td>
+        </tr>
+      ) : null}
+    </Fragment>
   );
 }
 
 export function ToolCallsPanel({
-  title = "工具调用",
+  title = "调用分析",
   agentId,
   showAgentFilter = true,
 }: {
@@ -233,144 +271,158 @@ export function ToolCallsPanel({
   const keyOptions = agentId
     ? keys.filter((k) => k.agentId === agentId || !k.agentId)
     : keys;
+  const agentOptions = [{ value: "all", label: "全部 Agent" }, ...agents.map((a) => ({ value: a.id, label: a.name }))];
+  const keySelectOptions = [{ value: "all", label: "全部密钥" }, ...keyOptions.map((k) => ({ value: k.id, label: k.name }))];
+  const filtered = Boolean(q) || apiKeyId !== "all" || status !== "all";
+  const showAgent = !agentId;
+  const columns = showAgent ? 6 : 5;
 
   return (
-    <div className="space-y-5 [overflow-wrap:anywhere]">
-      <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">{title}</h1>
-      <SettingsSection aria-label="调用筛选">
-        <div className="grid min-w-0 grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
-          <form className="col-span-2 flex min-w-0 flex-1 basis-52 gap-2"
+    <PageShell>
+      <PageHeader title={title} description="Agent 和 API 密钥调用工具的记录。点一行查看参数和结果。" />
+
+      <div className="flex flex-col gap-3">
+        <ListToolbar>
+          <form
+            className="min-w-0"
             onSubmit={(e) => {
               e.preventDefault();
               setQ(draftQ);
               setOffset(0);
             }}
           >
-            <Input
+            <SearchField
+              size="compact"
+              className="w-60"
+              aria-label="搜索工具名，按回车搜索"
+              placeholder="搜索工具名"
               value={draftQ}
-              onChange={(e) => setDraftQ(e.target.value)}
-              aria-label="工具名" list="recent-tools" placeholder="搜索工具名"
-              className="h-9 min-w-0"
+              onValueChange={(value) => {
+                setDraftQ(value);
+                if (!value && q) {
+                  setQ("");
+                  setOffset(0);
+                }
+              }}
             />
-            <datalist id="recent-tools">
-              {stats?.byTool.map(t => (
-                <option key={t.qualifiedName} value={t.qualifiedName}>{builtinToolLabel(t.qualifiedName)} · {t.count} 次，失败 {t.errors} 次</option>
-              ))}
-            </datalist>
-            <Button type="submit" aria-label="搜索" variant="outline">
-              <Search className="h-3.5 w-3.5" />
-            </Button>
           </form>
 
           {showAgentFilter && !agentId ? (
-            <AgentSelect label="筛选 Agent" agents={agents} value={filterAgentId} className="min-w-0 sm:w-36"
-              extraOption={{ value: "all", label: "全部 Agent" }} onChange={id => {
-                setFilterAgentId(id);
+            <Select
+              size="compact"
+              value={filterAgentId}
+              disabled={!agents.length}
+              onValueChange={(v) => {
+                setFilterAgentId(v);
                 setOffset(0);
-              }} />
+              }}
+            >
+              <SelectTrigger aria-label="筛选 Agent" className="w-40" />
+              <SelectContent>
+                {agentOptions.map((option, index) => (
+                  <SelectItem key={option.value} index={index} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : null}
 
           <Select
+            size="compact"
             value={apiKeyId}
             onValueChange={(v) => {
-              if (v == null) return;
               setApiKeyId(v);
               setOffset(0);
             }}
-            items={[
-              { value: "all", label: "全部密钥" },
-              ...keyOptions.map((k) => ({
-                value: k.id,
-                label: k.name,
-              })),
-            ]}
           >
-            <SelectTrigger aria-label="筛选密钥" className="w-full min-w-0 sm:w-36">
-              <SelectValue placeholder="API Key" />
-            </SelectTrigger>
+            <SelectTrigger aria-label="筛选密钥" className="w-40" />
             <SelectContent>
-              <SelectItem value="all">全部密钥</SelectItem>
-              {keyOptions.map((k) => (
-                <SelectItem key={k.id} value={k.id}>
-                  {k.name}
+              {keySelectOptions.map((option, index) => (
+                <SelectItem key={option.value} index={index} value={option.value}>
+                  {option.label}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
 
           <Select
+            size="compact"
             value={status}
             onValueChange={(v) => {
-              if (v == null) return;
-              setStatus(v as "all" | "ok" | "error");
+              if (v === "all" || v === "ok" || v === "error") setStatus(v);
               setOffset(0);
             }}
-            items={[
-              { value: "all", label: "全部状态" },
-              { value: "ok", label: "仅成功" },
-              { value: "error", label: "仅失败" },
-            ]}
           >
-            <SelectTrigger aria-label="调用状态" className="w-full min-w-0 sm:w-32">
-              <SelectValue placeholder="状态" />
-            </SelectTrigger>
+            <SelectTrigger aria-label="调用状态" className="w-32" />
             <SelectContent>
-              <SelectItem value="all">全部状态</SelectItem>
-              <SelectItem value="ok">仅成功</SelectItem>
-              <SelectItem value="error">仅失败</SelectItem>
+              {STATUS_OPTIONS.map((option, index) => (
+                <SelectItem key={option.value} index={index} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
-        </div>
+        </ListToolbar>
 
-        {stats && stats.total > 0 && !q && apiKeyId === "all" && status === "all" && (
-          <p className="text-sm text-muted-foreground tabular-nums">
-            共 {stats.total} 次，失败 {stats.errors} 次，平均耗时 {formatDuration(stats.avgDurationMs)}
-          </p>
-        )}
-      </SettingsSection>
-      {loadError ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-          {loadError}<Button size="sm" variant="outline" onClick={() => setRetry(v => v + 1)}>重试</Button>
-        </div>
-      ) : loading || !items.length ? (
-        <p role="status" className="text-sm text-muted-foreground">{loading ? "加载中…" : "暂无调用记录"}</p>
-      ) : (
-        <SettingsSection>
-          <ul className="space-y-1">
-            {items.map((item) => (
-              <CallRow
-                key={item.id}
-                item={item}
-                showAgent={!agentId}
-                spaceId={item.agentId ? agentSpaceIds.get(item.agentId) ?? undefined : undefined}
-              />
-            ))}
-          </ul>
-        </SettingsSection>
-      )}
-      {!loadError && (offset > 0 || total > limit) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-          <span>第 {Math.floor(offset / limit) + 1} 页，共 {total} 条</span>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset <= 0 || loading}
-              onClick={() => setOffset((o) => Math.max(0, o - limit))}
-            >
-              上一页
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset + limit >= total || loading}
-              onClick={() => setOffset((o) => o + limit)}
-            >
-              下一页
-            </Button>
+        {loadError ? (
+          <SettingsLoadError label="调用记录" error={loadError} onRetry={() => setRetry((v) => v + 1)} />
+        ) : loading && !items.length ? (
+          <PageLoading rows={6} />
+        ) : (
+          <div className={tableBox}>
+            <Table size="compact">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>工具</TableHead>
+                  <TableHead className="w-16">状态</TableHead>
+                  {showAgent ? <TableHead className="w-36">Agent</TableHead> : null}
+                  <TableHead className="w-36">密钥</TableHead>
+                  <TableHead className="w-20 text-right">耗时</TableHead>
+                  <TableHead className="w-32">时间</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((item, index) => (
+                  <CallRow
+                    key={item.id}
+                    item={item}
+                    index={index}
+                    showAgent={showAgent}
+                    spaceId={item.agentId ? agentSpaceIds.get(item.agentId) ?? undefined : undefined}
+                  />
+                ))}
+                {!items.length ? (
+                  <TableEmpty
+                    columns={columns}
+                    title={filtered ? "没有符合条件的调用" : "还没有调用记录"}
+                    description={filtered ? undefined : "Agent 或 API 密钥调用工具后，记录会出现在这里。"}
+                  />
+                ) : null}
+              </TableBody>
+            </Table>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+
+        {!loadError && items.length ? (
+          <div className="flex flex-col gap-2">
+            {stats && stats.total > 0 && !filtered ? (
+              <p className="text-caption text-muted-foreground tabular-nums">
+                共 {stats.total} 次调用，失败 {stats.errors} 次，平均耗时 {formatDuration(stats.avgDurationMs)}。
+              </p>
+            ) : null}
+            {offset > 0 || total > limit ? (
+              <DataTablePagination
+                page={Math.floor(offset / limit) + 1}
+                pageSize={limit}
+                total={total}
+                loading={loading}
+                onPageChange={(page) => setOffset((page - 1) * limit)}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </PageShell>
   );
 }

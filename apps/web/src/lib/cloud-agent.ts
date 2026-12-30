@@ -1,5 +1,7 @@
 "use client";
 
+import type { McpIcon, McpToolAnnotations } from "@/components/mcp/capability-explorers";
+import { isMcpAppRef, type McpAppRef } from "./mcp-app";
 import type { UISnapshot } from "./generative-ui";
 import type {
   CloudAgentAttachment,
@@ -70,6 +72,9 @@ export type TimelineToolCall = {
   toolCallId: string;
   name: string;
   title?: string;
+  /** MCP tool metadata, when the start event carries it (untrusted display hints). */
+  annotations?: McpToolAnnotations;
+  icons?: McpIcon[];
   arguments?: string;
   resultText?: string;
   isError?: boolean;
@@ -84,6 +89,13 @@ export type TimelineToolCall = {
   /** 执行中的 stdout 预览（shell 等） */
   liveStdout?: string;
   liveStderr?: string;
+  /** Latest progress message of a running tool (MCP task progress). */
+  progress?: string;
+  /** MCP App UI attached to the result, and the run it belongs to. */
+  mcpApp?: McpAppRef;
+  runId?: string | null;
+  /** The run ended before the call finished. */
+  cancelled?: boolean;
   diffs?: Array<{ path: string; oldText?: string; newText: string }>;
 };
 
@@ -106,6 +118,12 @@ export type RunLogEntry = {
 export type TimelineItem =
   | { kind: "terminal"; id: string; seq: number; terminalId: string; content: string }
   | { kind: "usage"; id: string; seq: number; used: number; limit?: number; cost?: string }
+  /** An ACP Agent's own notice (run_log data.source "acp-notice"). */
+  | { kind: "notice"; id: string; seq: number; message: string; severity: "info" | "warning" | "error"; runId?: string | null }
+  /** A turn the Agent refused without writing a reply. */
+  | { kind: "refusal"; id: string; seq: number; runId?: string | null }
+  /** The ACP conversation moved to another project (acp.runtime.updated projectSwitch). */
+  | { kind: "project_switch"; id: string; seq: number; notice: string; from: string | null; to: string | null }
   | {
       kind: "user";
       context?: CloudAgentMessageContext;
@@ -135,6 +153,8 @@ export type TimelineItem =
       final: boolean;
       seq: number;
       runId?: string | null;
+      /** The Agent ended this reply with stopReason "refusal". */
+      refused?: boolean;
     }
   | {
       kind: "reasoning";
@@ -173,6 +193,10 @@ export type TimelineItem =
       phase?: "start" | "summarizing";
       progress?: number;
       failed?: boolean;
+      /** ACP Agent's own compaction (provider "acp"): how it ended and why. */
+      provider?: "acp";
+      status?: "completed" | "failed" | "cancelled";
+      error?: string;
       seq: number;
       runId?: string | null;
     }
@@ -200,7 +224,16 @@ export type TimelineItem =
         required?: boolean;
         options?: string[];
       }>;
-      resolved?: { cancelled?: boolean };
+      resolved?: { cancelled?: boolean; action?: "accept" | "decline" | "cancel"; completed?: boolean };
+      /** "mcp": an MCP server asking (answered at …/mcp/elicitations); otherwise ACP. */
+      source?: "mcp" | "acp";
+      server?: string;
+      toolCallId?: string;
+      expiresAt?: string;
+      /** MCP form mode: the flat JSON schema to render. */
+      requestedSchema?: unknown;
+      /** MCP URL mode: the host the server reports, to emphasize. */
+      urlHost?: string;
       seq: number;
     }
   | {
@@ -232,6 +265,10 @@ export type TimelineItem =
       title?: string;
       argumentsJson?: string;
       reason?: string;
+      /** "zakura": a Zakura tool requested by an ACP Agent. */
+      provider?: string;
+      /** The server's one-line argument summary, shown instead of the raw arguments. */
+      summary?: string;
       ai?: {
         provider: string;
         model: string;
@@ -253,7 +290,26 @@ export type TimelineItem =
   | {
       kind: "plan";
       id: string;
+      /** The ACP plan's id; plans without one share the default plan. */
+      planId?: string;
       entries: Array<{ content: string; status?: string; priority?: string }>;
+      seq: number;
+    }
+  | {
+      /** An ACP subagent (child session) inside the parent turn. */
+      kind: "subagent";
+      id: string;
+      childSessionId: string;
+      title: string;
+      description?: string;
+      cwd?: string;
+      /** pending | running | completed | failed | cancelled, as the Agent reports it. */
+      status?: string;
+      /** The child's messages in order (text chunks of one message are joined). */
+      lines: Array<{ role: "agent" | "thought" | "user" | "message"; text: string; messageId?: string }>;
+      tools: Array<{ toolCallId: string; title: string; status?: string; kind?: string }>;
+      /** The one line the collapsed row shows. */
+      latest: string;
       seq: number;
     };
 
@@ -534,6 +590,122 @@ function parseMessageContext(raw: unknown): CloudAgentMessageContext | undefined
 }
 
 /** 将事件日志还原为 UI 时间线（多设备重连后可确定性重建） */
+const NO_ITEMS: TimelineItem[] = [];
+
+/** ACP subagent events. */
+function isAcpSubagentEvent(type: CloudAgentEvent["type"]): type is "acp_subagent" | "acp_subagent_update" | "acp_session_message" {
+  return type === "acp_subagent" || type === "acp_subagent_update" || type === "acp_session_message";
+}
+
+type PlanItem = Extract<TimelineItem, { kind: "plan" }>;
+type SubagentItem = Extract<TimelineItem, { kind: "subagent" }>;
+
+/**
+ * One plan per planId: an update replaces that plan where it first appeared,
+ * a removal (plan_removed, or removed: true) takes it out. Plans without an id
+ * are one default plan, replaced by each new snapshot.
+ */
+export function foldPlan(items: TimelineItem[], ev: CloudAgentEvent, p: Record<string, unknown>, flush: () => void) {
+  const planId = typeof p.planId === "string" && p.planId ? p.planId : undefined;
+  const index = items.findIndex((it) => it.kind === "plan" && it.planId === planId);
+  if (p.removed === true || p.sessionUpdate === "plan_removed") {
+    if (index >= 0) items.splice(index, 1);
+    return;
+  }
+  const entries = Array.isArray(p.entries)
+    ? (p.entries as Array<{ content?: unknown; status?: string; priority?: string }>).map((e) => ({
+        content: String(e.content ?? ""),
+        status: e.status,
+        priority: e.priority,
+      }))
+    : [];
+  if (index >= 0) {
+    const plan = items[index] as PlanItem;
+    items[index] = { ...plan, entries, seq: ev.seq };
+    return;
+  }
+  flush();
+  items.push({ kind: "plan", id: ev.id, ...(planId ? { planId } : {}), entries, seq: ev.seq });
+}
+
+const lastLine = (text: string) => {
+  const lines = text.trim().split("\n");
+  return (lines[lines.length - 1] ?? "").trim();
+};
+
+/**
+ * Folds an ACP subagent's events into one row: announced by acp_subagent
+ * (title, state, …), filled by acp_subagent_update (text chunks, tool rows)
+ * and acp_session_message (messages between the sessions).
+ */
+export function foldSubagent(items: TimelineItem[], ev: CloudAgentEvent, p: Record<string, unknown>, flush: () => void) {
+  const findChild = (id: string) => items.find((it): it is SubagentItem => it.kind === "subagent" && it.childSessionId === id);
+  if (ev.type === "acp_session_message") {
+    const sender = typeof p.senderSessionId === "string" ? p.senderSessionId : "";
+    const recipient = typeof p.recipientSessionId === "string" ? p.recipientSessionId : "";
+    const child = findChild(sender) ?? findChild(recipient);
+    const text = typeof p.text === "string" ? p.text : "";
+    if (!child || !text) return;
+    const messageId = typeof p.messageId === "string" ? p.messageId : undefined;
+    const existing = messageId ? child.lines.find((l) => l.role === "message" && l.messageId === messageId) : undefined;
+    if (existing) existing.text = p.sessionUpdate === "session_message_chunk" ? existing.text + text : text;
+    else child.lines.push({ role: "message", text, messageId });
+    child.latest = lastLine(existing?.text ?? text) || child.latest;
+    return;
+  }
+  const childId = typeof p.childSessionId === "string" ? p.childSessionId : "";
+  if (!childId) return;
+  let child = findChild(childId);
+  if (!child) {
+    flush();
+    child = { kind: "subagent", id: ev.id, childSessionId: childId, title: "子代理", lines: [], tools: [], latest: "", seq: ev.seq };
+    items.push(child);
+  }
+  child.seq = ev.seq;
+  if (ev.type === "acp_subagent") {
+    if (typeof p.title === "string" && p.title.trim()) child.title = p.title.trim();
+    if (typeof p.description === "string" && p.description.trim()) child.description = p.description.trim();
+    if (typeof p.cwd === "string" && p.cwd) child.cwd = p.cwd;
+    const state = p.state as { status?: unknown } | undefined;
+    if (state && typeof state.status === "string" && state.status) child.status = state.status;
+    if (!child.latest && child.description) child.latest = child.description;
+    return;
+  }
+  const kind = typeof p.sessionUpdate === "string" ? p.sessionUpdate : "";
+  if (kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "user_message_chunk") {
+    const text = typeof p.text === "string" ? p.text : "";
+    if (!text) return;
+    const role = kind === "agent_message_chunk" ? "agent" : kind === "agent_thought_chunk" ? "thought" : "user";
+    const messageId = typeof p.messageId === "string" ? p.messageId : undefined;
+    const last = child.lines[child.lines.length - 1];
+    if (last && last.role === role && last.messageId === messageId) last.text += text;
+    else child.lines.push({ role, text, messageId });
+    if (role !== "thought") child.latest = lastLine(child.lines[child.lines.length - 1]!.text) || child.latest;
+  } else if (kind === "tool_call" || kind === "tool_call_update") {
+    const toolCallId = typeof p.toolCallId === "string" ? p.toolCallId : "";
+    if (!toolCallId) return;
+    let tool = child.tools.find((t) => t.toolCallId === toolCallId);
+    if (!tool) {
+      tool = { toolCallId, title: "工具调用" };
+      child.tools.push(tool);
+    }
+    if (typeof p.title === "string" && p.title) tool.title = p.title;
+    if (typeof p.status === "string" && p.status) tool.status = p.status;
+    if (typeof p.kind === "string" && p.kind) tool.kind = p.kind;
+    child.latest = tool.title;
+  }
+}
+
+/**
+ * Interactive requests without a run (MCP elicitations in ACP or run-less
+ * contexts): they belong to no turn, so the conversation shows them after
+ * its last turn.
+ */
+export function runlessInteractiveItems(events: CloudAgentEvent[]): TimelineItem[] {
+  const picked = events.filter((ev) => !ev.runId && (ev.type === "elicitation_request" || ev.type === "elicitation_resolved"));
+  return picked.length ? eventsToTimeline(picked) : NO_ITEMS;
+}
+
 export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
   const uiStates = new Map<string, Record<number, UISnapshot>>();
   for (const event of events) {
@@ -562,6 +734,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
     seq: number;
     runId: string | null;
     final: boolean;
+    refused?: boolean;
   } | null = null;
   let currentReasoning: {
     id: string;
@@ -581,6 +754,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       final: currentAssistant.final,
       seq: currentAssistant.seq,
       runId: currentAssistant.runId,
+      ...(currentAssistant.refused ? { refused: true } : {}),
     });
     currentAssistant = null;
   };
@@ -675,6 +849,7 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       }
       if (typeof p.content === "string") currentAssistant.content = p.content;
       currentAssistant.final = true;
+      if (p.stopReason === "refusal") currentAssistant.refused = true;
       flushAssistant();
       // 旧 Gateway / 交还客户端：assistant_message 自带 toolCalls，无 tool_call_start
       const embedded = Array.isArray(p.toolCalls) ? p.toolCalls : [];
@@ -713,6 +888,10 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         toolCallId: id,
         name,
         title: typeof p.title === "string" ? p.title : undefined,
+        ...(p.annotations && typeof p.annotations === "object" && !Array.isArray(p.annotations)
+          ? { annotations: p.annotations as McpToolAnnotations }
+          : {}),
+        ...(Array.isArray(p.icons) ? { icons: p.icons as McpIcon[] } : {}),
         arguments: typeof p.arguments === "string" ? p.arguments : undefined,
         status: "running",
       };
@@ -731,7 +910,12 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       const id = typeof p.toolCallId === "string" ? p.toolCallId : "";
       const call = toolMap.get(id);
       if (call && call.status === "running") {
-        if (typeof p.message === "string" && p.message) call.title = p.message;
+        // An ACP tool's title evolves through its progress; for other tools
+        // (MCP tasks) the message is a quiet progress line on the card.
+        if (typeof p.message === "string" && p.message) {
+          if (call.title !== undefined && !call.progress) call.title = p.message;
+          else call.progress = p.message;
+        }
         if (typeof p.delta === "string") call.liveStdout = ((call.liveStdout ?? "") + p.delta).slice(-12000);
         if (typeof p.stdout === "string") call.liveStdout = p.stdout;
         if (typeof p.stderr === "string") call.liveStderr = p.stderr;
@@ -756,9 +940,19 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         toolRunIds.set(id, ev.runId);
         items.push({ kind: "tool", id, call, seq: ev.seq });
       }
+      // delegate_agent announces its child session while the call still runs.
+      const announcesChild = typeof p.childSessionId === "string"
+        && p.resultText === undefined && p.isError === undefined && p.durationMs === undefined;
+      if (call && announcesChild) {
+        call.childSessionId = p.childSessionId as string;
+        if (typeof p.childAgentId === "string") call.childAgentId = p.childAgentId;
+        continue;
+      }
       if (call) {
         call.status = "done";
         call.isError = p.isError === true;
+        call.runId = ev.runId;
+        if (isMcpAppRef(p.mcpApp)) call.mcpApp = p.mcpApp;
         call.resultText = typeof p.resultText === "string" && p.resultText ? p.resultText : call.liveStdout ?? "";
         call.durationMs = typeof p.durationMs === "number" ? p.durationMs : undefined;
         if (typeof p.name === "string" && p.name !== "tool") call.name = p.name;
@@ -777,6 +971,20 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       }
       continue;
     }
+    if (ev.type === "acp.runtime.updated") {
+      const change = p.projectSwitch as { from?: unknown; to?: unknown } | undefined;
+      if (change && typeof change === "object" && typeof p.notice === "string" && p.notice.trim()) {
+        items.push({
+          kind: "project_switch",
+          id: ev.id,
+          seq: ev.seq,
+          notice: p.notice.trim(),
+          from: typeof change.from === "string" && change.from ? change.from : null,
+          to: typeof change.to === "string" && change.to ? change.to : null,
+        });
+      }
+      continue;
+    }
     if (ev.type === "run_log") {
       const data = p.data as Record<string, unknown> | undefined;
       if (data?.source === "acp-terminal" && typeof p.message === "string") {
@@ -787,6 +995,12 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         } else {
           items.push({ kind: "terminal", id: ev.id, seq: ev.seq, terminalId, content: p.message });
         }
+      } else if (data?.source === "acp-notice" && data.code === "acp_mcp_unavailable") {
+        // A degraded start (no MCP tools) is shown once, persistently, in the
+        // conversation's ACP status area from the runtime's mcpWarning.
+      } else if (data?.source === "acp-notice" && typeof p.message === "string" && p.message.trim()) {
+        const severity = data.severity === "warning" || data.severity === "error" ? data.severity : "info";
+        items.push({ kind: "notice", id: ev.id, seq: ev.seq, message: p.message.trim(), severity, runId: ev.runId });
       } else if (p.message === "ACP 用量" && typeof data?.promptTokens === "number") {
         const cost = data.cost as { amount?: number; currency?: string } | undefined;
         items.push({ kind: "usage", id: ev.id, seq: ev.seq, used: data.promptTokens,
@@ -905,6 +1119,11 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         durationMs: typeof p.durationMs === "number" ? p.durationMs : undefined,
         model: typeof p.model === "string" ? p.model : undefined,
         failed: p.failed === true,
+        ...(p.provider === "acp" ? {
+          provider: "acp" as const,
+          status: p.status === "failed" || p.status === "cancelled" ? p.status : "completed" as const,
+          error: typeof p.error === "string" && p.error.trim() ? p.error.trim() : undefined,
+        } : {}),
         progress: 100,
         seq: ev.seq,
         runId: ev.runId,
@@ -967,6 +1186,16 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         mode: p.mode === "url" ? "url" : "form",
         message: typeof p.message === "string" ? p.message : undefined,
         url: typeof p.url === "string" ? p.url : undefined,
+        ...(p.source === "mcp"
+          ? {
+              source: "mcp" as const,
+              server: typeof p.server === "string" ? p.server : undefined,
+              toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
+              expiresAt: typeof p.expiresAt === "string" ? p.expiresAt : undefined,
+              requestedSchema: p.requestedSchema,
+              urlHost: typeof p.urlHost === "string" ? p.urlHost : undefined,
+            }
+          : {}),
         fields: Array.isArray(p.fields)
           ? (p.fields as Array<{
               id?: string;
@@ -996,7 +1225,11 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         (it) => it.kind === "elicitation" && it.requestId === rid,
       ) as Extract<TimelineItem, { kind: "elicitation" }> | undefined;
       if (card) {
-        card.resolved = { cancelled: p.cancelled === true };
+        card.resolved = {
+          cancelled: p.cancelled === true,
+          ...(p.action === "accept" || p.action === "decline" || p.action === "cancel" ? { action: p.action } : {}),
+          ...(p.completed === true ? { completed: true } : {}),
+        };
       }
       continue;
     }
@@ -1082,6 +1315,8 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
         title: typeof p.title === "string" ? p.title : undefined,
         argumentsJson: typeof p.argumentsJson === "string" ? p.argumentsJson : undefined,
         reason: typeof p.reason === "string" ? p.reason : undefined,
+        ...(typeof p.provider === "string" && p.provider ? { provider: p.provider } : {}),
+        ...(typeof p.summary === "string" && p.summary.trim() ? { summary: p.summary.trim() } : {}),
         ...(ai && typeof ai.decision === "string"
           ? {
               ai: {
@@ -1125,22 +1360,11 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
       continue;
     }
     if (ev.type === "acp_plan") {
-      flushReasoning();
-      flushAssistant();
-      items.push({
-        kind: "plan",
-        id: ev.id,
-        entries: Array.isArray(p.entries)
-          ? (p.entries as Array<{ content?: string; status?: string; priority?: string }>).map(
-              (e) => ({
-                content: String(e.content ?? ""),
-                status: e.status,
-                priority: e.priority,
-              }),
-            )
-          : [],
-        seq: ev.seq,
-      });
+      foldPlan(items, ev, p, () => { flushReasoning(); flushAssistant(); });
+      continue;
+    }
+    if (isAcpSubagentEvent(ev.type)) {
+      foldSubagent(items, ev, p, () => { flushReasoning(); flushAssistant(); });
       continue;
     }
     if (ev.type === "run_error") {
@@ -1157,12 +1381,21 @@ export function eventsToTimeline(events: CloudAgentEvent[]): TimelineItem[] {
     // （服务端已为取消补发结果事件；这里兜底历史数据与进程中断的情况）
     if (ev.type === "run_end" || ev.type === "run_error") {
       const status = typeof p.status === "string" ? p.status : "";
+      const result = p.result as { stopReason?: unknown } | undefined;
+      if (
+        ev.type === "run_end" &&
+        result?.stopReason === "refusal" &&
+        !items.some((it) => it.kind === "assistant" && it.runId === ev.runId && it.refused)
+      ) {
+        items.push({ kind: "refusal", id: ev.id, seq: ev.seq, runId: ev.runId });
+      }
       if (status === "completed") continue;
       for (const [id, call] of toolMap) {
         if (call.status !== "running") continue;
         if (toolRunIds.get(id) !== ev.runId) continue;
         call.status = "done";
         call.isError = true;
+        call.cancelled = status === "cancelled";
         call.resultText =
           status === "cancelled"
             ? "（已取消：该工具调用未完成）"
@@ -1279,6 +1512,16 @@ export function buildConversationTurns(
       lastRunId = rid;
       continue;
     }
+    // A project switch happens between turns: show it after the turn it follows.
+    if (ev.type === "acp.runtime.updated" && p.projectSwitch && typeof p.projectSwitch === "object" && typeof p.notice === "string" && p.notice.trim()) {
+      const rid = ev.runId ?? lastRunId;
+      if (rid) {
+        const list = eventsByRun.get(rid) ?? [];
+        list.push(ev);
+        eventsByRun.set(rid, list);
+      }
+      continue;
+    }
     if ((ev.type === "context_compacting" || ev.type === "context_compacted") && !ev.runId && typeof p.anchorRunId === "string") {
       const list = eventsByRun.get(p.anchorRunId) ?? [];
       list.push(ev);
@@ -1336,7 +1579,8 @@ export function buildConversationTurns(
         ev.type === "ask_user_resolved" ||
         ev.type === "tool_approval_request" ||
         ev.type === "tool_approval_resolved" ||
-        ev.type === "acp_plan")
+        ev.type === "acp_plan" ||
+        isAcpSubagentEvent(ev.type))
     ) {
       const list = eventsByRun.get(ev.runId) ?? [];
       list.push(ev);

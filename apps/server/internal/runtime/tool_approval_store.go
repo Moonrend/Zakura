@@ -4,9 +4,29 @@ package runtime
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"gorm.io/gorm"
 )
+
+// approvalSignals wakes in-process waiters when an approval is settled through
+// settleApproval, so they need not poll the database.
+var approvalSignals sync.Map // approval id -> chan struct{}
+
+// approvalSettledSignal returns a channel closed after the approval with this
+// id is settled by settleApproval in this process. Call the release function
+// when no longer waiting.
+func approvalSettledSignal(id string) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	actual, _ := approvalSignals.LoadOrStore(id, ch)
+	return actual.(chan struct{}), func() { approvalSignals.CompareAndDelete(id, actual) }
+}
+
+func signalApprovalSettled(id string) {
+	if ch, ok := approvalSignals.LoadAndDelete(id); ok {
+		close(ch.(chan struct{}))
+	}
+}
 
 type approvalRecord struct {
 	ID                string  `gorm:"column:id"`
@@ -31,9 +51,13 @@ func (s *Store) settleApproval(ctx context.Context, tenant, agent, session, id, 
 	if remember || (decision != "approved" && decision != "denied" && decision != "cancelled" && decision != "timeout") {
 		return errors.New("invalid approval decision")
 	}
-	return s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.settleApprovalTx(ctx, tx, tenant, agent, session, id, decision, by)
 	})
+	if err == nil {
+		signalApprovalSettled(id)
+	}
+	return err
 }
 
 func (s *Store) settleApprovalTx(ctx context.Context, tx *gorm.DB, tenant, agent, session, id, decision, by string) error {

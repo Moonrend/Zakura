@@ -1,11 +1,10 @@
 "use client";
 
-import { Card } from "@/components/ui/card";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { X } from "lucide-react";
 import { MCP_OAUTH_MESSAGE, broadcastMcpOauthResult } from "@/lib/mcp-oauth";
+import { AuthScreen } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -44,72 +43,49 @@ function CallbackInner() {
     });
   }, [ok, error, instanceId]);
 
+  const backHref = instanceId
+    ? `/dashboard/mcp/${encodeURIComponent(instanceId)}`
+    : "/dashboard/mcp";
+
   if (status === "loading") {
-    return <PageLoading />;
+    return (
+      <AuthScreen
+        title="正在完成授权"
+        description={<span role="status" className="wait-reveal">正在保存 MCP 服务的授权…</span>}
+      >
+        {null}
+      </AuthScreen>
+    );
   }
 
   if (status === "ok") {
     return (
-      <div className="grid min-h-svh place-items-center p-6">
-        <Card className="w-full max-w-sm items-center px-5 text-center animate-in-page">
-          <p className="text-sm text-muted-foreground">
-            {fromPopup ? "授权成功，正在关闭…" : "授权成功"}
-          </p>
-          {!fromPopup ? (
-            <Button
-              size="sm"
-              nativeButton={false}
-              render={
-                <Link
-                  href={
-                    instanceId
-                      ? `/dashboard/mcp/${encodeURIComponent(instanceId)}`
-                      : "/dashboard/mcp"
-                  }
-                />
-              }
-            >
-              继续
-            </Button>
-          ) : null}
-        </Card>
-      </div>
+      <AuthScreen
+        title="授权成功"
+        description={<span role="status">{fromPopup ? "窗口即将关闭。" : "MCP 服务已可以使用。"}</span>}
+      >
+        {!fromPopup ? (
+          <Button className="w-full" render={<Link href={backHref} />}>
+            继续
+          </Button>
+        ) : null}
+      </AuthScreen>
     );
   }
 
   return (
-    <div className="grid min-h-svh place-items-center p-6">
-      <Card className="w-full max-w-sm items-center px-5 text-center animate-in-page">
-        <div className="flex items-center justify-center">
-          <div className="flex size-10 items-center justify-center rounded-lg border border-destructive/30 text-destructive">
-            <X className="size-4" />
-          </div>
-        </div>
-        <p className="text-sm text-muted-foreground">{error ?? "授权失败"}</p>
-        <div className="flex justify-center gap-2">
-          {fromPopup ? (
-            <Button variant="outline" size="sm" onClick={() => window.close()}>
-              关闭
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            nativeButton={false}
-            render={
-              <Link
-                href={
-                  instanceId
-                    ? `/dashboard/mcp/${encodeURIComponent(instanceId)}`
-                    : "/dashboard/mcp"
-                }
-              />
-            }
-          >
-            返回
+    <AuthScreen title="授权失败" description={<span role="alert">{error ?? "授权未完成，请重试。"}</span>}>
+      <div className="grid gap-2">
+        <Button className="w-full" render={<Link href={backHref} />}>
+          返回
+        </Button>
+        {fromPopup ? (
+          <Button variant="secondary" className="w-full" onClick={() => window.close()}>
+            关闭窗口
           </Button>
-        </div>
-      </Card>
-    </div>
+        ) : null}
+      </div>
+    </AuthScreen>
   );
 }
 

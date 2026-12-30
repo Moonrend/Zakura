@@ -4,9 +4,8 @@ import { safeConnectionText } from "@/lib/connection-text";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Star, Trash2 } from "lucide-react";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { api } from "@/lib/api";
-import { PageLoading } from "@/components/ui/progress-linear";
 import {
   EmbeddingConfigFields,
   embeddingFromConfig,
@@ -16,15 +15,27 @@ import {
   validateEmbeddingForm,
   type EmbeddingFormValue,
 } from "@/components/embedding-config-fields";
-import { Card } from "@/components/ui/card";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
+import {
+  EmptyState,
+  ListGroup,
+  ListRow,
+  SettingsLoadError,
+  SettingsSection,
+  switchLabelHidden,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -34,8 +45,8 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
+
 type KindMeta = {
   kind: string;
   name: string;
@@ -95,6 +106,7 @@ export function GlobalMemoryPanel({
   const [apiKey, setApiKey] = useState("");
   const [headerName, setHeaderName] = useState("Authorization");
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const {
     models: embeddingModels,
@@ -140,6 +152,7 @@ export function GlobalMemoryPanel({
     setBaseUrl(String(p?.config.baseUrl ?? ""));
     setApiKey("");
     setHeaderName(String(p?.config.headerName ?? "Authorization"));
+    setFormError(null);
   }
 
   function openCreate() {
@@ -186,24 +199,25 @@ export function GlobalMemoryPanel({
 
   async function save() {
     if (!name.trim()) {
-      toast.error("请填写名称");
+      setFormError("请填写名称");
       return;
     }
     if (kind === "builtin" && embedding.enabled) {
       const embErr = validateEmbeddingForm(embedding, embeddingModels);
       if (embErr) {
-        toast.error(embErr);
+        setFormError(embErr);
         return;
       }
     }
     if ((kind === "mem0" || kind === "openviking") && !baseUrl.trim() && !edit) {
-      toast.error(kind === "mem0" ? "Mem0 需要 Base URL" : "OpenViking 需要 Base URL");
+      setFormError(kind === "mem0" ? "Mem0 需要 Base URL" : "OpenViking 需要 Base URL");
       return;
     }
     if (kind === "mem0" && !baseUrl.trim() && edit) {
-      toast.error("Mem0 需要 Base URL");
+      setFormError("Mem0 需要 Base URL");
       return;
     }
+    setFormError(null);
     setBusy(true);
     try {
       if (edit) {
@@ -211,7 +225,6 @@ export function GlobalMemoryPanel({
           method: "PATCH",
           json: { name: name.trim(), config: buildConfig(), isDefault },
         });
-        toast.success("已更新");
       } else {
         await api("/api/memory-providers", {
           method: "POST",
@@ -222,13 +235,12 @@ export function GlobalMemoryPanel({
             isDefault,
           },
         });
-        toast.success("已创建");
       }
       setOpen(false);
       await load();
       onChanged?.();
     } catch (err) {
-      toast.error(safeConnectionText(err, [apiKey]));
+      setFormError(safeConnectionText(err, [apiKey]));
     } finally {
       setBusy(false);
     }
@@ -246,7 +258,6 @@ export function GlobalMemoryPanel({
     }
     try {
       await api(`/api/memory-providers/${id}`, { method: "DELETE" });
-      toast.success("已删除");
       await load();
       onChanged?.();
     } catch (err) {
@@ -272,7 +283,6 @@ export function GlobalMemoryPanel({
         method: "PATCH",
         json: { isDefault: true },
       });
-      toast.success("已设为默认");
       await load();
       onChanged?.();
     } catch (err) {
@@ -280,180 +290,214 @@ export function GlobalMemoryPanel({
     }
   }
 
-  if (loadError) return (
-    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-      {loadError}
-      <Button variant="outline" size="sm" onClick={() => void load()}>重试</Button>
-    </div>
+  const addButton = (
+    <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>
+      添加服务
+    </Button>
   );
-  if (!data) return <PageLoading />;
+  const kindDescription = kindMeta.get(kind)?.description;
 
   return (
-    <Card className="gap-4 px-5">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-medium">记忆服务</h2>
-        <Button size="sm" onClick={openCreate}><Plus />添加服务</Button>
-      </div>
-      {data.providers.length === 0 ? (
-        <p className="text-sm text-muted-foreground">尚未添加记忆服务</p>
+    <SettingsSection
+      title="记忆服务"
+      description="Agent 的长期记忆存在这里。没有单独设置的空间使用团队默认。"
+      action={data && data.providers.length > 0 ? addButton : null}
+      plain
+    >
+      {loadError ? (
+        <SettingsLoadError label="记忆服务" error={loadError} onRetry={() => void load()} />
+      ) : !data ? (
+        <div aria-label="正在加载记忆服务" className="flex flex-col gap-0.5 rounded-xl border border-border bg-card p-1">
+          {[0, 1].map((i) => (
+            <div key={i} className="flex min-h-11 items-center gap-3 px-3 py-2">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <div className="h-4 w-32 rounded-[4px] bg-hover" />
+                <div className="h-3 w-48 rounded-[4px] bg-hover" />
+              </div>
+              <div className="h-3 w-12 rounded-[4px] bg-hover" />
+            </div>
+          ))}
+        </div>
+      ) : data.providers.length === 0 ? (
+        <div className="rounded-xl border border-border bg-card">
+          <EmptyState
+            title="还没有记忆服务"
+            description="开启长期记忆的空间会用它保存记忆。"
+            action={addButton}
+          />
+        </div>
       ) : (
-        <ul className="space-y-1">
+        <ListGroup aria-label="记忆服务">
           {data.providers.map((p) => {
             const type = KIND_LABELS[p.kind] ?? kindMeta.get(p.kind)?.name ?? p.kind;
             const model = p.kind === "builtin" ? embeddingSummary(p.config, embeddingModels) : null;
+            const status = p.status === "error" ? "连接异常" : p.status !== "active" ? p.status : null;
             return (
-              <li key={p.id} className="-mx-2 flex flex-wrap items-center gap-2 rounded-xl p-2 transition-colors hover:bg-hover">
-                <button type="button" className="min-w-0 flex-1 basis-36 text-left text-sm hover:underline"
-                  aria-label={`编辑记忆服务 ${p.name}`} onClick={() => openEdit(p)}>
-                  <span className="font-medium">{p.name}</span>
-                  <span className="mt-1 block text-[13px] text-muted-foreground">
-                    {[type, model, p.isDefault && "团队默认", p.status === "error" ? "连接异常" : p.status !== "active" && p.status].filter(Boolean).join(" · ")}
-                  </span>
-                </button>
-                <div className="flex gap-1">
-                  {!p.isDefault && (
-                    <Button variant="ghost" size="icon" title="设为默认" aria-label={`设为默认 ${p.name}`} onClick={() => void makeDefault(p.id)}>
-                      <Star />
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" aria-label={`测试连接 ${p.name}`} onClick={() => void health(p.id)}>
-                    测试连接
-                  </Button>
-                  <Button variant="ghost" size="icon" title="删除" aria-label={`删除 ${p.name}`} onClick={() => void remove(p.id)}>
-                    <Trash2 />
-                  </Button>
-                </div>
-              </li>
+              <ListRow
+                key={p.id}
+                title={p.name}
+                description={model ? `${type}，${model}` : type}
+                meta={status ?? (p.isDefault ? "团队默认" : null)}
+                aria-haspopup="dialog"
+                onClick={() => openEdit(p)}
+                actions={
+                  <DropdownMenu size="compact">
+                    <Tooltip content="更多操作">
+                      <DropdownTrigger
+                        render={
+                          <Button variant="ghost" size="icon-compact" aria-label={`更多操作，${p.name}`}>
+                            <MoreHorizontal />
+                          </Button>
+                        }
+                      />
+                    </Tooltip>
+                    <DropdownContent align="end">
+                      <MenuItem index={0} label="编辑" onSelect={() => openEdit(p)} />
+                      <MenuItem index={1} label="测试连接" onSelect={() => void health(p.id)} />
+                      {!p.isDefault ? (
+                        <MenuItem index={2} label="设为团队默认" onSelect={() => void makeDefault(p.id)} />
+                      ) : null}
+                      <MenuItem
+                        index={p.isDefault ? 2 : 3}
+                        label="删除"
+                        destructive
+                        onSelect={() => void remove(p.id)}
+                      />
+                    </DropdownContent>
+                  </DropdownMenu>
+                }
+              />
             );
           })}
-        </ul>
+        </ListGroup>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg overflow-y-auto overscroll-contain">
-          <DialogHeader>
-            <DialogTitle>{edit ? "编辑记忆服务" : "添加记忆服务"}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-2">
-              <Label htmlFor="memory-name">名称</Label>
-              <Input id="memory-name" value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
-            {!edit && (
-              <div className="space-y-2">
-                <Label htmlFor="memory-type">类型</Label>
-                <Select
-                  value={kind}
-                  onValueChange={(v) => {
-                    if (v != null) setKind(v);
-                  }}
-                  items={KIND_ITEMS}
-                >
-                  <SelectTrigger id="memory-type">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {KIND_ITEMS.map((i) => (
-                      <SelectItem key={i.value} value={i.value}>
-                        {i.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            {kind === "builtin" && (
-              <EmbeddingConfigFields
-                value={embedding}
-                onChange={setEmbedding}
-                models={embeddingModels}
-                modelsLoading={modelsLoading}
-                onReloadModels={() => void reloadModels()}
-              />
-            )}
-            {kind === "traditional" && (
-              <div className="space-y-2">
-                <Label htmlFor="memory-limit">最大字符数</Label>
-                <Input id="memory-limit"
-                  value={maxChars}
-                  onChange={(e) => setMaxChars(e.target.value)}
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent size="lg" className="max-h-[90dvh] overflow-y-auto overscroll-contain">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle className="pr-7">{edit ? "编辑记忆服务" : "添加记忆服务"}</DialogTitle>
+              {edit ? (
+                <DialogDescription>{KIND_LABELS[edit.kind] ?? kindMeta.get(edit.kind)?.name ?? edit.kind}</DialogDescription>
+              ) : null}
+            </DialogHeader>
+            <div className="flex flex-col gap-4">
+              {!edit && (
+                <Field>
+                  <FieldLabel htmlFor="memory-type">类型</FieldLabel>
+                  <Select value={kind} onValueChange={setKind}>
+                    <SelectTrigger id="memory-type" placeholder="选择类型" />
+                    <SelectContent>
+                      {KIND_ITEMS.map((item, i) => (
+                        <SelectItem key={item.value} index={i} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {kindDescription ? <FieldDescription>{kindDescription}</FieldDescription> : null}
+                </Field>
+              )}
+              <Field>
+                <FieldLabel htmlFor="memory-name">名称</FieldLabel>
+                <Input id="memory-name" value={name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+              {kind === "builtin" && (
+                <EmbeddingConfigFields
+                  value={embedding}
+                  onChange={setEmbedding}
+                  models={embeddingModels}
+                  modelsLoading={modelsLoading}
+                  onReloadModels={() => void reloadModels()}
+                />
+              )}
+              {(kind === "mem0" || kind === "openviking") && (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="memory-url">Base URL</FieldLabel>
+                    <Input
+                      id="memory-url"
+                      autoComplete="off"
+                      className="font-mono"
+                      type={safeConnectionText(baseUrl) === baseUrl ? "text" : "password"}
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder={kind === "mem0" ? "https://api.mem0.ai 或 http://127.0.0.1:8000" : "http://127.0.0.1:1933"}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="memory-key">API Key</FieldLabel>
+                    <Input
+                      id="memory-key"
+                      autoComplete="new-password"
+                      type="password"
+                      placeholder={edit && edit.config.apiKey ? "留空保留原密钥" : undefined}
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                    />
+                  </Field>
+                </>
+              )}
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-body font-medium">设为团队默认</p>
+                  <p className="text-caption text-muted-foreground">没有单独设置的空间使用这个服务。</p>
+                </div>
+                <Switch
+                  label="设为团队默认"
+                  className={switchLabelHidden}
+                  checked={isDefault}
+                  onToggle={() => setIsDefault(!isDefault)}
                 />
               </div>
-            )}
-            {kind === "mem0" && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="memory-url">Base URL</Label>
-                  <Input
-                    id="memory-url"
-                    autoComplete="off"
-                    type={safeConnectionText(baseUrl) === baseUrl ? "text" : "password"}
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.mem0.ai 或 http://127.0.0.1:8000"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="memory-key">API Key</Label>
-                  <Input
-                    id="memory-key"
-                    autoComplete="new-password"
-                    type="password"
-                    placeholder={edit && edit.config.apiKey ? "留空保留原密钥" : undefined}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                  />
-                </div>
-              </>
-            )}
-            {kind === "openviking" && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="memory-url">Base URL</Label>
-                  <Input
-                    id="memory-url"
-                    autoComplete="off"
-                    type={safeConnectionText(baseUrl) === baseUrl ? "text" : "password"}
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:1933"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="memory-key">API Key</Label>
-                  <Input
-                    id="memory-key"
-                    autoComplete="new-password"
-                    type="password"
-                    placeholder={edit && edit.config.apiKey ? "留空保留原密钥" : undefined}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="memory-header">认证头</Label>
-                  <Input id="memory-header"
-                    value={headerName}
-                    onChange={(e) => setHeaderName(e.target.value)}
-                  />
-                </div>
-              </>
-            )}
-            <div className="flex items-center justify-between">
-              <Label htmlFor="memory-default">设为团队默认</Label>
-              <Switch id="memory-default" aria-label="设为团队默认" checked={isDefault} onCheckedChange={setIsDefault} />
+              {kind === "traditional" || kind === "openviking" ? (
+                <AdvancedFields>
+                  {kind === "traditional" ? (
+                    <Field>
+                      <FieldLabel htmlFor="memory-limit">最大字符数</FieldLabel>
+                      <Input
+                        id="memory-limit"
+                        inputMode="numeric"
+                        value={maxChars}
+                        onChange={(e) => setMaxChars(e.target.value)}
+                      />
+                      <FieldDescription>记忆文本的长度上限，默认 32000。</FieldDescription>
+                    </Field>
+                  ) : (
+                    <Field>
+                      <FieldLabel htmlFor="memory-header">认证头</FieldLabel>
+                      <Input
+                        id="memory-header"
+                        value={headerName}
+                        onChange={(e) => setHeaderName(e.target.value)}
+                      />
+                      <FieldDescription>API Key 放在哪个请求头里，默认 Authorization。</FieldDescription>
+                    </Field>
+                  )}
+                </AdvancedFields>
+              ) : null}
             </div>
+            {formError ? (
+              <p role="alert" className="mt-4 text-caption text-destructive wrap-anywhere">
+                {formError}
+              </p>
+            ) : null}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setOpen(false)}>
+              <Button type="button" variant="secondary" disabled={busy} onClick={() => setOpen(false)}>
                 取消
               </Button>
-              <Button disabled={busy} onClick={() => void save()}>
-                保存
+              <Button type="submit" variant="primary" loading={busy}>
+                {edit ? "保存" : "添加服务"}
               </Button>
             </DialogFooter>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
-    </Card>
+    </SettingsSection>
   );
 }

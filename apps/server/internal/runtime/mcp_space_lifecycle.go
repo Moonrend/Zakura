@@ -62,6 +62,12 @@ func (h *handler) startMCPInstance(ctx context.Context, tenant, id string) (err 
 		return err
 	}
 	defer func() {
+		if err == nil {
+			// Ready: fill the tools/list cache before the first caller asks.
+			h.warmMCPTools(tenant, id)
+		}
+	}()
+	defer func() {
 		if err != nil {
 			message := err.Error()
 			_ = h.setInstanceStatus(context.WithoutCancel(ctx), tenant, id, "error", &message)
@@ -136,7 +142,7 @@ func (h *handler) startMCPInstance(ctx context.Context, tenant, id string) (err 
 		}
 		return h.provisionStdioMCPWithLease(ctx, tenant, id, body, owner, lease)
 	} else {
-		raw, e := h.mcpRPC(ctx, inst, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "zakura", "version": "1"}})
+		raw, e := h.mcpRPC(ctx, inst, "initialize", nil)
 		if e != nil {
 			return e
 		}

@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Trash2 } from "lucide-react";
-import { SettingsLoadError, SettingsSection } from "@/components/settings-shell";
+import {
+  SettingsFooter,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { PageLoading } from "@/components/ui/progress-linear";
 import {
   deleteSkillToken,
   formatRelative,
@@ -16,6 +18,9 @@ import {
   saveSkillToken,
   type SkillTokenInfo,
 } from "@/lib/skills";
+
+const TITLE = "GitHub 技能来源";
+const DESCRIPTION = "从 GitHub 安装技能时使用的整站令牌，可访问私有仓库并提高限额。";
 
 export function PlatformSkillTokenPanel() {
   const { confirm } = useConfirmDialog();
@@ -92,81 +97,83 @@ export function PlatformSkillTokenPanel() {
 
   if (forbidden) return null;
 
-  if (loadError) return <SettingsLoadError label="技能来源" error={loadError} onRetry={() => void load()} />;
+  if (loadError) {
+    return (
+      <SettingsSection title={TITLE} plain>
+        <SettingsLoadError label="技能来源" error={loadError} onRetry={() => void load()} />
+      </SettingsSection>
+    );
+  }
 
   if (loading) {
     return (
-      <SettingsSection title="GitHub 技能来源">
-        <PageLoading />
+      <SettingsSection title={TITLE} description={DESCRIPTION} aria-label={`${TITLE}加载中`}>
+        {[0, 1].map((i) => (
+          <div key={i} aria-hidden className="flex min-h-12 items-center justify-between gap-6">
+            <div className="h-4 w-28 rounded-[4px] bg-hover" />
+            <div className="h-9 w-64 rounded-[4px] bg-hover" />
+          </div>
+        ))}
       </SettingsSection>
     );
   }
 
   const envManaged = token?.label === "GITHUB_TOKEN 环境变量";
+  const usage = token?.lastUsedAt ? `最近使用于 ${formatRelative(token.lastUsedAt)}` : "尚未使用";
 
   return (
-    <SettingsSection title="GitHub 技能来源">
-      <div className="flex flex-wrap items-center gap-2">
-        {token ? (
-          <>
-            <span className="font-mono text-xs text-muted-foreground">••••{token.hint}</span>
-            <span className="text-xs text-muted-foreground">
-              {token.label ?? "未命名"} ·{" "}
-              {token.lastUsedAt ? `最近使用 ${formatRelative(token.lastUsedAt)}` : "尚未使用"}
-            </span>
-            {envManaged ? (
-              <span className="text-xs text-muted-foreground">由环境变量提供，改这里会覆盖它</span>
-            ) : (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={removing}
-                onClick={() => void remove()}
-              >
-                {removing ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="size-3.5" />
-                )}
-                移除
-              </Button>
-            )}
-          </>
-        ) : null}
-      </div>
-
-      <div className="grid gap-2 lg:grid-cols-[1fr_auto_auto]">
-        <div className="space-y-1.5">
-          <Label htmlFor="platform-gh-pat">GitHub Token</Label>
-          <Input
-            id="platform-gh-pat"
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="ghp_… 或 github_pat_…"
-            className="font-mono text-xs"
-            autoComplete="off"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="platform-gh-label">备注</Label>
-          <Input
-            id="platform-gh-label"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="可选"
-            className="text-xs sm:w-40"
-          />
-        </div>
+    <SettingsSection title={TITLE} description={DESCRIPTION}>
+      {token ? (
+        <SettingsRow
+          label={token.label ?? "未命名令牌"}
+          description={envManaged ? `由环境变量提供，在下方保存会覆盖它。${usage}。` : `${usage}。`}
+        >
+          <span className="font-mono text-caption text-muted-foreground">••••{token.hint}</span>
+          {envManaged ? null : (
+            <Button
+              variant="secondary"
+              size="compact"
+              loading={removing}
+              onClick={() => void remove()}
+            >
+              移除
+            </Button>
+          )}
+        </SettingsRow>
+      ) : null}
+      <SettingsRow
+        label={token ? "新令牌" : "GitHub Token"}
+        description="以 ghp_ 或 github_pat_ 开头。"
+        htmlFor="platform-gh-pat"
+      >
+        <Input
+          id="platform-gh-pat"
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="ghp_…"
+          className="w-64 font-mono"
+          autoComplete="off"
+        />
+      </SettingsRow>
+      <SettingsRow label="备注" description="可选，方便以后认出这个令牌。" htmlFor="platform-gh-label">
+        <Input
+          id="platform-gh-label"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          className="w-64"
+        />
+      </SettingsRow>
+      <SettingsFooter>
         <Button
-          className="sm:self-end"
-          disabled={!value.trim() || saving}
+          variant="primary"
+          disabled={!value.trim()}
+          loading={saving}
           onClick={() => void save()}
         >
-          {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-          {token ? "替换" : "保存"}
+          {token ? "替换令牌" : "保存"}
         </Button>
-      </div>
+      </SettingsFooter>
     </SettingsSection>
   );
 }

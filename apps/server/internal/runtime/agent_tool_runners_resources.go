@@ -255,16 +255,40 @@ func (h *handler) runReadMCPResource(ctx context.Context, tenant, agent string, 
 	}
 	serverArg := strings.TrimSpace(builtinStringArg(args, "server"))
 	uri := strings.TrimSpace(builtinStringArg(args, "uri"))
-	if serverArg == "" {
-		return nil, errors.New("server is required")
-	}
 	if uri == "" {
 		return nil, errors.New("uri is required")
 	}
 	instances := h.mcpResourceInstances(ctx, tenant, agent)
-	inst, ok := findMCPResourceInstance(instances, serverArg)
-	if !ok {
-		return nil, fmt.Errorf("unknown MCP server %q", serverArg)
+	var inst mcpInstance
+	ok := false
+	if strings.HasPrefix(uri, "zakura-mcp:") {
+		// A resource link from an MCP tool result names its server itself.
+		instanceID, upstream, err := decodeMCPResourceURI(uri)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range instances {
+			if candidate.ID == instanceID {
+				inst, ok = candidate, true
+			}
+		}
+		if !ok {
+			return nil, errors.New("unknown MCP resource")
+		}
+		if serverArg != "" {
+			if named, found := findMCPResourceInstance(instances, serverArg); !found || named.ID != inst.ID {
+				return nil, fmt.Errorf("resource does not belong to MCP server %q", serverArg)
+			}
+		}
+		uri = upstream
+	} else {
+		if serverArg == "" {
+			return nil, errors.New("server is required")
+		}
+		inst, ok = findMCPResourceInstance(instances, serverArg)
+		if !ok {
+			return nil, fmt.Errorf("unknown MCP server %q", serverArg)
+		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, mcpResourceCallTimeout)
 	defer cancel()

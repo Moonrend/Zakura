@@ -1,18 +1,29 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
-import { toast } from "sonner";
 import { formatAbsolute, formatRelative } from "@/lib/format";
 import { chatSessionHref } from "@/lib/nav";
+import { displaySessionTitle } from "@/components/chat/chat-helpers";
 import {
   fetchMyUsage,
   fetchUserUsage,
   USAGE_ACTION_LABEL,
   type UserUsageBundle,
 } from "@/lib/user-usage";
-import { SettingsSection } from "@/components/settings-shell";
+import { ListGroup, ListRow, SettingsLoadError, SettingsRow, SettingsSection, tableGroupClass } from "@/components/settings-shell";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+const tableBox =
+  tableGroupClass;
+
+function Fact({ children, title }: { children: React.ReactNode; title?: string }) {
+  return (
+    <span className="text-body tabular-nums" title={title}>
+      {children}
+    </span>
+  );
+}
 
 export function UserUsagePanel({
   userId,
@@ -23,11 +34,13 @@ export function UserUsagePanel({
 }) {
   const [attempt, setAttempt] = useState(0);
   const [data, setData] = useState<UserUsageBundle | null>(null);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError("");
     setData(null);
     const load =
       scope === "me" || !userId
@@ -38,7 +51,7 @@ export function UserUsagePanel({
         if (!cancelled) setData(bundle);
       })
       .catch((err) => {
-        if (!cancelled) toast.error(err instanceof Error ? err.message : String(err));
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -49,84 +62,84 @@ export function UserUsagePanel({
   }, [userId, scope, attempt]);
 
   if (loading) return <PageLoading />;
-  if (!data) return <button className="text-sm underline" onClick={() => setAttempt(attempt + 1)}>重新加载用量</button>;
+  if (!data) {
+    return <SettingsLoadError label="用量" error={error || "无法加载用量"} onRetry={() => setAttempt(attempt + 1)} />;
+  }
 
   const { totals } = data.summary;
+  const runs = totals.runsOk + totals.runsError;
 
   return (
     <>
-      <SettingsSection title="用量（近 30 天）">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Stat label="登录" value={totals.logins} />
-          <Stat label="会话" value={totals.sessionsStarted} />
-          <Stat
-            label="回合"
-            value={totals.runsOk + totals.runsError}
-            hint={totals.runsError ? `${totals.runsError} 失败/取消` : undefined}
-          />
-          <Stat
-            label="最近活跃"
-            value={data.summary.lastSeenAt ? formatRelative(data.summary.lastSeenAt) : "—"}
-            title={data.summary.lastSeenAt ? formatAbsolute(data.summary.lastSeenAt) : undefined}
-          />
+      <SettingsSection title="近 30 天">
+        <SettingsRow label="登录">
+          <Fact>{totals.logins} 次</Fact>
+        </SettingsRow>
+        <SettingsRow label="新建会话">
+          <Fact>{totals.sessionsStarted} 个</Fact>
+        </SettingsRow>
+        <SettingsRow label="回合" description={totals.runsError ? `其中 ${totals.runsError} 次失败或取消。` : undefined}>
+          <Fact>{runs} 次</Fact>
+        </SettingsRow>
+        <SettingsRow label="最近活跃">
+          <Fact title={data.summary.lastSeenAt ? formatAbsolute(data.summary.lastSeenAt) : undefined}>
+            {data.summary.lastSeenAt ? formatRelative(data.summary.lastSeenAt) : "—"}
+          </Fact>
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection plain title="活动" description={`共 ${data.eventTotal} 条，显示最近的 ${data.events.length} 条。`}>
+        <div className={tableBox}>
+          <Table size="compact">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-32">活动</TableHead>
+                <TableHead>详情</TableHead>
+                <TableHead className="w-28">时间</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.events.length ? (
+                data.events.map((event, index) => (
+                  <TableRow key={event.id} index={index}>
+                    <TableCell className="text-foreground">
+                      {USAGE_ACTION_LABEL[event.action] ?? event.action}
+                      {event.status !== "ok" ? <span className="ml-2 text-destructive">异常</span> : null}
+                    </TableCell>
+                    <TableCell className="wrap-anywhere">{event.summary || "—"}</TableCell>
+                    <TableCell>
+                      <time dateTime={event.createdAt} title={formatAbsolute(event.createdAt)}>
+                        {formatRelative(event.createdAt)}
+                      </time>
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableEmpty columns={3} rows={2} title="近 30 天没有活动" />
+              )}
+            </TableBody>
+          </Table>
         </div>
       </SettingsSection>
 
-      <SettingsSection title={`活动（${data.eventTotal}）`}>
-        {data.events.length ? (
-          <ul className="space-y-1 text-sm">
-            {data.events.map((event) => (
-              <li key={event.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                <div className="min-w-0">
-                  {USAGE_ACTION_LABEL[event.action] ?? event.action}
-                  {event.status !== "ok" && <span className="ml-2 text-destructive">异常</span>}
-                  {event.summary && <p className="mt-1 text-[13px] text-muted-foreground">{event.summary}</p>}
-                </div>
-                <time className="shrink-0 text-[13px] text-muted-foreground" dateTime={event.createdAt} title={formatAbsolute(event.createdAt)}>
-                  {formatRelative(event.createdAt)}
-                </time>
-              </li>
-            ))}
-          </ul>
-        ) : <p className="text-sm text-muted-foreground">暂无活动</p>}
-      </SettingsSection>
-
       {data.sessions.length ? (
-        <SettingsSection title="最近会话">
-          <ul className="space-y-1 text-sm">
+        <SettingsSection plain title="最近会话">
+          <ListGroup aria-label="最近会话">
             {data.sessions.map((session) => (
-              <li key={session.id} className="flex items-baseline justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                <Link href={chatSessionHref(session.agentId, session.id)} className="hover:underline">
-                  {session.title || "未命名"}
-                </Link>
-                <time className="shrink-0 text-[13px] text-muted-foreground" dateTime={session.updatedAt} title={formatAbsolute(session.updatedAt)}>
-                  {formatRelative(session.updatedAt)}
-                </time>
-              </li>
+              <ListRow
+                key={session.id}
+                title={displaySessionTitle(session.title)}
+                href={chatSessionHref(session.agentId, session.id)}
+                meta={
+                  <time dateTime={session.updatedAt} title={formatAbsolute(session.updatedAt)}>
+                    {formatRelative(session.updatedAt)}
+                  </time>
+                }
+              />
             ))}
-          </ul>
+          </ListGroup>
         </SettingsSection>
       ) : null}
     </>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-  title,
-}: {
-  label: string;
-  value: string | number;
-  hint?: string;
-  title?: string;
-}) {
-  return (
-    <div className="min-w-0" title={title}>
-      <div className="text-[13px] text-muted-foreground">{label}</div>
-      <div className="mt-1 text-xl font-normal tabular-nums">{value}</div>
-      {hint ? <div className="text-[13px] text-muted-foreground">{hint}</div> : null}
-    </div>
   );
 }

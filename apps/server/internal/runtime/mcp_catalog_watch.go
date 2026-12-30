@@ -75,7 +75,15 @@ func (h *handler) watchMCPTools(w http.ResponseWriter, r *http.Request, p httpx.
 	previous := r.Header.Get("Last-Event-ID")
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// The cache revalidates the covered lists every interval (single-flight,
+	// shared with every other caller) and wakes this stream on a change.
+	watcher := newMCPToolsWatcher(interval)
+	defer watcher.close()
+	scoped := mcpScopedPrincipal(p, space, p.AgentID)
 	for {
+		if instances, err := h.accessibleMCPInstances(r, scoped, space); err == nil {
+			watcher.cover(h, instances)
+		}
 		exposed, err := h.exposedMCPTools(r, p, "", space)
 		if err != nil {
 			return
@@ -108,6 +116,7 @@ func (h *handler) watchMCPTools(w http.ResponseWriter, r *http.Request, p httpx.
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-watcher.wake:
 		}
 	}
 }

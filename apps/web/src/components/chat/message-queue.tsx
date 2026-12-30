@@ -1,6 +1,6 @@
 "use client";
 
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { Pencil, Trash2, Waypoints } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -52,15 +52,9 @@ export function MessageQueue({
               className,
             )}
           >
-            <AnimatePresence initial={false}>
-              {items.map((item, index) => (
-                <motion.div
+            {items.map((item, index) => (
+                <div
                   key={item.messageId}
-                  layout="position"
-                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                  transition={{ duration: 0.18, ease: QUEUE_EASE }}
                   className={cn(
                     "flex max-w-[min(100%,28rem)] items-center gap-2 py-0.5 pr-0.5 pl-1",
                     item.interrupt && "text-foreground",
@@ -70,47 +64,40 @@ export function MessageQueue({
                     {previewText(item)}
                   </span>
                   {item.attachments && item.attachments.length > 0 ? (
-                    <Badge
-                      variant="outline"
-                      className="shrink-0 font-normal tabular-nums"
-                    >
+                    <Badge size="compact" className="shrink-0 tabular-nums">
                       {item.attachments.length}
                     </Badge>
                   ) : null}
                   <div className="flex shrink-0 items-center">
                     <Button
-                      size="icon-xs"
+                      size="icon-compact"
                       variant="ghost"
                       aria-label={`编辑排队消息 ${index + 1}`}
-                      className="text-muted-foreground"
                       onClick={() => onEdit(item.messageId)}
                     >
                       <Pencil />
                     </Button>
                     {!item.interrupt ? (
                       <Button
-                        size="icon-xs"
+                        size="icon-compact"
                         variant="ghost"
                         aria-label="立即发送此条"
-                        className="text-muted-foreground"
                         onClick={() => onInterrupt(item.messageId)}
                       >
                         <Waypoints />
                       </Button>
                     ) : null}
                     <Button
-                      size="icon-xs"
+                      size="icon-compact"
                       variant="ghost"
                       aria-label="移除"
-                      className="text-muted-foreground"
                       onClick={() => onRemove(item.messageId)}
                     >
                       <Trash2 />
                     </Button>
                   </div>
-                </motion.div>
+                </div>
               ))}
-            </AnimatePresence>
           </div>
         </motion.div>
       ) : null}

@@ -2,7 +2,7 @@
 
 import { safeConnectionText } from "@/lib/connection-text";
 
-import { useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -13,10 +13,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Tabs, TabsItem, TabsPanel } from "@/components/ui/tabs";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
+import { ListGroup, ListRow, SettingsLoadError, SettingsRow } from "@/components/settings-shell";
 import { api, ApiError } from "@/lib/api";
 import {
   fromHttpUrl,
@@ -38,7 +42,6 @@ import {
   type SkillTokenInfo,
   type SkillTokenScope,
 } from "@/lib/skills";
-import { cn } from "@/lib/utils";
 
 type AddTab = "mcp" | "skill" | "workspace";
 type McpCustomMode = "http" | "stdio" | "json";
@@ -163,7 +166,9 @@ export function PluginsCustomAddDialog({
   const [skillSource, setSkillSource] = useState("");
 
   const [workspaceDir, setWorkspaceDir] = useState("");
-  const [registering, setRegistering] = useState(false);
+  // 正在登记的来源："input" 是手填目录，其余是列表里的目录。
+  const [registering, setRegistering] = useState<string | null>(null);
+  const idPrefix = useId();
 
   const allowStdioMcp = scope.kind !== "tenant";
   const allowWorkspaceDir = scope.kind === "space";
@@ -269,9 +274,9 @@ export function PluginsCustomAddDialog({
     onStartSkillInstall(src);
   }
 
-  async function submitWorkspacePath(targetPath: string) {
+  async function submitWorkspacePath(targetPath: string, source = "input") {
     if (scope.kind !== "space" || !targetPath.trim()) return;
-    setRegistering(true);
+    setRegistering(source);
     try {
       await registerSpaceSkill(scope.spaceId, targetPath.trim());
       toast.success(`已登记工作区技能目录 ${targetPath.trim()}`);
@@ -281,146 +286,185 @@ export function PluginsCustomAddDialog({
     } catch (err) {
       toast.error(safeConnectionText(err));
     } finally {
-      setRegistering(false);
+      setRegistering(null);
+    }
+  }
+
+  const mcpIncomplete = mcpMode === "http" ? !httpUrl.trim() : mcpMode === "stdio" ? !stdioPkg.trim() : !jsonSnippet.trim();
+  const showMcpChoices = mcpMode === "json" && choices.length > 0;
+  const tabIndex = Math.max(0, tabs.findIndex((item) => item.id === tab));
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (tab === "mcp") {
+      if (!mcpIncomplete && !showMcpChoices) submitMcp();
+    } else if (tab === "skill") {
+      submitSkill();
+    } else if (registering === null) {
+      void submitWorkspacePath(workspaceDir);
     }
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-lg sm:p-6 [overflow-wrap:anywhere]">
-        <DialogHeader className="gap-1 pr-8">
-          <DialogTitle className="text-xl leading-tight font-normal">添加插件</DialogTitle>
-          <DialogDescription>{scopeLabel}</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap gap-1 rounded-xl bg-muted/60 p-1">
-          {tabs.map((item) => (
-            <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)}
-              className={cn("rounded-lg px-3 py-2 transition-colors ease-fluid active:bg-active focus-visible:ring-2 focus-visible:ring-ring", tab === item.id
-                ? "bg-popover font-medium text-foreground shadow-surface-1"
-                : "text-muted-foreground hover:bg-hover hover:text-foreground")}>
-              {item.label}
-            </button>
-          ))}
-        </div>
-        {tab === "mcp" ? (
-          <>
-            <fieldset className="flex min-w-0 flex-wrap gap-x-4 gap-y-2">
-              <legend className="sr-only">添加方式</legend>
-              {mcpModes.map((item) => (
-                <label key={item.id} className="flex min-h-8 items-center gap-2">
-                  <input type="radio" name="mcp-add-method" value={item.id} className="size-4 accent-foreground"
-                    checked={mcpMode === item.id} onChange={() => setMcpMode(item.id)} />
-                  {item.label}
-                </label>
+      <DialogContent size="lg" className="max-h-[90dvh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="flex min-w-0 flex-col wrap-anywhere">
+          <DialogHeader className="pr-8">
+            <DialogTitle>添加插件</DialogTitle>
+            <DialogDescription>{scopeLabel}</DialogDescription>
+          </DialogHeader>
+          <div className="flex min-w-0 flex-col gap-4">
+            <Tabs
+              aria-label="插件类型"
+              idPrefix={idPrefix}
+              selectedIndex={tabIndex}
+              onSelect={(index) => setTab(tabs[index]?.id ?? "mcp")}
+            >
+              {tabs.map((item, index) => (
+                <TabsItem key={item.id} index={index} label={item.label} />
               ))}
-            </fieldset>
-            {mcpMode === "http" ? (
-              <>
-                <label className="block space-y-1">服务地址
-                  <Input value={httpUrl} autoComplete="off" type={safeConnectionText(httpUrl) !== httpUrl ? "password" : "text"}
-                    onChange={(e) => setHttpUrl(e.target.value)} placeholder="https://mcp.example.com/mcp" />
-                </label>
-                <label className="block space-y-1">名称（选填）
-                  <Input value={httpName} onChange={(e) => setHttpName(e.target.value)} placeholder="默认使用域名" />
-                </label>
-              </>
-            ) : mcpMode === "stdio" ? (
-              <>
-                <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
-                  <label className="flex flex-col gap-1">运行器
-                    <select value={stdioMgr} className="h-8 w-full rounded-lg border border-input bg-popover px-2 text-foreground"
-                      onChange={(e) => setStdioMgr(e.target.value === "npm" ? "npm" : "pypi")}>
-                      {PKG_ITEMS.map((pkg) => <option key={pkg.value} value={pkg.value}>{pkg.label}</option>)}
-                    </select>
-                  </label>
-                  <label className="block min-w-0 space-y-1">包名
-                    <Input value={stdioPkg} onChange={(e) => setStdioPkg(e.target.value)}
-                      placeholder={stdioMgr === "npm" ? "@modelcontextprotocol/server-filesystem" : "markitdown-mcp"} />
-                  </label>
-                </div>
-                <label className="block space-y-1">附加参数（选填）
-                  <Input type={safeConnectionText(stdioArgs) !== stdioArgs ? "password" : "text"} autoComplete="off" value={stdioArgs} onChange={(e) => setStdioArgs(e.target.value)} placeholder="/data" />
-                </label>
-                <label className="block space-y-1">名称（选填）
-                  <Input value={stdioName} onChange={(e) => setStdioName(e.target.value)} placeholder="默认使用包名" />
-                </label>
-              </>
+            </Tabs>
+            <TabsPanel index={tabIndex} selectedIndex={tabIndex} idPrefix={idPrefix} className="flex min-w-0 flex-col gap-4">
+              {tab === "mcp" ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-mcp-mode`}>添加方式</FieldLabel>
+                    <Select value={mcpMode} onValueChange={(value) => setMcpMode(value as McpCustomMode)}>
+                      <SelectTrigger id={`${idPrefix}-mcp-mode`} placeholder="选择添加方式" />
+                      <SelectContent>
+                        {mcpModes.map((item, index) => (
+                          <SelectItem key={item.id} index={index} value={item.id}>{item.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {mcpMode === "http" ? (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor={`${idPrefix}-http-url`}>服务地址</FieldLabel>
+                        <Input id={`${idPrefix}-http-url`} value={httpUrl} autoComplete="off" type={safeConnectionText(httpUrl) !== httpUrl ? "password" : "text"}
+                          onChange={(e) => setHttpUrl(e.target.value)} placeholder="https://mcp.example.com/mcp" />
+                      </Field>
+                      <AdvancedFields>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-http-name`}>名称</FieldLabel>
+                          <Input id={`${idPrefix}-http-name`} value={httpName} onChange={(e) => setHttpName(e.target.value)} placeholder="默认使用域名" />
+                        </Field>
+                      </AdvancedFields>
+                    </>
+                  ) : mcpMode === "stdio" ? (
+                    <>
+                      <div className="grid min-w-0 gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-stdio-mgr`}>运行器</FieldLabel>
+                          <Select value={stdioMgr} onValueChange={(value) => setStdioMgr(value === "npm" ? "npm" : "pypi")}>
+                            <SelectTrigger id={`${idPrefix}-stdio-mgr`} placeholder="选择运行器" />
+                            <SelectContent>
+                              {PKG_ITEMS.map((pkg, index) => (
+                                <SelectItem key={pkg.value} index={index} value={pkg.value}>{pkg.label}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                        <Field className="min-w-0">
+                          <FieldLabel htmlFor={`${idPrefix}-stdio-pkg`}>包名</FieldLabel>
+                          <Input id={`${idPrefix}-stdio-pkg`} value={stdioPkg} onChange={(e) => setStdioPkg(e.target.value)}
+                            placeholder={stdioMgr === "npm" ? "@modelcontextprotocol/server-filesystem" : "markitdown-mcp"} />
+                        </Field>
+                      </div>
+                      <AdvancedFields>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-stdio-args`}>附加参数</FieldLabel>
+                          <Input id={`${idPrefix}-stdio-args`} type={safeConnectionText(stdioArgs) !== stdioArgs ? "password" : "text"} autoComplete="off" value={stdioArgs} onChange={(e) => setStdioArgs(e.target.value)} placeholder="/data" />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-stdio-name`}>名称</FieldLabel>
+                          <Input id={`${idPrefix}-stdio-name`} value={stdioName} onChange={(e) => setStdioName(e.target.value)} placeholder="默认使用包名" />
+                        </Field>
+                      </AdvancedFields>
+                    </>
+                  ) : (
+                    <>
+                      {privateSnippet ? (
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <span role="status" className="text-body text-muted-foreground">已粘贴配置，敏感内容已隐藏</span>
+                          <Button type="button" variant="secondary" size="compact" onClick={() => { setChoices([]); setJsonSnippet(""); }}>重新填写</Button>
+                        </div>
+                      ) : (
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-json`}>mcpServers JSON{allowStdioMcp ? "" : "（仅远程服务）"}</FieldLabel>
+                          <Textarea id={`${idPrefix}-json`} rows={6} className={safeConnectionText(jsonSnippet) !== jsonSnippet ? "[-webkit-text-security:disc]" : undefined} spellCheck={false} autoComplete="off" value={jsonSnippet}
+                            onChange={(e) => { setChoices([]); setJsonSnippet(e.target.value); }} />
+                        </Field>
+                      )}
+                      {showMcpChoices ? (
+                        <section className="flex min-w-0 flex-col gap-2">
+                          <h3 className="text-body font-medium">选择要安装的服务</h3>
+                          <ListGroup aria-label="选择要安装的服务">
+                            {choices.map((choice, index) => (
+                              <ListRow key={index} title={choice.name} onClick={() => openConfig(choice)} />
+                            ))}
+                          </ListGroup>
+                        </section>
+                      ) : null}
+                    </>
+                  )}
+                </>
+              ) : tab === "skill" ? (
+                <Field>
+                  <FieldLabel htmlFor={`${idPrefix}-skill`}>安装命令、GitHub 仓库或技能链接</FieldLabel>
+                  <Textarea id={`${idPrefix}-skill`} rows={3} className={safeConnectionText(skillSource) !== skillSource ? "[-webkit-text-security:disc]" : undefined} value={skillSource} onChange={(e) => setSkillSource(e.target.value)}
+                    placeholder="owner/repo"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        submitSkill();
+                      }
+                    }} />
+                </Field>
+              ) : (
+                <>
+                  {unregisteredSkillDirs.length ? (
+                    <section className="flex min-w-0 flex-col gap-2">
+                      <h3 className="text-body font-medium">未登记的技能目录</h3>
+                      <ListGroup aria-label="未登记的技能目录">
+                        {unregisteredSkillDirs.map((dir) => (
+                          <ListRow
+                            key={dir}
+                            title={dir}
+                            actions={
+                              <Button type="button" variant="secondary" size="compact" aria-label={`登记 ${dir}`}
+                                loading={registering === `dir:${dir}`} disabled={registering !== null}
+                                onClick={() => void submitWorkspacePath(dir, `dir:${dir}`)}>
+                                登记
+                              </Button>
+                            }
+                          />
+                        ))}
+                      </ListGroup>
+                    </section>
+                  ) : null}
+                  <Field>
+                    <FieldLabel htmlFor={`${idPrefix}-workspace-dir`}>包含 SKILL.md 的目录（相对路径）</FieldLabel>
+                    <Input id={`${idPrefix}-workspace-dir`} value={workspaceDir} onChange={(e) => setWorkspaceDir(e.target.value)} placeholder=".claude/skills/my-skill" />
+                  </Field>
+                </>
+              )}
+            </TabsPanel>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>取消</Button>
+            {tab === "mcp" ? (
+              showMcpChoices ? null : <Button type="submit" disabled={mcpIncomplete}>下一步</Button>
+            ) : tab === "skill" ? (
+              <Button type="submit" disabled={!skillSource.trim()}>预览</Button>
             ) : (
-              <>
-                {privateSnippet ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span role="status">已粘贴配置，敏感内容已隐藏</span>
-                    <Button variant="outline" onClick={() => { setChoices([]); setJsonSnippet(""); }}>重新填写</Button>
-                  </div>
-                ) : (
-                  <label className="block space-y-1">mcpServers JSON{allowStdioMcp ? "" : "（仅远程服务）"}
-                    <Textarea rows={6} className={safeConnectionText(jsonSnippet) !== jsonSnippet ? "[-webkit-text-security:disc]" : undefined} spellCheck={false} autoComplete="off" value={jsonSnippet}
-                      onChange={(e) => { setChoices([]); setJsonSnippet(e.target.value); }} />
-                  </label>
-                )}
-                {choices.length ? (
-                  <section>
-                    <h3>选择要安装的服务</h3>
-                    <ul className="mt-2 space-y-1">
-                      {choices.map((choice, index) => (
-                        <li key={index}>
-                          <button type="button" className="w-full rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring active:bg-active" onClick={() => openConfig(choice)}>
-                            {choice.name}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : null}
-              </>
-            )}
-            {mcpMode !== "json" || !choices.length ? (
-              <DialogFooter>
-                <Button onClick={submitMcp} disabled={mcpMode === "http" ? !httpUrl.trim() : mcpMode === "stdio" ? !stdioPkg.trim() : !jsonSnippet.trim()}>
-                  下一步
-                </Button>
-              </DialogFooter>
-            ) : null}
-          </>
-        ) : tab === "skill" ? (
-          <>
-            <label className="block space-y-1">安装命令、GitHub 仓库或技能链接
-              <Textarea rows={3} className={safeConnectionText(skillSource) !== skillSource ? "[-webkit-text-security:disc]" : undefined} value={skillSource} onChange={(e) => setSkillSource(e.target.value)}
-                placeholder="owner/repo"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    submitSkill();
-                  }
-                }} />
-            </label>
-            <DialogFooter>
-              <Button disabled={!skillSource.trim()} onClick={submitSkill}>预览</Button>
-            </DialogFooter>
-          </>
-        ) : (
-          <>
-            {unregisteredSkillDirs.length ? (
-              <div className="space-y-2">
-                <h3>未登记的技能目录</h3>
-                <div className="flex flex-wrap gap-2">
-                  {unregisteredSkillDirs.map((dir) => (
-                    <Button key={dir} variant="outline" className="h-auto max-w-full py-2 whitespace-normal"
-                      disabled={registering} aria-label={`登记 ${dir}`} onClick={() => void submitWorkspacePath(dir)}>{dir}</Button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            <label className="block space-y-1">包含 SKILL.md 的目录（相对路径）
-              <Input value={workspaceDir} onChange={(e) => setWorkspaceDir(e.target.value)} placeholder=".claude/skills/my-skill" />
-            </label>
-            <DialogFooter>
-              <Button disabled={!workspaceDir.trim() || registering} onClick={() => void submitWorkspacePath(workspaceDir)}>
-                {registering ? "登记中…" : "登记目录"}
+              <Button type="submit" loading={registering === "input"} disabled={!workspaceDir.trim() || registering !== null}>
+                登记目录
               </Button>
-            </DialogFooter>
-          </>
-        )}
+            )}
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -583,82 +627,92 @@ export function PluginsSettingsDialog({
     }
   }
 
+  const scopeName = tokenScope === "platform" ? "平台" : "团队";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 gap-6 overflow-y-auto p-4 sm:max-w-xl sm:p-6 [overflow-wrap:anywhere]">
+      <DialogContent size="lg" className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader className="pr-8">
-          <DialogTitle className="text-xl leading-tight font-normal">插件设置</DialogTitle>
+          <DialogTitle>插件设置</DialogTitle>
+          <DialogDescription>管理技能仓库和 MCP 来源。</DialogDescription>
         </DialogHeader>
-        <Card size="sm" className="gap-3 bg-muted/50 px-4 shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-medium">技能仓库</h3>
-            <Button variant="outline" disabled={busyKey !== null} onClick={() => void handleCheckSkillUpdates()}>
-              {busyKey === "skill-updates" ? "更新中…" : "更新全部技能"}
-            </Button>
-          </div>
-          {repoError ? (
-            <div className="flex items-center gap-2" role="alert">
-              仓库加载失败
-              <Button variant="outline" onClick={() => void load()}>重试</Button>
-            </div>
-          ) : repos.length ? (
-            <ul className="space-y-1">
-              {repos.map((repo) => (
-                <li key={repo.repoKey} className="flex items-center justify-between gap-3 py-2">
-                  <div className="min-w-0">
-                    {repo.name}
-                    {repo.pending ? <p className="text-muted-foreground">待同步</p> : null}
-                  </div>
-                  <Button variant="ghost" disabled={busyKey !== null} aria-label={`同步 ${repo.name}`}
-                    onClick={() => void handleSyncRepo(repo.slug)}>
-                    {busyKey === `repo:${repo.slug}` ? "同步中…" : "同步"}
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {tokenStatus === "failed" ? (
-            <div className="flex flex-wrap items-center gap-2" role="alert">
-              无法读取 GitHub 令牌设置
-              <Button variant="outline" onClick={() => void load()}>重试</Button>
-            </div>
-          ) : tokenStatus === "ready" ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="plugin-github-token">GitHub 令牌（{tokenScope === "platform" ? "平台" : "团队"}）</label>
-                {token ? (
-                  <Button variant="ghost" className="text-destructive" disabled={busyKey !== null} onClick={() => void handleRemoveToken()}>
-                    {busyKey === "remove-token" ? "移除中…" : "移除令牌"}
-                  </Button>
-                ) : null}
-              </div>
-              <div className="flex gap-2">
-                <Input id="plugin-github-token" type="password" autoComplete="off" value={tokenDraft}
-                  onChange={(e) => setTokenDraft(e.target.value)} placeholder={token ? "已保存" : "输入访问令牌"} />
-                <Button variant="outline" disabled={!tokenDraft.trim() || busyKey !== null} onClick={() => void handleSaveToken()}>
-                  {busyKey === "save-token" ? "保存中…" : token ? "替换" : "保存"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </Card>
-        <Card size="sm" className="gap-3 bg-muted/50 px-4 shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-medium">MCP 来源</h3>
-            <Button variant="outline" disabled={busyKey !== null} onClick={() => void handleSyncMcpRegistries()}>
-              {busyKey === "mcp-sync" ? "同步中…" : "全部同步"}
-            </Button>
-          </div>
-          <div className="space-y-2">
-            <label htmlFor="plugin-mcp-source">仓库名或 marketplace.json 地址</label>
-            <div className="flex gap-2">
-              <Input id="plugin-mcp-source" type={safeConnectionText(mcpSourceRepo) !== mcpSourceRepo ? "password" : "text"} autoComplete="off" value={mcpSourceRepo} placeholder="owner/repo" onChange={(e) => setMcpSourceRepo(e.target.value)} />
-              <Button variant="outline" disabled={!mcpSourceRepo.trim() || busyKey !== null} onClick={() => void handleAddMcpSource()}>
-                {busyKey === "mcp-add-source" ? "添加中…" : "添加"}
+        <div className="flex min-w-0 flex-col gap-6 wrap-anywhere">
+          <section className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <h3 className="text-subtitle font-medium">技能仓库</h3>
+              <Button variant="secondary" size="compact" loading={busyKey === "skill-updates"} disabled={busyKey !== null}
+                onClick={() => void handleCheckSkillUpdates()}>
+                更新全部技能
               </Button>
             </div>
-          </div>
-        </Card>
+            <div className="flex min-w-0 flex-col divide-y divide-border">
+              {repoError ? (
+                <div className="py-3">
+                  <SettingsLoadError label="技能仓库" error="仓库加载失败" onRetry={() => void load()} />
+                </div>
+              ) : repos.map((repo) => (
+                <SettingsRow key={repo.repoKey} label={repo.name} description={repo.pending ? "待同步" : undefined}>
+                  <Button variant="secondary" size="compact" aria-label={`同步 ${repo.name}`}
+                    loading={busyKey === `repo:${repo.slug}`} disabled={busyKey !== null}
+                    onClick={() => void handleSyncRepo(repo.slug)}>
+                    同步
+                  </Button>
+                </SettingsRow>
+              ))}
+              {tokenStatus === "failed" ? (
+                <div className="py-3">
+                  <SettingsLoadError label="GitHub 令牌设置" error="无法读取 GitHub 令牌设置" onRetry={() => void load()} />
+                </div>
+              ) : tokenStatus === "ready" ? (
+                <SettingsRow
+                  stacked
+                  label={`GitHub 令牌（${scopeName}）`}
+                  description="用于同步私有仓库。"
+                  htmlFor="plugin-github-token"
+                >
+                  <Input id="plugin-github-token" size="compact" className="min-w-0 flex-1 basis-48" type="password" autoComplete="off" value={tokenDraft}
+                    onChange={(e) => setTokenDraft(e.target.value)} placeholder={token ? "已保存" : "输入访问令牌"} />
+                  <Button variant="secondary" size="compact" loading={busyKey === "save-token"}
+                    disabled={!tokenDraft.trim() || busyKey !== null} onClick={() => void handleSaveToken()}>
+                    {token ? "替换" : "保存"}
+                  </Button>
+                  {token ? (
+                    <Button variant="destructive" size="compact" loading={busyKey === "remove-token"}
+                      disabled={busyKey !== null} onClick={() => void handleRemoveToken()}>
+                      移除令牌
+                    </Button>
+                  ) : null}
+                </SettingsRow>
+              ) : null}
+            </div>
+          </section>
+          <section className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <h3 className="text-subtitle font-medium">MCP 来源</h3>
+              <Button variant="secondary" size="compact" loading={busyKey === "mcp-sync"} disabled={busyKey !== null}
+                onClick={() => void handleSyncMcpRegistries()}>
+                全部同步
+              </Button>
+            </div>
+            <SettingsRow stacked label="添加来源" description="仓库名或 marketplace.json 地址。" htmlFor="plugin-mcp-source">
+              <Input id="plugin-mcp-source" size="compact" className="min-w-0 flex-1 basis-48" type={safeConnectionText(mcpSourceRepo) !== mcpSourceRepo ? "password" : "text"} autoComplete="off" value={mcpSourceRepo} placeholder="owner/repo"
+                onChange={(e) => setMcpSourceRepo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && mcpSourceRepo.trim() && busyKey === null) {
+                    e.preventDefault();
+                    void handleAddMcpSource();
+                  }
+                }} />
+              <Button variant="secondary" size="compact" loading={busyKey === "mcp-add-source"}
+                disabled={!mcpSourceRepo.trim() || busyKey !== null} onClick={() => void handleAddMcpSource()}>
+                添加
+              </Button>
+            </SettingsRow>
+          </section>
+        </div>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

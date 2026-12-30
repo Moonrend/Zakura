@@ -1,46 +1,52 @@
 "use client";
 
-import { memo, useEffect, useMemo, useState } from "react";
-import { LayoutGroup } from "framer-motion";
+import { Fragment, useEffect, useMemo, useState, type ComponentType } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  BarChart3,
   Blocks,
+  Bot,
   Building2,
   Cable,
+  ChevronDown,
   ChevronRight,
   Container,
   Cpu,
+  Fingerprint,
   Globe,
   HardDrive,
   KeyRound,
   LayoutDashboard,
+  LockKeyhole,
   LogOut,
   MessageSquare,
   Monitor,
   Plug,
   Puzzle,
+  ScrollText,
   Server,
   Settings2,
   ShieldCheck,
+  UserRound,
   Users,
+  Waypoints,
 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
-import {
-  DEFAULT_CHAT_MODE_KEY,
-  defaultChatHref,
-} from "@/lib/default-chat-mode";
+import { DEFAULT_CHAT_MODE_KEY, defaultChatHref } from "@/lib/default-chat-mode";
 import { SPACE_SUBNAV } from "@/lib/space-subnav";
+import { infrastructureNav, isSettingsPath, navLinkActive, settingsNav } from "@/lib/settings-nav";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
+import { cn } from "@/lib/utils";
+import { spring } from "@/lib/springs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -50,34 +56,20 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
+import { Tooltip } from "@/components/ui/tooltip";
+import { DropdownContent, DropdownMenu, DropdownSeparator, DropdownTrigger } from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
 import { ImageUpdateIndicator } from "@/components/image-update-status";
-import { BrandMark } from "@/components/brand-mark";
-import { ProgressLinear } from "@/components/ui/progress-linear";
 import { useMeOptional } from "@/components/me-context";
 import { UserAvatar } from "@/components/user-avatar";
 
-type IconComp = React.ComponentType<{ className?: string }>;
+type IconComp = ComponentType<{ className?: string; size?: number; strokeWidth?: number }>;
 
 type SubNavItem = {
   href: string;
   label: string;
-  icon: IconComp;
+  icon?: IconComp;
   isActive?: (pathname: string) => boolean;
   /** Render the image-update count next to this item (see ImageUpdateIndicator). */
   showImageUpdates?: boolean;
@@ -89,11 +81,11 @@ type NavEntry = {
   label: string;
   icon: IconComp;
   isActive?: (pathname: string) => boolean;
-  showImageUpdates?: boolean;
   children?: SubNavItem[];
 };
 
 const SPACE_ICONS: Record<string, IconComp> = {
+  agents: Bot,
   models: Blocks,
   plugins: Puzzle,
   mcp: Cable,
@@ -101,6 +93,19 @@ const SPACE_ICONS: Record<string, IconComp> = {
   approvals: ShieldCheck,
   computer: Monitor,
   connect: Plug,
+};
+
+const SETTINGS_ICONS: Record<string, IconComp> = {
+  account: UserRound,
+  security: LockKeyhole,
+  team: Users,
+  teams: Building2,
+  identity: Fingerprint,
+  keys: KeyRound,
+  oauth: Plug,
+  analytics: Waypoints,
+  audit: ScrollText,
+  usage: BarChart3,
 };
 
 const RESERVED_SPACE_SEGMENTS = new Set(["new"]);
@@ -117,219 +122,140 @@ function defaultActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function NavFlyout({
-  entry,
-  pathname,
-  parentActive,
-}: {
-  entry: NavEntry;
-  pathname: string;
-  parentActive: boolean;
-}) {
-  const Icon = entry.icon;
-  const children = entry.children ?? [];
+function useCloseMobile() {
+  const { isMobile, setOpenMobile } = useSidebar();
+  return () => {
+    if (isMobile) setOpenMobile(false);
+  };
+}
 
+function NavLinkItem({
+  href,
+  label,
+  icon,
+  active,
+  badge,
+}: {
+  href: string;
+  label: string;
+  icon?: IconComp;
+  active: boolean;
+  badge?: React.ReactNode;
+}) {
+  const closeMobile = useCloseMobile();
   return (
-    <DropdownMenu modal={false}>
+    <SidebarMenuItem>
       <SidebarMenuButton
-        isActive={parentActive}
-        className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
-        render={
-          <DropdownMenuTrigger openOnHover delay={80} closeDelay={180} />
-        }
+        icon={icon}
+        isActive={active}
+        render={<Link href={href} aria-current={active ? "page" : undefined} onClick={closeMobile} />}
       >
-        <Icon />
-        <span>{entry.label}</span>
+        {label}
+        {badge}
       </SidebarMenuButton>
-      <DropdownMenuContent
-        side="right"
-        align="start"
-        sideOffset={10}
-        className="min-w-44 w-auto"
-      >
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{entry.label}</DropdownMenuLabel>
-          {children.map((child) => {
-            const ChildIcon = child.icon;
-            const active = child.isActive
-              ? child.isActive(pathname)
-              : defaultActive(pathname, child.href);
-            return (
-              <DropdownMenuItem
-                key={child.href}
-                render={<Link href={child.href} />}
-                className={cn(active && "bg-accent")}
-              >
-                <ChildIcon />
-                <span>{child.label}</span>
-                {child.showImageUpdates ? <ImageUpdateIndicator /> : null}
-              </DropdownMenuItem>
-            );
-          })}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    </SidebarMenuItem>
   );
 }
 
-const ExpandableNavItem = memo(function ExpandableNavItem({
-  entry,
-  pathname,
-}: {
-  entry: NavEntry;
-  pathname: string;
-}) {
-  const { state, isMobile, setOpenMobile } = useSidebar();
-  const collapsed = state === "collapsed" && !isMobile;
-  const Icon = entry.icon;
-  const children = entry.children ?? [];
-  const hasChildren = children.length > 0;
-  const parentActive = entry.isActive
-    ? entry.isActive(pathname)
-    : defaultActive(pathname, entry.href);
-
+/** A section with sub-pages: the row opens and closes them, the sub-rows navigate. */
+function NavGroupItem({ entry, pathname }: { entry: NavEntry; pathname: string }) {
+  const closeMobile = useCloseMobile();
+  const parentActive = entry.isActive ? entry.isActive(pathname) : defaultActive(pathname, entry.href);
   const [open, setOpen] = useState(parentActive);
   useEffect(() => {
     if (parentActive) setOpen(true);
   }, [parentActive]);
 
-  function closeMobile() {
-    if (isMobile) setOpenMobile(false);
-  }
-
-  if (!hasChildren) {
-    return (
-      <SidebarMenuItem>
-        <SidebarMenuButton
-          isActive={parentActive}
-          tooltip={entry.label}
-          render={<Link href={entry.href} onClick={closeMobile} />}
-        >
-          <Icon />
-          <span>{entry.label}</span>
-          {entry.showImageUpdates ? <ImageUpdateIndicator /> : null}
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    );
-  }
-
-  if (collapsed) {
-    return (
-      <SidebarMenuItem>
-        <NavFlyout
-          entry={entry}
-          pathname={pathname}
-          parentActive={parentActive}
-        />
-      </SidebarMenuItem>
-    );
-  }
-
   return (
     <SidebarMenuItem>
-      <Collapsible
-        open={open}
-        onOpenChange={setOpen}
-        className="group/collapsible w-full"
-      >
-        <CollapsibleTrigger
-          render={
-            <SidebarMenuButton
-              isActive={parentActive}
-              tooltip={entry.label}
-            />
-          }
-        >
-          <Icon />
-          <span>{entry.label}</span>
-          <ChevronRight
-            className={cn(
-              "ml-auto transition-transform duration-200 ease-out-soft",
-              "group-data-[open]/collapsible:rotate-90",
-            )}
-          />
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <SidebarMenuSub>
-            {children.map((child) => {
-              const ChildIcon = child.icon;
-              const active = child.isActive
-                ? child.isActive(pathname)
-                : defaultActive(pathname, child.href);
-              return (
-                <SidebarMenuSubItem key={child.href}>
-                  <SidebarMenuSubButton
-                    isActive={active}
-                    render={<Link href={child.href} onClick={closeMobile} />}
-                  >
-                    <ChildIcon />
-                    <span>{child.label}</span>
-                    {child.showImageUpdates ? <ImageUpdateIndicator /> : null}
-                  </SidebarMenuSubButton>
-                </SidebarMenuSubItem>
-              );
-            })}
-          </SidebarMenuSub>
-        </CollapsibleContent>
-      </Collapsible>
+      <SidebarMenuButton icon={entry.icon} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {entry.label}
+        <ChevronRight
+          aria-hidden="true"
+          className={cn("ml-auto size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")}
+        />
+      </SidebarMenuButton>
+      <SidebarMenuSub open={open}>
+        {(entry.children ?? []).map((child) => {
+          const active = child.isActive ? child.isActive(pathname) : defaultActive(pathname, child.href);
+          return (
+            <SidebarMenuSubItem key={child.href}>
+              <SidebarMenuSubButton
+                isActive={active}
+                render={<Link href={child.href} aria-current={active ? "page" : undefined} onClick={closeMobile} />}
+              >
+                {child.label}
+                {child.showImageUpdates ? <ImageUpdateIndicator /> : null}
+              </SidebarMenuSubButton>
+            </SidebarMenuSubItem>
+          );
+        })}
+      </SidebarMenuSub>
     </SidebarMenuItem>
   );
-});
+}
+
+function BackHeader({ href, label, title }: { href: string; label: string; title: React.ReactNode }) {
+  return (
+    <SidebarHeader className="gap-1 px-2 pt-3 pb-1">
+      <SidebarMenu>
+        <NavLinkItem href={href} label={label} icon={ArrowLeft} active={false} />
+      </SidebarMenu>
+      <div className="min-w-0 px-2 pt-2 text-body font-medium">{title}</div>
+    </SidebarHeader>
+  );
+}
 
 function SidebarUserFooter() {
   const router = useRouter();
   const me = useMeOptional();
+  const closeMobile = useCloseMobile();
   const user = me?.user;
   const label = user?.name?.trim() || user?.email || "账户";
 
   return (
-    <SidebarFooter className="pt-3">
-      <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
-        {user?.id ? (
-          <SidebarMenuButton
-            tooltip={label}
-            className="min-w-0 flex-1 group-data-[collapsible=icon]:size-7 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:p-0"
-            render={<Link href="/dashboard/settings/account" />}
-          >
-            <UserAvatar
-              userId={user.id}
-              name={user.name}
-              email={user.email}
-              avatarRev={user.avatarRev}
-              size="sm"
-              className="size-5"
-            />
-            <span className="min-w-0 truncate group-data-[collapsible=icon]:hidden">{label}</span>
-          </SidebarMenuButton>
-        ) : null}
+    <SidebarFooter className="px-2 pb-3">
+      <div className="flex min-w-0 items-center gap-1">
+        <SidebarMenu className="min-w-0 flex-1">
+          <SidebarMenuItem>
+            <SidebarMenuButton render={<Link href="/dashboard/settings/account" onClick={closeMobile} />}>
+              {user?.id ? (
+                <UserAvatar
+                  userId={user.id}
+                  name={user.name}
+                  email={user.email}
+                  avatarRev={user.avatarRev}
+                  size="sm"
+                  className="size-5 shrink-0"
+                />
+              ) : null}
+              <span className="min-w-0 truncate">{label}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
         <ThemeToggle />
-        <Button
-          variant="ghost"
-          size="sm"
-          className="press justify-start group-data-[collapsible=icon]:size-7 group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:px-0"
-          onClick={() => {
-            setSession(null);
-            router.replace("/login");
-          }}
-        >
-          <LogOut />
-          <span className="group-data-[collapsible=icon]:hidden">退出</span>
-        </Button>
+        <Tooltip content="退出登录">
+          <Button
+            variant="ghost"
+            size="icon-compact"
+            aria-label="退出登录"
+            onClick={() => {
+              setSession(null);
+              router.replace("/login");
+            }}
+          >
+            <LogOut />
+          </Button>
+        </Tooltip>
       </div>
     </SidebarFooter>
   );
 }
 
-function TenantHeader({
-  tenant,
-  multiTenant,
-}: {
-  tenant: string;
-  multiTenant: boolean;
-}) {
-  const [tenantList, setTenantList] = useState<
-    Array<{ tenant: { id: string; name: string }; role: string }>
-  >([]);
+/** Brand and the current team; with several teams, the row switches between them. */
+function TenantHeader({ tenant, multiTenant }: { tenant: string; multiTenant: boolean }) {
+  const router = useRouter();
+  const [tenantList, setTenantList] = useState<Array<{ tenant: { id: string; name: string }; role: string }>>([]);
   const [currentTenantId, setCurrentTenantId] = useState("");
 
   useEffect(() => {
@@ -363,58 +289,59 @@ function TenantHeader({
     }
   }
 
+  const brand = (
+    <>
+      <img src="/icons/icon-192.png" alt="" aria-hidden="true" className="size-5 shrink-0 rounded-[5px]" />
+      <span className="min-w-0 flex-1 truncate text-left text-body font-medium">{tenant || "Zakura"}</span>
+    </>
+  );
+  const current = tenantList.findIndex((item) => item.tenant.id === currentTenantId);
+
   return (
-    <div className="min-w-0 px-1 group-data-[collapsible=icon]:px-0">
-      <BrandMark
-        className="group-data-[collapsible=icon]:justify-center"
-        iconClassName="size-6"
-      />
+    <SidebarHeader className="px-2 pt-3 pb-1">
       {multiTenant ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger className="mt-0.5 flex w-full min-w-0 items-center gap-1 truncate text-left text-xs text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:hidden">
-            <span className="truncate">{tenant || "—"}</span>
-            <ChevronRight className="size-3 shrink-0 rotate-90 opacity-60" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-56">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>切换团队</DropdownMenuLabel>
-              {tenantList.map((item) => (
-                <DropdownMenuItem
-                  key={item.tenant.id}
-                  onClick={() => void switchTenant(item.tenant.id)}
-                >
-                  <span className="truncate">{item.tenant.name}</span>
-                  {item.tenant.id === currentTenantId ? (
-                    <span className="ml-auto text-[10px] text-muted-foreground">当前</span>
-                  ) : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link href="/dashboard/settings/teams" />}>
-              管理团队…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+        <DropdownMenu size="compact">
+          <DropdownTrigger
+            render={
+              <button
+                type="button"
+                className="flex h-8 w-full min-w-0 items-center gap-2 rounded-[4px] px-2 hover:bg-hover active:bg-active"
+              >
+                {brand}
+                <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            }
+          />
+          <DropdownContent align="start" checkedIndex={current < 0 ? undefined : current}>
+            {tenantList.map((item, index) => (
+              <MenuItem
+                key={item.tenant.id}
+                index={index}
+                label={item.tenant.name}
+                checked={item.tenant.id === currentTenantId}
+                onSelect={() => void switchTenant(item.tenant.id)}
+              />
+            ))}
+            <DropdownSeparator />
+            <MenuItem
+              index={tenantList.length}
+              icon={Settings2}
+              label="管理团队"
+              onSelect={() => router.push("/dashboard/settings/teams")}
+            />
+          </DropdownContent>
         </DropdownMenu>
       ) : (
-        <div className="truncate text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-          {tenant || "—"}
-        </div>
+        <div className="flex h-8 min-w-0 items-center gap-2 px-2">{brand}</div>
       )}
-    </div>
+    </SidebarHeader>
   );
 }
 
-/** Space 配置独立侧边栏：顶栏返回 + Space 子导航 */
-function SpaceConfigSidebar({
-  spaceId,
-  pathname,
-}: {
-  spaceId: string;
-  pathname: string;
-}) {
+/** Space 配置独立侧边栏：返回 + 当前 Space（可切换）+ Space 子导航 */
+function SpaceConfigSidebar({ spaceId, pathname }: { spaceId: string; pathname: string }) {
   const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const closeMobile = useCloseMobile();
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -438,122 +365,74 @@ function SpaceConfigSidebar({
 
   const current = spaces.find((s) => s.id === spaceId);
   const overviewHref = `/dashboard/spaces/${spaceId}`;
+  const currentIndex = spaces.findIndex((s) => s.id === spaceId);
 
-  const navItems = useMemo(
-    () =>
-      SPACE_SUBNAV.map((item) => ({
-        href: `/dashboard/spaces/${spaceId}/settings/${item.href}`,
-        label: item.label,
-        icon: SPACE_ICONS[item.href] ?? Settings2,
-        seg: item.href,
-      })),
-    [spaceId],
+  const title = loading && !current ? (
+    <div className="h-4 w-24 rounded-[4px] bg-hover" />
+  ) : spaces.length > 1 ? (
+    <DropdownMenu size="compact">
+      <DropdownTrigger
+        render={
+          <button
+            type="button"
+            className="-mx-2 flex h-8 w-[calc(100%+1rem)] min-w-0 items-center gap-1 rounded-[4px] px-2 text-left hover:bg-hover active:bg-active"
+          >
+            <span className="min-w-0 flex-1 truncate">{current?.name ?? "Space"}</span>
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+        }
+      />
+      <DropdownContent align="start" checkedIndex={currentIndex < 0 ? undefined : currentIndex}>
+        {spaces.map((s, index) => (
+          <MenuItem
+            key={s.id}
+            index={index}
+            label={s.name}
+            checked={s.id === spaceId}
+            onSelect={() => {
+              router.push(`/dashboard/spaces/${s.id}`);
+              closeMobile();
+            }}
+          />
+        ))}
+        <DropdownSeparator />
+        <MenuItem
+          index={spaces.length}
+          label="全部 Spaces"
+          onSelect={() => {
+            router.push("/dashboard/spaces");
+            closeMobile();
+          }}
+        />
+      </DropdownContent>
+    </DropdownMenu>
+  ) : (
+    <span className="block truncate">{current?.name ?? "Space"}</span>
   );
-
-  function closeMobile() {
-    if (isMobile) setOpenMobile(false);
-  }
 
   return (
     <>
-      <SidebarHeader className="gap-2 px-3 pt-4 pb-2">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="返回 Spaces"
-              render={<Link href="/dashboard/spaces" onClick={closeMobile} />}
-            >
-              <ArrowLeft />
-              <span>返回</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-
-        <div className="min-w-0 px-1 group-data-[collapsible=icon]:hidden">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            Space 配置
-          </div>
-          {loading && !current ? (
-            <ProgressLinear indeterminate className="mt-2 max-w-24" />
-          ) : spaces.length > 1 ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger className="mt-0.5 flex w-full min-w-0 items-center gap-1 truncate text-left text-sm font-medium hover:text-foreground">
-                <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{current?.name ?? "Space"}</span>
-                <ChevronRight className="size-3 shrink-0 rotate-90 opacity-60" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-56">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>切换 Space</DropdownMenuLabel>
-                  {spaces.map((s) => (
-                    <DropdownMenuItem
-                      key={s.id}
-                      onClick={() => {
-                        router.push(`/dashboard/spaces/${s.id}`);
-                        closeMobile();
-                      }}
-                    >
-                      <span className="truncate">{s.name}</span>
-                      {s.id === spaceId ? (
-                        <span className="ml-auto text-[10px] text-muted-foreground">当前</span>
-                      ) : null}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  render={<Link href="/dashboard/spaces" onClick={closeMobile} />}
-                >
-                  全部 Spaces…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm font-medium">
-              <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">{current?.name ?? "Space"}</span>
-            </div>
-          )}
-        </div>
-      </SidebarHeader>
-
+      <BackHeader href="/dashboard/spaces" label="返回" title={title} />
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>配置</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={pathname === overviewHref}
-                  tooltip="概况"
-                  render={<Link href={overviewHref} onClick={closeMobile} />}
-                >
-                  <LayoutDashboard />
-                  <span>概况</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active =
-                  pathname === item.href || pathname.endsWith(`/${item.seg}`);
-                return (
-                  <SidebarMenuItem key={item.seg}>
-                    <SidebarMenuButton
-                      isActive={active}
-                      tooltip={item.label}
-                      render={<Link href={item.href} onClick={closeMobile} />}
-                    >
-                      <Icon />
-                      <span>{item.label}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarMenu>
+            <NavLinkItem href={overviewHref} label="概况" icon={LayoutDashboard} active={pathname === overviewHref} />
+            {SPACE_SUBNAV.map((item) => {
+              const href = `/dashboard/spaces/${spaceId}/settings/${item.href}`;
+              const active = pathname === href || pathname.startsWith(`${href}/`);
+              return (
+                <NavLinkItem
+                  key={item.href}
+                  href={href}
+                  label={item.label}
+                  icon={SPACE_ICONS[item.href] ?? Settings2}
+                  active={active}
+                />
+              );
+            })}
+          </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
-
       <SidebarUserFooter />
     </>
   );
@@ -561,9 +440,7 @@ function SpaceConfigSidebar({
 
 /** 超管后台独立侧边栏 */
 function AdminSidebar({ pathname }: { pathname: string }) {
-  const { isMobile, setOpenMobile } = useSidebar();
-
-  const items: SubNavItem[] = [
+  const items: Array<SubNavItem & { icon: IconComp }> = [
     { href: "/dashboard/admin", label: "概览", icon: LayoutDashboard, isActive: (path) => path === "/dashboard/admin" },
     { href: "/dashboard/admin/users", label: "用户", icon: Users },
     { href: "/dashboard/admin/tenants", label: "团队", icon: Building2 },
@@ -573,51 +450,71 @@ function AdminSidebar({ pathname }: { pathname: string }) {
     { href: "/dashboard/admin/auth", label: "登录与认证", icon: KeyRound },
   ];
 
-  function closeMobile() {
-    if (isMobile) setOpenMobile(false);
-  }
+  return (
+    <>
+      <BackHeader href="/dashboard/spaces" label="返回控制台" title="平台后台" />
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarMenu>
+            {items.map((item) => (
+              <NavLinkItem
+                key={item.href}
+                href={item.href}
+                label={item.label}
+                icon={item.icon}
+                active={item.isActive?.(pathname) ?? defaultActive(pathname, item.href)}
+              />
+            ))}
+          </SidebarMenu>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarUserFooter />
+    </>
+  );
+}
+
+/** 设置独立侧边栏：所有个人与团队设置集中在这里，按「个人 / 团队」分组 */
+function SettingsSidebar({
+  pathname,
+  multiTenant,
+  isPlatformAdmin,
+}: {
+  pathname: string;
+  multiTenant: boolean;
+  isPlatformAdmin: boolean;
+}) {
+  const me = useMeOptional();
+  const groups = settingsNav({ multiTenant, isPlatformAdmin, role: me?.role });
 
   return (
     <>
-      <SidebarHeader className="gap-2 px-3 pt-4 pb-2">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="返回控制台"
-              render={<Link href="/dashboard/spaces" onClick={closeMobile} />}
-            >
-              <ArrowLeft />
-              <span>返回</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-
-        <div className="min-w-0 px-1 group-data-[collapsible=icon]:hidden">
-          <span className="text-sm font-medium">平台后台</span>
-        </div>
-      </SidebarHeader>
+      <BackHeader href="/dashboard/spaces" label="返回" title="设置" />
       <SidebarContent>
+        {/* One menu for every settings page, so the current-page background
+            glides from 个人 to 团队 too instead of jumping between two lists.
+            The group names are plain rows; arrow keys skip them. */}
         <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {items.map((item) => {
-                const Icon = item.icon;
-                const active = item.isActive?.(pathname) ?? defaultActive(pathname, item.href);
-                return (
-                  <SidebarMenuItem key={item.href}>
-                    <SidebarMenuButton
-                      isActive={active}
-                      tooltip={item.label}
-                      render={<Link href={item.href} aria-current={active ? "page" : undefined} onClick={closeMobile} />}
-                    >
-                      <Icon />
-                      <span>{item.label}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarMenu aria-label="设置">
+            {groups.map((group, index) => (
+              <Fragment key={group.id}>
+                <li
+                  role="presentation"
+                  className={cn("flex h-8 items-center px-2 text-caption text-muted-foreground", index > 0 && "mt-2")}
+                >
+                  {group.label}
+                </li>
+                {group.items.map((item) => (
+                  <NavLinkItem
+                    key={item.href}
+                    href={item.href}
+                    label={item.label}
+                    icon={SETTINGS_ICONS[item.id] ?? Settings2}
+                    active={navLinkActive(item, pathname)}
+                  />
+                ))}
+              </Fragment>
+            ))}
+          </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
       <SidebarUserFooter />
@@ -660,8 +557,7 @@ function PlatformSidebar({
         href: "/dashboard/spaces",
         label: "Spaces",
         icon: Monitor,
-        isActive: (path) =>
-          path === "/dashboard/spaces" || path.startsWith("/dashboard/spaces/"),
+        isActive: (path) => path === "/dashboard/spaces" || path.startsWith("/dashboard/spaces/"),
       },
       {
         id: "chat",
@@ -675,8 +571,11 @@ function PlatformSidebar({
         href: "/dashboard/models",
         label: "模型",
         icon: Cpu,
-        isActive: (path) =>
-          path === "/dashboard/models" || path.startsWith("/dashboard/models/"),
+        isActive: (path) => path === "/dashboard/models" || path.startsWith("/dashboard/models/"),
+        children: [
+          { href: "/dashboard/models", label: "模型路由", isActive: (path) => path === "/dashboard/models" },
+          { href: "/dashboard/models/upstreams", label: "上游供应商" },
+        ],
       },
       {
         id: "plugins",
@@ -694,63 +593,72 @@ function PlatformSidebar({
         href: "/dashboard/runners",
         label: "服务器",
         icon: Server,
-        showImageUpdates: true,
         isActive: (path) =>
           defaultActive(path, "/dashboard/runners") ||
           defaultActive(path, "/dashboard/network") ||
           defaultActive(path, "/dashboard/platform-services"),
+        children: infrastructureNav({ multiTenant, isPlatformAdmin }).map((item) => ({
+          href: item.href,
+          label: item.label,
+          showImageUpdates: item.id === "runners",
+          isActive: item.id === "mesh"
+            ? (path: string) => path === "/dashboard/network" || defaultActive(path, item.href)
+            : undefined,
+        })),
       },
       {
         id: "settings",
         href: "/dashboard/settings/team",
         label: "设置",
         icon: Settings2,
-        isActive: (path) =>
-          path.startsWith("/dashboard/settings/") ||
-          path.startsWith("/dashboard/people/") ||
-          defaultActive(path, "/dashboard/keys") ||
-          defaultActive(path, "/dashboard/tool-calls"),
+        isActive: isSettingsPath,
       },
     ];
-
     if (multiTenant && isPlatformAdmin) {
-      nav.push({
-        id: "admin",
-        href: "/dashboard/admin",
-        label: "平台后台",
-        icon: ShieldCheck,
-      });
+      nav.push({ id: "admin", href: "/dashboard/admin", label: "平台后台", icon: ShieldCheck });
     }
-
     return nav;
   }, [multiTenant, isPlatformAdmin, chatHref]);
 
   return (
     <>
-      <SidebarHeader className="gap-1 px-3 pt-4 pb-2">
-        <TenantHeader tenant={tenant} multiTenant={multiTenant} />
-      </SidebarHeader>
-
+      <TenantHeader tenant={tenant} multiTenant={multiTenant} />
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {platformNav.map((entry) => (
-                <ExpandableNavItem
+          <SidebarMenu>
+            {platformNav.map((entry) =>
+              entry.children?.length ? (
+                <NavGroupItem key={entry.id} entry={entry} pathname={pathname} />
+              ) : (
+                <NavLinkItem
                   key={entry.id}
-                  entry={entry}
-                  pathname={pathname}
+                  href={entry.href}
+                  label={entry.label}
+                  icon={entry.icon}
+                  active={entry.isActive ? entry.isActive(pathname) : defaultActive(pathname, entry.href)}
                 />
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
+              ),
+            )}
+          </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
-
       <SidebarUserFooter />
     </>
   );
 }
+
+const MODE_SLIDE_PX = 16;
+
+/** The main list is the top level; settings, a Space and the admin console sit one level in. */
+function modeDepth(key: string) {
+  return key === "platform" ? 0 : 1;
+}
+
+const modeVariants = {
+  enter: (direction: number) => ({ x: direction * MODE_SLIDE_PX, opacity: 0 }),
+  shown: { x: 0, opacity: 1, transition: spring.moderate },
+  exit: (direction: number) => ({ x: direction * -MODE_SLIDE_PX, opacity: 0, transition: spring.moderate.exit }),
+};
 
 export function AppSidebar({
   tenant,
@@ -763,27 +671,46 @@ export function AppSidebar({
 }) {
   const pathname = usePathname();
   const spaceId = parseSpaceId(pathname);
-  const inAdmin =
-    multiTenant && isPlatformAdmin && pathname.startsWith("/dashboard/admin");
-  const modeKey = spaceId ? `space:${spaceId}` : inAdmin ? "admin" : "platform";
+  const inAdmin = multiTenant && isPlatformAdmin && pathname.startsWith("/dashboard/admin");
+  const inSettings = !spaceId && !inAdmin && isSettingsPath(pathname);
+  const modeKey = spaceId ? `space:${spaceId}` : inAdmin ? "admin" : inSettings ? "settings" : "platform";
+
+  // Going into settings, a Space or the admin console pushes its list in from
+  // the right, and 返回 slides back: one short move that shows where you went.
+  // Switching between two Spaces only crossfades.
+  const [mode, setMode] = useState({ key: modeKey, direction: 0 });
+  const direction = mode.key === modeKey ? mode.direction : Math.sign(modeDepth(modeKey) - modeDepth(mode.key));
+  if (mode.key !== modeKey) setMode({ key: modeKey, direction });
 
   return (
-    <Sidebar collapsible="icon" variant="sidebar">
-      <div className="flex h-full min-h-0 flex-1 flex-col" key={modeKey}>
-        <LayoutGroup id={`app-sidebar:${modeKey}`}>
-          {spaceId ? (
-            <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
-          ) : inAdmin ? (
-            <AdminSidebar pathname={pathname} />
-          ) : (
-            <PlatformSidebar
-              tenant={tenant}
-              multiTenant={multiTenant}
-              isPlatformAdmin={isPlatformAdmin}
-              pathname={pathname}
-            />
-          )}
-        </LayoutGroup>
+    <Sidebar variant="sidebar" collapsible="offcanvas">
+      <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+        <AnimatePresence initial={false} mode="popLayout" custom={direction}>
+          <motion.div
+            key={modeKey}
+            custom={direction}
+            variants={modeVariants}
+            initial="enter"
+            animate="shown"
+            exit="exit"
+            className="flex h-full min-h-0 w-full flex-1 flex-col"
+          >
+            {spaceId ? (
+              <SpaceConfigSidebar spaceId={spaceId} pathname={pathname} />
+            ) : inAdmin ? (
+              <AdminSidebar pathname={pathname} />
+            ) : inSettings ? (
+              <SettingsSidebar pathname={pathname} multiTenant={multiTenant} isPlatformAdmin={isPlatformAdmin} />
+            ) : (
+              <PlatformSidebar
+                tenant={tenant}
+                multiTenant={multiTenant}
+                isPlatformAdmin={isPlatformAdmin}
+                pathname={pathname}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </Sidebar>
   );

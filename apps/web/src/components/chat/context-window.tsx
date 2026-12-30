@@ -1,6 +1,6 @@
 "use client";
 
-import { Gauge, RefreshCw, Scissors } from "lucide-react";
+import { Gauge, Scissors } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -10,7 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 export type ContextWindowInfo = {
@@ -26,7 +26,17 @@ export type ContextWindowInfo = {
   systemSessionId?: string;
   /** measured=上游 prompt_tokens；model=有 contextLimit；estimated=纯估算 */
   source: "model" | "estimated" | "measured";
+  /** Session cost an ACP Agent reported with its usage. */
+  cost?: { amount: number; currency: string };
 };
+
+function formatCost(cost: { amount: number; currency: string }): string {
+  try {
+    return new Intl.NumberFormat("zh-CN", { style: "currency", currency: cost.currency, maximumFractionDigits: 4 }).format(cost.amount);
+  } catch {
+    return `${cost.amount} ${cost.currency}`.trim();
+  }
+}
 
 function formatNumber(n: number): string {
   return new Intl.NumberFormat("zh-CN").format(Math.max(0, Math.round(n)));
@@ -49,6 +59,7 @@ export function ContextWindowButton({
   compacting,
   onOpenChange,
   onCompact,
+  compactable = true,
 }: {
   info: ContextWindowInfo;
   open: boolean;
@@ -56,6 +67,8 @@ export function ContextWindowButton({
   compacting?: boolean;
   onOpenChange: (open: boolean) => void;
   onCompact: () => void;
+  /** False when the Agent compacts on its own (ACP): no compact button. */
+  compactable?: boolean;
 }) {
   const dash = 2 * Math.PI * 15;
   const progress = Math.min(1, Math.max(0, info.ratio));
@@ -65,43 +78,50 @@ export function ContextWindowButton({
 
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex" />}>
+      <Tooltip content={`上下文窗口 ${info.limitTokens ? formatPercent(info.ratio) : "容量未知"}`}>
+        <span className="relative inline-flex shrink-0">
           <Button
             size="icon"
             variant="ghost"
             aria-label="内容窗口"
             disabled={disabled}
             onClick={() => onOpenChange(true)}
-            className={cn("relative size-9 shrink-0 rounded-full", ringTone(info.ratio))}
+            className={cn("rounded-full", ringTone(info.ratio))}
           >
-            <svg viewBox="0 0 36 36" aria-hidden className="absolute inset-0 size-full">
-              <circle
-                cx="18"
-                cy="18"
-                r="15"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                className="opacity-15"
-              />
-              <circle
-                cx="18"
-                cy="18"
-                r="15"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeDasharray={dash}
-                strokeDashoffset={offset}
-                strokeLinecap="round"
-                className="origin-center -rotate-90 transition-[stroke-dashoffset] duration-300"
-              />
-            </svg>
-            <Gauge className="size-4" />
+            <Gauge />
           </Button>
-        </TooltipTrigger>
-        <TooltipContent>上下文窗口 {info.limitTokens ? formatPercent(info.ratio) : "容量未知"}</TooltipContent>
+          <svg
+            viewBox="0 0 36 36"
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute inset-0 size-full",
+              ringTone(info.ratio),
+              disabled && "opacity-50",
+            )}
+          >
+            <circle
+              cx="18"
+              cy="18"
+              r="15"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              className="opacity-15"
+            />
+            <circle
+              cx="18"
+              cy="18"
+              r="15"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeDasharray={dash}
+              strokeDashoffset={offset}
+              strokeLinecap="round"
+              className="origin-center -rotate-90 transition-[stroke-dashoffset] duration-300"
+            />
+          </svg>
+        </span>
       </Tooltip>
 
       <Sheet open={open} onOpenChange={onOpenChange}>
@@ -196,25 +216,31 @@ export function ContextWindowButton({
               </div>
             ) : null}
 
+            {info.cost ? (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>本对话费用（Agent 报告）</span>
+                <span className="tabular-nums text-foreground">{formatCost(info.cost)}</span>
+              </div>
+            ) : null}
+
             {info.systemSessionId ? (
               <div className="text-xs text-muted-foreground">
                 AI 调用输入/输出已记录为系统对话。
               </div>
             ) : null}
 
-            <Button
-              className="w-full"
-              variant={info.ratio >= 0.72 ? "default" : "outline"}
-              disabled={!canCompact}
-              onClick={onCompact}
-            >
-              {compacting ? (
-                <RefreshCw className="size-4 animate-spin" />
-              ) : (
-                <Scissors className="size-4" />
-              )}
-              压缩上下文
-            </Button>
+            {compactable ? (
+              <Button
+                className="w-full"
+                variant={info.ratio >= 0.72 ? "primary" : "secondary"}
+                disabled={!canCompact}
+                loading={compacting}
+                leadingIcon={Scissors}
+                onClick={onCompact}
+              >
+                压缩上下文
+              </Button>
+            ) : null}
           </div>
         </SheetContent>
       </Sheet>

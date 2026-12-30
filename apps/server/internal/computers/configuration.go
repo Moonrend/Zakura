@@ -116,34 +116,61 @@ func (s Store) SpaceDefault(ctx context.Context, tenant, space string) (*string,
 // instance, because removing the record would leak that instance. An SSH
 // runtime is only a verified connection and never blocks removal.
 func (s Store) Delete(ctx context.Context, tenant, space, id string) error {
+	_, err := s.DeleteReleasingSelections(ctx, tenant, space, id)
+	return err
+}
+
+// DeleteReleasingSelections is Delete that also reports, from the same
+// transaction, the chats whose selection fell back to the server computer so
+// they can be told.
+func (s Store) DeleteReleasingSelections(ctx context.Context, tenant, space, id string) ([]string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var role Role
 	var provider Provider
 	err = tx.QueryRowContext(ctx, s.query(`SELECT role,provider FROM computers WHERE tenant_id=? AND space_id=? AND id=?`), tenant, space, id).Scan(&role, &provider)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if role == RoleServer {
-		return ErrServerComputerManaged
+		return nil, ErrServerComputerManaged
 	}
 	var busy int
 	if provider != SSH {
 		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM computer_runtimes WHERE tenant_id=? AND space_id=? AND computer_id=? AND state IN ('creating','ready','disconnected','stopping','unknown')`), tenant, space, id).Scan(&busy); err != nil {
-			return err
+			return nil, err
 		}
 		if busy > 0 {
-			return ErrComputerInUse
+			return nil, ErrComputerInUse
 		}
 	}
 	if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM run_computer_targets t JOIN cloud_agent_runs r ON r.id=t.run_id WHERE t.tenant_id=? AND t.space_id=? AND t.computer_id=? AND r.status IN ('queued','running')`), tenant, space, id).Scan(&busy); err != nil {
-		return err
+		return nil, err
 	}
 	if busy > 0 {
-		return ErrComputerInUse
+		return nil, ErrComputerInUse
+	}
+	rows, err := tx.QueryContext(ctx, s.query(`SELECT session_id FROM session_computer_defaults WHERE tenant_id=? AND space_id=? AND computer_id=? ORDER BY session_id`), tenant, space, id)
+	if err != nil {
+		return nil, err
+	}
+	var released []string
+	for rows.Next() {
+		var session string
+		if err = rows.Scan(&session); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		released = append(released, session)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
 	scope := []any{tenant, space, id}
 	for _, q := range []string{
@@ -157,8 +184,11 @@ func (s Store) Delete(ctx context.Context, tenant, space, id string) error {
 		`DELETE FROM computers WHERE tenant_id=? AND space_id=? AND id=?`,
 	} {
 		if _, err = tx.ExecContext(ctx, s.query(q), scope...); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return released, nil
 }

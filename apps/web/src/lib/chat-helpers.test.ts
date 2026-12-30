@@ -4,6 +4,7 @@ import {
   acpComposerBar,
   ALL_SESSION_KINDS,
   DEFAULT_VISIBLE_KINDS,
+  displaySessionTitle,
   isAllVisibleKinds,
   isDefaultVisibleKinds,
   isLikelyAcpImageUpgradeError,
@@ -187,7 +188,7 @@ test("resolveSessionKindBadge resolves distinct labels for ACP, delegate, subage
       { kind: "acp", origin: { acpProfileId: "codex" }, title: "Fix bug" },
       [{ id: "codex", label: "Codex" }],
     ),
-    { variant: "acp", label: "Codex", tooltip: "ACP · Codex" },
+    { variant: "acp", label: "Codex", tooltip: "Codex（ACP）" },
   );
   assert.deepEqual(
     resolveSessionKindBadge({ kind: "acp", origin: {}, title: "ACP chat" }),
@@ -315,10 +316,51 @@ test("the ACP composer bar stays hidden unless the user must sign in or retry", 
   }
   assert.deepEqual(acpComposerBar({ state: "auth_required" }, opts), { text: "Codex 需要登录", needsLogin: true, failed: false });
   assert.deepEqual(acpComposerBar({ state: "idle" }, { ...opts, signingIn: true }), { text: "Codex 需要登录", needsLogin: false, failed: false });
-  assert.deepEqual(acpComposerBar({ state: "error", error: "spawn failed" }, opts), { text: "Agent 启动失败：spawn failed", needsLogin: false, failed: true });
+  // Raw server text never becomes the sentence; it stays in the tooltip detail.
+  assert.deepEqual(acpComposerBar({ state: "error", error: "spawn failed" }, opts), { text: "Agent 启动失败", needsLogin: false, failed: true, detail: "spawn failed" });
+  assert.deepEqual(
+    acpComposerBar({ state: "error", error: "image missing", errorCode: "acp_image_not_ready" }, opts),
+    { text: "Agent 的运行镜像还没准备好", needsLogin: false, failed: true, detail: "image missing", action: "prepare_image" },
+  );
   assert.deepEqual(acpComposerBar({ state: "error" }, opts), { text: "Agent 启动失败", needsLogin: false, failed: true });
   assert.deepEqual(acpComposerBar({ state: "idle" }, { ...opts, reconnectError: "运行节点离线" }), { text: "Agent 启动失败：运行节点离线", needsLogin: false, failed: true });
   assert.equal(acpComposerBar({ state: "idle" }, { ...opts, detail: "排队中的消息已失效，请删除后重新发送。" })?.text, "排队中的消息已失效，请删除后重新发送。");
+});
+
+test("a degraded ACP start keeps its MCP warning until MCP is attached", () => {
+  const degraded = mergeAcpRuntime(null, { state: "idle", mcpWarning: "MCP 工具暂不可用", mcpAttached: false }, { authoritative: true });
+  assert.equal(degraded.mcpWarning, "MCP 工具暂不可用");
+  assert.equal(mergeAcpRuntime(degraded, { state: "active" }).mcpWarning, "MCP 工具暂不可用");
+  assert.equal(mergeAcpRuntime(degraded, { state: "idle", mcpAttached: true }, { authoritative: true }).mcpWarning, undefined);
+  const failed = mergeAcpRuntime(null, { state: "error", error: "需要登录", code: "acp_login_required", errorDetail: "401" }, { authoritative: true });
+  assert.equal(failed.errorCode, "acp_login_required");
+  assert.equal(failed.errorDetail, "401");
+  assert.equal(mergeAcpRuntime(degraded, { confined: false }).confined, false);
+  assert.equal(mergeAcpRuntime({ confined: false }, { state: "active" }).confined, false);
+});
+
+test("ACP snapshots merge authStatus, speed and confinement", () => {
+  const view = mergeAcpRuntime(null, {
+    state: "idle",
+    authStatus: { state: "unauthenticated", accounts: [{ label: "a@x.com", active: true }, { label: "" }] },
+    speed: { type: "boolean", current: true, configId: "fast" },
+    confined: false,
+    confinedReason: "runner_update_required",
+  }, { authoritative: true });
+  assert.deepEqual(view.authStatus, { state: "unauthenticated", accounts: [{ label: "a@x.com", active: true }] });
+  assert.deepEqual(view.speed, { type: "boolean", current: true, configId: "fast" });
+  assert.equal(view.confinedReason, "runner_update_required");
+  // Partial updates keep what they don't mention; a confined snapshot drops the reason.
+  const later = mergeAcpRuntime(view, { models: { currentId: "m", available: [{ id: "m", name: "M" }] } });
+  assert.equal(later.speed?.configId, "fast");
+  assert.equal(later.authStatus?.state, "unauthenticated");
+  assert.equal(mergeAcpRuntime(view, { confined: true }).confinedReason, undefined);
+  assert.equal(mergeAcpRuntime(view, { authStatus: { state: "weird" } }).authStatus?.state, "unknown");
+  const select = mergeAcpRuntime(null, { speed: { type: "select", currentId: "fast", available: [{ id: "normal", name: "标准" }, { id: "fast", name: "快速" }], configId: "speed" } });
+  assert.equal(select.speed?.type, "select");
+  // A planned close for a project switch is no error.
+  const failed = mergeAcpRuntime(null, { state: "error", error: "x" }, { authoritative: true });
+  assert.equal(mergeAcpRuntime(failed, { state: "closed", projectSwitch: { from: "a", to: "b" } }, { authoritative: true }).error, undefined);
 });
 
 test("MCP reconnect flags follow explicit server answers and survive snapshots without them", () => {
@@ -405,4 +447,12 @@ test("mergeAcpRuntime clears stale turn errors on idle/active snapshots and re-e
     ),
     true,
   );
+});
+
+test("displaySessionTitle shows default and legacy ACP titles as 新对话", () => {
+  for (const title of [undefined, null, "", "  ", "New conversation", "新对话", "ACP · Codex", "ACP · OpenCode"]) {
+    assert.equal(displaySessionTitle(title), "新对话");
+  }
+  assert.equal(displaySessionTitle(" Fix login bug "), "Fix login bug");
+  assert.equal(displaySessionTitle("ACP setup notes"), "ACP setup notes");
 });

@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { api, setSession } from "@/lib/api";
 import { defaultChatHref } from "@/lib/default-chat-mode";
 import { isSafeInternalPath } from "@/lib/safe-url";
-import { AuthScreen } from "@/components/auth-screen";
+import { AuthScreen, secondFactorHref, takeLoginNext } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -23,15 +23,33 @@ function Inner() {
         return;
       }
       try {
-        const res = await api<{ session: string; next?: string }>("/api/auth/sso/ticket", {
+        const res = await api<{
+          session?: string;
+          next?: string;
+          mfaRequired?: boolean;
+          mfaTicket?: string;
+          methods?: string[];
+          mfaEnrollmentRequired?: boolean;
+          mfaEnrollmentTicket?: string;
+        }>("/api/auth/sso/ticket", {
           method: "POST",
           json: { ticket },
         });
+        const handoff = secondFactorHref(res);
+        if (handoff) {
+          router.replace(handoff);
+          return;
+        }
+        if (!res.session) {
+          setError("登录失败");
+          return;
+        }
         setSession(res.session);
         router.replace(
-          res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
-            ? res.next
-            : defaultChatHref(),
+          takeLoginNext() ??
+            (res.next && res.next !== "/chat" && isSafeInternalPath(res.next)
+              ? res.next
+              : defaultChatHref()),
         );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -39,10 +57,19 @@ function Inner() {
     })();
   }, [params, router]);
 
-  if (!error) return <PageLoading />;
+  if (!error) {
+    return (
+      <AuthScreen
+        title="正在登录"
+        description={<span role="status" className="wait-reveal">正在完成登录…</span>}
+      >
+        {null}
+      </AuthScreen>
+    );
+  }
   return (
     <AuthScreen title="登录未完成" description={error}>
-      <Button size="lg" className="w-full" variant="outline" nativeButton={false} render={<Link href="/login" />}>
+      <Button className="w-full" render={<Link href="/login" />}>
         返回登录
       </Button>
     </AuthScreen>

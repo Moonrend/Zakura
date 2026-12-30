@@ -40,6 +40,8 @@ type acpManagedFS struct {
 	capabilitiesVerified bool
 	managedRead          bool
 	shellV1              bool
+	projectMount         bool // runner can mount workspace subpaths safely (acpProjectMountV2)
+	projectMountReported bool // the runner knows the capability (else it needs an update)
 	insecureMode         *bool
 }
 
@@ -60,6 +62,10 @@ func (f *acpManagedFS) verifyCapabilities(ctx context.Context) error {
 	f.privateCreate = info.Capabilities["privateCreateV1"] == true
 	f.managedRead = info.Capabilities["managedReadV1"] == true
 	f.shellV1 = info.Capabilities["acpShellV1"] == true
+	// V2: volume subpath mounts with Docker's no-follow resolution. A runner
+	// that reports false has Docker older than Engine 26 (API 1.45).
+	mount, reported := info.Capabilities["acpProjectMountV2"]
+	f.projectMount, f.projectMountReported = mount == true, reported
 	if info.Capabilities["privateAtomicFS"] != true || info.Capabilities["filesystemNoFollowStat"] != true {
 		return errors.New("runtime node requires an update for safe ACP authentication mode changes")
 	}

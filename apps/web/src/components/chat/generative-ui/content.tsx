@@ -118,7 +118,7 @@ function InteractiveUI({ spec, contentHash, ...props }: BlockProps & { spec: UIS
         <Renderer spec={spec} registry={uiRegistry} loading={!props.complete} />
       </JSONUIProvider>
     </UIInteractionContext.Provider>
-    {error && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status"><span>{error}</span><Button size="sm" variant="ghost" onClick={() => void persist().catch((err) => setError(String(err)))}>重试保存</Button>{validSnapshot && <Button size="sm" variant="ghost" onClick={() => {
+    {error && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status"><span>{error}</span><Button size="compact" variant="ghost" onClick={() => void persist().catch((err) => setError(String(err)))}>重试保存</Button>{validSnapshot && <Button size="compact" variant="ghost" onClick={() => {
       applying.current = true;
       store.update(Object.fromEntries(Object.entries(validSnapshot.state).map(([key, value]) => [`/${key}`, value])));
       applying.current = false; revision.current = validSnapshot.revision; saved.current = JSON.stringify(validSnapshot.state); dirty.current = false; setError("");

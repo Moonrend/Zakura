@@ -1,8 +1,7 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import {
   ConnectorOauthForm,
@@ -11,29 +10,24 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { SearchField } from "@/components/ui/search-field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { SettingsLoadError, SettingsSection } from "@/components/settings-shell";
+  EmptyState,
+  ListGroup,
+  ListRow,
+  SettingsLoadError,
+  SettingsSection,
+} from "@/components/settings-shell";
+import { ListSkeleton } from "@/components/space-settings-section";
 import { api } from "@/lib/api";
 
 type AuthKind = "none" | "oauth2" | "oauth2_dynamic" | "token" | "custom";
@@ -80,6 +74,7 @@ export function PlatformConnectorProvisionPanel() {
   const [newKind, setNewKind] = useState<AuthKind>("oauth2");
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
 
   const load = useCallback(async (selectKey?: string) => {
     setLoading(true);
@@ -124,11 +119,9 @@ export function PlatformConnectorProvisionPanel() {
 
   async function createProfile() {
     const key = newKey.trim();
-    if (!key) {
-      toast.error("请输入认证档案名称");
-      return;
-    }
+    if (!key) return;
     setCreating(true);
+    setCreateError("");
     try {
       await api(`/api/connectors/profiles/${encodeURIComponent(key)}?scope=platform`, {
         method: "PUT",
@@ -137,10 +130,9 @@ export function PlatformConnectorProvisionPanel() {
       setNewKey("");
       setNewLabel("");
       setCreateOpen(false);
-      toast.success("认证档案已创建");
       await load(key);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
@@ -155,8 +147,8 @@ export function PlatformConnectorProvisionPanel() {
         { method: "PUT", json: { kind: selected.kind, label: selected.label, enabled, config: draft } },
       );
       setDraft({});
-      toast.success(`${selected.label} 已保存`);
-      await load(selected.key);
+      setOpenKey(null);
+      await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -171,78 +163,68 @@ export function PlatformConnectorProvisionPanel() {
       id="connector-oauth"
       title="连接器认证档案"
       description="启用后，所有团队都会使用该档案，且不能覆盖同名配置。"
+      plain
       action={
-        <Button size="sm" onClick={() => setCreateOpen(true)}>
-          <Plus className="size-3.5" />
+        <Button size="compact" variant="secondary" leadingIcon={Plus} onClick={() => { setCreateError(""); setCreateOpen(true); }}>
           新建档案
         </Button>
       }
     >
-      <div className="space-y-4">
-        {profiles.length > 5 || q ? (
-          <SearchField value={q} onValueChange={setQ} placeholder="搜索档案或连接器" />
+      <div className="flex flex-col gap-3">
+        {profiles.length > 8 || q ? (
+          <SearchField value={q} onValueChange={setQ} placeholder="搜索档案或连接器" className="max-w-64" />
         ) : null}
 
-        {loading ? (
-          <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" />
-            加载中…
-          </div>
+        {loading && !profiles.length ? (
+          <ListSkeleton rows={3} />
         ) : (
-          <div className="space-y-1">
+          <ListGroup aria-label="认证档案">
             {filtered.map((profile) => (
-              <div
+              <ListRow
                 key={profile.key}
-                className="flex items-center justify-between gap-3 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{profile.label}</span>
-                    <code className="text-xs text-muted-foreground">{profile.key}</code>
-                    <span className="text-[13px] text-muted-foreground">{profile.enabled ? "已启用" : "未启用"}</span>
-                  </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {KIND_LABELS[profile.kind]}
-                    {profile.connectorRefs.length ? ` · ${profile.connectorRefs.length} 个连接器` : null}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setOpenKey(profile.key)}
-                >
-                  配置
-                </Button>
-              </div>
+                aria-haspopup="dialog"
+                onClick={() => setOpenKey(profile.key)}
+                title={profile.label}
+                description={profile.connectorRefs.length ? `${KIND_LABELS[profile.kind]}，${profile.connectorRefs.length} 个连接器` : KIND_LABELS[profile.kind]}
+                meta={profile.enabled ? "已启用" : "未启用"}
+              />
             ))}
             {!filtered.length ? (
-              <p className="text-sm text-muted-foreground">{q ? "没有匹配的认证档案" : "暂无认证档案"}</p>
+              <EmptyState title={q ? "没有匹配的认证档案" : "暂无认证档案"} />
             ) : null}
-          </div>
+          </ListGroup>
         )}
       </div>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <SettingsDialogContent className="sm:max-w-md">
+      <Dialog open={createOpen} onOpenChange={(open) => { if (!creating) setCreateOpen(open); }}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>新建认证档案</DialogTitle>
             <DialogDescription className="sr-only">
               创建整站连接器认证档案并设置认证类型
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="new-connector-profile-key">档案名称</Label>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createProfile();
+            }}
+          >
+            <Field>
+              <FieldLabel htmlFor="new-connector-profile-key">档案名称</FieldLabel>
               <Input
                 id="new-connector-profile-key"
                 value={newKey}
                 onChange={(event) => setNewKey(event.target.value)}
                 placeholder="例如 github-oauth"
                 autoComplete="off"
+                className="font-mono"
+                autoFocus
               />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="new-connector-profile-label">显示名称（可选）</Label>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-connector-profile-label">显示名称（可选）</FieldLabel>
               <Input
                 id="new-connector-profile-label"
                 value={newLabel}
@@ -250,56 +232,48 @@ export function PlatformConnectorProvisionPanel() {
                 placeholder="例如 GitHub 企业认证"
                 autoComplete="off"
               />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="new-connector-profile-kind">认证方式</Label>
-              <Select
-                value={newKind}
-                onValueChange={(value) => {
-                  if (value) setNewKind(value as AuthKind);
-                }}
-                items={KIND_ITEMS}
-              >
-                <SelectTrigger id="new-connector-profile-kind" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-connector-profile-kind">认证方式</FieldLabel>
+              <Select value={newKind} onValueChange={(value) => setNewKind(value as AuthKind)}>
+                <SelectTrigger id="new-connector-profile-kind" className="w-full" />
                 <SelectContent>
-                  {KIND_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
+                  {KIND_ITEMS.map((item, index) => (
+                    <SelectItem key={item.value} index={index} value={item.value}>
                       {item.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={() => void createProfile()} disabled={creating || !newKey.trim()}>
-              {creating ? <Loader2 className="animate-spin" /> : null}
-              创建
-            </Button>
-          </DialogFooter>
-        </SettingsDialogContent>
+            </Field>
+            {createError ? <p role="alert" className="text-caption text-destructive">{createError}</p> : null}
+            <DialogFooter className="mt-2">
+              <Button type="button" variant="secondary" disabled={creating} onClick={() => setCreateOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" loading={creating} disabled={!newKey.trim()}>
+                新建档案
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
       </Dialog>
 
-      <Sheet
+      <Dialog
         open={Boolean(openKey)}
         onOpenChange={(o) => {
-          if (!o) setOpenKey(null);
+          if (!o && !saving) setOpenKey(null);
         }}
       >
-        <SheetContent className="overflow-y-auto p-4 wrap-anywhere data-[side=right]:w-full sm:p-5 sm:max-w-lg">
-          <SheetHeader className="p-0 pr-8">
-            <SheetTitle>
-              {selected ? `${selected.label} · 整站配置` : "认证档案配置"}
-            </SheetTitle>
-            <SheetDescription>
+        <DialogContent size="lg" className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere">
+          <DialogHeader>
+            <DialogTitle className="pr-8">
+              {selected ? `${selected.label}的整站配置` : "认证档案配置"}
+            </DialogTitle>
+            <DialogDescription>
               引用此档案的连接器共用这套认证。
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
           {selected ? (
             <ConnectorOauthForm
               plain
@@ -322,8 +296,8 @@ export function PlatformConnectorProvisionPanel() {
               enableHint="团队侧将锁定同名档案"
             />
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
     </SettingsSection>
   );
 }

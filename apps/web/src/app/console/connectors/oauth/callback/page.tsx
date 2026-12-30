@@ -1,12 +1,11 @@
 "use client";
 
-import { Card } from "@/components/ui/card";
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { AuthScreen } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 
@@ -39,27 +38,23 @@ function CallbackInner() {
     })();
   }, [params, router]);
 
-  if (!error) return <PageLoading />;
+  if (!error) {
+    return (
+      <AuthScreen
+        title="正在完成授权"
+        description={<span role="status" className="wait-reveal">正在保存连接器的授权…</span>}
+      >
+        {null}
+      </AuthScreen>
+    );
+  }
 
   return (
-    <div className="grid min-h-svh place-items-center p-6">
-      <Card className="w-full max-w-sm items-center px-5 text-center animate-in-page">
-        <div className="flex items-center justify-center">
-          <div className="flex size-10 items-center justify-center rounded-lg border border-destructive/30 text-destructive">
-            <X className="size-4" />
-          </div>
-        </div>
-        <p className="text-sm text-muted-foreground">{error}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          nativeButton={false}
-          render={<Link href="/dashboard/spaces" />}
-        >
-          返回 Spaces
-        </Button>
-      </Card>
-    </div>
+    <AuthScreen title="授权未完成" description={error}>
+      <Button className="w-full" render={<Link href="/dashboard/spaces" />}>
+        返回空间
+      </Button>
+    </AuthScreen>
   );
 }
 

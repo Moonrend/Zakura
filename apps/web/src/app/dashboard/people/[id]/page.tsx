@@ -3,16 +3,19 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Copy } from "lucide-react";
+import { Copy } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { formatWhen } from "@/lib/device-from-ua";
 import { useMe } from "@/components/me-context";
 import { ROLE_LABELS, personName, type Person } from "@/lib/people";
 import { UserAvatar } from "@/components/user-avatar";
-import { SettingsSection, SettingsHeader } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsLoadError, SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { Tooltip } from "@/components/ui/tooltip";
+
+const back = { href: "/dashboard/settings/team", label: "成员" };
 
 export default function PersonPage() {
   const params = useParams<{ id: string }>();
@@ -46,18 +49,16 @@ export default function PersonPage() {
 
   if (!person) {
     return (
-      <div className="space-y-4">
-        <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
-          <ArrowLeft />
-          返回团队
-        </Button>
+      <PageShell width="narrow">
         {error ? (
-          <div className="space-y-2">
-            <p role="alert" className="text-sm text-destructive">{error}</p>
-            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>重新加载资料</Button>
-          </div>
-        ) : <p className="text-sm text-muted-foreground">找不到这个人，可能已经离开团队。</p>}
-      </div>
+          <>
+            <PageHeader back={back} title="成员" />
+            <SettingsLoadError label="成员资料" error={error} onRetry={() => setAttempt((n) => n + 1)} />
+          </>
+        ) : (
+          <PageHeader back={back} title="找不到这个成员" description="对方可能已经离开团队。" />
+        )}
+      </PageShell>
     );
   }
 
@@ -65,64 +66,65 @@ export default function PersonPage() {
   const role = ROLE_LABELS[person.role as keyof typeof ROLE_LABELS] ?? person.role;
 
   return (
-    <div className="space-y-6">
-      <Button size="sm" variant="ghost" className="-ml-2" nativeButton={false} render={<Link href="/dashboard/settings/team" />}>
-        <ArrowLeft />
-        团队
-      </Button>
-
-      <div className="flex items-start gap-4">
-        <UserAvatar
-          userId={person.id}
-          name={person.name}
-          email={person.email}
-          avatarRev={person.avatarRev}
-          size="xl"
-        />
-        <div className="min-w-0 flex-1 space-y-3">
-          <SettingsHeader title={personName(person)} description={person.title} />
-          {person.bio ? <p className="max-w-prose text-sm leading-6 whitespace-pre-wrap">{person.bio}</p> : null}
-          {mine ? (
-            <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/dashboard/settings/account" />}>
+    <PageShell width="narrow">
+      <PageHeader
+        back={back}
+        title={
+          <span className="flex min-w-0 items-center gap-3">
+            <span aria-hidden className="shrink-0">
+              <UserAvatar
+                userId={person.id}
+                name={person.name}
+                email={person.email}
+                avatarRev={person.avatarRev}
+                size="lg"
+              />
+            </span>
+            <span className="min-w-0 wrap-anywhere">{personName(person)}</span>
+          </span>
+        }
+        description={person.title || undefined}
+        actions={
+          mine ? (
+            <Button variant="secondary" render={<Link href="/dashboard/settings/account" />}>
               编辑资料
             </Button>
-          ) : null}
-        </div>
-      </div>
+          ) : null
+        }
+      />
 
       <SettingsSection>
-        <dl className="grid gap-5 text-sm sm:grid-cols-2">
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">邮箱</dt>
-            <dd className="flex items-center gap-2">
-              <span className="min-w-0 wrap-anywhere">{person.email}</span>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="复制邮箱"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(person.email);
-                  toast.success("已复制邮箱");
-                }}
-              >
-                <Copy />
-              </Button>
-            </dd>
-          </div>
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">角色</dt>
-            <dd>{role}</dd>
-          </div>
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">加入团队</dt>
-            <dd>{formatWhen(person.joinedAt)}</dd>
-          </div>
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">最近登录</dt>
-            <dd>{person.lastLoginAt ? formatWhen(person.lastLoginAt) : "尚未登录"}</dd>
-          </div>
-        </dl>
+        <SettingsRow label="邮箱">
+          <span className="min-w-0 text-body wrap-anywhere">{person.email}</span>
+          <Tooltip content="复制邮箱">
+            <Button
+              size="icon-compact"
+              variant="ghost"
+              aria-label="复制邮箱"
+              onClick={async () => {
+                await navigator.clipboard.writeText(person.email);
+                toast.success("已复制邮箱");
+              }}
+            >
+              <Copy />
+            </Button>
+          </Tooltip>
+        </SettingsRow>
+        <SettingsRow label="角色">
+          <span className="text-body">{role}</span>
+        </SettingsRow>
+        <SettingsRow label="加入团队">
+          <span className="text-body tabular-nums">{formatWhen(person.joinedAt)}</span>
+        </SettingsRow>
+        <SettingsRow label="最近登录">
+          <span className="text-body tabular-nums">{person.lastLoginAt ? formatWhen(person.lastLoginAt) : "尚未登录"}</span>
+        </SettingsRow>
+        {person.bio ? (
+          <SettingsRow label="简介" stacked>
+            <p className="max-w-prose text-body whitespace-pre-wrap">{person.bio}</p>
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
-    </div>
+    </PageShell>
   );
 }

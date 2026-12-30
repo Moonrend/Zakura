@@ -59,7 +59,9 @@ func (s Store) ReserveRuntime(ctx context.Context, tenant, space, computer, sess
 	if err != nil {
 		return Runtime{}, err
 	}
-	r, err := scanRuntime(tx.QueryRowContext(ctx, s.query(`SELECT id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,external_id,root_path,access_token_enc,manifest_json,expires_at,idle_deadline FROM computer_runtimes WHERE tenant_id=? AND space_id=? AND computer_id=? AND session_scope=? ORDER BY created_at DESC,id DESC LIMIT 1`), tenant, space, computer, scope))
+	// The active slot wins over older terminal rows, so a replacement is found
+	// even when creation timestamps do not sort (RFC3339Nano trims zeros).
+	r, err := scanRuntime(tx.QueryRowContext(ctx, s.query(`SELECT id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,external_id,root_path,access_token_enc,manifest_json,expires_at,idle_deadline FROM computer_runtimes WHERE tenant_id=? AND space_id=? AND computer_id=? AND session_scope=? ORDER BY CASE WHEN state IN ('pending_approval','creating','ready','disconnected','stopping','unknown') THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 1`), tenant, space, computer, scope))
 	if err != nil {
 		return Runtime{}, err
 	}
@@ -72,7 +74,7 @@ func (s Store) ReserveRuntime(ctx context.Context, tenant, space, computer, sess
 
 // ReserveReplacementRuntime records intent for a fresh instance only after the
 // active-slot runtime for the same computer and session scope is terminal: a
-// failed outcome may be replaced, while an unknown outcome is parked as failed
+// failed, expired or destroyed runtime may be replaced, while an unknown outcome is parked as failed
 // first so it releases the active-slot index. A pending/creating/ready/
 // disconnected/stopping slot is never replaced and yields ErrTransitionConflict.
 // It never contacts a provider; the new runtime still requires explicit approval.
@@ -105,12 +107,12 @@ func (s Store) ReserveReplacementRuntime(ctx context.Context, tenant, space, com
 		}
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	current, err := scanRuntime(tx.QueryRowContext(ctx, s.query(`SELECT id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,external_id,root_path,access_token_enc,manifest_json,expires_at,idle_deadline FROM computer_runtimes WHERE tenant_id=? AND space_id=? AND computer_id=? AND session_scope=? ORDER BY created_at DESC,id DESC LIMIT 1`), tenant, space, computer, scope))
+	current, err := scanRuntime(tx.QueryRowContext(ctx, s.query(`SELECT id,tenant_id,space_id,computer_id,session_scope,incarnation,create_operation_id,state,external_id,root_path,access_token_enc,manifest_json,expires_at,idle_deadline FROM computer_runtimes WHERE tenant_id=? AND space_id=? AND computer_id=? AND session_scope=? ORDER BY CASE WHEN state IN ('pending_approval','creating','ready','disconnected','stopping','unknown') THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 1`), tenant, space, computer, scope))
 	if err != nil {
 		return Runtime{}, err
 	}
 	switch current.State {
-	case Failed:
+	case Failed, Expired, Destroyed:
 	case Unknown:
 		result, updateErr := tx.ExecContext(ctx, s.query(`UPDATE computer_runtimes SET state='failed',updated_at=? WHERE tenant_id=? AND space_id=? AND computer_id=? AND id=? AND incarnation=? AND state='unknown'`), stamp, tenant, space, computer, current.ID, current.Incarnation)
 		if updateErr = requireRow(result, updateErr); updateErr != nil {

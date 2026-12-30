@@ -2,9 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, Loader2 } from "lucide-react";
-import { api } from "@/lib/api";
-import { Label } from "@/components/ui/label";
+import { switchLabelHidden } from "@/components/settings-shell";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
   ModelRouteSelector,
@@ -93,9 +92,9 @@ export function embeddingSummary(
   const byAlias = routeSlug ? models.find((m) => m.alias === routeSlug) : undefined;
   const model = byRoute ?? byAlias ?? models.find((m) => m.isDefault);
 
-  if (model) return `向量 · ${model.name}`;
-  if (!routeId && !routeSlug) return "向量 · 团队默认";
-  return "向量 · 已选模型";
+  if (model) return `向量检索：${model.name}`;
+  if (!routeId && !routeSlug) return "向量检索：团队默认";
+  return "向量检索：已选模型";
 }
 
 type Props = {
@@ -139,65 +138,63 @@ export function EmbeddingConfigFields({
     : undefined;
 
   return (
-    <div className={cn("space-y-3", className)}>
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="memory-vector">启用向量检索</Label>
+    <div className={cn("flex flex-col gap-4", className)}>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-body font-medium">向量检索</p>
+          <p className="text-caption text-muted-foreground">按语义找回相关记忆，需要一个向量模型。</p>
+        </div>
         <Switch
-          id="memory-vector"
-          aria-label="启用向量检索"
+          label="启用向量检索"
+          className={switchLabelHidden}
           checked={value.enabled}
-          onCheckedChange={(enabled) => patch({ enabled })}
+          onToggle={() => patch({ enabled: !value.enabled })}
         />
       </div>
 
       {value.enabled ? (
-        <div className="space-y-2">
-          {modelsLoading ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
-              加载向量模型…
+        modelsLoading ? (
+          <div aria-label="正在加载向量模型" className="flex flex-col gap-2">
+            <div className="h-4 w-16 rounded-[4px] bg-hover" />
+            <div className="h-9 w-full rounded-[4px] bg-hover" />
+          </div>
+        ) : !hasModels ? (
+          <p className="text-caption text-muted-foreground">
+            还没有向量模型。
+            <Link
+              href="/dashboard/models/upstreams"
+              className="ml-1 text-foreground underline underline-offset-4"
+            >
+              配置供应商
+            </Link>
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <p aria-hidden className="text-body text-muted-foreground">向量模型</p>
+            <ModelRouteSelector
+              items={items}
+              value={displayModel}
+              routeId={value.routeId}
+              onSelectionChange={(alias, routeId) => {
+                if (!alias) return;
+                patch({ model: alias, routeId });
+              }}
+              ariaLabel="向量模型"
+              className="w-full"
+              placeholder="选择模型"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-caption text-muted-foreground">
+                {selectedProvider?.name ?? (selected?.upstream && `自动选择上游（${selected.upstream}）`)}
+              </span>
+              {onReloadModels && (
+                <Button variant="ghost" size="compact" onClick={onReloadModels}>
+                  刷新列表
+                </Button>
+              )}
             </div>
-          ) : !hasModels ? (
-            <div className="text-sm">
-              <p className="text-muted-foreground">
-                请先添加或同步向量模型。
-              </p>
-              <Link
-                href="/dashboard/models/upstreams"
-                className="mt-1 inline-flex items-center text-sm text-primary underline-offset-4 hover:underline"
-              >
-                配置供应商
-                <ExternalLink className="ml-1 size-3" />
-              </Link>
-            </div>
-          ) : (
-            <>
-              <div className="space-y-1.5">
-                <Label>向量模型</Label>
-                <ModelRouteSelector
-                  items={items}
-                  value={displayModel}
-                  routeId={value.routeId}
-                  onSelectionChange={(alias, routeId) => {
-                    if (!alias) return;
-                    patch({ model: alias, routeId });
-                  }}
-                  className="h-9 max-w-none w-full justify-between rounded-md border border-input bg-transparent px-3 font-normal text-foreground"
-                  placeholder="选择模型"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-                <span>{selectedProvider?.name ?? (selected?.upstream && `自动选择 · ${selected.upstream}`)}</span>
-                {onReloadModels && (
-                  <button type="button" className="underline-offset-2 hover:underline" onClick={onReloadModels}>
-                    刷新列表
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+          </div>
+        )
       ) : null}
     </div>
   );

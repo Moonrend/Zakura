@@ -191,6 +191,8 @@ func (h *handler) runBuiltinToolForSession(ctx context.Context, tenant, agent, s
 		return h.runGetMessages(ctx, tenant, agent, session, args)
 	case "delegate_agent":
 		return h.runDelegateAgent(ctx, tenant, agent, session, toolCallID, args)
+	case "acp_agents":
+		return h.runACPAgentsTool(ctx, tenant, agent, session, args)
 	}
 	return h.runBuiltinTool(ctx, tenant, agent, name, args)
 }

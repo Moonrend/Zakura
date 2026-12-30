@@ -372,20 +372,28 @@ func TestACPMCPGatewayCapabilityAndReliableActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.mcpHTTP = false
+	// Without a third-party MCP, an actor that fails revalidation means no
+	// tools, not a failed start; a valid actor still gets Zakura's own tools.
 	servers, err := rt.mcpSessionServers(context.Background())
 	if err != nil || len(servers) != 0 {
-		t.Fatalf("unconfigured old adapter affected %#v %v", servers, err)
+		t.Fatalf("invalid actor without third-party MCP: %#v %v", servers, err)
 	}
+	rt.mcpActor = &httpx.Principal{TenantID: "tenant", UserID: "acp-user"}
+	servers, err = rt.mcpSessionServers(context.Background())
+	if err != nil || len(servers) != 1 || rt.mcpGrantHash == "" {
+		t.Fatalf("Zakura tools must be attached without a third-party MCP: %#v %v", servers, err)
+	}
+	rt.revokeMCPGrant()
 }
 
 func TestACPMCPGatewayAggregatesIntoSingleStdioBridgeWhenAdapterLacksHTTPCapability(t *testing.T) {
-	if _, err := acpMCPGatewayURL("http://localhost:8787", true); err == nil {
+	if _, err := acpMCPGatewayURL("http://localhost:8787", true, false); err == nil {
 		t.Fatal("plaintext address escaped loopback")
 	}
-	if got, err := acpMCPGatewayURL("https://localhost:8787", true); err != nil || got != "https://host.docker.internal:8787/mcp" {
+	if got, err := acpMCPGatewayURL("https://localhost:8787", true, false); err != nil || got != "https://host.docker.internal:8787/mcp" {
 		t.Fatalf("containerized loopback PublicURL should rewrite to host.docker.internal, got %q (%v)", got, err)
 	}
-	if got, err := acpMCPGatewayURL("http://localhost:8787", false); err != nil || got != "http://localhost:8787/mcp" {
+	if got, err := acpMCPGatewayURL("http://localhost:8787", false, false); err != nil || got != "http://localhost:8787/mcp" {
 		t.Fatalf("host loopback PublicURL should stay unchanged, got %q (%v)", got, err)
 	}
 

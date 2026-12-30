@@ -2,13 +2,12 @@
 
 /**
  * markstream 客户端启动（聊天流式用根入口 `markstream-react`）。
- * 静态引用 peer，避免 bundler 把动态 import 摇掉 / stub 掉。
+ * 代码块高亮运行时 `stream-diffs` 由 CodeBlockNode 按需动态加载，这里不引入。
  */
 import "markstream-react/index.css";
 import "katex/dist/katex.min.css";
 import "katex/contrib/mhchem";
 import katex from "katex";
-import "stream-markdown";
 
 void katex.version;
 

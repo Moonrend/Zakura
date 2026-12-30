@@ -581,24 +581,8 @@ func (s *Service) deleteWebAuthnCredential(w http.ResponseWriter, r *http.Reques
 		httpx.Error(w, 404, "not found")
 		return
 	}
-	verified := false
-	if (b.TOTP != "" || b.RecoveryCode != "") && methodsIncludes(methods, "totp") {
-		if err := s.verifySecondFactor(r.Context(), p.UserID, b.TOTP, b.RecoveryCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-		verified = true
-	} else if b.EmailCode != "" && methodsIncludes(methods, "email") {
-		if err := s.verifyChallengeEmailCode(r.Context(), p.UserID, b.EmailCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-		verified = true
-	} else if pw := firstText(b.CurrentPassword, b.Password); pw != "" && s.verifyUserPassword(r.Context(), p.UserID, pw) {
-		verified = true
-	}
-	if !verified {
-		httpx.Error(w, 400, "verification required")
+	if err := s.verifyReauth(r.Context(), p.UserID, methods, reauthProof{TOTP: b.TOTP, RecoveryCode: b.RecoveryCode, EmailCode: b.EmailCode, Password: firstText(b.CurrentPassword, b.Password)}); err != nil {
+		writeReauthError(w, err)
 		return
 	}
 	var totpUser models.User

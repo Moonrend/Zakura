@@ -3,13 +3,24 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { toast } from "sonner";
-import { Loader2, Plus, Settings, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import { AgentCard } from "@/components/agent-card";
 import { AgentEditSheet } from "@/components/agent-edit-sheet";
+import {
+  EmptyState,
+  ListGroup,
+  PageHeader,
+  PageShell,
+  SettingsFooter,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
+import { ListSkeleton } from "@/components/space-settings-section";
 import { Button } from "@/components/ui/button";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -42,20 +53,23 @@ function SpaceDetailPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlAgentId = searchParams.get("agent");
+  const { confirm } = useConfirmDialog();
 
   const [space, setSpace] = useState<SpaceItem | null>(null);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [q, setQ] = useState("");
   const filtered = useFuzzySearch(agents, q, { keys: AGENT_KEYS });
   const [createOpen, setCreateOpen] = useState(false);
   const [agentName, setAgentName] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [createError, setCreateError] = useState("");
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(urlAgentId);
 
@@ -89,11 +103,14 @@ function SpaceDetailPageContent() {
       try {
         const [s, agentRows] = await Promise.all([fetchSpace(id), fetchAgents()]);
         setSpace(s);
+        setEditName(s.name);
+        setEditDesc(s.description);
         setAgents(agentRows.filter((a) => a.spaceId === s.id));
+        setLoadError("");
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404) setNotFound(true);
-        else toast.error(err instanceof Error ? err.message : String(err));
+        else setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
         if (!silent) setLoading(false);
       }
@@ -105,29 +122,27 @@ function SpaceDetailPageContent() {
     void load();
   }, [load]);
 
-  function openSettings() {
-    if (!space) return;
-    setEditName(space.name);
-    setEditDesc(space.description);
-    setSettingsOpen(true);
-  }
+  const profileDirty = Boolean(space) && (editName !== space?.name || editDesc !== space?.description);
 
-  async function saveSettings() {
-    if (!space || !editName.trim()) {
-      toast.error("请填写名称");
+  async function saveSettings(event: React.FormEvent) {
+    event.preventDefault();
+    if (!space || busy) return;
+    if (!editName.trim()) {
+      setSaveError("请填写名称");
       return;
     }
     setBusy(true);
+    setSaveError("");
     try {
       const updated = await updateSpace(space.id, {
         name: editName.trim(),
         description: editDesc.trim(),
       });
       setSpace(updated);
-      setSettingsOpen(false);
-      toast.success("已保存");
+      setEditName(updated.name);
+      setEditDesc(updated.description);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -135,22 +150,29 @@ function SpaceDetailPageContent() {
 
   async function removeSpace() {
     if (!space) return;
+    const ok = await confirm({
+      title: `删除「${space.name}」？`,
+      description: "空间内的所有 Bot 和数据都将永久删除。",
+      confirmLabel: "删除空间",
+      destructive: true,
+    });
+    if (!ok) return;
     setBusy(true);
+    setDeleteError("");
     try {
       await deleteSpace(space.id);
       router.push("/dashboard/spaces");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setDeleteError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   }
 
-  async function createAgent() {
-    if (!agentName.trim()) {
-      toast.error("请填写名称");
-      return;
-    }
+  async function createAgent(event: React.FormEvent) {
+    event.preventDefault();
+    if (!agentName.trim() || createBusy) return;
     setCreateBusy(true);
+    setCreateError("");
     try {
       const res = await api<AgentListItem>("/api/agents", {
         method: "POST",
@@ -161,81 +183,132 @@ function SpaceDetailPageContent() {
       await load(true);
       openAgent(res.id);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreateBusy(false);
     }
   }
 
-  if (loading) return <PageLoading />;
+  function openCreate() {
+    setAgentName("");
+    setCreateError("");
+    setCreateOpen(true);
+  }
+
+  if (loading) {
+    return (
+      <PageShell width="narrow">
+        <PageLoading rows={1} className="max-w-48" />
+        <ListSkeleton />
+      </PageShell>
+    );
+  }
   if (notFound || !space) {
     return (
-      <div className="space-y-3">
-        <h1 className="text-xl font-semibold">{notFound ? "未找到该空间" : "空间加载失败"}</h1>
-        <Link href="/dashboard/spaces" className="text-sm underline underline-offset-4">
-          返回空间列表
-        </Link>
-      </div>
+      <PageShell width="narrow">
+        <PageHeader
+          title={notFound ? "未找到该空间" : "空间加载失败"}
+          back={{ href: "/dashboard/spaces", label: "空间" }}
+        />
+        {!notFound && loadError ? (
+          <SettingsLoadError label="空间" error={loadError} onRetry={() => void load()} />
+        ) : null}
+      </PageShell>
     );
   }
 
+  const settingsBase = `/dashboard/spaces/${encodeURIComponent(id)}/settings`;
+
   return (
-    <div className="@container space-y-4">
-      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @2xl:flex">
-        <div className="flex min-w-0 flex-1 flex-col items-start @2xl:flex-row @2xl:items-center @2xl:gap-3">
-          <h1
-            className="max-w-full truncate font-heading text-[28px] font-normal tracking-tight @2xl:text-[34px]"
-            title={space.name}
-          >
-            {space.name}
-          </h1>
-          <Link
-            href={`/dashboard/spaces/${encodeURIComponent(id)}/settings/computer`}
-            title="工作区设置"
-            className="inline-flex min-h-7 shrink-0 items-center rounded hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <WorkspaceStatus status={space.workspaceStatus} />
-          </Link>
-        </div>
-        {agents.length > 0 && (
-          <SearchField
-            value={q}
-            onValueChange={setQ}
-            placeholder="搜索 Bot"
-            className="col-span-2 row-start-2 @2xl:w-48 pointer-coarse:[&_input]:h-10"
-          />
-        )}
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="text-muted-foreground pointer-coarse:size-11"
-            aria-label="空间设置"
-            title="空间设置"
-            onClick={openSettings}
-          >
-            <Settings />
-          </Button>
-          <Button className="pointer-coarse:h-11" onClick={() => setCreateOpen(true)}>
-            <Plus />
+    <PageShell width="narrow">
+      <PageHeader
+        title={space.name}
+        description={space.description || undefined}
+        actions={
+          <Button leadingIcon={Plus} onClick={openCreate}>
             添加 Bot
           </Button>
-        </div>
-      </header>
+        }
+      />
 
-      {filtered.length === 0 ? (
-        <p role="status" className="py-8 text-center text-sm text-muted-foreground">
-          {agents.length === 0 ? "还没有 Bot" : "没有匹配的 Bot"}
-        </p>
-      ) : (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3">
-          {filtered.map((agent) => (
-            <li key={agent.id} className="min-w-0">
-              <AgentCard agent={agent} onSelect={() => openAgent(agent.id)} />
-            </li>
-          ))}
-        </ul>
-      )}
+      <SettingsSection title="Bot" plain>
+        <div className="flex flex-col gap-3">
+          {agents.length > 8 ? (
+            <SearchField value={q} onValueChange={setQ} placeholder="搜索 Bot" className="max-w-64" />
+          ) : null}
+          <ListGroup aria-label="Bot">
+            {agents.length === 0 ? (
+              <EmptyState
+                title="还没有 Bot"
+                description="添加一个 Bot，就能在聊天里使用这个空间的工作区和插件。"
+                action={<Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>添加 Bot</Button>}
+              />
+            ) : filtered.length === 0 ? (
+              <EmptyState title="没有匹配的 Bot" />
+            ) : (
+              filtered.map((agent) => (
+                <AgentCard key={agent.id} agent={agent} onSelect={() => openAgent(agent.id)} />
+              ))
+            )}
+          </ListGroup>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title="工作区">
+        <SettingsRow label="状态" description="Bot 执行命令和读写文件的地方。">
+          <WorkspaceStatus status={space.workspaceStatus} />
+          <Button variant="secondary" size="compact" render={<Link href={`${settingsBase}/computer`} />}>
+            管理
+          </Button>
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title="基本信息">
+        <form onSubmit={(event) => void saveSettings(event)} className="flex flex-col">
+          <div className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="space-edit-name">名称</FieldLabel>
+              <Input
+                id="space-edit-name"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="space-edit-desc">描述</FieldLabel>
+              <Textarea
+                id="space-edit-desc"
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                rows={2}
+              />
+            </Field>
+          </div>
+          {saveError ? <p role="alert" className="mt-3 text-caption text-destructive">{saveError}</p> : null}
+          <SettingsFooter className="mt-4">
+            <Button type="submit" variant="secondary" loading={busy && profileDirty} disabled={!profileDirty}>
+              保存
+            </Button>
+          </SettingsFooter>
+        </form>
+      </SettingsSection>
+
+      <SettingsSection aria-label="删除空间">
+        <SettingsRow
+          label="删除空间"
+          description={
+            deleteError ? (
+              <span role="alert" className="text-destructive">{deleteError}</span>
+            ) : (
+              "永久删除空间内的所有 Bot 和数据。"
+            )
+          }
+        >
+          <Button variant="destructive" size="compact" disabled={busy} onClick={() => void removeSpace()}>
+            删除空间
+          </Button>
+        </SettingsRow>
+      </SettingsSection>
 
       <AgentEditSheet
         agentId={editingAgentId}
@@ -256,99 +329,36 @@ function SpaceDetailPageContent() {
         }}
       />
 
-      {/* 设置 Dialog */}
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>空间设置</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="space-edit-name">名称</Label>
-              <Input
-                id="space-edit-name"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="space-edit-desc">描述</Label>
-              <Textarea
-                id="space-edit-desc"
-                value={editDesc}
-                onChange={(e) => setEditDesc(e.target.value)}
-                rows={3}
-              />
-            </div>
-            <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => setDeleteOpen(true)}
-              >
-                <Trash2 />
-                删除空间
-              </Button>
-              <Button disabled={busy} onClick={() => void saveSettings()}>
-                {busy ? <Loader2 className="animate-spin" /> : null}
-                保存
-              </Button>
-            </DialogFooter>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* 删除确认 */}
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>删除空间？</DialogTitle>
-          </DialogHeader>
-          <p className="text-sm text-muted-foreground">
-            空间内的所有 Bot 和数据都将永久删除。
-          </p>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button variant="destructive" disabled={busy} onClick={() => void removeSpace()}>
-              {busy ? <Loader2 className="animate-spin" /> : null}
-              确认删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 添加 Bot */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog open={createOpen} onOpenChange={(open) => { if (!createBusy) setCreateOpen(open); }}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>添加 Bot</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="agent-create-name">名称</Label>
+          <form className="flex flex-col gap-4" onSubmit={(event) => void createAgent(event)}>
+            <Field>
+              <FieldLabel htmlFor="agent-create-name">名称</FieldLabel>
               <Input
                 id="agent-create-name"
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
                 placeholder="例如 research-bot"
                 autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !createBusy) void createAgent();
-                }}
+                required
               />
-            </div>
-            <DialogFooter>
-              <Button className="w-full" disabled={createBusy} onClick={() => void createAgent()}>
-                {createBusy ? <Loader2 className="animate-spin" /> : null}
-                {createBusy ? "创建中…" : "创建"}
+            </Field>
+            {createError ? <p role="alert" className="text-caption text-destructive">{createError}</p> : null}
+            <DialogFooter className="mt-2">
+              <Button type="button" variant="secondary" disabled={createBusy} onClick={() => setCreateOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" loading={createBusy} disabled={!agentName.trim()}>
+                添加 Bot
               </Button>
             </DialogFooter>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }
 

@@ -59,6 +59,13 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 	}
 	defer cancel()
+	if !acpClientMethod(method) {
+		// Includes unrecognized "_"-prefixed extension requests.
+		_ = rt.respond(id, nil, &map[string]any{"code": -32601, "message": "Method not supported by Zakura ACP client"})
+		return
+	}
+	key := rpcIDDisplay(id)
+	defer rt.trackCallback(key, cancel)()
 	rt.mu.Lock()
 	sessionID, turnDone := rt.acpSessionID, rt.turnDone
 	rt.mu.Unlock()
@@ -72,7 +79,11 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		case <-cancelled:
 		}
 	}()
-	if requested, _ := params["sessionId"].(string); requested == "" || (sessionID != "" && requested != sessionID) {
+	rt.mu.Lock()
+	requested, _ := params["sessionId"].(string)
+	known := requested != "" && (sessionID == "" || requested == sessionID || rt.subagents[requested] != nil)
+	rt.mu.Unlock()
+	if !known {
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP sessionId mismatch"})
 		return
 	}
@@ -180,10 +191,28 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		return
 	}
 	if err != nil {
-		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": err.Error()})
+		switch {
+		case rt.callbackCancelRequested(key):
+			_ = rt.respond(id, nil, &map[string]any{"code": -32800, "message": "Request cancelled"})
+		case errors.Is(err, errACPUnknownTerminal):
+			_ = rt.respond(id, nil, &map[string]any{"code": -32002, "message": "Resource not found", "data": map[string]any{"terminalId": builtinStringArg(params, "terminalId")}})
+		default:
+			_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": err.Error()})
+		}
 		return
 	}
 	_ = rt.respond(id, result, nil)
+}
+
+var errACPUnknownTerminal = errors.New("unknown ACP terminal id")
+
+func acpClientMethod(method string) bool {
+	switch method {
+	case "session/request_permission", "elicitation/create", "fs/read_text_file", "fs/write_text_file",
+		"terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
+		return true
+	}
+	return false
 }
 
 func (rt *acpLiveRuntime) queueDecision(ctx context.Context, method string, id json.RawMessage, params map[string]any) {
@@ -229,6 +258,7 @@ func (rt *acpLiveRuntime) queueDecision(ctx context.Context, method string, id j
 	params["requestId"] = requestID
 	event := "permission_request"
 	if method == "elicitation/create" {
+		rt.rememberURLElicitation(requestID, params)
 		event = "elicitation_request"
 		if fields := acpElicitationFields(params); len(fields) > 0 {
 			params["fields"] = fields
@@ -432,7 +462,7 @@ func (rt *acpLiveRuntime) terminalCallback(ctx context.Context, method string, p
 	terminal := rt.terminals[id]
 	rt.mu.Unlock()
 	if terminal == nil {
-		return nil, errors.New("unknown ACP terminal id")
+		return nil, errACPUnknownTerminal
 	}
 	if method == "terminal/kill" || method == "terminal/release" {
 		if err := rt.closeWorkspaceStream(ctx, terminal.closeMethod, id); err != nil {

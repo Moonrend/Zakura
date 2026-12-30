@@ -3,15 +3,6 @@
   container: settings / inline-size;
 }
 
-.page :is(input[type="text"], [data-slot="button"], [data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
-  min-height: 36px;
-  max-width: 100%;
-}
-
-.page th, .page td {
-  padding-block: 12px;
-}
-
 /* Only opt-in records reflow. Keep the column associations and sort controls. */
 @container settings (width < 42rem) {
   .page table[data-records] :is(tbody, thead) { display: block; }

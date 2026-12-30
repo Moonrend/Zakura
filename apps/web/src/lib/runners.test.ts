@@ -102,3 +102,25 @@ test("a missing job id is not treated as a successful update", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ scheduled: true }));
   await assert.rejects(updateRunner("node"), /未收到更新任务/);
 });
+
+test("device errors map server codes to one sentence and hide raw database errors", async (t) => {
+  const { createRuntimeNode, runnerErrorMessage } = await import("./runners.ts");
+  const replies: Array<[number, Record<string, unknown>]> = [
+    [409, { code: "runtime_node_slug_taken", error: "设备标识已被占用，请换一个" }],
+    [503, { code: "runner_listener_unconfigured", error: "listener" }],
+    [500, { error: 'pq: duplicate key value violates unique constraint "runtime_nodes_tenant_id_slug_key" (23505)' }],
+  ];
+  t.mock.method(globalThis, "fetch", async () => {
+    const [status, body] = replies.shift()!;
+    return Response.json(body, { status });
+  });
+  const messages: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    await createRuntimeNode({ name: "我的电脑" }).then(() => assert.fail("expected failure"), (err: unknown) => {
+      messages.push(runnerErrorMessage(err, "创建设备失败，请稍后重试。"));
+    });
+  }
+  assert.equal(messages[0], "设备标识已被占用，请换一个。");
+  assert.match(messages[1], /ZAKURA_RUNNER_URL/);
+  assert.equal(messages[2], "创建设备失败，请稍后重试。");
+});

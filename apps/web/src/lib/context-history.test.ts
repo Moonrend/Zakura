@@ -54,3 +54,14 @@ test("manual compaction belongs to its selected run variant", () => {
   assert.equal(selected[0]?.items.filter((item) => item.kind === "compaction").length, 1);
   assert.equal(buildConversationTurns(events)[0]?.items.filter((item) => item.kind === "compaction").length, 0);
 });
+
+test("ACP usage reports measure the context and carry the Agent's cost", () => {
+  const info = buildContextWindowInfo([
+    event("run_log", 1, { level: "info", message: "ACP 用量", data: { promptTokens: 1200, contextLimit: 200000, cost: { amount: 0.42, currency: "USD" } } }),
+    event("run_log", 2, { level: "info", message: "ACP 用量", data: { promptTokens: 1800, contextLimit: 200000 } }),
+  ], undefined);
+  assert.equal(info.source, "measured");
+  assert.equal(info.usedTokens, 1800);
+  assert.equal(info.limitTokens, 200000);
+  assert.deepEqual(info.cost, { amount: 0.42, currency: "USD" });
+});

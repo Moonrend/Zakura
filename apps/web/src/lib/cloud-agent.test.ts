@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { replayACPHistory } from "./acp-history";
 import type { CloudAgentEvent } from "@zakura/shared";
-import { buildConversationTurns, buildGatewayConversationTurns, eventsToTimeline, resolveToolApproval, listCloudSessions, getCloudSession } from "./cloud-agent";
+import { buildConversationTurns, buildGatewayConversationTurns, eventsToTimeline, resolveToolApproval, listCloudSessions, getCloudSession, runlessInteractiveItems } from "./cloud-agent";
 
 function event(type: CloudAgentEvent["type"], seq: number, payload: Record<string, unknown>): CloudAgentEvent {
   return { id: `event-${seq}`, sessionId: "session", runId: "run", seq, type, payload, createdAt: "2026-10-18T00:00:00Z" } as CloudAgentEvent;
@@ -221,4 +221,111 @@ test("one-time decisions use the standard durable approval endpoint", async (t) 
     return Response.json({ ok: true });
   });
   await resolveToolApproval("agent", "session", { requestId: "request", decision: "approved", alwaysAllow: false });
+});
+
+test("ACP refusals, notices and compaction outcomes reach the timeline", () => {
+  const refusedReply = eventsToTimeline([
+    event("assistant_message", 1, { content: "不行", provider: "acp", stopReason: "refusal" }),
+    event("run_end", 2, { status: "completed", result: { stopReason: "refusal" } }),
+  ]);
+  assert.equal(refusedReply.find((i) => i.kind === "assistant")?.kind === "assistant" && (refusedReply.find((i) => i.kind === "assistant") as { refused?: boolean }).refused, true);
+  assert.equal(refusedReply.some((i) => i.kind === "refusal"), false);
+
+  const silentRefusal = eventsToTimeline([event("run_end", 1, { status: "completed", result: { stopReason: "refusal" } })]);
+  assert.equal(silentRefusal.filter((i) => i.kind === "refusal").length, 1);
+
+  const notice = eventsToTimeline([event("run_log", 1, { level: "warn", message: "额度快用完了", data: { source: "acp-notice", severity: "warning" } })]);
+  assert.deepEqual(notice.map((i) => i.kind === "notice" ? [i.message, i.severity] : null), [["额度快用完了", "warning"]]);
+
+  const compaction = eventsToTimeline([
+    event("context_compacting", 1, { phase: "summarizing", source: "auto", provider: "acp", compactionId: "c" }),
+    event("context_compacted", 2, { source: "auto", provider: "acp", compactionId: "c", status: "cancelled", failed: true, summary: "", error: "用户取消" }),
+  ]).filter((i) => i.kind === "compaction");
+  assert.equal(compaction.length, 1);
+  const done = compaction[0]!;
+  assert.ok(done.kind === "compaction" && !done.active && done.provider === "acp" && done.status === "cancelled" && done.error === "用户取消");
+});
+
+test("an ACP project switch shows once after the turn it follows", () => {
+  const events = [
+    event("user_message", 1, { messageId: "m1", content: "hi" }),
+    event("run_start", 2, { replyToMessageId: "m1" }),
+    event("assistant_message", 3, { content: "ok", provider: "acp" }),
+    event("run_end", 4, { status: "completed" }),
+    { ...event("acp.runtime.updated", 5, { state: "idle", projectSwitch: { from: "a", to: "b" }, notice: "已切换到项目 b，下一条消息在新目录开始" }), runId: null },
+    { ...event("acp.runtime.updated", 6, { state: "idle" }), runId: null },
+  ] as CloudAgentEvent[];
+  const items = buildConversationTurns(events)[0]!.items.filter((i) => i.kind === "project_switch");
+  assert.equal(items.length, 1);
+  assert.ok(items[0]!.kind === "project_switch" && items[0]!.to === "b" && items[0]!.notice.startsWith("已切换"));
+});
+
+test("MCP tools: progress line, announced child session, app ref and run-less elicitations", () => {
+  const items = eventsToTimeline([
+    event("tool_call_start", 1, { toolCallId: "t", name: "mcp__fs__scan" }),
+    event("tool_call_progress", 2, { toolCallId: "t", message: "已扫描 3/10" }),
+    event("tool_call_progress", 3, { toolCallId: "t", message: "已扫描 7/10" }),
+  ]);
+  const tool = items.find((i) => i.kind === "tool");
+  assert.ok(tool?.kind === "tool" && tool.call.progress === "已扫描 7/10" && tool.call.title === undefined);
+
+  const delegated = eventsToTimeline([
+    event("tool_call_start", 1, { toolCallId: "d", name: "delegate_agent" }),
+    event("tool_call_result", 2, { toolCallId: "d", childSessionId: "child", childAgentId: "a2" }),
+  ]).find((i) => i.kind === "tool");
+  assert.ok(delegated?.kind === "tool" && delegated.call.status === "running" && delegated.call.childSessionId === "child");
+
+  const app = eventsToTimeline([
+    event("tool_call_start", 1, { toolCallId: "u", name: "mcp__ui__chart" }),
+    event("tool_call_result", 2, { toolCallId: "u", resultText: "{}", mcpApp: { instanceId: "i", tool: "chart", resourceUri: "ui://chart" } }),
+  ]).find((i) => i.kind === "tool");
+  assert.ok(app?.kind === "tool" && app.call.mcpApp?.resourceUri === "ui://chart" && app.call.runId === "run");
+
+  const runless = runlessInteractiveItems([
+    { ...event("elicitation_request", 1, { source: "mcp", requestId: "mcpel_1", mode: "url", url: "https://a.example/x", urlHost: "a.example", server: "Docs" }), runId: null },
+    { ...event("elicitation_resolved", 2, { source: "mcp", requestId: "mcpel_1", action: "accept", completed: true }), runId: null },
+    event("elicitation_request", 3, { source: "mcp", requestId: "mcpel_2", mode: "form" }),
+  ] as CloudAgentEvent[]);
+  assert.equal(runless.length, 1);
+  assert.ok(runless[0]!.kind === "elicitation" && runless[0]!.source === "mcp" && runless[0]!.resolved?.completed === true);
+});
+
+test("ACP plans fold by planId: updates replace in place, removals take them out", () => {
+  const items = eventsToTimeline([
+    event("acp_plan", 1, { planId: "a", entries: [{ content: "读代码", status: "in_progress" }] }),
+    event("acp_plan", 2, { planId: "b", entries: [{ content: "写测试" }] }),
+    event("acp_plan", 3, { planId: "a", entries: [{ content: "读代码", status: "completed" }, { content: "改实现" }] }),
+    event("acp_plan", 4, { planId: "b", removed: true, entries: [] }),
+    event("acp_plan", 5, { entries: [{ content: "默认计划" }] }),
+    event("acp_plan", 6, { entries: [{ content: "默认计划 v2" }] }),
+  ]).filter((i) => i.kind === "plan");
+  assert.deepEqual(items.map((i) => i.kind === "plan" ? [i.planId ?? "", i.entries.map((e) => e.content).join("|")] : null), [
+    ["a", "读代码|改实现"],
+    ["", "默认计划 v2"],
+  ]);
+});
+
+test("ACP subagent events fold into one row with a latest line", () => {
+  const items = eventsToTimeline([
+    event("acp_subagent", 1, { childSessionId: "c1", parentSessionId: null, title: "检查依赖", state: { status: "running" } }),
+    event("acp_subagent_update", 2, { childSessionId: "c1", sessionUpdate: "agent_message_chunk", text: "正在读取 ", messageId: "m" }),
+    event("acp_subagent_update", 3, { childSessionId: "c1", sessionUpdate: "agent_message_chunk", text: "package.json", messageId: "m" }),
+    event("acp_subagent_update", 4, { childSessionId: "c1", sessionUpdate: "tool_call", toolCallId: "t", title: "读取文件", status: "in_progress" }),
+    event("acp_subagent_update", 5, { childSessionId: "c1", sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" }),
+    event("acp_subagent", 6, { childSessionId: "c1", state: { status: "completed" } }),
+  ]).filter((i) => i.kind === "subagent");
+  assert.equal(items.length, 1);
+  const child = items[0]!;
+  assert.ok(child.kind === "subagent");
+  assert.equal(child.title, "检查依赖");
+  assert.equal(child.status, "completed");
+  assert.deepEqual(child.lines, [{ role: "agent", text: "正在读取 package.json", messageId: "m" }]);
+  assert.deepEqual(child.tools, [{ toolCallId: "t", title: "读取文件", status: "completed" }]);
+  assert.equal(child.latest, "读取文件");
+});
+
+test("Zakura tool approvals carry their provider and summary", () => {
+  const item = eventsToTimeline([event("tool_approval_request", 1, { requestId: "r", toolName: "fs_write", provider: "zakura", summary: "写入 /workspace/a.md" })])
+    .find((i) => i.kind === "tool_approval");
+  assert.ok(item?.kind === "tool_approval" && item.provider === "zakura" && item.summary === "写入 /workspace/a.md");
 });

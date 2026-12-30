@@ -5,7 +5,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import type { TimelineItem } from "@/lib/cloud-agent";
 
@@ -17,6 +16,88 @@ function remainingLabel(expiresAt?: string | null): string | null {
   if (sec < 60) return `${sec} 秒后超时`;
   const min = Math.ceil(sec / 60);
   return `${min} 分钟后超时`;
+}
+
+type AskUserOption = { id: string; label: string; description?: string };
+
+/** 单选项：FF RadioItem 不支持描述行，这里保留「标签 + 描述」两行布局。 */
+function SingleChoice({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: AskUserOption[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const selectedIndex = options.findIndex((opt) => opt.id === value);
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="flex flex-col gap-1"
+      onKeyDown={(e) => {
+        const keys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"];
+        if (!keys.includes(e.key) || options.length === 0) return;
+        e.preventDefault();
+        const current = Math.max(selectedIndex, 0);
+        let next = current;
+        if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = options.length - 1;
+        else if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (current + 1) % options.length;
+        else next = (current - 1 + options.length) % options.length;
+        const opt = options[next];
+        if (!opt) return;
+        onChange(opt.id);
+        const rows = e.currentTarget.querySelectorAll<HTMLElement>("[role=radio]");
+        rows[next]?.focus();
+      }}
+    >
+      {options.map((opt, i) => {
+        const on = opt.id === value;
+        return (
+          <div
+            key={opt.id}
+            role="radio"
+            aria-checked={on}
+            aria-label={opt.label}
+            tabIndex={on || (selectedIndex < 0 && i === 0) ? 0 : -1}
+            onClick={() => onChange(opt.id)}
+            onKeyDown={(e) => {
+              if (e.key === " " || e.key === "Enter") {
+                e.preventDefault();
+                onChange(opt.id);
+              }
+            }}
+            className={cn(
+              "flex min-h-10 cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2 text-left text-sm leading-5 outline-none transition-colors duration-150 ease-fluid focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
+              on ? "bg-muted font-medium" : "font-normal text-muted-foreground hover:bg-muted/50",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-[border-color] duration-80",
+                on ? "border-foreground" : "border-border",
+              )}
+            >
+              <span className={cn("size-2 rounded-full bg-foreground", on ? "opacity-100" : "opacity-0")} />
+            </span>
+            <span className="min-w-0 flex-1">
+              {opt.label}
+              {opt.description ? (
+                <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
+                  {opt.description}
+                </span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function AskUserCard({
@@ -84,21 +165,12 @@ export function AskUserCard({
       ) : (
         <>
           {options.length > 0 && single ? (
-            <RadioGroup
-              aria-label={item.question}
+            <SingleChoice
+              label={item.question}
+              options={options}
               value={selected[0] ?? ""}
-              onValueChange={(v) => setSelected(v ? [v] : [])}
-            >
-              {options.map((opt, i) => (
-                <RadioItem
-                  key={opt.id}
-                  index={i}
-                  value={opt.id}
-                  label={opt.label}
-                  description={opt.description}
-                />
-              ))}
-            </RadioGroup>
+              onChange={(v) => setSelected(v ? [v] : [])}
+            />
           ) : null}
           {options.length > 0 && item.allowMultiple ? (
             <div role="group" aria-label={item.question} className="flex flex-col gap-1">
@@ -153,7 +225,8 @@ export function AskUserCard({
           <div className="flex flex-wrap gap-1.5">
             <Button
               type="button"
-              size="sm"
+              size="compact"
+              variant="primary"
               onClick={() =>
                 onResolve?.({
                   requestId: item.requestId,
@@ -166,7 +239,7 @@ export function AskUserCard({
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="compact"
               variant="ghost"
               onClick={() => onResolve?.({ requestId: item.requestId, cancelled: true })}
             >

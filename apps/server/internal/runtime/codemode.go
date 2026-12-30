@@ -43,7 +43,13 @@ func (h *handler) runCodemodeCall(ctx context.Context, tenant, agent, session, c
 		return nil, err
 	}
 	parent, _, _ := strings.Cut(call, "/")
-	if _, err := h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_start", &run, map[string]any{"toolCallId": call, "name": name, "parentToolCallId": parent}); err != nil {
+	start := map[string]any{"toolCallId": call, "name": name, "parentToolCallId": parent}
+	if strings.HasPrefix(name, "mcp__") {
+		if catalog, err := h.cachedAgentToolCatalog(ctx, tenant, agent); err == nil {
+			mcpToolEventMeta(start, catalogTool(catalog, name))
+		}
+	}
+	if _, err := h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_start", &run, start); err != nil {
 		return nil, err
 	}
 	if _, err := h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_args", &run, map[string]any{"toolCallId": call, "arguments": string(args), "parentToolCallId": parent}); err != nil {

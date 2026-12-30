@@ -244,6 +244,12 @@ func (h *handler) startServerComputer(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	space, err := h.store.GetSpace(r.Context(), p.TenantID, chi.URLParam(r, "id"))
 	if err == nil && space.RuntimeNodeID != nil {
+		// A removed device never comes back online: say so instead of
+		// waiting on it like an offline one.
+		if reason, nodeErr := h.runtimeNodeState(r.Context(), p, *space.RuntimeNodeID); nodeErr == nil && reason == accessNodeMissing {
+			writeComputerError(w, http.StatusConflict, accessNodeMissing, "the space's runtime node no longer exists; choose another one in the space settings", nil)
+			return
+		}
 		err = h.authorizeLocalNode(r.Context(), p, *space.RuntimeNodeID)
 	}
 	if err == nil {

@@ -1,11 +1,12 @@
 "use client";
 
 import { safeConnectionText } from "@/lib/connection-text";
-import { useId } from "react";
-import { ChevronDown } from "lucide-react";
-import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { useId, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
+import { InputCopy } from "@/components/ui/input-copy";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import type { McpAuthMode } from "@/lib/mcp-config";
 import type { McpProviderAuthHint } from "@/lib/plugins";
 
@@ -28,7 +29,37 @@ export function McpConnectionError({ error, secrets = [] }: {
             : /未公开标准 OAuth 授权入口/.test(error)
               ? "服务不支持 OAuth，请尝试 API Key。"
               : safeConnectionText(error, secrets);
-  return <p role="alert" className="text-sm leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-destructive">{message}</p>;
+  return <p role="alert" className="text-body whitespace-pre-wrap wrap-anywhere text-destructive">{message}</p>;
+}
+
+const MODE_LABELS: Record<McpAuthMode, string> = { apiKey: "API Key", oauth: "OAuth", none: "无需认证" };
+const HEADER_LABELS: Record<HeaderPreset, string> = { bearer: "Bearer", "x-api-key": "X-API-Key", custom: "自定义" };
+
+/** Rare options folded under 高级; the Accordion bleeds 12px so its label lines up with the fields. */
+function Advanced({ open, onOpenChange, defaultOpen, children }: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const controlled = open !== undefined;
+  return (
+    <Accordion
+      type="single"
+      collapsible
+      {...(controlled
+        ? { value: open ? "advanced" : "", onValueChange: (v: string) => onOpenChange?.(v === "advanced") }
+        : { defaultValue: defaultOpen ? "advanced" : undefined })}
+      className="-mx-3 w-auto max-w-none"
+    >
+      <AccordionItem value="advanced" highlight="trigger">
+        <AccordionTrigger>高级</AccordionTrigger>
+        <AccordionContent>
+          <div className="flex flex-col gap-4 pt-2 text-foreground">{children}</div>
+        </AccordionContent>
+      </AccordionItem>
+    </Accordion>
+  );
 }
 
 export function McpAuthFields({
@@ -59,96 +90,79 @@ export function McpAuthFields({
   hasClientSecret?: boolean;
 }) {
   const id = useId();
-  const labels = { apiKey: "API Key", oauth: "OAuth", none: "无需认证" };
-  async function copyRedirect() {
-    if (!redirectUri) return;
-    try {
-      await navigator.clipboard.writeText(redirectUri);
-      toast.success("已复制回调地址");
-    } catch {
-      toast.error("复制失败，请手动复制回调地址");
-    }
-  }
   return (
-    <fieldset disabled={disabled} className="min-w-0 space-y-3">
+    <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       <legend className="sr-only">认证方式</legend>
-      <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {modes.map((value) => (
-          <label key={value} className="flex min-h-8 items-center gap-2">
-            <input type="radio" name={id} value={value} checked={mode === value}
-              onChange={() => onModeChange(value)} className="size-4 accent-foreground" />
-            {labels[value]}
-          </label>
-        ))}
-      </div>
+      {modes.length > 1 ? (
+        <Field>
+          <FieldLabel htmlFor={`${id}-mode`}>认证方式</FieldLabel>
+          <Select value={mode} disabled={disabled} onValueChange={(next) => onModeChange(next as McpAuthMode)}>
+            <SelectTrigger id={`${id}-mode`} className="w-full" placeholder="选择认证方式" />
+            <SelectContent>
+              {modes.map((value, i) => (
+                <SelectItem key={value} index={i} value={value}>{MODE_LABELS[value]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
       {mode === "apiKey" ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <label htmlFor={`${id}-key`}>密钥或访问令牌</label>
-                {hint.keyPortalUrl ? (
-                  <a href={hint.keyPortalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4">
-                    {hint.keyPortalLabel || "获取密钥"}
-                  </a>
-                ) : null}
-              </div>
-              <Input id={`${id}-key`} type="password" autoComplete="off" value={apiKey}
-                onChange={(e) => onKeyChange(e.target.value)}
-                placeholder={hasKey ? "已保存，留空不变" : hint.keyPlaceholder} />
+          <Field>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <FieldLabel htmlFor={`${id}-key`}>密钥或访问令牌</FieldLabel>
+              {hint.keyPortalUrl ? (
+                <a href={hint.keyPortalUrl} target="_blank" rel="noreferrer" className="text-caption underline underline-offset-4">
+                  {hint.keyPortalLabel || "获取密钥"}
+                </a>
+              ) : null}
             </div>
-            <label className="flex min-w-0 flex-col gap-1">
-              请求头
-              <select className="h-8 w-full rounded-[6px] border border-input bg-popover px-2 text-foreground"
-                value={header} onChange={(e) => onHeaderChange(e.target.value as HeaderPreset)}>
-                <option value="bearer">Bearer</option>
-                <option value="x-api-key">X-API-Key</option>
-                <option value="custom">自定义</option>
-              </select>
-            </label>
-          </div>
-          {header === "custom" ? (
-            <label className="block space-y-1">请求头名称
-              <Input value={customHeader} onChange={(e) => onCustomHeaderChange(e.target.value)} placeholder="X-Auth-Token" />
-            </label>
-          ) : null}
-          {hint.keyPortalUrl === "https://dashboard.stripe.com/apikeys" ? (
-            <p className="text-muted-foreground">建议使用仅授予所需权限的受限密钥。</p>
-          ) : null}
+            <Input id={`${id}-key`} type="password" autoComplete="off" value={apiKey}
+              onChange={(e) => onKeyChange(e.target.value)}
+              placeholder={hasKey ? "已保存，留空不变" : hint.keyPlaceholder} />
+            {hint.keyPortalUrl === "https://dashboard.stripe.com/apikeys" ? (
+              <FieldDescription>建议使用仅授予所需权限的受限密钥。</FieldDescription>
+            ) : null}
+          </Field>
+          <Advanced defaultOpen={header !== "bearer"}>
+            <Field>
+              <FieldLabel htmlFor={`${id}-header`}>请求头</FieldLabel>
+              <Select value={header} disabled={disabled} onValueChange={(next) => onHeaderChange(next as HeaderPreset)}>
+                <SelectTrigger id={`${id}-header`} className="w-full" />
+                <SelectContent>
+                  {(Object.keys(HEADER_LABELS) as HeaderPreset[]).map((value, i) => (
+                    <SelectItem key={value} index={i} value={value}>{HEADER_LABELS[value]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            {header === "custom" ? (
+              <Field>
+                <FieldLabel htmlFor={`${id}-header-name`}>请求头名称</FieldLabel>
+                <Input id={`${id}-header-name`} value={customHeader}
+                  onChange={(e) => onCustomHeaderChange(e.target.value)} placeholder="X-Auth-Token" />
+              </Field>
+            ) : null}
+          </Advanced>
         </>
       ) : mode === "oauth" ? (
-        <>
-          <button type="button" aria-expanded={ownClient} onClick={() => onOwnClientChange(!ownClient)}
-            className="flex min-h-8 items-center gap-2 text-muted-foreground hover:text-foreground">
-            <ChevronDown aria-hidden className={ownClient ? "size-4 rotate-180" : "size-4"} />
-            自备 OAuth 应用
-          </button>
-          {ownClient ? (
-            <>
-              {redirectUri ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    回调地址
-                    <p className="mt-1 break-all text-muted-foreground">{redirectUri}</p>
-                  </div>
-                  <Button type="button" variant="outline" onClick={copyRedirect}>复制</Button>
-                </div>
-              ) : null}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block min-w-0 space-y-1">Client ID
-                  <Input value={clientId} autoComplete="off" onChange={(e) => onClientIdChange(e.target.value)} />
-                </label>
-                <label className="block min-w-0 space-y-1">Client Secret
-                  <Input type="password" autoComplete="off" value={clientSecret}
-                    onChange={(e) => onClientSecretChange(e.target.value)}
-                    placeholder={hasClientSecret ? "已保存，留空不变" : "选填"} />
-                </label>
-              </div>
-            </>
-          ) : null}
-        </>
+        <Advanced open={ownClient} onOpenChange={onOwnClientChange}>
+          <p className="text-caption text-muted-foreground">使用自己的 OAuth 应用时填写。</p>
+          {redirectUri ? <InputCopy label="回调地址" value={redirectUri} disabled={disabled} /> : null}
+          <Field>
+            <FieldLabel htmlFor={`${id}-client-id`}>Client ID</FieldLabel>
+            <Input id={`${id}-client-id`} value={clientId} autoComplete="off"
+              onChange={(e) => onClientIdChange(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${id}-client-secret`}>Client Secret</FieldLabel>
+            <Input id={`${id}-client-secret`} type="password" autoComplete="off" value={clientSecret}
+              onChange={(e) => onClientSecretChange(e.target.value)}
+              placeholder={hasClientSecret ? "已保存，留空不变" : "选填"} />
+          </Field>
+        </Advanced>
       ) : hasKey ? (
-        <p className="text-muted-foreground">保存后将清除原有密钥。</p>
+        <p className="text-caption text-muted-foreground">保存后将清除原有密钥。</p>
       ) : null}
     </fieldset>
   );

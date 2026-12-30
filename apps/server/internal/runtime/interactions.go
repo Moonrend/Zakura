@@ -36,7 +36,11 @@ type ApprovalRequest struct {
 	TargetDigest      string          `json:"-"`
 	Source            string          `json:"-"`
 	ProtocolRequestID string          `json:"-"`
-	terminalDecision  string
+	// Provider and Summary label the approval card (e.g. a Zakura tool an ACP
+	// agent called over MCP). Both are server-generated text.
+	Provider         string `json:"-"`
+	Summary          string `json:"-"`
+	terminalDecision string
 }
 
 func (h *handler) registerInteractions(r chi.Router) {
@@ -120,7 +124,14 @@ func (s *Store) CreateApproval(ctx context.Context, tenant, agent, session, runI
 		if err := tx.Table("agent_tool_approvals").Create(map[string]any{"id": id, "tenant_id": tenant, "agent_id": agent, "session_id": session, "run_id": nullString(runID), "tool_call_id": nullString(toolCallID), "tool_name": in.ToolName, "qualified_name": in.QualifiedName, "args_json": validJSON(in.Args, "{}"), "reason": in.Reason, "ai_json": validJSON(in.AI, "{}"), "status": "pending", "always_allow": false, "expires_at": expires, "created_at": runtimeTimeString(s.now()), "space_id": nullString(in.SpaceID), "target_digest": in.TargetDigest, "source": in.Source, "protocol_request_id": in.ProtocolRequestID}).Error; err != nil {
 			return err
 		}
-		_, err := s.appendEventTx(ctx, tx, session, "tool_approval_request", optionalString(runID), map[string]any{"requestId": id, "toolCallId": toolCallID, "toolName": in.ToolName, "qualifiedName": in.QualifiedName, "title": in.ToolName, "argumentsJson": string(in.Args), "reason": in.Reason, "ai": json.RawMessage(in.AI), "expiresAt": expires, "options": []map[string]any{{"optionId": "allow", "name": "允许", "kind": "allow_once"}, {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}}})
+		payload := map[string]any{"requestId": id, "toolCallId": toolCallID, "toolName": in.ToolName, "qualifiedName": in.QualifiedName, "title": in.ToolName, "argumentsJson": string(in.Args), "reason": in.Reason, "ai": json.RawMessage(in.AI), "expiresAt": expires, "options": []map[string]any{{"optionId": "allow", "name": "允许", "kind": "allow_once"}, {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}}}
+		if in.Provider != "" {
+			payload["provider"] = in.Provider
+		}
+		if in.Summary != "" {
+			payload["summary"] = in.Summary
+		}
+		_, err := s.appendEventTx(ctx, tx, session, "tool_approval_request", optionalString(runID), payload)
 		if err != nil {
 			return err
 		}

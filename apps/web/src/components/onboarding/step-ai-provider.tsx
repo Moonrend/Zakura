@@ -1,17 +1,6 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ArrowRight,
-  Check,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  Loader2,
-  Pencil,
-} from "lucide-react";
-import { toast } from "sonner";
 import {
   AGENT_SUBSCRIPTION_PROTOCOLS,
   BAILIAN_ENDPOINTS,
@@ -21,7 +10,7 @@ import {
   isAgentSubscriptionProtocol,
   type ModelUpstreamProtocol,
 } from "@zakura/shared";
-import { BrandIcon } from "@/components/brand-icon";
+import { AuthField, authQuietLinkClass } from "@/components/auth-screen";
 import {
   UpstreamAuthPanel,
   type UpstreamAuthSnap,
@@ -30,22 +19,26 @@ import {
   UpstreamModelSetup,
   type UpstreamModelItem,
 } from "@/components/models/upstream-model-setup";
+import {
+  ChoiceList,
+  OnboardingAdvanced,
+  OnboardingNav,
+  SecretInput,
+  StepMessage,
+} from "@/components/onboarding/onboarding-stepper";
+import { SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { validateSaaSEndpointUrl } from "@/lib/saas-policy";
-import { cn } from "@/lib/utils";
 
 export type ProviderProtocolOption = {
   protocol: string;
@@ -89,35 +82,12 @@ type Props = {
 
 type AiTab = "cloud" | "local" | "subscription";
 
-const SUBSCRIPTION_BRANDS: Record<
-  string,
-  { homepage?: string; accent: string; method: string }
-> = {
-  codex: {
-    homepage: "https://chatgpt.com",
-    accent: "#10a37f",
-    method: "设备码授权",
-  },
-  "claude-code": {
-    homepage: "https://claude.ai",
-    accent: "#d97757",
-    method: "PKCE / Token",
-  },
-  "gemini-cli": {
-    homepage: "https://gemini.google.com",
-    accent: "#4f46e5",
-    method: "OAuth 凭证",
-  },
-  cursor: {
-    homepage: "https://cursor.com",
-    accent: "#1e293b",
-    method: "SDK 登录",
-  },
-  "grok-build": {
-    homepage: "https://x.ai",
-    accent: "#0f172a",
-    method: "设备码授权",
-  },
+const SUBSCRIPTION_METHODS: Record<string, string> = {
+  codex: "设备码授权",
+  "claude-code": "PKCE 或 Token",
+  "gemini-cli": "OAuth 凭证",
+  cursor: "SDK 登录",
+  "grok-build": "设备码授权",
 };
 
 const REGION_ITEMS = [
@@ -232,15 +202,11 @@ export function StepAiProvider({
     resolveUpstreamBaseUrl(initialUpstream?.protocol === protocol ? initialUpstream : null, protocol),
   );
   const [apiKey, setApiKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
   const [apiVersion, setApiVersion] = useState(
     String(initialUpstream?.config?.apiVersion ?? "2024-08-01-preview"),
   );
   const [deploymentId, setDeploymentId] = useState(
     String(initialUpstream?.config?.deploymentId ?? ""),
-  );
-  const [showAdvancedUrl, setShowAdvancedUrl] = useState(
-    () => initialUpstream?.protocol === "custom",
   );
 
   const [localUrl, setLocalUrl] = useState<string>(() =>
@@ -267,6 +233,7 @@ export function StepAiProvider({
     initialModelLabel ?? null,
   );
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [syncKey, setSyncKey] = useState(initialUpstream ? 0 : -1);
 
   const activeProtocolMeta = useMemo(
@@ -298,9 +265,7 @@ export function StepAiProvider({
         : defaultBaseUrlFor(nextProtocol, nextRegion),
     );
     setApiKey("");
-    setShowAdvancedUrl(
-      nextProtocol === "custom" || nextProtocol === "azure-openai",
-    );
+    setFormError(null);
     setSyncKey(matchedExisting ? 0 : -1);
   }
 
@@ -321,8 +286,9 @@ export function StepAiProvider({
   }, [isSaaS, tab]);
 
   async function saveCloudOrLocal(mode: "cloud" | "local") {
+    setFormError(null);
     if (isSaaS && mode === "local") {
-      toast.error("SaaS 模式不支持接入本地模型");
+      setFormError("SaaS 模式不支持接入本地模型");
       return;
     }
     const targetProtocol = mode === "local" ? "ollama" : protocol;
@@ -334,12 +300,12 @@ export function StepAiProvider({
         : (upstreams.find((u) => u.protocol === targetProtocol) ?? null);
 
     if (!targetUrl) {
-      toast.error("请填写服务接口地址");
+      setFormError("请填写服务接口地址");
       return;
     }
     const saasUrlError = validateSaaSEndpointUrl(targetUrl, isSaaS);
     if (saasUrlError) {
-      toast.error(saasUrlError);
+      setFormError(saasUrlError);
       return;
     }
     const keyOptional =
@@ -348,7 +314,7 @@ export function StepAiProvider({
       targetProtocol === "ollama" ||
       Boolean(currentTargetUpstream);
     if (!keyOptional && !targetKey) {
-      toast.error("请填写 API Key");
+      setFormError("请填写 API Key");
       return;
     }
 
@@ -399,13 +365,8 @@ export function StepAiProvider({
       setEditing(false);
       setSyncKey((v) => (v < 0 ? 1 : v + 1));
       onUpstreamChange?.(saved);
-      toast.success(
-        currentTargetUpstream
-          ? "连接已更新，请选择默认模型"
-          : "已连接，请选择默认模型",
-      );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -428,6 +389,7 @@ export function StepAiProvider({
     }
 
     const meta = normalizedProtocols.find((p) => p.protocol === subProto);
+    setFormError(null);
     setSaving(true);
     try {
       const created = await api<OnboardingUpstream>("/api/model-upstreams", {
@@ -442,7 +404,7 @@ export function StepAiProvider({
       setUpstream(created);
       onUpstreamChange?.(created);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -485,87 +447,114 @@ export function StepAiProvider({
     upstream?.name ??
     "模型服务";
 
+  function changeTab(next: AiTab) {
+    setTab(next);
+    setFormError(null);
+    if (next === "local") {
+      const existingOllama =
+        upstreams.find((u) => u.protocol === "ollama") ?? null;
+      setUpstream(existingOllama);
+      setEditing(!existingOllama);
+    } else if (next === "subscription") {
+      const existingSub =
+        upstreams.find((u) => u.protocol === selectedSubProtocol) ?? null;
+      setSubUpstream(existingSub);
+      setUpstream(existingSub);
+    } else {
+      const existingCloud =
+        upstreams.find((u) => u.protocol === protocol) ?? null;
+      setUpstream(existingCloud);
+      setEditing(true);
+    }
+  }
+
+  const tabs: Array<{ value: AiTab; label: string }> = [
+    { value: "cloud", label: "云端 API" },
+    ...(!isSaaS ? [{ value: "local" as const, label: "本地模型" }] : []),
+    ...(subscriptionProtocols.length > 0
+      ? [{ value: "subscription" as const, label: "订阅账号" }]
+      : []),
+  ];
+
+  const savedCloud = Boolean(upstream && upstream.protocol === protocol);
+  const disabled = saving || busy;
+  const actionRow = (label: string, onClick?: () => void) => (
+    <div className="flex flex-col items-start gap-2">
+      <Button
+        type={onClick ? "button" : "submit"}
+        variant="secondary"
+        loading={saving}
+        disabled={busy}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+      {formError ? <StepMessage>{formError}</StepMessage> : null}
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="flex flex-1 flex-col gap-8">
       {configured && upstream && !editing ? (
-        <SettingsSection>
-          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Check className="size-4 shrink-0 text-success" />
-                <p className="truncate text-sm font-medium text-foreground">
-                  {displayProviderName}
-                </p>
-              </div>
-              <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                {modelLabel
+        <>
+          <SettingsSection title="当前连接">
+            <SettingsRow
+              label={displayProviderName}
+              description={
+                modelLabel
                   ? `默认模型：${modelLabel}`
-                  : resolveUpstreamBaseUrl(upstream, upstream.protocol)}
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                setTab(initialTabFor(upstream, isSaaS));
-                setEditing(true);
-              }}
+                  : resolveUpstreamBaseUrl(upstream, upstream.protocol)
+              }
             >
-              <Pencil className="size-3.5" />
-              更改连接
-            </Button>
-          </div>
-
-          <div className="rounded-xl bg-surface-2 p-4">
-            <UpstreamModelSetup
-              upstreamId={upstream.id}
-              protocol={upstream.protocol}
-              autoSync={false}
-              syncKey={syncKey}
-              variant="onboarding"
-              confirmLabel="更新默认模型并继续"
-              onReady={(model) => handleModelReady(model, upstream)}
-            />
-          </div>
-        </SettingsSection>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                disabled={busy}
+                onClick={() => {
+                  setTab(initialTabFor(upstream, isSaaS));
+                  setEditing(true);
+                }}
+              >
+                更改连接
+              </Button>
+            </SettingsRow>
+          </SettingsSection>
+          <UpstreamModelSetup
+            upstreamId={upstream.id}
+            protocol={upstream.protocol}
+            autoSync={false}
+            syncKey={syncKey}
+            variant="onboarding"
+            confirmLabel="更新默认模型并继续"
+            onReady={(model) => handleModelReady(model, upstream)}
+          />
+        </>
       ) : (
-        <Tabs
-          value={tab}
-          onValueChange={(value) => {
-            const next = value as AiTab;
-            setTab(next);
-            if (next === "local") {
-              const existingOllama =
-                upstreams.find((u) => u.protocol === "ollama") ?? null;
-              setUpstream(existingOllama);
-              setEditing(!existingOllama);
-            } else if (next === "subscription") {
-              const existingSub =
-                upstreams.find((u) => u.protocol === selectedSubProtocol) ?? null;
-              setSubUpstream(existingSub);
-              setUpstream(existingSub);
-            } else {
-              const existingCloud =
-                upstreams.find((u) => u.protocol === protocol) ?? null;
-              setUpstream(existingCloud);
-              setEditing(true);
-            }
-          }}
-          className="space-y-4"
-        >
-          <TabsList variant="line" className="max-w-full gap-1 p-0 group-data-horizontal/tabs:h-10">
-            <TabsTrigger value="cloud">云端 API</TabsTrigger>
-            {!isSaaS && <TabsTrigger value="local">本地模型</TabsTrigger>}
-            {subscriptionProtocols.length > 0 && <TabsTrigger value="subscription">订阅账号</TabsTrigger>}
-          </TabsList>
+        <>
+          {tabs.length > 1 ? (
+            <RadioGroup
+              aria-label="连接方式"
+              value={tab}
+              onValueChange={(value) => changeTab(value as AiTab)}
+              className="-mx-3 w-auto flex-row flex-wrap"
+            >
+              {tabs.map((item, index) => (
+                <RadioItem key={item.value} index={index} value={item.value} label={item.label} />
+              ))}
+            </RadioGroup>
+          ) : null}
 
-          <TabsContent value="cloud" className="mt-0">
-            <SettingsSection>
-              <div className="space-y-4">
-                <div className="space-y-2" role="group" aria-label="模型提供商">
-                  <p className="text-sm font-medium">模型提供商</p>
+          {tab === "cloud" ? (
+            <>
+              <form
+                className="flex max-w-[28rem] flex-col gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveCloudOrLocal("cloud");
+                }}
+              >
+                <AuthField label="模型提供商">
                   <SearchableSelect
                     items={searchableCloudItems}
                     value={protocol}
@@ -574,13 +563,11 @@ export function StepAiProvider({
                     }}
                     placeholder={activeProtocolMeta?.name ?? "选择模型提供商"}
                     searchPlaceholder="搜索提供商"
-                    triggerClassName="h-10"
                   />
-                </div>
+                </AuthField>
 
                 {protocol === "bailian" ? (
-                  <div className="space-y-2">
-                    <Label htmlFor="onboarding-bailian-region">区域</Label>
+                  <AuthField label="区域" htmlFor="onboarding-bailian-region">
                     <Select
                       value={region}
                       onValueChange={(val) => {
@@ -588,112 +575,68 @@ export function StepAiProvider({
                         setRegion(val);
                         setBaseUrl(defaultBaseUrlFor("bailian", val));
                       }}
-                      items={REGION_ITEMS}
                     >
-                      <SelectTrigger
-                        id="onboarding-bailian-region"
-                        className="w-full sm:max-w-xs"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
+                      <SelectTrigger id="onboarding-bailian-region" className="w-full" placeholder="选择区域" />
                       <SelectContent>
-                        {REGION_ITEMS.map((r) => (
-                          <SelectItem key={r.value} value={r.value}>
+                        {REGION_ITEMS.map((r, index) => (
+                          <SelectItem key={r.value} index={index} value={r.value}>
                             {r.label}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                  </div>
+                  </AuthField>
                 ) : null}
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="onboarding-api-key">
-                      API Key
-                      {protocol === "custom" ? (
-                        <span className="ml-1 text-xs font-normal text-muted-foreground">
-                          （选填）
-                        </span>
-                      ) : null}
-                    </Label>
-                    {protocol !== "custom" && protocol !== "azure-openai" ? (
-                      <button
-                        type="button"
-                        aria-expanded={showAdvancedUrl}
-                        onClick={() => setShowAdvancedUrl((v) => !v)}
-                        className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <span>自定义接口地址</span>
-                        <ChevronDown
-                          className={cn(
-                            "size-3.5 transition-transform duration-200 ease-fluid",
-                            showAdvancedUrl && "rotate-180",
-                          )}
-                        />
-                      </button>
-                    ) : null}
-                  </div>
-
-                  <div className="relative">
-                    <Input
-                      id="onboarding-api-key"
-                      type={showKey ? "text" : "password"}
-                      value={apiKey}
-                      onChange={(event) => setApiKey(event.target.value)}
-                      placeholder={
-                        upstream && upstream.protocol === protocol
-                          ? "已保存密钥；留空则保持不变"
-                          : protocol === "custom"
-                            ? "免鉴权端点可留空"
-                            : undefined
-                      }
-                      autoComplete="new-password"
-                      className="pr-10"
-                    />
-                    <button
-                      type="button"
-                      aria-label={showKey ? "隐藏密钥" : "显示密钥"}
-                      onClick={() => setShowKey((v) => !v)}
-                      className="absolute inset-y-0 right-0 grid size-10 place-items-center rounded text-muted-foreground hover:text-foreground"
-                    >
-                      {showKey ? (
-                        <EyeOff className="size-3.5" />
-                      ) : (
-                        <Eye className="size-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
+                <AuthField
+                  label="API Key"
+                  htmlFor="onboarding-api-key"
+                  action={protocol === "custom" ? <span className="text-muted-foreground">选填</span> : undefined}
+                >
+                  <SecretInput
+                    id="onboarding-api-key"
+                    value={apiKey}
+                    onChange={(value) => {
+                      setApiKey(value);
+                      setFormError(null);
+                    }}
+                    placeholder={
+                      savedCloud
+                        ? "已保存密钥；留空则保持不变"
+                        : protocol === "custom"
+                          ? "免鉴权端点可留空"
+                          : undefined
+                    }
+                  />
+                </AuthField>
 
                 {protocol === "azure-openai" ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-azure-version">API Version</Label>
+                  <>
+                    <AuthField label="API Version" htmlFor="onboarding-azure-version">
                       <Input
                         id="onboarding-azure-version"
                         value={apiVersion}
                         onChange={(e) => setApiVersion(e.target.value)}
                         placeholder="2024-08-01-preview"
                       />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="onboarding-azure-deployment">
-                        Deployment（选填）
-                      </Label>
+                    </AuthField>
+                    <AuthField
+                      label="Deployment"
+                      htmlFor="onboarding-azure-deployment"
+                      action={<span className="text-muted-foreground">选填</span>}
+                    >
                       <Input
                         id="onboarding-azure-deployment"
                         value={deploymentId}
                         onChange={(e) => setDeploymentId(e.target.value)}
                         placeholder="gpt-4o"
                       />
-                    </div>
-                  </div>
+                    </AuthField>
+                  </>
                 ) : null}
 
                 {protocol === "custom" || protocol === "azure-openai" ? (
-                  <div className="space-y-2">
-                    <Label htmlFor="onboarding-base-url">Base URL</Label>
+                  <AuthField label="Base URL" htmlFor="onboarding-base-url">
                     <Input
                       id="onboarding-base-url"
                       value={baseUrl}
@@ -705,92 +648,76 @@ export function StepAiProvider({
                       }
                       autoComplete="url"
                     />
-                  </div>
+                  </AuthField>
                 ) : (
-                  <div
-                    className="disclosure"
-                    inert={!showAdvancedUrl}
-                    data-open={showAdvancedUrl ? "" : undefined}
-                  >
-                    <div className="disclosure-inner">
-                      <div className="space-y-2 pt-0.5">
-                        <Label htmlFor="onboarding-base-url">Base URL</Label>
-                        <Input
-                          id="onboarding-base-url"
-                          value={baseUrl}
-                          onChange={(event) => setBaseUrl(event.target.value)}
-                          placeholder={defaultBaseUrlFor(protocol, region)}
-                          autoComplete="url"
-                        />
-                      </div>
-                    </div>
-                  </div>
+                  <OnboardingAdvanced>
+                    <AuthField label="Base URL" htmlFor="onboarding-base-url" hint="只有使用代理或私有部署时需要修改。">
+                      <Input
+                        id="onboarding-base-url"
+                        value={baseUrl}
+                        onChange={(event) => setBaseUrl(event.target.value)}
+                        placeholder={defaultBaseUrlFor(protocol, region)}
+                        autoComplete="url"
+                      />
+                    </AuthField>
+                  </OnboardingAdvanced>
                 )}
 
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    disabled={saving || busy}
-                    onClick={() => void saveCloudOrLocal("cloud")}
-                  >
-                    {saving ? <Loader2 className="animate-spin" /> : null}
-                    {saving
-                      ? "正在连接…"
-                      : upstream && upstream.protocol === protocol
-                        ? "更新并读取模型"
-                        : "连接并读取模型"}
-                  </Button>
-                </div>
-              </div>
+                {actionRow(savedCloud ? "更新并读取模型" : "连接并读取模型")}
+              </form>
 
-              {upstream && upstream.protocol === protocol ? (
-                <div className="rounded-xl bg-surface-2 p-4">
-                  <UpstreamModelSetup
-                    upstreamId={upstream.id}
-                    protocol={upstream.protocol}
-                    autoSync={syncKey > 0}
-                    syncKey={syncKey}
-                    variant="onboarding"
-                    confirmLabel="设为默认模型并继续"
-                    onReady={(model) => handleModelReady(model, upstream)}
-                  />
-                </div>
+              {upstream && savedCloud ? (
+                <UpstreamModelSetup
+                  upstreamId={upstream.id}
+                  protocol={upstream.protocol}
+                  autoSync={syncKey > 0}
+                  syncKey={syncKey}
+                  variant="onboarding"
+                  confirmLabel="设为默认模型并继续"
+                  onReady={(model) => handleModelReady(model, upstream)}
+                />
               ) : null}
-            </SettingsSection>
-          </TabsContent>
+            </>
+          ) : null}
 
-          {/* 本地模型 */}
-          <TabsContent value="local" className="mt-0">
-            <SettingsSection>
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="onboarding-local-url">Ollama 兼容地址</Label>
+          {tab === "local" ? (
+            <>
+              <form
+                className="flex max-w-[28rem] flex-col gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveCloudOrLocal("local");
+                }}
+              >
+                <AuthField
+                  label="Ollama 兼容地址"
+                  htmlFor="onboarding-local-url"
+                  action={
                     <button
                       type="button"
-                      onClick={() =>
-                        setLocalUrl("http://host.docker.internal:11434/v1")
-                      }
-                      className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                      onClick={() => setLocalUrl("http://host.docker.internal:11434/v1")}
+                      className={authQuietLinkClass}
                     >
                       填入 Docker 宿主机地址
                     </button>
-                  </div>
+                  }
+                >
                   <Input
                     id="onboarding-local-url"
                     value={localUrl}
-                    onChange={(e) => setLocalUrl(e.target.value)}
+                    onChange={(e) => {
+                      setLocalUrl(e.target.value);
+                      setFormError(null);
+                    }}
                     placeholder="http://127.0.0.1:11434/v1"
                   />
-                </div>
+                </AuthField>
 
-                <div className="space-y-2">
-                  <Label htmlFor="onboarding-local-key">
-                    访问令牌
-                    <span className="ml-1 text-xs font-normal text-muted-foreground">
-                      （选填）
-                    </span>
-                  </Label>
+                <AuthField
+                  label="访问令牌"
+                  htmlFor="onboarding-local-key"
+                  action={<span className="text-muted-foreground">选填</span>}
+                >
                   <Input
                     id="onboarding-local-key"
                     type="password"
@@ -798,164 +725,85 @@ export function StepAiProvider({
                     onChange={(e) => setLocalApiKey(e.target.value)}
                     autoComplete="new-password"
                   />
-                </div>
+                </AuthField>
 
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    disabled={saving || busy}
-                    onClick={() => void saveCloudOrLocal("local")}
-                  >
-                    {saving ? <Loader2 className="animate-spin" /> : null}
-                    {saving ? "正在连接…" : "连接并读取模型"}
-                  </Button>
-                </div>
-              </div>
+                {actionRow("连接并读取模型")}
+              </form>
 
               {upstream && upstream.protocol === "ollama" ? (
-                <div className="rounded-xl bg-surface-2 p-4">
-                  <UpstreamModelSetup
-                    upstreamId={upstream.id}
-                    protocol="ollama"
-                    autoSync={syncKey > 0}
-                    syncKey={syncKey}
-                    variant="onboarding"
-                    confirmLabel="设为默认模型并继续"
-                    onReady={(model) => handleModelReady(model, upstream)}
-                  />
-                </div>
+                <UpstreamModelSetup
+                  upstreamId={upstream.id}
+                  protocol="ollama"
+                  autoSync={syncKey > 0}
+                  syncKey={syncKey}
+                  variant="onboarding"
+                  confirmLabel="设为默认模型并继续"
+                  onReady={(model) => handleModelReady(model, upstream)}
+                />
               ) : null}
-            </SettingsSection>
-          </TabsContent>
+            </>
+          ) : null}
 
-          {/* 订阅账号 */}
-          <TabsContent value="subscription" className="mt-0">
-            <SettingsSection>
-              <div className="pb-4">
-                <FluidList
-                  axis="xy"
-                  gapClick={{ maxDistance: 10 }}
-                  highlightClassName="rounded-[6px]"
-                  role="radiogroup"
-                  aria-label="订阅登录渠道"
-                  className="grid gap-1 sm:grid-cols-2"
-                >
-                  {subscriptionProtocols.map((item) => {
-                    const active = selectedSubProtocol === item.protocol;
-                    const brand = SUBSCRIPTION_BRANDS[item.protocol] ?? {
-                      accent: "#334155",
-                      method: "账号授权",
-                    };
-                    return (
-                      <FluidItem key={item.protocol}>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => setSelectedSubProtocol(item.protocol)}
-                          className={cn(
-                            "flex w-full items-center gap-3 rounded-[6px] p-3 text-left transition-colors duration-150 ease-fluid",
-                            active
-                              ? "bg-surface-2 ring-1 ring-inset ring-foreground/40 dark:bg-muted/75"
-                              : "text-foreground/85 hover:text-foreground",
-                          )}
-                        >
-                          <BrandIcon
-                            brandId={item.protocol}
-                            name={item.name}
-                            homepage={brand.homepage}
-                            accent={brand.accent}
-                            size="sm"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm font-medium text-foreground">
-                                {item.name}
-                              </span>
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {brand.method}
-                              </span>
-                            </div>
-                          </div>
-                        </button>
-                      </FluidItem>
-                    );
-                  })}
-                </FluidList>
-              </div>
+          {tab === "subscription" ? (
+            <>
+              <ChoiceList
+                label="订阅登录渠道"
+                value={selectedSubProtocol}
+                onChange={(value) => {
+                  setSelectedSubProtocol(value);
+                  setFormError(null);
+                }}
+                options={subscriptionProtocols.map((item) => ({
+                  value: item.protocol,
+                  title: item.name,
+                  meta: SUBSCRIPTION_METHODS[item.protocol] ?? "账号授权",
+                }))}
+              />
 
-              <div className="rounded-xl bg-surface-2 p-4">
-                {subUpstream && subUpstream.protocol === selectedSubProtocol ? (
-                  <UpstreamAuthPanel
-                    protocol={subUpstream.protocol}
-                    upstreamId={subUpstream.id}
-                    authKind={
-                      subUpstream.meta?.authKind ??
-                      subscriptionProtocols.find(
-                        (p) => p.protocol === selectedSubProtocol,
-                      )?.authKind
-                    }
-                    auth={subUpstream.auth}
-                    onChanged={() => void refreshSubscriptionUpstream()}
-                  />
-                ) : (
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      disabled={saving || busy}
-                      onClick={() =>
-                        void ensureSubscriptionUpstream(selectedSubProtocol)
-                      }
-                    >
-                      {saving ? <Loader2 className="animate-spin" /> : null}
-                      开始授权
-                    </Button>
-                  </div>
-                )}
-              </div>
+              {subUpstream && subUpstream.protocol === selectedSubProtocol ? (
+                <UpstreamAuthPanel
+                  protocol={subUpstream.protocol}
+                  upstreamId={subUpstream.id}
+                  authKind={
+                    subUpstream.meta?.authKind ??
+                    subscriptionProtocols.find(
+                      (p) => p.protocol === selectedSubProtocol,
+                    )?.authKind
+                  }
+                  auth={subUpstream.auth}
+                  onChanged={() => void refreshSubscriptionUpstream()}
+                />
+              ) : (
+                actionRow("开始授权", () => void ensureSubscriptionUpstream(selectedSubProtocol))
+              )}
 
               {subUpstream &&
               subUpstream.protocol === selectedSubProtocol &&
               subUpstream.auth?.loggedIn ? (
-                <div className="rounded-xl bg-surface-2 p-4">
-                  <UpstreamModelSetup
-                    upstreamId={subUpstream.id}
-                    protocol={subUpstream.protocol}
-                    autoSync={syncKey > 0}
-                    syncKey={syncKey}
-                    variant="onboarding"
-                    confirmLabel="设为默认模型并继续"
-                    onReady={(model) => handleModelReady(model, subUpstream)}
-                  />
-                </div>
+                <UpstreamModelSetup
+                  upstreamId={subUpstream.id}
+                  protocol={subUpstream.protocol}
+                  autoSync={syncKey > 0}
+                  syncKey={syncKey}
+                  variant="onboarding"
+                  confirmLabel="设为默认模型并继续"
+                  onReady={(model) => handleModelReady(model, subUpstream)}
+                />
               ) : null}
-            </SettingsSection>
-          </TabsContent>
-        </Tabs>
+            </>
+          ) : null}
+        </>
       )}
 
-      <div className="flex justify-end pt-1">
-        {!configured ? (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={saving || busy}
-            onClick={onSkipProvider}
-          >
-            跳过此步
-            <ArrowRight className="size-4" />
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            disabled={saving || busy}
-            onClick={() => onConfigured({ upstream, modelLabel })}
-          >
-            下一步
-            <ArrowRight className="size-4" />
-          </Button>
-        )}
-      </div>
+      <OnboardingNav
+        disabled={disabled}
+        onSkip={!configured ? onSkipProvider : undefined}
+        next={{
+          label: "下一步",
+          disabled: !configured,
+          onClick: () => onConfigured({ upstream, modelLabel }),
+        }}
+      />
     </div>
   );
 }

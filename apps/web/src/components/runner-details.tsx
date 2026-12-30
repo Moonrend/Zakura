@@ -1,111 +1,175 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { useMe } from "@/components/me-context";
 import { RunnerInstallPanel } from "@/components/runner-install-panel";
-import { RunnerError, runnerStatus, runnerSystem, useCanManageRunners } from "@/components/runner-page";
-import { DeviceUpdates } from "@/components/runner-updates";
+import {
+  RunnerError, isSharedRunner, runnerAddresses, runnerDescription, runnerStatus, runnerSystem,
+  useCachedImageUpdates, useCanManageRunners, useRunnerEvents, useVisiblePolling,
+} from "@/components/runner-page";
+import { DeviceUpdateRow } from "@/components/runner-updates";
+import { PageHeader, PageShell, SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
-import { deleteRuntimeNode, fetchRunnerInstall, patchRuntimeNode, pickInstallPackage, type RunnerInstallBundle, type RuntimeNode } from "@/lib/runners";
+import { runnerNeedsReinstall } from "@/lib/runner-updates";
+import {
+  deleteRuntimeNode, fetchRunnerInstall, listRuntimeNodes, patchRuntimeNode, pickInstallPackage, runnerErrorMessage,
+  type RunnerInstallBundle, type RuntimeNode,
+} from "@/lib/runners";
 
-type View = "details" | "rename" | "delete" | "update";
+const back = { href: "/dashboard/runners", label: "设备" };
 
-export function RunnerDetails({ node, close, reload }: { node: RuntimeNode; close: () => void; reload: () => void }) {
-  const { isPlatformAdmin } = useMe();
-  const canManage = useCanManageRunners();
-  const [view, setView] = useState<View>("details");
-  const [name, setName] = useState(node.name);
-  const [busy, setBusy] = useState(false);
+/** The device page: overview, updates, install (when it isn't connected) and management. */
+export function RunnerDetails({ id }: { id: string }) {
+  const [nodes, setNodes] = useState<RuntimeNode[] | null>(null);
   const [error, setError] = useState("");
-  const shared = node.access === "shared" || node.isShared;
-  const editable = canManage && !shared && node.kind !== "local";
-  const online = node.status === "online";
-  const canInstall = editable || (isPlatformAdmin && shared && node.kind !== "local");
-  const reinstall = node.needsReinstall || node.kind === "runner";
-  const summary = [runnerSystem(node), runnerStatus(node), shared && "共享"].filter(Boolean).join(" · ");
-
-  function back() {
-    setError("");
-    setView("details");
-  }
-
-  async function submit() {
-    if (!editable || busy) return;
-    setBusy(true);
-    setError("");
+  const load = useCallback(async () => {
     try {
-      if (view === "delete") {
-        await deleteRuntimeNode(node.id);
-        close();
-      } else if (view === "rename" && name.trim()) {
-        await patchRuntimeNode(node.id, { name: name.trim() });
-        back();
-      }
-      reload();
+      setNodes(await listRuntimeNodes());
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  useRunnerEvents(load);
+  useVisiblePolling(load);
+
+  const node = nodes?.find((row) => row.id === id);
+  if (!node) {
+    return (
+      <PageShell width="narrow">
+        <PageHeader back={back} title={nodes ? "找不到设备" : "设备"} />
+        {nodes || error
+          ? <RunnerError error={error || "设备已删除或你没有访问权限。"} retry={load} />
+          : <PageLoading />}
+      </PageShell>
+    );
+  }
+  return <DevicePage key={node.id} node={node} reload={load} />;
+}
+
+function DevicePage({ node, reload }: { node: RuntimeNode; reload: () => Promise<void> }) {
+  const { isPlatformAdmin } = useMe();
+  const canManage = useCanManageRunners();
+  const updates = useCachedImageUpdates();
+  const shared = isSharedRunner(node);
+  const editable = canManage && !shared && node.kind !== "local";
+  const online = node.status === "online";
+  const reinstall = runnerNeedsReinstall(node);
+  const canInstall = editable || (isPlatformAdmin && shared && node.kind !== "local");
+  const addresses = runnerAddresses(node);
+  const showUpdates = node.kind !== "local" && !reinstall;
+
+  return (
+    <PageShell width="narrow">
+      <PageHeader back={back} title={node.name} description={runnerDescription(node) || undefined} />
+      <SettingsSection title="概况">
+        <SettingsRow label="状态">
+          <span className="text-body text-muted-foreground">{runnerStatus(node)}</span>
+        </SettingsRow>
+        <SettingsRow label="系统">
+          <span className="text-body text-muted-foreground">{runnerSystem(node) || "未知"}</span>
+        </SettingsRow>
+        <SettingsRow label="地址">
+          <span className="text-body text-muted-foreground tabular-nums wrap-anywhere">{addresses.join("，") || "未知"}</span>
+        </SettingsRow>
+        <SettingsRow label="版本">
+          <span className="text-body text-muted-foreground tabular-nums">{node.agentVersion || "未知"}</span>
+        </SettingsRow>
+      </SettingsSection>
+
+      {showUpdates && (
+        <SettingsSection title="更新">
+          {updates.error && !updates.checks ? (
+            <SettingsRow label="更新">
+              <RunnerError error={updates.error} retry={updates.reload} />
+            </SettingsRow>
+          ) : (
+            <DeviceUpdateRow node={node} admin={isPlatformAdmin === true} check={updates.checks?.get(node.id)}
+              loaded={!!updates.checks} replaceCheck={updates.replace} />
+          )}
+        </SettingsSection>
+      )}
+
+      {canInstall && (reinstall || (!online && !node.executable)) && (
+        <SettingsSection title="安装" description={reinstall
+          ? "这台设备需要重新安装代理。在设备上运行下面的命令，完成后会自动连接。"
+          : "在设备上运行下面的命令，设备会自动连接并保持更新。"}>
+          <RunnerInstall node={node} />
+        </SettingsSection>
+      )}
+
+      {editable && <ManageSection node={node} reload={reload} />}
+    </PageShell>
+  );
+}
+
+function ManageSection({ node, reload }: { node: RuntimeNode; reload: () => Promise<void> }) {
+  const router = useRouter();
+  const { confirm } = useConfirmDialog();
+  const [name, setName] = useState(node.name);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [renameError, setRenameError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const changed = name.trim() !== "" && name.trim() !== node.name;
+
+  async function rename() {
+    if (!changed || saving) return;
+    setSaving(true);
+    setRenameError("");
+    try {
+      await patchRuntimeNode(node.id, { name: name.trim() });
+      await reload();
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
 
-  if (editable && (view === "delete" || view === "rename")) {
-    const deleting = view === "delete";
-    return (
-      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        {deleting ? (
-          <DialogHeader>
-            <DialogTitle className="pr-8 leading-6">删除「{node.name}」？</DialogTitle>
-            <DialogDescription>请先迁移或删除工作区。删除设备会撤销连接、停止同步清理任务，保留盘将无法用于重建。远端文件和容器会保留。</DialogDescription>
-          </DialogHeader>
-        ) : (
-          <>
-            <DialogTitle>重命名设备</DialogTitle>
-            <div className="space-y-2">
-              <Label htmlFor="runner-name">设备名称</Label>
-              <Input id="runner-name" autoFocus required value={name} onChange={(event) => setName(event.target.value)} />
-            </div>
-          </>
-        )}
-        {error && <p role="alert">{error}</p>}
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={back} disabled={busy}>取消</Button>
-          <Button type="submit" variant={deleting ? "destructive" : "default"}
-            disabled={busy || (!deleting && (!name.trim() || name.trim() === node.name))}>
-            {deleting ? "删除设备" : "保存"}
-          </Button>
-        </DialogFooter>
-      </form>
-    );
+  async function remove() {
+    if (deleting || !await confirm({
+      title: `删除「${node.name}」？`,
+      description: "请先迁移或删除工作区。删除设备会撤销连接、停止同步清理任务，保留盘将无法用于重建。远端文件和容器会保留。",
+      confirmLabel: "删除设备",
+    })) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await deleteRuntimeNode(node.id);
+      toast.success("已删除");
+      router.push("/dashboard/runners");
+    } catch (err) {
+      setDeleteError(runnerErrorMessage(err, "删除设备失败，请稍后重试。"));
+      setDeleting(false);
+    }
   }
 
   return (
-    <>
-      <DialogHeader className="gap-1 pr-8">
-        <DialogTitle className="text-[28px] leading-9 font-normal tracking-tight md:text-[32px] md:leading-10">{node.name}</DialogTitle>
-        <DialogDescription>{summary}</DialogDescription>
-      </DialogHeader>
-      {canInstall && !online && !node.executable && <RunnerInstall node={node} />}
-      {editable && <>
-        <div className="flex flex-wrap items-center gap-2">
-          {isPlatformAdmin && !reinstall && (online || view === "update") && (
-            <DeviceUpdates node={node} expanded={view === "update"} expand={() => setView("update")} back={back} />
-          )}
-          {view === "details" && (
-            <>
-              <Button variant="outline" onClick={() => { setName(node.name); setView("rename"); }}>重命名</Button>
-              <Button variant="ghost" onClick={() => setView("delete")}>删除</Button>
-            </>
-          )}
-        </div>
-      </>}
-    </>
+    <SettingsSection title="管理">
+      <SettingsRow label="名称" description={renameError
+        ? <span role="alert" className="text-destructive">{renameError}</span>
+        : "在设备列表和创建工作区时显示。"} htmlFor="runner-name">
+        <form className="flex min-w-0 items-center gap-2" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
+          <Input id="runner-name" size="compact" required value={name} className="w-56 max-w-full"
+            onChange={(event) => setName(event.target.value)} />
+          <Button type="submit" variant="secondary" size="compact" loading={saving} disabled={!changed}>保存</Button>
+        </form>
+      </SettingsRow>
+      <SettingsRow label="删除设备" description={deleteError
+        ? <span role="alert" className="text-destructive">{deleteError}</span>
+        : "撤销这台设备的连接。远端文件和容器会保留。"}>
+        <Button variant="destructive" size="compact" loading={deleting} onClick={() => void remove()}>删除设备</Button>
+      </SettingsRow>
+    </SettingsSection>
   );
 }
 
@@ -114,7 +178,14 @@ type InstallState =
   | { kind: "error"; message: string; retry: boolean }
   | { kind: "ready"; bundle: RunnerInstallBundle };
 
-export function RunnerInstall({ node, initial, mesh, compact }: { node: RuntimeNode; initial?: RunnerInstallBundle; mesh?: boolean; compact?: boolean }) {
+/** The install command for a device, with the Tailscale choice when the mesh can provide it. */
+export function RunnerInstall({ node, initial, mesh }: {
+  node: RuntimeNode;
+  initial?: RunnerInstallBundle;
+  mesh?: boolean;
+  /** @deprecated The install block has one layout. */
+  compact?: boolean;
+}) {
   const [state, setState] = useState<InstallState>(initial ? { kind: "ready", bundle: initial } : { kind: "loading" });
   const [tailscale, setTailscale] = useState(mesh ?? Boolean(node.labels?.enableTailscale));
   const pending = useRef(false);
@@ -134,7 +205,7 @@ export function RunnerInstall({ node, initial, mesh, compact }: { node: RuntimeN
           code === "runner_install_managed" ? "请通过原 Compose 部署重新连接此设备。" : "设备不存在或无权管理此设备。";
         setState({ kind: "error", message, retry: false });
       } else {
-        const message = code === "runner_install_unconfigured" ? "请管理员检查 Zakura Server 的设备证书和 HTTPS 地址。" :
+        const message = code === "runner_install_unconfigured" || code === "runner_install_dev_reconnect" ? runnerErrorMessage(failure) :
           failure?.status === 409 ? "设备状态已变化，请重新获取安装命令。" :
           "未能获取安装命令，请检查网络后重试。";
         setState({ kind: "error", message, retry: true });
@@ -157,20 +228,23 @@ export function RunnerInstall({ node, initial, mesh, compact }: { node: RuntimeN
     const timer = window.setTimeout(load, remaining);
     return () => window.clearTimeout(timer);
   }, [expires, load]);
-  if (state.kind === "loading") return <PageLoading />;
-  if (state.kind === "error") return state.retry ? <RunnerError error={state.message} retry={load} /> : <p role="alert">{state.message}</p>;
+  if (state.kind === "loading") return <div className="min-h-24"><PageLoading /></div>;
+  if (state.kind === "error") {
+    return state.retry
+      ? <RunnerError error={state.message} retry={load} />
+      : <p role="alert" className="text-body text-destructive">{state.message}</p>;
+  }
   const { bundle } = state;
   const install = pickInstallPackage(bundle, tailscale);
   return (
-    <div className="space-y-4">
+    <div className="flex min-w-0 flex-col gap-3">
       {bundle.installTailscale && (
-        <Label className="w-fit cursor-pointer gap-2 py-2">
-          <Checkbox checked={tailscale} onCheckedChange={setTailscale} className="motion-reduce:transition-none" />
-          使用 Tailscale 组网
-        </Label>
+        <Switch label="使用 Tailscale 组网" checked={tailscale} onToggle={() => setTailscale(!tailscale)} />
       )}
-      {tailscale && !bundle.installTailscale && <p role="status" className="text-sm text-muted-foreground">Tailscale 不可用，以下命令将直接连接服务器。</p>}
-      <RunnerInstallPanel key={String(tailscale)} install={install} compact={compact} />
+      {tailscale && !bundle.installTailscale && (
+        <p role="status" className="text-caption text-muted-foreground">Tailscale 不可用，以下命令将直接连接服务器。</p>
+      )}
+      <RunnerInstallPanel key={String(tailscale)} install={install} />
     </div>
   );
 }

@@ -25,7 +25,7 @@ function workspaceStatusView(status: string) {
 export function WorkspaceStatus({ status }: { status: string }) {
   const { label, dot } = workspaceStatusView(status);
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
       <span aria-hidden="true" className={`size-1.5 rounded-full ${dot}`} />
       <span><span className="sr-only">工作区</span>{label}</span>
     </span>

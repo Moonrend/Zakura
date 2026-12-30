@@ -19,6 +19,19 @@ import {
 } from "@/lib/mcp-oauth";
 import type { McpAuthMode, McpToolPermissionState } from "@/lib/mcp-config";
 import { subscribePlatformEvents } from "@/lib/platform-events";
+import { ListSkeleton } from "@/components/plugins/plugin-row-card";
+import {
+  EmptyState,
+  ListGroup,
+  PageHeader,
+  SettingsFooter,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+  switchLabelHidden,
+} from "@/components/settings-shell";
+import { Button } from "@/components/ui/button";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -27,22 +40,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { PluginIconTile } from "@/components/plugins/plugin-row-card";
-import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { PageLoading } from "@/components/ui/progress-linear";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  McpToolIcon,
   ToolExposureSelect,
+  mcpToolHintsText,
+  mcpToolTitle,
   type McpPromptRow,
   type McpResourceRow,
   type McpToolRow,
@@ -88,7 +95,6 @@ import {
   updateSkill,
   type SkillRecord,
 } from "@/lib/skills";
-import { cn } from "@/lib/utils";
 
 type McpInstanceDetail = McpInstanceRecord & {
   containers?: Array<{
@@ -103,8 +109,6 @@ type McpInstanceDetail = McpInstanceRecord & {
   prompts?: McpPromptRow[];
   toolPermissions?: McpToolPermissionState[];
 };
-
-type ManageTab = "settings" | "tools" | "capabilities";
 
 const STDIO_PKG_ITEMS = [
   { value: "npm", label: "npm (npx)" },
@@ -171,11 +175,12 @@ function parseEnvLines(text: string): Record<string, string> {
   return out;
 }
 
-export function McpManageDialog({
+/** The MCP detail page body: header with the enable switch, then 连接, 工具, 资源 and 卸载. */
+export function McpManagePanel({
   instance,
-  open,
+  back,
   autoStartOauth = false,
-  onOpenChange,
+  onUninstalled,
   scope,
   spaceName,
   agentSpaceId,
@@ -186,9 +191,9 @@ export function McpManageDialog({
   onSwitchToSpace,
 }: {
   instance: McpInstanceRecord | null;
-  open: boolean;
+  back: { href: string; label: string };
   autoStartOauth?: boolean;
-  onOpenChange: (open: boolean) => void;
+  onUninstalled: () => void;
   scope: PluginScope;
   spaceName?: string;
   agentSpaceId?: string;
@@ -199,7 +204,6 @@ export function McpManageDialog({
   onSwitchToSpace?: (spaceId: string) => void;
 }) {
   const { confirm } = useConfirmDialog();
-  const [tab, setTab] = useState<ManageTab>("settings");
   const [detail, setDetail] = useState<McpInstanceDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -248,7 +252,6 @@ export function McpManageDialog({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
     void api<{ redirectUri?: string }>("/api/mcp/oauth-redirect-uri")
       .then((res) => {
         if (res.redirectUri) setRedirectUri(res.redirectUri);
@@ -256,7 +259,7 @@ export function McpManageDialog({
       .catch(() => {
         /* ignore */
       });
-  }, [open]);
+  }, []);
 
   const hydrateDrafts = useCallback((src: McpInstanceRecord) => {
     const cfg = src.config ?? {};
@@ -408,20 +411,19 @@ export function McpManageDialog({
   );
 
   useEffect(() => {
-    if (!open || !instance) {
+    if (!instance) {
       setDetail(null);
       setContainerLogs(null);
       setLogsOpen(false);
       return;
     }
-    setTab("settings");
     hydrateDrafts(instance);
     void loadDetail(false, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, instId]);
+  }, [instId]);
 
   useEffect(() => {
-    if (!open || !instId) return;
+    if (!instId) return;
     let last = 0;
     return subscribePlatformEvents((ev) => {
       if (
@@ -435,7 +437,7 @@ export function McpManageDialog({
       last = now;
       void loadDetail(true, false);
     });
-  }, [open, instId, loadDetail]);
+  }, [instId, loadDetail]);
 
   const mergedInst: McpInstanceDetail | null = useMemo(() => {
     if (!instance) return null;
@@ -551,7 +553,6 @@ export function McpManageDialog({
 
   useEffect(() => {
     if (
-      !open ||
       !autoStartOauth ||
       !instId ||
       loadingDetail ||
@@ -562,7 +563,6 @@ export function McpManageDialog({
     setOauthAutoTriedId(instId);
     void handleStartOauth();
   }, [
-    open,
     autoStartOauth,
     instId,
     loadingDetail,
@@ -641,19 +641,6 @@ export function McpManageDialog({
     setBusy("toggle");
     try {
       await toggleMcpInstanceInScope(inst, scope, next);
-      toast.success(
-        scope.kind === "tenant"
-          ? next
-            ? `已启用 ${inst.name}`
-            : `已停用 ${inst.name}`
-          : scope.kind === "space"
-            ? next
-              ? `已在本空间启用 ${inst.name}`
-              : `已在本空间停用 ${inst.name}`
-            : next
-              ? `已在本 Agent 启用 ${inst.name}`
-              : `已在本 Agent 停用 ${inst.name}`,
-      );
       await loadDetail(true, false);
       onChanged();
     } catch (err) {
@@ -895,8 +882,7 @@ export function McpManageDialog({
     try {
       await deleteMcpInstance(inst.id);
       toast.success(`已卸载 ${inst.name}`);
-      onOpenChange(false);
-      onChanged();
+      onUninstalled();
     } catch (err) {
       toast.error(safeConnectionText(err));
     } finally {
@@ -911,278 +897,330 @@ export function McpManageDialog({
   );
   const needsOauth = isRemote && authModeDraft === "oauth" && (!hasSavedToken || authErr);
   const enableLabel = scope.kind === "tenant" ? "团队启用" : scope.kind === "space" ? "本空间启用" : "本 Agent 启用";
-  const tabs: Array<{ id: ManageTab; label: string }> = [
-    { id: "settings", label: "连接" },
-    { id: "tools", label: "工具" },
-  ];
-  if (resources.length || prompts.length) tabs.push({ id: "capabilities", label: "资源" });
-
+  const ownerText = installScope === "tenant" ? "由团队管理" : installScope === "space" ? `由${resolvedSpaceLabel}管理` : "由所属 Agent 管理";
+  const kindText = isRemote ? "远程 MCP 服务" : "Stdio MCP 服务";
+  const inputClass = "w-72 max-w-full";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex min-w-0 flex-col gap-0 overflow-y-auto p-0 sm:max-w-2xl [overflow-wrap:anywhere]">
-        <DialogHeader className="max-h-[30dvh] shrink-0 flex-row flex-wrap items-center justify-between gap-3 overflow-y-auto px-4 pt-4 pr-12 sm:px-6 sm:pt-6 sm:pr-14">
-          <DialogTitle className="flex min-w-0 items-center gap-3 text-xl leading-tight font-normal">
-            <PluginIconTile category="mcp" title={inst.name} homepage={curated?.docsUrl ?? curated?.mcpUrl} />
-            {inst.name}
-          </DialogTitle>
-          <label className="flex items-center gap-2">
-            {enableLabel}
-            <Switch aria-label={enableLabel} checked={effectiveEnabled} disabled={busy !== null || loadingDetail}
-              onCheckedChange={(next) => void handleMasterToggle(next)} />
-          </label>
-        </DialogHeader>
-        <div className="mx-4 mt-3 flex shrink-0 flex-wrap items-center gap-1 rounded-xl bg-muted/60 p-1 sm:mx-6">
-          {tabs.map((item) => (
-            <button key={item.id} type="button" aria-pressed={tab === item.id}
-              onClick={() => setTab(item.id)}
-              className={cn("rounded-lg px-3 py-2 transition-colors ease-fluid active:bg-active focus-visible:ring-2 focus-visible:ring-ring", tab === item.id
-                ? "bg-popover font-medium text-foreground shadow-surface-1"
-                : "text-muted-foreground hover:bg-hover hover:text-foreground")}>
-              {item.label}
-            </button>
-          ))}
-          {tab === "tools" && !loadError ? (
-            <Button className="ml-auto" variant="ghost" disabled={loadingDetail || busy !== null}
-              onClick={() => void loadDetail(false, false)}>{loadingDetail ? "刷新中…" : "刷新"}</Button>
+    <>
+      <PageHeader
+        back={back}
+        title={inst.name}
+        description={ownedByCurrentScope ? kindText : `${kindText}，${ownerText}`}
+        actions={
+          <Switch
+            label={enableLabel}
+            checked={effectiveEnabled}
+            disabled={busy !== null || loadingDetail}
+            onToggle={() => void handleMasterToggle(!effectiveEnabled)}
+          />
+        }
+      />
+
+      {loadError ? (
+        <SettingsLoadError label="服务设置" error={loadError} onRetry={() => void loadDetail(false, !detail)} />
+      ) : inst.lastError ? (
+        <McpConnectionError error={inst.lastError} secrets={[apiKeyDraft, oauthClientSecretDraft]} />
+      ) : hasMcpError(inst) ? (
+        <p role="alert" className="text-body text-destructive">连接失败，请检查{isRemote ? "服务地址和认证方式" : "启动命令和日志"}。</p>
+      ) : null}
+
+      {!ownedByCurrentScope ? (
+        <SettingsSection title="连接">
+          <SettingsRow label="管理方" description="连接设置只能在管理它的范围中修改。">
+            {installScope === "tenant" ? (
+              <Button variant="secondary" size="compact" onClick={onSwitchToTenant}>团队设置</Button>
+            ) : installScope === "space" && resolvedOwnerSpaceId && onSwitchToSpace ? (
+              <Button variant="secondary" size="compact" onClick={() => onSwitchToSpace(resolvedOwnerSpaceId)}>空间设置</Button>
+            ) : (
+              <span className="text-body text-muted-foreground">{ownerText}</span>
+            )}
+          </SettingsRow>
+          {isRemote && endpoint ? (
+            <SettingsRow label="服务地址">
+              <span className="text-body text-muted-foreground wrap-anywhere">{safeConnectionText(endpoint)}</span>
+            </SettingsRow>
           ) : null}
-        </div>
-        <div key={tab} className="min-h-20 space-y-4 overflow-y-auto motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 px-4 py-4 sm:px-6">
-          {loadError ? (
-            <div role="alert" className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0">{loadError}</span>
-              <Button variant="outline" disabled={loadingDetail} onClick={() => void loadDetail(false, !detail)}>重试</Button>
-            </div>
+          {descriptionDraft ? (
+            <SettingsRow label="服务简介" description={descriptionDraft} />
           ) : null}
-          {tab === "settings" ? (
-            <>
-              {inst.lastError ? (
-                <McpConnectionError error={inst.lastError} secrets={[apiKeyDraft, oauthClientSecretDraft]} />
-              ) : hasMcpError(inst) ? (
-                <p role="alert" className="text-destructive">连接失败，请检查{isRemote ? "服务地址和认证方式" : "启动命令和日志"}。</p>
-              ) : null}
-              {!ownedByCurrentScope ? (
-                <>
-                  <p className="text-muted-foreground">
-                    {installScope === "tenant" ? "由团队管理" : installScope === "space" ? `由${resolvedSpaceLabel}管理` : "由所属 Agent 管理"}
-                  </p>
-                  {isRemote && endpoint ? <p>{safeConnectionText(endpoint)}</p> : null}
-                  {descriptionDraft ? <p className="whitespace-pre-wrap">{descriptionDraft}</p> : null}
-                </>
+        </SettingsSection>
+      ) : (
+        <form
+          className="min-w-0"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!canSave) return;
+            if (needsOauth) void handleStartOauth();
+            else void handleSaveSettings(true);
+          }}
+        >
+          <fieldset className="flex min-w-0 flex-col gap-3" disabled={!canEdit}>
+            <SettingsSection title="连接">
+              <SettingsRow label="服务名称" htmlFor="mcp-name" description="在插件列表中显示的名字。">
+                <Input id="mcp-name" className={inputClass} value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} />
+              </SettingsRow>
+              {isRemote ? (
+                <SettingsRow label="服务地址" htmlFor="mcp-url" description="MCP 服务的 HTTP 地址。">
+                  <Input
+                    id="mcp-url"
+                    className={inputClass}
+                    value={urlDraft}
+                    autoComplete="off"
+                    spellCheck={false}
+                    type={safeConnectionText(urlDraft) !== urlDraft ? "password" : "text"}
+                    placeholder={savedPrivateUrl ? `${safeConnectionText(savedPrivateUrl)}（留空不变）` : "https://mcp.example.com/mcp"}
+                    onChange={(e) => setUrlDraft(e.target.value)}
+                  />
+                </SettingsRow>
               ) : (
                 <>
-                  <fieldset className="min-w-0 space-y-4" disabled={!canEdit}>
-                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-                      <label className="block min-w-0 space-y-1">服务名称
-                        <Input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} />
-                      </label>
-                      {isRemote ? (
-                        <label className="block min-w-0 space-y-1">服务地址
-                          <Input value={urlDraft} autoComplete="off" type={safeConnectionText(urlDraft) !== urlDraft ? "password" : "text"}
-                            placeholder={savedPrivateUrl ? `${safeConnectionText(savedPrivateUrl)}（留空不变）` : "https://mcp.example.com/mcp"}
-                            onChange={(e) => setUrlDraft(e.target.value)} />
-                        </label>
-                      ) : (
-                        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-3">
-                          <label className="block min-w-0 space-y-1">启动命令
-                            <Input value={commandDraft} onChange={(e) => setCommandDraft(e.target.value)} />
-                          </label>
-                          <div className="space-y-1">
-                            <span>运行器</span>
-                            <Select value={packageManagerDraft} items={STDIO_PKG_ITEMS} disabled={!canEdit}
-                              onValueChange={(next) => { if (next) setPackageManagerDraft(next); }}>
-                              <SelectTrigger className="w-full" aria-label="运行器"><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                {STDIO_PKG_ITEMS.map((item) => (
-                                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    {isRemote ? (
-                      <>
-                        <McpAuthFields
-                          modes={["apiKey", "oauth", "none"]}
-                          mode={authModeDraft}
-                          onModeChange={setAuthModeDraft}
-                          disabled={!canEdit}
-                          hint={providerHint}
-                          apiKey={apiKeyDraft}
-                          hasKey={hasSavedToken}
-                          onKeyChange={setApiKeyDraft}
-                          header={headerPreset}
-                          onHeaderChange={setHeaderPreset}
-                          customHeader={customHeaderDraft}
-                          onCustomHeaderChange={setCustomHeaderDraft}
-                          ownClient={showByoOauth}
-                          onOwnClientChange={setShowByoOauth}
-                          redirectUri={redirectUri}
-                          clientId={oauthClientIdDraft}
-                          onClientIdChange={setOauthClientIdDraft}
-                          clientSecret={oauthClientSecretDraft}
-                          onClientSecretChange={setOauthClientSecretDraft}
-                          hasClientSecret={inst.credentialStatus?.hasClientSecret}
-                        />
+                  <SettingsRow label="启动命令" htmlFor="mcp-command" description="在空间服务器的容器中运行。">
+                    <Input id="mcp-command" className={inputClass} value={commandDraft} spellCheck={false} onChange={(e) => setCommandDraft(e.target.value)} />
+                  </SettingsRow>
+                  <SettingsRow label="运行器" description="用哪种包管理器启动命令。">
+                    <Select value={packageManagerDraft} disabled={!canEdit} onValueChange={setPackageManagerDraft}>
+                      <SelectTrigger aria-label="运行器" className="w-56" placeholder="选择运行器" />
+                      <SelectContent>
+                        {STDIO_PKG_ITEMS.map((item, index) => (
+                          <SelectItem key={item.value} index={index} value={item.value}>{item.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </SettingsRow>
+                  <SettingsRow label="命令参数" htmlFor="mcp-args" description="每行一项。" stacked>
+                    <Textarea
+                      id="mcp-args"
+                      rows={2}
+                      className="font-mono"
+                      value={argsDraft}
+                      spellCheck={false}
+                      placeholder={savedPrivateArgs ? "已保存敏感参数，留空不变" : undefined}
+                      onChange={(e) => setArgsDraft(e.target.value)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    label="环境变量"
+                    htmlFor="mcp-env"
+                    description={savedEnvKeys.length ? `每行一项 KEY=VALUE。已保存：${savedEnvKeys.join("、")}` : "每行一项 KEY=VALUE。"}
+                    stacked
+                  >
+                    <Textarea
+                      id="mcp-env"
+                      rows={2}
+                      className="font-mono"
+                      value={envDraft}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={savedEnvKeys.length ? "留空不变" : undefined}
+                      onChange={(e) => setEnvDraft(e.target.value)}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label="工作目录" htmlFor="mcp-workdir">
+                    <Input id="mcp-workdir" className={inputClass} value={workingDirDraft} placeholder="/data" onChange={(e) => setWorkingDirDraft(e.target.value)} />
+                  </SettingsRow>
+                  <SettingsRow label="容器镜像" htmlFor="mcp-image" description="可选。留空使用默认镜像。">
+                    <Input id="mcp-image" className={inputClass} value={bridgeImageDraft} spellCheck={false} onChange={(e) => setBridgeImageDraft(e.target.value)} />
+                  </SettingsRow>
+                </>
+              )}
+              {isRemote ? (
+                <SettingsRow label="认证" description="服务要求的登录方式。" stacked>
+                  <div className="flex w-full min-w-0 flex-col gap-3">
+                    <McpAuthFields
+                      modes={["apiKey", "oauth", "none"]}
+                      mode={authModeDraft}
+                      onModeChange={setAuthModeDraft}
+                      disabled={!canEdit}
+                      hint={providerHint}
+                      apiKey={apiKeyDraft}
+                      hasKey={hasSavedToken}
+                      onKeyChange={setApiKeyDraft}
+                      header={headerPreset}
+                      onHeaderChange={setHeaderPreset}
+                      customHeader={customHeaderDraft}
+                      onCustomHeaderChange={setCustomHeaderDraft}
+                      ownClient={showByoOauth}
+                      onOwnClientChange={setShowByoOauth}
+                      redirectUri={redirectUri}
+                      clientId={oauthClientIdDraft}
+                      onClientIdChange={setOauthClientIdDraft}
+                      clientSecret={oauthClientSecretDraft}
+                      onClientSecretChange={setOauthClientSecretDraft}
+                      hasClientSecret={inst.credentialStatus?.hasClientSecret}
+                    />
+                    {(authModeDraft === "oauth" && !needsOauth) ||
+                    (curated?.docsUrl && (authModeDraft !== "apiKey" || providerHint.keyPortalUrl !== curated.docsUrl)) ? (
+                      <div className="flex flex-wrap items-center gap-3">
                         {authModeDraft === "oauth" && !needsOauth ? (
-                          <Button variant="outline" disabled={!canEdit} onClick={() => void handleStartOauth()}>
-                            {busy === "oauth" ? "等待授权…" : "重新授权"}
+                          <Button type="button" variant="secondary" size="compact" loading={busy === "oauth"} disabled={!canEdit} onClick={() => void handleStartOauth()}>
+                            重新授权
                           </Button>
                         ) : null}
                         {curated?.docsUrl && (authModeDraft !== "apiKey" || providerHint.keyPortalUrl !== curated.docsUrl) ? (
-                          <a className="inline-block underline underline-offset-4" target="_blank" rel="noreferrer" href={curated.docsUrl}>接入文档</a>
+                          <a className="text-body underline underline-offset-4" target="_blank" rel="noreferrer" href={curated.docsUrl}>接入文档</a>
                         ) : null}
-                      </>
-                    ) : (
-                      <>
-                        <label className="block space-y-1">命令参数（每行一项）
-                          <Textarea rows={2} value={argsDraft} spellCheck={false}
-                            placeholder={savedPrivateArgs ? "已保存敏感参数，留空不变" : undefined}
-                            onChange={(e) => setArgsDraft(e.target.value)} />
-                        </label>
-                        <label className="block space-y-1">环境变量（每行一项 KEY=VALUE）
-                          {savedEnvKeys.length ? (
-                            <span className="block text-muted-foreground">已保存：{savedEnvKeys.join("、")}</span>
-                          ) : null}
-                          <Textarea rows={2} value={envDraft} autoComplete="off" spellCheck={false}
-                            placeholder={savedEnvKeys.length ? "留空不变" : undefined}
-                            onChange={(e) => setEnvDraft(e.target.value)} />
-                        </label>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <label className="block min-w-0 space-y-1">工作目录
-                            <Input value={workingDirDraft} placeholder="/data" onChange={(e) => setWorkingDirDraft(e.target.value)} />
-                          </label>
-                          <label className="block min-w-0 space-y-1">容器镜像（选填）
-                            <Input value={bridgeImageDraft} onChange={(e) => setBridgeImageDraft(e.target.value)} />
-                          </label>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {activeContainer ? (
-                            <Button variant="outline" disabled={!canEdit} onClick={() => void handleLoadLogs(activeContainer.id)}>
-                              {busy === "logs" ? "读取中…" : logsOpen ? "刷新日志" : "查看日志"}
-                            </Button>
-                          ) : null}
-                          <Button variant="outline" disabled={!canEdit} onClick={() => void handleRebuildStdio()}>
-                            {busy === "rebuild" ? "重建中…" : "重建容器"}
-                          </Button>
-                        </div>
-                        {logsOpen && containerLogs !== null ? (
-                          <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-sm">{safeConnectionText(containerLogs)}</pre>
-                        ) : null}
-                      </>
-                    )}
-                    <div className="grid items-end gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-                      <label className="block min-w-0 space-y-1">服务简介
-                        <Input value={descriptionDraft} onChange={(e) => setDescriptionDraft(e.target.value)} />
-                      </label>
-                      <div className="space-y-1">
-                        <p>工具默认展示方式</p>
-                        <ToolExposureSelect value={exposureDraft} disabled={!canEdit} label="工具默认展示方式" onChange={setExposureDraft} />
                       </div>
-                    </div>
-                  </fieldset>
-                </>
-              )}
-            </>
-          ) : tab === "tools" ? (
-            <>
-              {inst.toolPermissions?.length ? (
-                <McpToolPermissionsPanel rules={inst.toolPermissions} disabled={!canEdit}
-                  onChange={(ruleId, enabled) => void handleSetToolPermissionRule(ruleId, enabled)} />
+                    ) : null}
+                  </div>
+                </SettingsRow>
               ) : null}
-              {tools.length === 0 && loadError ? null : tools.length === 0 ? (
-                <p role="status" className="text-muted-foreground">
-                  {loadingDetail ? "正在加载工具…" : runtimeActive ? "暂无可用工具" : "启用服务后可查看工具。"}
-                </p>
+              <SettingsRow label="服务简介" htmlFor="mcp-description" description="告诉 Agent 这个服务适合做什么。">
+                <Input id="mcp-description" className={inputClass} value={descriptionDraft} onChange={(e) => setDescriptionDraft(e.target.value)} />
+              </SettingsRow>
+              <SettingsRow label="工具默认展示方式" description="单个工具可以在下方单独设置。">
+                <ToolExposureSelect value={exposureDraft} disabled={!canEdit} label="工具默认展示方式" onChange={setExposureDraft} />
+              </SettingsRow>
+            </SettingsSection>
+            <SettingsFooter>
+              {needsOauth || !effectiveEnabled ? (
+                <Button type="button" variant="secondary" disabled={!canSave} loading={busy === "save"} onClick={() => void handleSaveSettings(false)}>
+                  保存
+                </Button>
+              ) : null}
+              {needsOauth ? (
+                <Button type="submit" disabled={!canSave} loading={busy === "oauth"}>授权并启用</Button>
               ) : (
-                <ul className="space-y-1">
-                  {tools.map((tool) => {
-                    const localName = tool.localName ?? tool.qualifiedName;
-                    return (
-                      <li key={tool.qualifiedName} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
-                        <div className="min-w-0 flex-1 basis-52">
-                          <p>{localName}</p>
-                          {tool.description ? <p className="mt-1 text-muted-foreground">{tool.description}</p> : null}
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <ToolExposureSelect value={exposureOfTool(tool)} disabled={!canEdit}
-                            label={`${localName} 展示方式`} onChange={(val) => {
-                              const prev = (inst.config?.toolExposure as Record<string, unknown> | undefined) ?? {};
-                              void handlePatchQuickConfig({ toolExposure: { ...prev, [localName]: val } });
-                            }} />
-                          <Switch checked={isToolPermitted(tool)} disabled={!canEdit} aria-label={`允许调用 ${localName}`}
-                            onCheckedChange={(on) => void handleSetToolPermissionRule(localName, on)} />
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                // While the service runs, saving always reconnects so the new settings take effect.
+                <Button type="submit" disabled={!canSave} loading={busy === "save-start"}>
+                  {effectiveEnabled ? "保存" : "保存并启用"}
+                </Button>
               )}
-            </>
+            </SettingsFooter>
+          </fieldset>
+        </form>
+      )}
+
+      {!isRemote && ownedByCurrentScope ? (
+        <SettingsSection title="容器">
+          {activeContainer ? (
+            <SettingsRow label="日志" description="容器最近的输出。">
+              <Button variant="secondary" size="compact" loading={busy === "logs"} disabled={!canEdit && busy !== "logs"} onClick={() => void handleLoadLogs(activeContainer.id)}>
+                {logsOpen ? "刷新日志" : "查看日志"}
+              </Button>
+            </SettingsRow>
+          ) : null}
+          {logsOpen && containerLogs !== null ? (
+            <pre className="max-h-64 overflow-auto font-mono text-caption whitespace-pre-wrap wrap-anywhere">{safeConnectionText(containerLogs)}</pre>
+          ) : null}
+          <SettingsRow label="重建容器" description="拉取镜像并重新启动，用于修复卡住的服务。">
+            <Button variant="secondary" size="compact" loading={busy === "rebuild"} disabled={!canEdit && busy !== "rebuild"} onClick={() => void handleRebuildStdio()}>
+              重建容器
+            </Button>
+          </SettingsRow>
+        </SettingsSection>
+      ) : null}
+
+      {inst.toolPermissions?.length ? (
+        <McpToolPermissionsPanel
+          rules={inst.toolPermissions}
+          tools={tools}
+          disabled={!canEdit}
+          onChange={(ruleId, enabled) => void handleSetToolPermissionRule(ruleId, enabled)}
+        />
+      ) : null}
+
+      <SettingsSection
+        title="工具"
+        description="每个工具的展示方式，以及是否允许调用。"
+        action={!loadError ? (
+          <Button variant="secondary" size="compact" loading={loadingDetail} disabled={busy !== null} onClick={() => void loadDetail(false, false)}>
+            刷新
+          </Button>
+        ) : undefined}
+        plain={tools.length === 0}
+      >
+        {tools.length === 0 ? (
+          loadError ? null : loadingDetail ? (
+            <ListSkeleton rows={3} label="正在加载工具" />
           ) : (
-            <>
-              {resources.length ? (
-                <Card size="sm" className="gap-1 bg-muted/50 px-4 shadow-none">
-                  <h3 className="text-base font-medium">资源</h3>
-                  <ul className="space-y-1">
-                    {resources.map((resource) => (
-                      <li key={resource.uri} className="py-3">
-                        <p>{resource.title || resource.name}</p>
-                        {resource.description ? <p className="mt-1 text-muted-foreground">{resource.description}</p> : null}
-                        <p className="mt-1 text-muted-foreground">{safeConnectionText(resource.uri)}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </Card>
-              ) : null}
-              {prompts.length ? (
-                <Card size="sm" className="gap-1 bg-muted/50 px-4 shadow-none">
-                  <h3 className="text-base font-medium">提示词</h3>
-                  <ul className="space-y-1">
-                    {prompts.map((prompt) => (
-                      <li key={prompt.name} className="py-3">
-                        <p>{prompt.name}</p>
-                        {prompt.description || prompt.title ? <p className="mt-1 text-muted-foreground">{prompt.description || prompt.title}</p> : null}
-                      </li>
-                    ))}
-                  </ul>
-                </Card>
-              ) : null}
-              {!resources.length && !prompts.length ? <p>暂无资源</p> : null}
-            </>
-          )}
-        </div>
-        {tab === "settings" && (ownedByCurrentScope || installScope === "tenant" || (installScope === "space" && resolvedOwnerSpaceId && onSwitchToSpace)) ? (
-          <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end bg-muted/40 px-4 py-3 sm:px-6">
-            {ownedByCurrentScope ? (
-              <>
-                <Button className="mr-auto text-destructive" variant="ghost" disabled={!canEdit} onClick={() => void handleUninstall()}>
-                  {busy === "delete" ? "卸载中…" : "卸载"}
-                </Button>
-                <Button variant="outline" disabled={!canSave} onClick={() => void handleSaveSettings(false)}>
-                  {busy === "save" ? "保存中…" : "保存"}
-                </Button>
-                {needsOauth ? (
-                  <Button disabled={!canSave} onClick={() => void handleStartOauth()}>
-                    {busy === "oauth" ? "等待授权…" : "授权并启用"}
-                  </Button>
-                ) : (
-                  <Button disabled={!canSave} onClick={() => void handleSaveSettings(true)}>
-                    {busy === "save-start" ? "连接中…" : effectiveEnabled ? "保存并重连" : "保存并启用"}
-                  </Button>
-                )}
-              </>
-            ) : installScope === "tenant" ? (
-              <Button variant="outline" onClick={() => { onOpenChange(false); onSwitchToTenant(); }}>前往团队设置</Button>
-            ) : installScope === "space" && resolvedOwnerSpaceId && onSwitchToSpace ? (
-              <Button variant="outline" onClick={() => { onOpenChange(false); onSwitchToSpace(resolvedOwnerSpaceId); }}>前往空间设置</Button>
-            ) : null}
-          </DialogFooter>
-        ) : null}
-      </DialogContent>
-    </Dialog>
+            <ListGroup>
+              <EmptyState title={runtimeActive ? "这个服务没有提供工具" : "启用服务后可以查看工具"} />
+            </ListGroup>
+          )
+        ) : (
+          tools.map((tool) => {
+            const localName = tool.localName ?? tool.qualifiedName;
+            const permitted = isToolPermitted(tool);
+            const title = mcpToolTitle(tool);
+            const hints = mcpToolHintsText(tool.annotations);
+            return (
+              <SettingsRow
+                key={tool.qualifiedName}
+                label={
+                  <span className="flex min-w-0 items-center gap-2">
+                    <McpToolIcon tool={tool} />
+                    {title ? <span className="truncate">{title}</span> : <span className="truncate font-mono">{localName}</span>}
+                  </span>
+                }
+                description={title || tool.description || hints ? (
+                  <>
+                    {title ? <span className="block font-mono wrap-anywhere">{localName}</span> : null}
+                    {tool.description ? <span className="block">{tool.description}</span> : null}
+                    {hints ? <span className="block">{hints}</span> : null}
+                  </>
+                ) : undefined}
+              >
+                <ToolExposureSelect
+                  value={exposureOfTool(tool)}
+                  disabled={!canEdit}
+                  label={`${localName} 展示方式`}
+                  onChange={(val) => {
+                    const prev = (inst.config?.toolExposure as Record<string, unknown> | undefined) ?? {};
+                    void handlePatchQuickConfig({ toolExposure: { ...prev, [localName]: val } });
+                  }}
+                />
+                <Switch
+                  label={`允许调用 ${localName}`}
+                  className={switchLabelHidden}
+                  checked={permitted}
+                  disabled={!canEdit}
+                  onToggle={() => void handleSetToolPermissionRule(localName, !permitted)}
+                />
+              </SettingsRow>
+            );
+          })
+        )}
+      </SettingsSection>
+
+      {resources.length ? (
+        <SettingsSection title="资源">
+          {resources.map((resource) => (
+            <SettingsRow
+              key={resource.uri}
+              label={resource.title || resource.name}
+              description={
+                <>
+                  {resource.description ? <span className="block">{resource.description}</span> : null}
+                  <span className="block font-mono wrap-anywhere">{safeConnectionText(resource.uri)}</span>
+                </>
+              }
+            />
+          ))}
+        </SettingsSection>
+      ) : null}
+
+      {prompts.length ? (
+        <SettingsSection title="提示词">
+          {prompts.map((prompt) => (
+            <SettingsRow key={prompt.name} label={prompt.name} description={prompt.description || prompt.title} />
+          ))}
+        </SettingsSection>
+      ) : null}
+
+      {ownedByCurrentScope ? (
+        <SettingsSection title="卸载">
+          <SettingsRow
+            label="卸载服务"
+            description={installScope === "tenant" ? "从团队及所有空间和 Agent 中移除。" : "移除服务及其运行实例。"}
+          >
+            <Button variant="destructive" loading={busy === "delete"} disabled={!canEdit && busy !== "delete"} onClick={() => void handleUninstall()}>
+              卸载服务
+            </Button>
+          </SettingsRow>
+        </SettingsSection>
+      ) : null}
+    </>
   );
 }
 
@@ -1417,56 +1455,80 @@ export function SkillManageDialog({
   }
 
   const enableLabel = scope.kind === "tenant" ? "团队默认启用" : scope.kind === "space" ? "本空间启用" : "本 Agent 启用";
-  const owner = isBuiltin ? "内置技能" : ownedByCurrentScope ? "" : isTenantInstalled ? "团队" : resolvedSpaceLabel;
-  const source = [owner, sourceLabel && safeConnectionText(sourceLabel)].filter(Boolean).join(" · ");
+  const owner = isBuiltin ? "内置技能" : ownedByCurrentScope ? "" : isTenantInstalled ? "由团队管理" : `由${resolvedSpaceLabel}管理`;
+  const sourceText = sourceLabel ? safeConnectionText(sourceLabel) : "";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 grid-cols-1 overflow-y-auto p-4 sm:max-w-2xl sm:p-6 [overflow-wrap:anywhere]">
-        <DialogHeader className="gap-1 pr-8">
-          <DialogTitle className="flex items-center gap-3 text-xl leading-tight font-normal">
-            <PluginIconTile category="skills" title={current.title || current.name} />
-            {current.title || current.name}
-          </DialogTitle>
-          {source ? <DialogDescription>{source}</DialogDescription> : null}
-        </DialogHeader>
-        <Card size="sm" className="flex-row flex-wrap items-center gap-x-5 gap-y-3 bg-muted/50 px-4 shadow-none">
-          <label className="flex items-center gap-2">
-            <Switch aria-label={enableLabel} checked={enabledLocal} disabled={busy !== null}
-              onCheckedChange={(next) => void toggleEnabled(next)} />
-            {enableLabel}
-          </label>
-          {canRemoveInCurrentScope ? (
-            <>
-              <label className="flex items-center gap-2">
-                <Switch aria-label="自动更新" checked={autoUpdateLocal} disabled={busy !== null}
-                  onCheckedChange={(next) => void toggleAutoUpdate(next)} />
-                自动更新
-              </label>
-              <Button variant="outline" disabled={busy !== null} onClick={() => void handleUpdateNow()}>
-                {busy === "update" ? "更新中…" : "检查更新"}
-              </Button>
-              <Button className="ml-auto text-destructive" variant="ghost" disabled={busy !== null} onClick={() => void handleRemove()}>
-                {busy === "delete" ? "移除中…" : "移除技能"}
-              </Button>
-            </>
-          ) : isTenantInstalled && scope.kind !== "tenant" ? (
-            <Button variant="outline" onClick={() => { onOpenChange(false); onSwitchToTenant(); }}>前往团队设置</Button>
-          ) : isSpaceInstalled && scope.kind === "agent" && agentSpaceId && onSwitchToSpace ? (
-            <Button variant="outline" onClick={() => { onOpenChange(false); onSwitchToSpace(agentSpaceId); }}>前往空间设置</Button>
+      <DialogContent size="xl" className="flex max-h-[85dvh] min-w-0 flex-col wrap-anywhere">
+        <DialogHeader>
+          <DialogTitle>{current.title || current.name}</DialogTitle>
+          {owner || sourceText ? (
+            <DialogDescription>
+              {owner}
+              {owner && sourceText ? "，来源 " : sourceText ? "来源 " : ""}
+              {sourceText ? <span className="font-mono">{sourceText}</span> : null}
+            </DialogDescription>
           ) : null}
-        </Card>
-        {current.description ? <p className="whitespace-pre-wrap text-muted-foreground">{current.description}</p> : null}
-        {loadingMd ? (
-          <p role="status" className="text-muted-foreground">正在加载技能说明…</p>
-        ) : mdFailed ? (
-          <div role="alert" className="flex flex-wrap items-center gap-3">
-            技能说明加载失败
-            <Button variant="outline" onClick={() => void loadMarkdown()}>重试</Button>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
+          <div className="flex flex-col [&>*:not(:first-child)]:border-t [&>*:not(:first-child)]:border-border">
+            <SettingsRow label={enableLabel} description="停用后 Agent 不再使用这个技能。">
+              <Switch
+                label={enableLabel}
+                className={switchLabelHidden}
+                checked={enabledLocal}
+                disabled={busy !== null}
+                onToggle={() => void toggleEnabled(!enabledLocal)}
+              />
+            </SettingsRow>
+            {canRemoveInCurrentScope ? (
+              <>
+                <SettingsRow label="自动更新" description="来源有新版本时自动更新。">
+                  <Switch
+                    label="自动更新"
+                    className={switchLabelHidden}
+                    checked={autoUpdateLocal}
+                    disabled={busy !== null}
+                    onToggle={() => void toggleAutoUpdate(!autoUpdateLocal)}
+                  />
+                </SettingsRow>
+                <SettingsRow label="检查更新" description="立即从来源拉取最新版本。">
+                  <Button variant="secondary" size="compact" loading={busy === "update"} disabled={busy !== null && busy !== "update"} onClick={() => void handleUpdateNow()}>
+                    检查更新
+                  </Button>
+                </SettingsRow>
+              </>
+            ) : isTenantInstalled && scope.kind !== "tenant" ? (
+              <SettingsRow label="更新与移除" description="这个技能由团队安装，在团队设置中管理。">
+                <Button variant="secondary" size="compact" onClick={() => { onOpenChange(false); onSwitchToTenant(); }}>团队设置</Button>
+              </SettingsRow>
+            ) : isSpaceInstalled && scope.kind === "agent" && agentSpaceId && onSwitchToSpace ? (
+              <SettingsRow label="更新与移除" description="这个技能由空间安装，在空间设置中管理。">
+                <Button variant="secondary" size="compact" onClick={() => { onOpenChange(false); onSwitchToSpace(agentSpaceId); }}>空间设置</Button>
+              </SettingsRow>
+            ) : null}
           </div>
-        ) : markdown ? (
-          <div className="min-w-0 overflow-x-auto"><SkillMarkdown content={markdown} /></div>
-        ) : !current.description ? <p className="text-muted-foreground">暂无技能说明</p> : null}
+          {current.description ? <p className="text-body whitespace-pre-wrap text-muted-foreground">{current.description}</p> : null}
+          {loadingMd ? (
+            <PageLoading rows={5} />
+          ) : mdFailed ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-body">
+              <span className="text-destructive">技能说明加载失败。</span>
+              <Button variant="secondary" size="compact" onClick={() => void loadMarkdown()}>重试</Button>
+            </div>
+          ) : markdown ? (
+            <div className="min-w-0 overflow-x-auto"><SkillMarkdown content={markdown} /></div>
+          ) : !current.description ? <p className="text-body text-muted-foreground">暂无技能说明。</p> : null}
+        </div>
+        <DialogFooter>
+          {canRemoveInCurrentScope ? (
+            <Button className="mr-auto" variant="destructive" loading={busy === "delete"} disabled={busy !== null && busy !== "delete"} onClick={() => void handleRemove()}>
+              移除技能
+            </Button>
+          ) : null}
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>关闭</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

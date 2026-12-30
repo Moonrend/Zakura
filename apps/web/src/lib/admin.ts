@@ -131,6 +131,18 @@ export function unsuspendTenant(tenantId: string) {
   );
 }
 
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function runnerStatusLabel(status: string): string {
+  return status === "online" ? "在线" : status === "offline" ? "离线" : status;
+}
+
+export function memberStatusLabel(status: string): string {
+  return status === "active" ? "正常" : status;
+}
+
 export const ROLE_LABEL: Record<string, string> = {
   owner: "所有者",
   admin: "管理员",

@@ -1,25 +1,25 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { Clock, Download, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, getSession } from "@/lib/api";
 import { useMe } from "@/components/me-context";
-import { SettingsHeader } from "@/components/settings-shell";
-import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  PageHeader,
+  PageShell,
+  SettingsFooter,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+  tableGroupClass,
+} from "@/components/settings-shell";
+import { Button } from "@/components/ui/button";
+import { ListToolbar } from "@/components/ui/data-table";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 type Item = {
   id: string;
@@ -32,11 +32,21 @@ type Item = {
   createdAt: string;
 };
 
+const tableBox =
+  tableGroupClass;
+
 function actorLabel(row: Item, currentUser?: string) {
   const type = row.actor?.type ?? row.actorType;
   const id = row.actor?.id ?? row.actorId;
   if (type === "user" && id) {
-    return <Link className="underline underline-offset-4" href={`/dashboard/people/${encodeURIComponent(id)}`}>{id === currentUser ? "我" : "查看成员"}</Link>;
+    return (
+      <Link
+        className="text-foreground underline decoration-foreground/25 underline-offset-[3px] hover:decoration-foreground"
+        href={`/dashboard/people/${encodeURIComponent(id)}`}
+      >
+        {id === currentUser ? "我" : "查看成员"}
+      </Link>
+    );
   }
   return type === "system" ? "系统" : type === "api_key" ? "API 密钥" : type || "—";
 }
@@ -46,10 +56,11 @@ export default function AuditSettingsPage() {
   const admin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
   const [items, setItems] = useState<Item[]>([]);
   const [action, setAction] = useState("");
-  const [retentionDays, setRetentionDays] = useState(365);
-  const [retentionOpen, setRetentionOpen] = useState(false);
-  const [draftRetention, setDraftRetention] = useState("365");
+  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [draftRetention, setDraftRetention] = useState("");
+  const retentionLoaded = useRef(false);
   const [savingRetention, setSavingRetention] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [filter, setFilter] = useState("");
@@ -67,6 +78,10 @@ export default function AuditSettingsPage() {
       if (!active) return;
       setItems(res.items);
       setRetentionDays(res.retentionDays);
+      if (!retentionLoaded.current) {
+        retentionLoaded.current = true;
+        setDraftRetention(String(res.retentionDays));
+      }
     }).catch((err) => {
       if (active) setError(err instanceof Error ? err.message : String(err));
     }).finally(() => {
@@ -77,6 +92,7 @@ export default function AuditSettingsPage() {
 
   const days = Number(draftRetention);
   const validRetention = Number.isInteger(days) && days >= 1 && days <= 3650;
+  const retentionDirty = retentionDays !== null && draftRetention !== String(retentionDays);
 
   async function saveRetention() {
     if (!validRetention || savingRetention) return;
@@ -87,7 +103,7 @@ export default function AuditSettingsPage() {
         json: { retentionDays: days },
       });
       setRetentionDays(res.retentionDays);
-      setRetentionOpen(false);
+      setDraftRetention(String(res.retentionDays));
       toast.success("已保存保留期限");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -96,122 +112,64 @@ export default function AuditSettingsPage() {
     }
   }
 
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      const res = await fetch(
+        apiUrl(`/api/tenant/audit?format=csv${filter ? `&action=${encodeURIComponent(filter)}` : ""}`),
+        { headers: { Authorization: `Bearer ${getSession() ?? ""}` } },
+      );
+      if (!res.ok) throw new Error("导出失败");
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "audit.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("导出失败，请重试");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   if (!admin) {
     return (
-      <div className="settings-page">
-        <SettingsHeader title="审计日志" description="仅管理员可查看。" />
-      </div>
+      <PageShell>
+        <PageHeader title="审计日志" description="仅管理员可查看。" />
+      </PageShell>
     );
   }
 
   return (
-    <div className="settings-page">
-      <SettingsHeader
+    <PageShell>
+      <PageHeader
         title="审计日志"
+        description="团队里的登录、配置和权限变更，显示最近 80 条。"
         actions={
-          <>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={loading || !!error}
-              onClick={() => {
-                setDraftRetention(String(retentionDays));
-                setRetentionOpen(true);
-              }}
-            >
-              <Clock className="size-3.5" />
-              {loading || error ? "保留期限" : `保留 ${retentionDays} 天`}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={loading || !!error || action.trim() !== filter}
-              onClick={async () => {
-                try {
-                  const res = await fetch(
-                    apiUrl(`/api/tenant/audit?format=csv${filter ? `&action=${encodeURIComponent(filter)}` : ""}`),
-                    { headers: { Authorization: `Bearer ${getSession() ?? ""}` } },
-                  );
-                  if (!res.ok) throw new Error("导出失败");
-                  const url = URL.createObjectURL(await res.blob());
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = "audit.csv";
-                  a.click();
-                  URL.revokeObjectURL(url);
-                } catch {
-                  toast.error("导出失败，请重试");
-                }
-              }}
-            >
-              <Download className="size-3.5" />
-              导出 CSV
-            </Button>
-          </>
+          <Button
+            variant="secondary"
+            leadingIcon={Download}
+            loading={exporting}
+            disabled={loading || !!error || action.trim() !== filter}
+            onClick={() => void exportCsv()}
+          >
+            导出 CSV
+          </Button>
         }
       />
 
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setFilter(action.trim());
-          setAttempt((value) => value + 1);
-        }}
-      >
-        <Input
-          className="min-w-0 max-w-sm flex-1"
-          aria-label="按动作筛选"
-          placeholder="动作，如 auth.login"
-          value={action}
-          onChange={(event) => setAction(event.target.value)}
-        />
-        <Button type="submit" size="sm">查询</Button>
-      </form>
-      {loading ? <PageLoading /> : error ? <p role="alert" className="text-sm text-destructive">{error}</p> : (
-        <Table data-records>
-          <TableHeader>
-            <TableRow>
-              <TableHead>时间</TableHead>
-              <TableHead>动作</TableHead>
-              <TableHead>操作者</TableHead>
-              <TableHead>IP</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {items.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
-                  暂无匹配的审计事件
-                </TableCell>
-              </TableRow>
-            ) : (
-              items.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="text-[13px]">{new Date(row.createdAt).toLocaleString()}</TableCell>
-                  <TableCell data-label="动作" className="font-mono text-[13px]">{row.action}</TableCell>
-                  <TableCell data-label="操作者">{actorLabel(row, me.user?.id)}</TableCell>
-                  <TableCell data-label="IP" className="text-[13px] text-muted-foreground">{(row.actor?.ip ?? row.ip) || "—"}</TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      )}
-
-      <Dialog open={retentionOpen} onOpenChange={setRetentionOpen}>
-        <SettingsDialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>审计日志保留期限</DialogTitle>
-            <DialogDescription>
-              超过保留天数的历史审计事件将自动清理。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="audit-retention-days">保留天数</Label>
+      {retentionDays !== null ? (
+        <SettingsSection title="保留期限">
+          <SettingsRow
+            label="保留天数"
+            description="超过这个天数的事件会自动清理，可填 1 到 3650。"
+            htmlFor="audit-retention-days"
+          >
             <Input
               id="audit-retention-days"
               type="number"
+              className="w-28"
               min={1}
               max={3650}
               value={draftRetention}
@@ -220,20 +178,76 @@ export default function AuditSettingsPage() {
               onChange={(e) => setDraftRetention(e.target.value)}
             />
             {!validRetention ? (
-              <p id="retention-error" role="alert" className="text-sm text-destructive">请输入 1 至 3650 之间的整数。</p>
+              <p id="retention-error" role="alert" className="w-full text-right text-caption text-destructive">
+                请输入 1 至 3650 之间的整数。
+              </p>
             ) : null}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRetentionOpen(false)}>
-              取消
-            </Button>
-            <Button disabled={!validRetention || savingRetention} onClick={() => void saveRetention()}>
-              {savingRetention ? <Loader2 className="animate-spin" /> : null}
+          </SettingsRow>
+          <SettingsFooter>
+            <Button loading={savingRetention} disabled={!retentionDirty || !validRetention} onClick={() => void saveRetention()}>
               保存
             </Button>
-          </DialogFooter>
-        </SettingsDialogContent>
-      </Dialog>
-    </div>
+          </SettingsFooter>
+        </SettingsSection>
+      ) : null}
+
+      <SettingsSection plain title="事件">
+        <div className="flex flex-col gap-3">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              setFilter(action.trim());
+              setAttempt((value) => value + 1);
+            }}
+          >
+            <ListToolbar>
+              <Input
+                size="compact"
+                className="w-64"
+                aria-label="按动作筛选"
+                placeholder="按动作筛选，如 auth.login"
+                value={action}
+                onChange={(event) => setAction(event.target.value)}
+              />
+              <Button type="submit" size="compact" variant="secondary">
+                筛选
+              </Button>
+            </ListToolbar>
+          </form>
+          {error ? (
+            <SettingsLoadError label="审计日志" error={error} onRetry={() => setAttempt((value) => value + 1)} />
+          ) : loading ? (
+            <PageLoading rows={6} />
+          ) : (
+            <div className={tableBox}>
+              <Table size="compact">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-48">时间</TableHead>
+                    <TableHead>动作</TableHead>
+                    <TableHead className="w-32">操作者</TableHead>
+                    <TableHead className="w-40">IP</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.length === 0 ? (
+                    <TableEmpty columns={4} title={filter ? `没有匹配「${filter}」的事件` : "还没有审计事件"} />
+                  ) : (
+                    items.map((row, index) => (
+                      <TableRow key={row.id} index={index}>
+                        <TableCell className="tabular-nums">{new Date(row.createdAt).toLocaleString()}</TableCell>
+                        <TableCell className="font-mono text-foreground">{row.action}</TableCell>
+                        <TableCell>{actorLabel(row, me.user?.id)}</TableCell>
+                        <TableCell className="font-mono">{(row.actor?.ip ?? row.ip) || "—"}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      </SettingsSection>
+    </PageShell>
   );
 }

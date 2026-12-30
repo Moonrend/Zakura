@@ -610,6 +610,10 @@ func TestMFAEnrollmentAndLoginChallenge(t *testing.T) {
 	if !challenge.Required {
 		t.Fatalf("expected login challenge: %s", login.Body.String())
 	}
+	// The enrollment code's time step is spent; sign in with the next one.
+	later := deps.Clock().Add(30 * time.Second)
+	deps.Clock = func() time.Time { return later }
+	code = testTOTP(setup.Secret, deps.Clock())
 	verified := call(t, r, http.MethodPost, "/api/auth/mfa/complete", map[string]any{"ticket": challenge.Ticket, "code": code}, "")
 	if verified.Code != 200 {
 		t.Fatalf("verify: %d %s", verified.Code, verified.Body.String())

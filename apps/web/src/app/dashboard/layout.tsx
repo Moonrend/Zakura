@@ -6,16 +6,11 @@ import { usePathname, useRouter } from "next/navigation";
 import { api, setSession } from "@/lib/api";
 import { MeProvider, type MeInfo } from "@/components/me-context";
 import { AppSidebar } from "@/components/app-sidebar";
-import {
-  DashboardHubSubnav,
-  resolveDashboardHub,
-} from "@/components/dashboard-hub-subnav";
 import { NavigationProgress } from "@/components/navigation-progress";
 import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
-  useSidebar,
 } from "@/components/ui/sidebar";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { ImageUpdateProvider } from "@/components/image-update-status";
@@ -24,12 +19,6 @@ type MeResponse = MeInfo & {
   user?: { id: string; name?: string | null; email?: string; avatarRev?: number };
   tenant: MeInfo["tenant"] & { id?: string; onboardingCompleted?: boolean };
 };
-
-function DashboardContextLabel({ label }: { label: string }) {
-  const { isMobile, open } = useSidebar();
-  if (open && !isMobile) return null;
-  return <span className="ml-auto min-w-0 truncate text-sm text-muted-foreground">{label}</span>;
-}
 
 function shouldForceOnboarding(pathname: string) {
   return (
@@ -103,14 +92,6 @@ export default function DashboardLayout({
     }
   }, [pathname, ready, onboardingCompleted, router]);
 
-  const hub = me
-    ? resolveDashboardHub(pathname, {
-        multiTenant: !!me.multiTenant,
-        role: me.role,
-        isPlatformAdmin: !!me.isPlatformAdmin,
-      })
-    : null;
-
   const settingsView = /^\/dashboard\/(settings|people|keys|platform-services|admin)(?:\/|$)/.test(pathname)
     && !pathname.startsWith("/dashboard/admin/runners");
 
@@ -120,9 +101,9 @@ export default function DashboardLayout({
 
   return (
     <MeProvider value={me}>
-      {/* 镜像更新状态由侧边栏「升级中心」的计数体现，不再用浮层提示条。 */}
+      {/* 镜像更新状态由侧边栏「设备」旁的计数体现，不再用浮层提示条。 */}
       <ImageUpdateProvider>
-        <SidebarProvider className="h-dvh min-h-0">
+        <SidebarProvider peek="hover" className="h-dvh min-h-0">
           <Suspense fallback={null}>
             <NavigationProgress />
           </Suspense>
@@ -132,15 +113,12 @@ export default function DashboardLayout({
             isPlatformAdmin={!!me.isPlatformAdmin}
           />
           <SidebarInset>
-            <header className="shrink-0 pt-1">
-              <div className="mx-auto flex min-h-12 max-w-[var(--content-max)] items-center gap-3 px-4 md:gap-5 md:px-6">
-                <SidebarTrigger aria-label="切换侧栏" className="-ml-2 size-10 rounded-lg" />
-                {hub ? <DashboardHubSubnav hub={hub} /> : null}
-                <DashboardContextLabel label={pathname.startsWith("/dashboard/admin") ? "平台后台" : me.tenant.name} />
-              </div>
+            {/* 子页面导航都在侧栏里；顶栏只在手机上用来打开侧栏。 */}
+            <header className="flex h-12 shrink-0 items-center px-2 md:hidden">
+              <SidebarTrigger aria-label="打开侧栏" />
             </header>
             <div key={pathname} className="scrollbar-subtle min-h-0 flex-1 overflow-auto">
-              <div className="mx-auto max-w-[var(--content-max)] px-4 pt-4 pb-8 md:px-6 md:pt-6 md:pb-12">
+              <div className="mx-auto max-w-[var(--content-max)] px-5 pt-4 pb-16 md:px-10 md:pt-10">
                 {settingsView ? <div className={styles.page}>{children}</div> : children}
               </div>
             </div>

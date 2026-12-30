@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
@@ -30,6 +31,10 @@ import (
 )
 
 const maxMFALoginTicketAttempts = 5
+
+// recoveryCodeCount must stay in sync with migrations.migrateRecoveryCodes,
+// which tells Go-issued sets (10 codes) from legacy Node sets (8) apart.
+const recoveryCodeCount = 10
 
 func (s *Service) verifyUserPassword(ctx context.Context, userID, password string) bool {
 	if password == "" {
@@ -113,9 +118,13 @@ func (s *Service) myMFA(w http.ResponseWriter, r *http.Request) {
 	if emailEnabled {
 		methods = append(methods, "email")
 	}
-	var recoveryRemaining int64
+	var recoveryRemaining, recoveryTotal int64
 	_ = s.gdb(r.Context()).Model(&models.UserRecoveryCode{}).Where("user_id = ? AND used_at IS NULL", p.UserID).Count(&recoveryRemaining).Error
-	httpx.JSON(w, 200, map[string]any{"totp": totpEnabled, "webauthn": len(items) > 0, "email": emailEnabled, "enabled": account.MfaEnabled, "methods": methods, "credentials": items, "policy": policy, "required": policy == "all" || (policy == "admins" && (p.Role == "owner" || p.Role == "admin")), "totpEnabledAt": account.TotpEnabledAt, "emailMfaEnabledAt": account.EmailMfaEnabledAt, "recoveryRemaining": recoveryRemaining, "recoveryTotal": 10})
+	_ = s.gdb(r.Context()).Model(&models.UserRecoveryCode{}).Where("user_id = ?", p.UserID).Count(&recoveryTotal).Error
+	if recoveryTotal == 0 {
+		recoveryTotal = recoveryCodeCount
+	}
+	httpx.JSON(w, 200, map[string]any{"totp": totpEnabled, "webauthn": len(items) > 0, "email": emailEnabled, "enabled": account.MfaEnabled, "methods": methods, "credentials": items, "policy": policy, "required": policy == "all" || (policy == "admins" && (p.Role == "owner" || p.Role == "admin")), "totpEnabledAt": account.TotpEnabledAt, "emailMfaEnabledAt": account.EmailMfaEnabledAt, "recoveryRemaining": recoveryRemaining, "recoveryTotal": recoveryTotal})
 }
 func (s *Service) mfaDecision(ctx context.Context, userID, role string) (methods []string, enabled bool, required bool, err error) {
 	var account models.User
@@ -191,30 +200,9 @@ func (s *Service) setMFAEnabled(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "team policy requires MFA")
 		return
 	}
-	if methodsIncludes(methods, "totp") {
-		if b.TOTP == "" && b.RecoveryCode == "" {
-			httpx.Error(w, 400, "verification required")
-			return
-		}
-		if err := s.verifySecondFactor(r.Context(), p.UserID, b.TOTP, b.RecoveryCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-	} else if methodsIncludes(methods, "email") {
-		if b.EmailCode == "" {
-			httpx.Error(w, 400, "verification required")
-			return
-		}
-		if err := s.verifyChallengeEmailCode(r.Context(), p.UserID, b.EmailCode); err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
-		}
-	} else {
-		pw := firstText(b.CurrentPassword, b.Password)
-		if pw == "" || !s.verifyUserPassword(r.Context(), p.UserID, pw) {
-			httpx.Error(w, 400, "verification required")
-			return
-		}
+	if err := s.verifyReauth(r.Context(), p.UserID, methods, reauthProof{TOTP: b.TOTP, RecoveryCode: b.RecoveryCode, EmailCode: b.EmailCode, Password: firstText(b.CurrentPassword, b.Password)}); err != nil {
+		writeReauthError(w, err)
+		return
 	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"mfa_enabled": false, "updated_at": s.now()}).Error
 	_ = s.Audit(r.Context(), p.TenantID, "auth.mfa_disabled", p.UserID, "user", p.UserID, nil)
@@ -226,7 +214,32 @@ func (s *Service) startMyTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 403, "Interactive session required")
 		return
 	}
+	// Replacing an enabled authenticator needs the current one (or a recovery
+	// code), the same proof as disabling it. First enrollment needs none.
+	if s.totpEnabled(r.Context(), p.UserID) {
+		var b struct {
+			Code         string `json:"code"`
+			TOTP         string `json:"totp"`
+			RecoveryCode string `json:"recoveryCode"`
+		}
+		if r.Body != nil {
+			_ = httpx.DecodeJSON(r, &b)
+		}
+		if err := s.verifyReauth(r.Context(), p.UserID, []string{"totp"}, reauthProof{TOTP: firstText(b.Code, b.TOTP), RecoveryCode: b.RecoveryCode}); err != nil {
+			writeReauthError(w, err)
+			return
+		}
+	}
 	s.startTOTPFor(w, r, p.UserID)
+}
+func (s *Service) totpEnabled(ctx context.Context, userID string) bool {
+	var account models.User
+	if s.gdb(ctx).Select("totp_enabled_at").Where("id = ?", userID).Take(&account).Error == nil && account.TotpEnabledAt != nil {
+		return true
+	}
+	var legacy int64
+	_ = s.gdb(ctx).Model(&models.UserTotp{}).Where("user_id = ? AND enabled_at IS NOT NULL", userID).Count(&legacy).Error
+	return legacy > 0
 }
 func (s *Service) startTOTPFor(w http.ResponseWriter, r *http.Request, userID string) {
 	var account models.User
@@ -252,7 +265,8 @@ func (s *Service) startTOTPFor(w http.ResponseWriter, r *http.Request, userID st
 		httpx.Error(w, 500, "update failed")
 		return
 	}
-	_ = s.gdb(r.Context()).Exec(`INSERT INTO user_totp(user_id,secret_enc,enabled_at,created_at) VALUES(?,?,NULL,?) ON CONFLICT(user_id) DO UPDATE SET secret_enc=excluded.secret_enc,enabled_at=NULL`, userID, enc, s.now()).Error
+	// The pending secret lives only in users.totp_pending_secret; user_totp
+	// keeps the current secret working until enableTOTP confirms the new one.
 	uri := "otpauth://totp/" + url.PathEscape("Zakura:"+email) + "?issuer=Zakura&algorithm=SHA1&digits=6&period=30&secret=" + url.QueryEscape(secret)
 	httpx.JSON(w, 200, map[string]any{"secret": secret, "otpauthUrl": uri})
 }
@@ -299,29 +313,46 @@ func (s *Service) enableTOTP(ctx context.Context, userID, code string) ([]string
 	if err != nil {
 		return nil, errors.New("invalid pending secret")
 	}
-	if !verifyTOTP(string(plain), code, s.deps.Clock()) {
+	step, ok := totpStep(string(plain), code, s.deps.Clock())
+	if !ok {
 		return nil, errors.New("invalid code")
 	}
 	codes, hashes := newRecoveryCodes()
 	now := s.now()
 	err = appdeps.InTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
-		if _, e := tx.ExecContext(ctx, s.q(`UPDATE users SET totp_secret=?,totp_pending_secret=NULL,totp_enabled_at=?,recovery_codes_json=?,updated_at=? WHERE id=?`), enc, now, encodeJSON(hashes), now, userID); e != nil {
+		// Compare-and-swap on the pending secret so a concurrent restart of
+		// setup cannot be confirmed with a code from the superseded secret.
+		// The confirming code's step counts as used, so it can't sign in again.
+		res, e := tx.ExecContext(ctx, s.q(`UPDATE users SET totp_secret=?,totp_pending_secret=NULL,totp_enabled_at=?,totp_last_step=?,recovery_codes_json='[]',updated_at=? WHERE id=? AND totp_pending_secret=?`), enc, now, step, now, userID, enc)
+		if e != nil {
 			return e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errors.New("TOTP setup not started")
 		}
 		if _, e := tx.ExecContext(ctx, s.q(`INSERT INTO user_totp(user_id,secret_enc,enabled_at,created_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET secret_enc=excluded.secret_enc,enabled_at=excluded.enabled_at`), userID, enc, now, now); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, s.q(`DELETE FROM user_recovery_codes WHERE user_id=?`), userID); e != nil {
+		return s.replaceRecoveryCodes(ctx, tx, userID, hashes, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+// user_recovery_codes is the only store for recovery codes: issuing replaces
+// every row, using one sets used_at, and the remaining count reads used_at.
+func (s *Service) replaceRecoveryCodes(ctx context.Context, tx *sql.Tx, userID string, hashes []string, now string) error {
+	if _, e := tx.ExecContext(ctx, s.q(`DELETE FROM user_recovery_codes WHERE user_id=?`), userID); e != nil {
+		return e
+	}
+	for _, hash := range hashes {
+		if _, e := tx.ExecContext(ctx, s.q(`INSERT INTO user_recovery_codes(id,user_id,code_hash,created_at) VALUES(?,?,?,?)`), s.deps.NewID(), userID, hash, now); e != nil {
 			return e
 		}
-		for _, hash := range hashes {
-			if _, e := tx.ExecContext(ctx, s.q(`INSERT INTO user_recovery_codes(id,user_id,code_hash,created_at) VALUES(?,?,?,?)`), s.deps.NewID(), userID, hash, now); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-	return codes, err
+	}
+	return nil
 }
 func (s *Service) disableMyTOTP(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
@@ -346,8 +377,8 @@ func (s *Service) disableMyTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, "team policy requires MFA")
 		return
 	}
-	if err := s.verifySecondFactor(r.Context(), p.UserID, b.Code, b.RecoveryCode); err != nil {
-		httpx.Error(w, 400, err.Error())
+	if err := s.verifyReauth(r.Context(), p.UserID, []string{"totp"}, reauthProof{TOTP: b.Code, RecoveryCode: b.RecoveryCode}); err != nil {
+		writeReauthError(w, err)
 		return
 	}
 	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"totp_secret": nil, "totp_pending_secret": nil, "totp_enabled_at": nil, "recovery_codes_json": "[]", "updated_at": s.now()}).Error
@@ -364,20 +395,25 @@ func (s *Service) rotateRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Code string `json:"code"`
 	}
-	if httpx.DecodeJSON(r, &b) != nil || s.verifySecondFactor(r.Context(), p.UserID, b.Code, "") != nil {
+	if httpx.DecodeJSON(r, &b) != nil {
 		httpx.Error(w, 400, "invalid code")
 		return
 	}
-	codes, hashes := newRecoveryCodes()
-	_ = s.gdb(r.Context()).Model(&models.User{}).Where("id = ?", p.UserID).Updates(map[string]any{"recovery_codes_json": encodeJSON(hashes), "updated_at": s.now()}).Error
-	_ = s.gdb(r.Context()).Where("user_id = ?", p.UserID).Delete(&models.UserRecoveryCode{}).Error
-	recoveryCodes := make([]models.UserRecoveryCode, 0, len(hashes))
-	for _, hash := range hashes {
-		codeID := s.deps.NewID()
-		recoveryCodes = append(recoveryCodes, models.UserRecoveryCode{ID: &codeID, UserID: p.UserID, CodeHash: hash, CreatedAt: s.now()})
+	if err := s.verifyReauth(r.Context(), p.UserID, []string{"totp"}, reauthProof{TOTP: b.Code}); err != nil {
+		writeReauthError(w, err)
+		return
 	}
-	if len(recoveryCodes) > 0 {
-		_ = s.gdb(r.Context()).Create(&recoveryCodes).Error
+	codes, hashes := newRecoveryCodes()
+	now := s.now()
+	err := appdeps.InTx(r.Context(), s.deps.DB, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(r.Context(), s.q(`UPDATE users SET recovery_codes_json='[]',updated_at=? WHERE id=?`), now, p.UserID); e != nil {
+			return e
+		}
+		return s.replaceRecoveryCodes(r.Context(), tx, p.UserID, hashes, now)
+	})
+	if err != nil {
+		httpx.Error(w, 500, "recovery code update failed")
+		return
 	}
 	httpx.JSON(w, 200, map[string]any{"recoveryCodes": codes})
 }
@@ -439,7 +475,15 @@ func (s *Service) completeMFALogin(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "email MFA is not enabled")
 			return
 		}
-		err = s.verifyEmailCodeMeta(r.Context(), t.ID, nil, "emailCodeHash", "emailCodeExpiresAt", b.EmailCode)
+		err = s.limitSecondFactor(r.Context(), "login", t.UserID, func() error {
+			return s.verifyEmailCodeMeta(r.Context(), t.ID, nil, "emailCodeHash", "emailCodeExpiresAt", b.EmailCode)
+		})
+		// Email guesses share the ticket's attempt cap with TOTP and passkeys.
+		if err != nil && !errors.Is(err, errSecondFactorLimited) {
+			if capErr := s.recordMFATicketFailure(r.Context(), t.ID); capErr != nil && err.Error() != "too many incorrect attempts" {
+				err = capErr
+			}
+		}
 	} else if len(b.WebAuthn) > 0 {
 		err = s.verifyWebAuthnLogin(r.Context(), t.UserID, b.Ticket, b.WebAuthn)
 		if err != nil {
@@ -448,15 +492,17 @@ func (s *Service) completeMFALogin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		err = s.verifySecondFactor(r.Context(), t.UserID, code, b.RecoveryCode)
-		if err != nil {
+		err = s.limitSecondFactor(r.Context(), "login", t.UserID, func() error {
+			return s.verifySecondFactor(r.Context(), t.UserID, code, b.RecoveryCode)
+		})
+		if err != nil && !errors.Is(err, errSecondFactorLimited) {
 			if capErr := s.recordMFATicketFailure(r.Context(), t.ID); capErr != nil {
 				err = capErr
 			}
 		}
 	}
 	if err != nil {
-		httpx.Error(w, 400, err.Error())
+		writeReauthError(w, err)
 		return
 	}
 	if err = s.consumeTicket(r.Context(), t.ID); err != nil {
@@ -483,6 +529,12 @@ func (s *Service) startTicketTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
+	// Enrollment tickets are for accounts without a factor; they must not
+	// replace an authenticator enabled after the ticket was issued.
+	if s.totpEnabled(r.Context(), t.UserID) {
+		httpx.Error(w, 409, "TOTP already enabled")
+		return
+	}
 	s.startTOTPFor(w, r, t.UserID)
 }
 func (s *Service) completeTicketTOTP(w http.ResponseWriter, r *http.Request) {
@@ -497,6 +549,10 @@ func (s *Service) completeTicketTOTP(w http.ResponseWriter, r *http.Request) {
 	t, err := s.loadTicket(r.Context(), b.Ticket, "mfa_enrollment")
 	if err != nil {
 		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if s.totpEnabled(r.Context(), t.UserID) {
+		httpx.Error(w, 409, "TOTP already enabled")
 		return
 	}
 	codes, err := s.enableTOTP(r.Context(), t.UserID, b.Code)
@@ -537,10 +593,10 @@ func (s *Service) sessionForTicket(ctx context.Context, t authTicket, ip, ua str
 }
 func (s *Service) verifySecondFactor(ctx context.Context, userID, code, recovery string) error {
 	var account models.User
-	if err := s.gdb(ctx).Select("totp_secret,recovery_codes_json").Where("id = ?", userID).Take(&account).Error; err != nil {
+	if err := s.gdb(ctx).Select("totp_secret").Where("id = ?", userID).Take(&account).Error; err != nil {
 		return errors.New("user not found")
 	}
-	enc, recoveryRaw := derefString(account.TotpSecret), account.RecoveryCodesJSON
+	enc := derefString(account.TotpSecret)
 	if enc == "" {
 		var totp models.UserTotp
 		if s.gdb(ctx).Select("secret_enc").Where("user_id = ? AND enabled_at IS NOT NULL", userID).Take(&totp).Error == nil {
@@ -549,48 +605,81 @@ func (s *Service) verifySecondFactor(ctx context.Context, userID, code, recovery
 	}
 	if code != "" && enc != "" {
 		plain, err := open(s.deps.Secret, enc)
-		if err == nil && verifyTOTP(string(plain), code, s.deps.Clock()) {
-			return nil
+		if step, ok := totpStep(string(plain), code, s.deps.Clock()); err == nil && ok {
+			// Each time step is accepted once: the conditional UPDATE lets only
+			// one request claim it, and earlier steps stay rejected.
+			res, e := s.deps.DB.ExecContext(ctx, s.q(`UPDATE users SET totp_last_step=? WHERE id=? AND totp_last_step<?`), step, userID, step)
+			if e != nil {
+				return errors.New("verification temporarily unavailable")
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				return nil
+			}
+			return errTOTPReused
 		}
 	}
 	if recovery != "" {
-		var hashes []string
-		_ = json.Unmarshal([]byte(recoveryRaw), &hashes)
-		h := sha256.Sum256([]byte(strings.ToUpper(strings.TrimSpace(recovery))))
-		needle := hex.EncodeToString(h[:])
-		for i, v := range hashes {
-			if hmac.Equal([]byte(v), []byte(needle)) {
-				hashes = append(hashes[:i], hashes[i+1:]...)
-				_ = s.gdb(ctx).Model(&models.User{}).Where("id = ?", userID).Updates(map[string]any{"recovery_codes_json": encodeJSON(hashes), "updated_at": s.now()}).Error
+		// The conditional UPDATE is the single-use check: of two concurrent
+		// requests with the same code only one can flip used_at.
+		for _, hash := range recoveryCodeHashes(recovery) {
+			res := s.gdb(ctx).Model(&models.UserRecoveryCode{}).Where("user_id = ? AND code_hash = ? AND used_at IS NULL", userID, hash).Update("used_at", s.now())
+			if res.Error == nil && res.RowsAffected == 1 {
 				return nil
 			}
-		}
-		normalized := strings.ToLower(strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' || r >= '0' && r <= '9' {
-				return r
-			}
-			return -1
-		}, recovery))
-		legacy := sha256.Sum256([]byte(normalized))
-		res := s.gdb(ctx).Model(&models.UserRecoveryCode{}).Where("user_id = ? AND code_hash = ? AND used_at IS NULL", userID, hex.EncodeToString(legacy[:])).Update("used_at", s.now())
-		if res.Error == nil && res.RowsAffected == 1 {
-			return nil
 		}
 	}
 	return errors.New("invalid MFA code")
 }
 
-func verifyTOTP(secret, code string, now time.Time) bool {
+// recoveryCodeHashes returns the stored hash the input would have under each
+// format ever issued: current base32 codes (hashed without separators), older
+// Go codes (upper-cased XXXX-XXXX whose body may itself contain - or _), and
+// legacy Node codes (lower-case hex digits).
+func recoveryCodeHashes(recovery string) []string {
+	var hashes []string
+	add := func(v string) {
+		h := sha256.Sum256([]byte(v))
+		hashes = append(hashes, hex.EncodeToString(h[:]))
+	}
+	compact := strings.ToUpper(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, recovery))
+	if current := strings.ReplaceAll(compact, "-", ""); len(current) == 10 {
+		add(current)
+	}
+	add(compact)
+	if len(compact) == 8 {
+		add(compact[:4] + "-" + compact[4:])
+	}
+	normalized := strings.ToLower(strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, recovery))
+	if len(normalized) >= 8 {
+		add(normalized)
+	}
+	return hashes
+}
+
+// totpStep returns the 30-second time step whose code matches, allowing one
+// step of clock skew either way.
+func totpStep(secret, code string, now time.Time) (int64, bool) {
 	code = strings.TrimSpace(code)
-	if len(code) != 6 {
-		return false
+	if secret == "" || len(code) != 6 {
+		return 0, false
 	}
 	for delta := -1; delta <= 1; delta++ {
-		if subtleString(totpCode(secret, now.Add(time.Duration(delta)*30*time.Second)), code) {
-			return true
+		at := now.Add(time.Duration(delta) * 30 * time.Second)
+		if subtleString(totpCode(secret, at), code) {
+			return at.Unix() / 30, true
 		}
 	}
-	return false
+	return 0, false
 }
 func totpCode(secret string, t time.Time) string {
 	key, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(secret))
@@ -606,13 +695,14 @@ func totpCode(secret string, t time.Time) string {
 }
 func subtleString(a, b string) bool { return len(a) == len(b) && hmac.Equal([]byte(a), []byte(b)) }
 func newRecoveryCodes() ([]string, []string) {
-	codes := make([]string, 10)
-	hashes := make([]string, 10)
+	codes := make([]string, recoveryCodeCount)
+	hashes := make([]string, recoveryCodeCount)
 	for i := range codes {
-		raw, _ := randomToken(7)
-		code := strings.ToUpper(raw[:4] + "-" + raw[4:8])
-		codes[i] = code
-		h := sha256.Sum256([]byte(code))
+		// Base32 (A-Z, 2-7) has no separator characters and no 0/1, so input
+		// can be normalized without collisions. 10 characters = 50 bits.
+		raw := rand.Text()[:10]
+		codes[i] = raw[:5] + "-" + raw[5:]
+		h := sha256.Sum256([]byte(raw))
 		hashes[i] = hex.EncodeToString(h[:])
 	}
 	return codes, hashes

@@ -80,6 +80,10 @@ export type RunnerInstallPackage = {
   installPs1?: string;
   installPs1Url?: string;
   needsReinstall?: boolean;
+  /** "dev" when the local development server offers a loopback, from-source command. */
+  mode?: "dev";
+  devCommand?: string;
+  devToken?: string;
 };
 
 export type RunnerInstallBundle = {
@@ -276,7 +280,7 @@ export function runnerUpdateProgressText(update: RunnerUpdateStatus): string {
     text += ` ${formatBytes(update.downloadedBytes)}`;
     if (update.totalBytes > 0) text += ` / ${formatBytes(update.totalBytes)}（${Math.min(100, Math.floor(update.downloadedBytes / update.totalBytes * 100))}%）`;
   }
-  if (isRunnerUpdateActive(update)) text += ` · 已用时 ${Math.max(0, Math.floor((Date.now() - update.startedAt) / 1000))} 秒`;
+  if (isRunnerUpdateActive(update)) text += `，已用时 ${Math.max(0, Math.floor((Date.now() - update.startedAt) / 1000))} 秒`;
   return text;
 }
 
@@ -431,6 +435,30 @@ export async function upgradeNodeImage(
 
 export async function deleteRuntimeNode(id: string): Promise<void> {
   await api(`/api/runtime-nodes/${id}`, { method: "DELETE" });
+}
+
+const RUNNER_ERROR_MESSAGES: Record<string, string> = {
+  runtime_node_name_required: "请填写设备名称。",
+  runtime_node_slug_invalid: "设备标识只能包含小写字母、数字和连字符。",
+  runtime_node_slug_taken: "设备标识已被占用，请换一个。",
+  runtime_node_create_failed: "创建设备失败，请稍后重试。",
+  runtime_node_install_failed: "无法生成设备安装授权，请稍后重试。",
+  runner_listener_unconfigured: "服务器未配置设备接入地址，请管理员设置 ZAKURA_RUNNER_URL 和 ZAKURA_RUNNER_CA_FILE 后重启服务器。",
+  runner_install_unconfigured: "服务器未启用设备证书签发，请管理员配置 ZAKURA_RUNNER_ISSUER_FILE 和 HTTPS 的 PUBLIC_BASE_URL。",
+  runner_install_dev_reconnect: "这台设备已连接过，请用原命令重新启动本地代理，或删除后重新添加。",
+  runtime_node_bound: "这台设备上还有工作区，请先删除或迁移这些工作区。",
+  runtime_node_has_computers: "还有电脑绑定在这台设备上，请先在空间设置中移除这些电脑。",
+};
+
+/** One sentence for a device API failure. Unknown server errors never show raw details. */
+export function runnerErrorMessage(err: unknown, fallback = "操作失败，请稍后重试。"): string {
+  if (err instanceof ApiError) {
+    const code = typeof err.body.code === "string" ? err.body.code : "";
+    if (RUNNER_ERROR_MESSAGES[code]) return RUNNER_ERROR_MESSAGES[code];
+    if (err.status >= 500) return fallback;
+    return err.message || fallback;
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
 }
 
 export function formatBytes(n?: number | null): string {

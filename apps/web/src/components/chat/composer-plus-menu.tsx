@@ -19,7 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 const KIND_LABEL: Record<ComposerToolGroup["kind"], string> = {
@@ -75,12 +75,12 @@ function ConnectorGroups({
                   </span>
                 </span>
                 <Switch
-                  size="sm"
+                  size="compact"
+                  label={group.label}
                   checked={on}
-                  readOnly
-                  tabIndex={-1}
-                  className="pointer-events-none"
-                  aria-hidden
+                  onToggle={() => {}}
+                  inert
+                  className="pointer-events-none p-0 [&>span:last-child]:sr-only"
                 />
               </DropdownMenuItem>
             );
@@ -130,37 +130,33 @@ export function ComposerPlusMenu({
 
   return (
     <DropdownMenu key={nudgeToken ?? "plus"} open={open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex" />}>
+      <Tooltip content="添加">
+        <span className="inline-flex">
           <DropdownMenuTrigger
             render={
               <Button
-                size="icon-sm"
+                size="icon-compact"
                 variant="ghost"
                 aria-label="添加"
                 aria-expanded={open}
-                className={cn(
-                  "relative size-8 rounded-md text-muted-foreground",
-                  nudgeToken ? "animate-remote-nudge" : null,
-                )}
+                className={cn(nudgeToken ? "animate-remote-nudge" : null)}
               />
             }
           >
             <Plus
               className={cn(
-                "size-4 transition-transform duration-200 ease-out-soft",
+                "transition-transform! duration-200 ease-out-soft",
                 open && "rotate-45",
               )}
             />
             {marked ? (
               <span
                 aria-hidden
-                className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-foreground"
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-foreground"
               />
             ) : null}
           </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent>添加</TooltipContent>
+        </span>
       </Tooltip>
 
       <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
@@ -308,7 +304,7 @@ export function SkillRequestChip({
   return (
     <span
       title={name}
-      className="animate-pop flex items-center gap-1.5 rounded-lg py-1 pr-1 pl-2"
+      className="flex items-center gap-1.5 rounded-lg py-1 pr-1 pl-2"
     >
       <Blocks className="size-3.5 text-muted-foreground" />
       <span className="max-w-36 truncate text-xs">{title || name}</span>

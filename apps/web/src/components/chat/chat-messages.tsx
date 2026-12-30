@@ -15,22 +15,17 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { AskUserCard } from "@/components/chat/ask-user-card";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatSize } from "@/lib/agent-fs";
 import type {
@@ -46,6 +41,8 @@ import type { acpTasksByMessage } from "@/lib/acp-tasks";
 import { collectTurnSharedFiles, collectTurnSources } from "@/lib/cloud-agent";
 import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
+import { McpElicitationCard } from "./mcp-elicitation-card";
+import { AcpSubagentRow } from "./acp-subagent-row";
 import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
 import { useMeOptional } from "@/components/me-context";
 import { AgentCharacter } from "./agent-character";
@@ -73,18 +70,14 @@ function AttachmentChips({
         <Button
           key={a.path}
           type="button"
-          variant="outline"
-          size="sm"
+          variant="tertiary"
+          size="compact"
+          leadingIcon={a.kind === "image" ? ImageIcon : FileIcon}
           onClick={() => onOpenFile?.(a.path)}
-          className="h-auto gap-1.5 rounded-lg border-border/40 bg-transparent px-2.5 py-1.5 text-xs font-normal text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
           title={a.path}
         >
-          {a.kind === "image" ? (
-            <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <FileIcon className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span className="max-w-40 truncate">{a.name}</span>
+          <span className="block max-w-40 truncate">{a.name}</span>
         </Button>
       ))}
     </div>
@@ -171,20 +164,23 @@ function SharedFileCards({
                   ) : null}
                 </div>
               </div>
-              <a
-                href={f.url}
-                target="_blank"
-                rel="noreferrer"
-                download={f.fileName}
+              <Button
+                size="icon-compact"
+                variant="ghost"
+                className="shrink-0"
                 aria-label={`下载 ${f.fileName}`}
-                className={cn(
-                  buttonVariants({ size: "icon-sm", variant: "ghost" }),
-                  "size-8 shrink-0 text-muted-foreground",
-                )}
                 title="下载"
+                render={
+                  <a
+                    href={f.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    download={f.fileName}
+                  />
+                }
               >
-                <Download className="size-3.5" />
-              </a>
+                <Download />
+              </Button>
             </div>
           </div>
         );
@@ -220,39 +216,33 @@ function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   if (!text) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className="size-7 text-muted-foreground"
-            aria-label="复制"
-            onClick={() => {
-              void navigator.clipboard.writeText(text).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              });
-            }}
-          />
-        }
+    <Tooltip content={copied ? "已复制" : "复制"}>
+      <Button
+        size="icon-compact"
+        variant="ghost"
+        aria-label="复制"
+        onClick={() => {
+          void navigator.clipboard.writeText(text).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
       >
         <span className="grid size-3.5 place-items-center">
           <Copy
             className={cn(
-              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity] duration-200 ease-overshoot",
+              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity]! duration-200 ease-overshoot",
               copied ? "scale-50 opacity-0" : "scale-100 opacity-100",
             )}
           />
           <Check
             className={cn(
-              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity] duration-200 ease-overshoot",
+              "col-start-1 row-start-1 size-3.5 transition-[transform,opacity]! duration-200 ease-overshoot",
               copied ? "scale-100 opacity-100" : "scale-50 opacity-0",
             )}
           />
         </span>
-      </TooltipTrigger>
-      <TooltipContent>{copied ? "已复制" : "复制"}</TooltipContent>
+      </Button>
     </Tooltip>
   );
 }
@@ -274,9 +264,8 @@ function Pager({
       {total > 1 ? (
         <>
           <Button
-            size="icon-xs"
+            size="icon-compact"
             variant="ghost"
-            className="text-muted-foreground"
             disabled={disabled || index <= 0}
             onClick={() => onSelect(index - 1)}
             aria-label="上一个"
@@ -287,9 +276,8 @@ function Pager({
             {index + 1}/{total}
           </span>
           <Button
-            size="icon-xs"
+            size="icon-compact"
             variant="ghost"
-            className="text-muted-foreground"
             disabled={disabled || index >= total - 1}
             onClick={() => onSelect(index + 1)}
             aria-label="下一个"
@@ -305,27 +293,25 @@ function Pager({
 function MemoryChip({ items }: { items: TimelineMemoryItem[] }) {
   if (items.length === 0) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 gap-1 px-2 text-muted-foreground"
-            aria-label="已更新记忆"
-          />
-        }
-      >
-        <BookmarkCheck className="size-3.5" />
-        <span>已更新记忆</span>
-      </TooltipTrigger>
-      <TooltipContent side="top" className="max-w-xs">
+    <Tooltip
+      side="top"
+      className="max-w-xs"
+      content={
         <ul className="list-disc space-y-1 pl-4">
           {items.map((m, i) => (
             <li key={m.id ?? i}>{m.content}</li>
           ))}
         </ul>
-      </TooltipContent>
+      }
+    >
+      <Button
+        size="compact"
+        variant="ghost"
+        leadingIcon={BookmarkCheck}
+        aria-label="已更新记忆"
+      >
+        已更新记忆
+      </Button>
     </Tooltip>
   );
 }
@@ -369,22 +355,16 @@ function AnswerToolbar({
       <div className="flex flex-wrap items-center gap-0.5">
         <CopyButton text={copyText} />
         {showRegenerate && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  className="size-7 text-muted-foreground"
-                  aria-label="重新生成"
-                  disabled={!canAct}
-                  onClick={onRegenerate}
-                />
-              }
+          <Tooltip content="重新生成">
+            <Button
+              size="icon-compact"
+              variant="ghost"
+              aria-label="重新生成"
+              disabled={!canAct}
+              onClick={onRegenerate}
             >
-              <RefreshCw className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipContent>重新生成</TooltipContent>
+              <RefreshCw />
+            </Button>
           </Tooltip>
         )}
         <AnswerSourcesTrigger count={sources.length} onClick={onOpenSources} />
@@ -453,38 +433,42 @@ function ElicitationCard({
       ) : null}
       {item.resolved ? (
         <div className="text-xs text-muted-foreground">
-          {item.resolved.cancelled ? "已取消" : "已提交"}
+          {item.resolved.completed ? "已完成" : item.resolved.cancelled ? "已取消" : "已提交"}
         </div>
       ) : (
         <>
-          {fields.map((f) => (
-            <label key={f.id} className="block space-y-1">
-              <span className="text-xs text-muted-foreground">
+          {fields.map((f) => {
+            // A Switch is a whole clickable row; inside a <label> the label's
+            // forwarded click would toggle it a second time.
+            const FieldWrap = f.type === "boolean" ? "div" : "label";
+            return (
+            <FieldWrap key={f.id} className="block space-y-1">
+              <span className="block text-xs text-muted-foreground">
                 {f.title || f.id}
                 {f.required ? " *" : ""}
               </span>
               {f.type === "boolean" ? (
                 <Switch
+                  size="compact"
+                  label={f.title || f.id}
                   checked={values[f.id] === "true"}
-                  onCheckedChange={(v) =>
-                    setValues((prev) => ({ ...prev, [f.id]: v ? "true" : "false" }))
+                  onToggle={() =>
+                    setValues((prev) => ({ ...prev, [f.id]: prev[f.id] === "true" ? "false" : "true" }))
                   }
-                  aria-label={f.title || f.id}
+                  className="w-fit p-0 [&>span:last-child]:sr-only"
                 />
               ) : f.options && f.options.length > 0 ? (
                 <Select
+                  size="compact"
                   value={values[f.id] ?? f.options[0] ?? ""}
                   onValueChange={(v) => {
                     if (v) setValues((prev) => ({ ...prev, [f.id]: v }));
                   }}
-                  items={f.options.map((v) => ({ value: v, label: v }))}
                 >
-                  <SelectTrigger className="h-8 w-56">
-                    <SelectValue />
-                  </SelectTrigger>
+                  <SelectTrigger className="w-56" />
                   <SelectContent>
-                    {f.options.map((v) => (
-                      <SelectItem key={v} value={v}>
+                    {f.options.map((v, i) => (
+                      <SelectItem key={v} index={i} value={v}>
                         {v}
                       </SelectItem>
                     ))}
@@ -498,12 +482,14 @@ function ElicitationCard({
                   onChange={(e) => setValues((prev) => ({ ...prev, [f.id]: e.target.value }))}
                 />
               )}
-            </label>
-          ))}
+            </FieldWrap>
+            );
+          })}
           <div className="flex flex-wrap gap-1.5">
             <Button
               type="button"
-              size="sm"
+              size="compact"
+              variant="primary"
               onClick={() =>
                 onElicitation?.(
                   item.requestId,
@@ -516,7 +502,7 @@ function ElicitationCard({
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="compact"
               variant="ghost"
               onClick={() => onElicitation?.(item.requestId, true)}
             >
@@ -530,9 +516,15 @@ function ElicitationCard({
 }
 
 /** 把回合条目渲染为块序列：连续思考+工具合并为一组，正文开始后自动收成首条 */
+/** Under a reply the Agent refused (stopReason "refusal"). */
+function RefusalLine() {
+  return <p className="mt-1 text-xs text-muted-foreground">代理拒绝了这条请求，它不会带入下一轮对话。</p>;
+}
+
 function renderRunItems(
   items: TimelineItem[],
   opts: {
+    liveNoticeIds?: ReadonlySet<string>;
     showStatus: boolean;
     canAct: boolean;
     onUIContinue?: UIContinue;
@@ -649,12 +641,18 @@ function renderRunItems(
         phase: it.phase,
         progress: it.progress,
         failed: it.failed,
+        provider: it.provider,
+        status: it.status,
+        error: it.error,
       });
       continue;
     }
     // sources / memory 由 AnswerToolbar 统一展示
     // 压缩中的 status 已由 compaction 步骤表达，避免底部再叠一条
-    if (it.kind === "status" || it.kind === "sources" || it.kind === "memory") continue;
+    // ACP usage reports feed the composer's context meter (with its cost line).
+    if (it.kind === "status" || it.kind === "sources" || it.kind === "memory" || it.kind === "usage") continue;
+    // Agent notices are live information: shown when they arrive, not replayed from history.
+    if (it.kind === "notice" && !opts.liveNoticeIds?.has(it.id)) continue;
     // 正文开始 → 收起刚结束的思考/工具组；历史回合一律收
     const collapseSteps =
       (it.kind === "assistant" && Boolean(it.content.trim())) || !opts.showStatus;
@@ -664,7 +662,7 @@ function renderRunItems(
       blocks.push(
         <div
           key={`u-${it.id}-${it.seq}`}
-          className="animate-rise mt-1.5 flex w-full flex-col items-end gap-1.5"
+          className="mt-1.5 flex w-full flex-col items-end gap-1.5"
         >
           {it.attachments?.length ? (
             <AttachmentChips agentId={opts.agentId} attachments={it.attachments} onOpenFile={opts.onOpenFile} />
@@ -724,6 +722,7 @@ function renderRunItems(
           className="mt-1.5 flex w-full flex-col items-start"
         >
           <GeneratedUIContent content={it.content} final={it.final} messageId={it.id} runId={it.runId} agentId={opts.agentId} sessionId={opts.sessionId} snapshots={it.uiStates} canSubmit={opts.canAct} readOnly={opts.readOnly} onContinue={opts.onUIContinue} />
+          {it.refused ? <RefusalLine /> : null}
         </div>,
       );
     } else if (it.kind === "terminal") {
@@ -731,10 +730,31 @@ function renderRunItems(
         <summary className="cursor-pointer">终端输出</summary>
         <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/60 p-3 font-mono text-foreground">{it.content}</pre>
       </details>);
-    } else if (it.kind === "usage") {
-      blocks.push(<div key={`usage-${it.id}`} className="my-1 text-xs tabular-nums text-muted-foreground">
-        上下文 {it.used.toLocaleString()}{it.limit ? ` / ${it.limit.toLocaleString()}` : ""} tokens{it.cost && ` · ${it.cost}`}
-      </div>);
+    } else if (it.kind === "notice") {
+      blocks.push(
+        <p
+          key={`notice-${it.id}`}
+          role="status"
+          title={it.message}
+          className={cn(
+            "my-0.5 w-full min-w-0 truncate text-xs",
+            it.severity === "error" ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {it.message}
+        </p>,
+      );
+    } else if (it.kind === "subagent") {
+      blocks.push(<AcpSubagentRow key={`subagent-${it.childSessionId}`} item={it} />);
+    } else if (it.kind === "project_switch") {
+      // Static row: where the conversation moved to another project directory.
+      blocks.push(
+        <p key={`project-switch-${it.id}`} role="status" className="my-1 w-full min-w-0 text-xs text-muted-foreground wrap-anywhere">
+          {it.notice}
+        </p>,
+      );
+    } else if (it.kind === "refusal") {
+      blocks.push(<RefusalLine key={`refusal-${it.id}`} />);
     } else if (it.kind === "plan") {
       blocks.push(
         <ol
@@ -768,6 +788,10 @@ function renderRunItems(
           )}
         </div>,
       );
+    } else if (it.kind === "elicitation" && it.source === "mcp") {
+      blocks.push(
+        <McpElicitationCard key={`elic-${it.id}`} item={it} agentId={opts.agentId} sessionId={opts.sessionId} />,
+      );
     } else if (it.kind === "elicitation") {
       blocks.push(
         <ElicitationCard
@@ -795,7 +819,7 @@ function renderRunItems(
         >
           <span className="min-w-0 break-words">{it.message}</span>
           {opts.canAct && (
-            <Button size="sm" variant="outline" className="shrink-0" onClick={opts.onRetry}>
+            <Button size="compact" variant="secondary" className="shrink-0" onClick={opts.onRetry}>
               重试
             </Button>
           )}
@@ -817,7 +841,7 @@ function renderRunItems(
       blocks.push(
         <div
           key={`s-${lastStatus.id}`}
-          className="animate-rise flex items-center gap-2 py-1 text-[13px] text-muted-foreground/85"
+          className="flex items-center gap-2 py-1 text-[13px] text-muted-foreground/85"
         >
           <span className="running-halo relative flex size-[18px] items-center justify-center">
             <span
@@ -882,6 +906,8 @@ export function ChatMessages({
   onAskUser,
   onUIContinue,
   readOnly,
+  liveNoticeIds,
+  trailingItems,
   isBotMessageExpanded,
   onExpandBotMessage,
   onBotMessageCollapsibleChange,
@@ -903,6 +929,10 @@ export function ChatMessages({
   canAct: boolean;
   onUIContinue?: UIContinue;
   readOnly?: boolean;
+  /** Agent notices that arrived live in this view (history never replays them). */
+  liveNoticeIds?: ReadonlySet<string>;
+  /** Run-less interactive requests, shown after the last turn. */
+  trailingItems?: TimelineItem[];
   /** 正在下方 Composer 编辑的消息 id */
   editingMessageId?: string | null;
   onRegenerate: (messageId: string) => void;
@@ -933,7 +963,7 @@ export function ChatMessages({
   const sourcesOpen = sourcesFor != null;
   const activeSources = useMemo(() => sourcesFor?.items ?? [], [sourcesFor]);
 
-  if (turns.length === 0) return null;
+  if (turns.length === 0 && !trailingItems?.length) return null;
 
   return (
     <>
@@ -972,6 +1002,7 @@ export function ChatMessages({
             onAskUser,
             onUIContinue,
             readOnly,
+            liveNoticeIds,
           });
           const showActions =
             !turnRunning &&
@@ -986,7 +1017,7 @@ export function ChatMessages({
               key={turn.message.id}
               id={`turn-${turn.message.id}`}
               data-turn-seq={turn.message.seq}
-              className="animate-rise relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
+              className="relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
               style={{ contentVisibility: "auto", containIntrinsicSize: "auto 200px" }}
             >
               {turn.message.continue ? null : (
@@ -1007,29 +1038,23 @@ export function ChatMessages({
                     {editing ? null : (
                     <div className="mb-0.5 flex items-center gap-0.5 max-md:opacity-70 md:translate-x-1.5 md:opacity-0 md:transition-[opacity,transform] md:duration-200 md:ease-fluid md:group-hover:translate-x-0 md:group-hover:opacity-100 md:focus-within:translate-x-0 md:focus-within:opacity-100">
                       <CopyButton text={turn.message.content} />
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              className="size-7 text-muted-foreground"
-                              aria-label="编辑"
-                              disabled={!canAct || runActive}
-                              onClick={() =>
-                                onEditStart(
-                                  turn.message.id,
-                                  turn.message.parentKey,
-                                  turn.message.content,
-                                  attachments,
-                                )
-                              }
-                            />
+                      <Tooltip content="编辑">
+                        <Button
+                          size="icon-compact"
+                          variant="ghost"
+                          aria-label="编辑"
+                          disabled={!canAct || runActive}
+                          onClick={() =>
+                            onEditStart(
+                              turn.message.id,
+                              turn.message.parentKey,
+                              turn.message.content,
+                              attachments,
+                            )
                           }
                         >
-                          <Pencil className="size-3.5" />
-                        </TooltipTrigger>
-                        <TooltipContent>编辑</TooltipContent>
+                          <Pencil />
+                        </Button>
                       </Tooltip>
                     </div>
                     )}
@@ -1037,15 +1062,11 @@ export function ChatMessages({
                       <UserMessageBody content={turn.message.content} context={userItem?.kind === "user" ? userItem.context : undefined} />
                     </div>
                       {viewerId && turn.message.userId && turn.message.userId !== viewerId ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                className="shrink-0 self-end rounded-full"
-                                aria-label={turn.message.userName || "发送者"}
-                              />
-                            }
+                        <Tooltip content={turn.message.userName || "成员"}>
+                          <button
+                            type="button"
+                            className="shrink-0 self-end rounded-full"
+                            aria-label={turn.message.userName || "发送者"}
                           >
                             <UserAvatar
                               userId={turn.message.userId}
@@ -1053,10 +1074,7 @@ export function ChatMessages({
                               size="sm"
                               className="size-4"
                             />
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {turn.message.userName || "成员"}
-                          </TooltipContent>
+                          </button>
                         </Tooltip>
                       ) : null}
                   </div>
@@ -1079,7 +1097,7 @@ export function ChatMessages({
                 turn.variants.length > 1 ? (
                   <div
                     key={`variant:${turn.variantIndex}`}
-                    className="animate-session-switch min-w-0"
+                    className="min-w-0"
                   >
                     {renderedRun}
                   </div>
@@ -1110,6 +1128,27 @@ export function ChatMessages({
             </div>
           );
         })}
+        {/* Requests without a run (MCP elicitations in ACP or run-less contexts) come last. */}
+        {trailingItems?.length ? (
+          <div className="relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] [&>*]:col-start-2">
+            {renderRunItems(trailingItems, {
+              showStatus: false,
+              canAct,
+              onRetry: () => {},
+              onOpenFile,
+              agentId,
+              sessionId,
+              isBotGroup,
+              botProfiles,
+              onPermission,
+              onElicitation,
+              onAskUser,
+              onUIContinue,
+              readOnly,
+              liveNoticeIds,
+            })}
+          </div>
+        ) : null}
       </div>
 
       <AnswerSourcesSheet

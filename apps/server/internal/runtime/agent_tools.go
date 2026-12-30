@@ -13,13 +13,17 @@ import (
 )
 
 type agentTool struct {
-	Name              string
-	Kind              string
-	InstanceID        string
-	LocalName         string
-	Description       string
-	InputSchema       map[string]any
-	OutputSchema      map[string]any
+	Name         string
+	Kind         string
+	InstanceID   string
+	LocalName    string
+	Description  string
+	InputSchema  map[string]any
+	OutputSchema map[string]any
+	// Display metadata passed through from upstream MCP tool definitions.
+	Title             string
+	Annotations       map[string]any
+	Icons             []any
 	Exposure          string
 	Parallel          bool
 	ServerName        string
@@ -293,6 +297,9 @@ func (h *handler) agentMCPCatalogTools(ctx context.Context, tenant, agentID, spa
 				Description:       description,
 				InputSchema:       normalizeToolSchema(schema),
 				OutputSchema:      normalizeOutputSchema(outputSchema),
+				Title:             mcpToolTitle(tool),
+				Annotations:       mcpToolAnnotations(tool),
+				Icons:             mcpToolIcons(tool),
 				Exposure:          toolExposureOf(cfg, local),
 				ServerName:        inst.Name,
 				ServerRef:         inst.Ref,
@@ -895,6 +902,7 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 			"members":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Required for group: 2–8 distinct bot IDs (kind='bot' only, never group IDs) in this Space; include your own bot ID when you should also be a member."},
 		}, "action"),
 		acpTaskTool(),
+		acpAgentsToolDefinition(),
 		directBuiltinWithOutput("delegate_agent", "Delegate a self-contained task to another agent in the same Space and wait synchronously for its final response.", map[string]any{
 			"agent":  map[string]any{"type": "string", "minLength": 1, "description": "Target agent ID, slug, or name in the same Space."},
 			"prompt": map[string]any{"type": "string", "minLength": 1, "description": "Self-contained task prompt (the target agent cannot see your current conversation)."},
@@ -951,8 +959,8 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 				"fullOutputPath": map[string]any{"type": "string", "description": "Workspace file path of full JSON when truncated is true."},
 			})),
 			directBuiltinWithOutput("read_mcp_resource", "Read a specific resource from an MCP server given the server name and resource URI.", map[string]any{
-				"server": map[string]any{"type": "string", "minLength": 1, "description": "MCP server name, component ref, or mcp__ slug matching list_mcp_resources."},
-				"uri":    map[string]any{"type": "string", "minLength": 1, "description": "Resource URI to read from list_mcp_resources."},
+				"server": map[string]any{"type": "string", "minLength": 1, "description": "MCP server name, component ref, or mcp__ slug matching list_mcp_resources. Optional for zakura-mcp:// URIs."},
+				"uri":    map[string]any{"type": "string", "minLength": 1, "description": "Resource URI from list_mcp_resources, or a zakura-mcp:// URI from an MCP tool result's resource link."},
 			}, objectOutputSchema(map[string]any{
 				"server": map[string]any{"type": "string", "description": "Resolved MCP server name."},
 				"uri":    map[string]any{"type": "string", "description": "Requested resource URI."},

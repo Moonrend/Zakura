@@ -32,12 +32,39 @@ export async function saveAcpConfig(agentId: AcpSettingsTarget, config: AcpAgent
   });
 }
 
-export async function addAcpInstance(spaceId: string, adapter: string, mode: "api_key" | "oauth" | "self", routed: boolean, pinnedVersion?: string) {
+export type AcpAgentChangeRecord = {
+  kind: "agent";
+  agentId: string;
+  sessionId: string;
+  userId: string;
+  at: string;
+};
+
+/** What Zakura records about ACP agents an Agent created or changed (acp_agents tool). */
+export type AcpAgentMeta = {
+  createdBy?: AcpAgentChangeRecord;
+  updatedBy?: AcpAgentChangeRecord;
+  description?: string;
+};
+
+export async function fetchAcpAgentMeta(spaceId: string): Promise<Record<string, AcpAgentMeta>> {
+  const result = await api<{ agents: Record<string, AcpAgentMeta> | null }>(
+    `${acpSettingsPath({ spaceId })}/agent-meta`,
+    { cacheTtlMs: false },
+  );
+  return result.agents ?? {};
+}
+
+export async function addAcpInstance(spaceId: string, adapter: string, mode: "api_key" | "oauth" | "self", routed: boolean, pinnedVersion?: string, displayName?: string) {
   const id = `${adapter}.p-${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
   // Only write the new entry. In particular, never copy the credentials or
   // login directory of a previously installed instance of this adapter.
   await api(`${acpSettingsPath({ spaceId })}/agents/${encodeURIComponent(id)}`, {
-    method: "PUT", json: { enabled: true, setupMode: mode, modelProvider: routed ? "zakura" : "native", managed: {}, pinnedVersion },
+    method: "PUT",
+    json: {
+      enabled: true, setupMode: mode, modelProvider: routed ? "zakura" : "native", managed: {}, pinnedVersion,
+      ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+    },
   });
   return id;
 }
@@ -91,14 +118,19 @@ export async function closeAcpRuntime(agentId: string, sessionId: string) {
   });
 }
 
-export async function prepareAcpDraft(agentId: string, profileId: string, project?: string | null) {
+/**
+ * Creates the conversation for an ACP runtime. A `requestId` makes it safe to
+ * resend: the same id (same user, agent and profile, within 10 minutes)
+ * returns the same session instead of a second one.
+ */
+export async function prepareAcpDraft(agentId: string, profileId: string, project?: string | null, requestId?: string) {
   return api<{
     session: import("./cloud-agent").CloudSession;
     runtime: AcpRuntimeStatus;
   }>(`/api/agents/${agentId}/acp/draft`, {
     timeoutMs: 30000,
     method: "POST",
-    json: { profileId, ...(project !== undefined ? { project } : {}) },
+    json: { profileId, ...(project !== undefined ? { project } : {}), ...(requestId ? { requestId } : {}) },
   });
 }
 

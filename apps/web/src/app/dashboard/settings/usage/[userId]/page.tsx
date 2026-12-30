@@ -3,13 +3,10 @@
 import { api } from "@/lib/api";
 import { personName, type Person } from "@/lib/people";
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { useMe } from "@/components/me-context";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
-import { SettingsHeader } from "@/components/settings-shell";
-import { Button } from "@/components/ui/button";
+import { PageHeader, PageShell } from "@/components/settings-shell";
 
 export default function TenantUserUsagePage() {
   const params = useParams<{ userId: string }>();
@@ -37,19 +34,13 @@ export default function TenantUserUsagePage() {
   if (!saas || !admin) return null;
 
   return (
-    <div className="settings-page">
-      <Button
-        size="sm"
-        variant="ghost"
-        className="-ml-2"
-        nativeButton={false}
-        render={<Link href="/dashboard/settings/usage" />}
-      >
-        <ArrowLeft />
-        返回成员用量
-      </Button>
-      <SettingsHeader title="成员用量" description={member} />
+    <PageShell width="narrow">
+      <PageHeader
+        back={{ href: "/dashboard/settings/usage", label: "成员用量" }}
+        title={member || "成员用量"}
+        description="近 30 天的登录、会话和活动。"
+      />
       <UserUsagePanel userId={userId} scope="tenant" />
-    </div>
+    </PageShell>
   );
 }

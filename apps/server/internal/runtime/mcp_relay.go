@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,8 @@ type mcpCallRelay struct {
 	writer   http.ResponseWriter
 	progress any
 	started  bool
+	// progressCount numbers notifications/progress the relay itself emits.
+	progressCount int64
 }
 
 func (s *mcpCallRelay) emit(frame any) error {
@@ -55,15 +58,28 @@ func (s *mcpCallRelay) ask(ctx context.Context, params json.RawMessage) (json.Ra
 		Mode            string         `json:"mode"`
 		Message         string         `json:"message"`
 		RequestedSchema map[string]any `json:"requestedSchema"`
+		URL             string         `json:"url"`
 	}
-	if err := json.Unmarshal(params, &question); err != nil || question.Message == "" || question.RequestedSchema == nil || (question.Mode != "" && question.Mode != "form") {
+	if err := json.Unmarshal(params, &question); err != nil || question.Message == "" {
+		return nil, errors.New("unsupported elicitation form")
+	}
+	urlMode := question.Mode == "url"
+	if urlMode {
+		if _, ok := mcpSafeElicitationURL(question.URL); !ok {
+			return nil, errors.New("unsupported elicitation URL")
+		}
+	} else if question.RequestedSchema == nil || (question.Mode != "" && question.Mode != "form") {
 		return nil, errors.New("unsupported elicitation form")
 	}
 	id := s.h.store.id()
 	answer := make(chan json.RawMessage, 1)
 	s.h.mcpMu.Lock()
 	session, ok := s.h.mcpSessions[s.session]
-	if !ok || session.Owner != s.owner || !session.Elicit || len(session.Pending) >= 16 || !session.Expires.After(s.h.store.now()) {
+	allowed := session.Elicit
+	if urlMode {
+		allowed = session.ElicitURL
+	}
+	if !ok || session.Owner != s.owner || !allowed || len(session.Pending) >= 16 || !session.Expires.After(s.h.store.now()) {
 		s.h.mcpMu.Unlock()
 		return nil, errors.New("elicitation unavailable")
 	}
@@ -129,6 +145,10 @@ func readMCPStream(body io.Reader, id any, event func(mcpWireFrame) error) ([]by
 		if err != nil {
 			return nil, fmt.Errorf("MCP stream ended before its response: %w", err)
 		}
+		if strings.TrimSpace(ev.Data) == "" {
+			// 2025-11-25 servers prime resumable streams with an empty event.
+			continue
+		}
 		var f mcpWireFrame
 		if json.Unmarshal([]byte(ev.Data), &f) != nil || f.JSONRPC != "2.0" {
 			return nil, errors.New("invalid MCP stream frame")
@@ -145,9 +165,23 @@ func readMCPStream(body io.Reader, id any, event func(mcpWireFrame) error) ([]by
 	}
 }
 
-func mcpUpstreamEvents(ctx context.Context, client *http.Client, req *http.Request, respHeader http.Header, relay *mcpCallRelay, callMethod string) func(mcpWireFrame) error {
+func mcpUpstreamEvents(ctx context.Context, client *http.Client, req *http.Request, respHeader http.Header, relay *mcpCallRelay, broker mcpInputBroker, inst mcpInstance, callMethod string) func(mcpWireFrame) error {
 	return func(frame mcpWireFrame) error {
 		if len(frame.ID) == 0 {
+			if frame.Method == "notifications/tools/list_changed" {
+				invalidateMCPTools(inst.ID)
+			}
+			if frame.Method == "notifications/message" && broker != nil {
+				var msg struct {
+					Level  string          `json:"level"`
+					Logger string          `json:"logger"`
+					Data   json.RawMessage `json:"data"`
+				}
+				if json.Unmarshal(frame.Params, &msg) == nil {
+					broker.log(ctx, inst, msg.Level, msg.Logger, msg.Data)
+				}
+				return nil
+			}
 			if relay != nil && callMethod == "tools/call" {
 				switch frame.Method {
 				case "notifications/tools/list_changed":
@@ -163,12 +197,31 @@ func mcpUpstreamEvents(ctx context.Context, client *http.Client, req *http.Reque
 			return nil
 		}
 		answer := map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": -32601, "message": "unsupported server request"}}
-		if relay != nil && callMethod == "tools/call" && frame.Method == "elicitation/create" {
+		switch {
+		case relay != nil && broker == nil && callMethod == "tools/call" && frame.Method == "elicitation/create":
 			result, err := relay.ask(ctx, frame.Params)
 			if err == nil {
 				delete(answer, "error")
 				answer["result"] = result
 			}
+		case broker != nil && frame.Method == "elicitation/create":
+			// A legacy server asking mid-call: the same user-facing path as a
+			// multi round-trip elicitation (relay, ACP conversation, or run).
+			result := mcpDeclineResult
+			if elicitation, ok := mcpParseElicitation(frame.Params); ok {
+				if form, urlMode := broker.elicitModes(ctx); elicitation.Mode == "form" && form || elicitation.Mode == "url" && urlMode {
+					answered, err := broker.elicit(ctx, inst, elicitation)
+					if err != nil {
+						return err
+					}
+					result = answered
+				}
+			}
+			delete(answer, "error")
+			answer["result"] = result
+		case frame.Method == "roots/list":
+			delete(answer, "error")
+			answer["result"] = map[string]any{"roots": []any{}}
 		}
 		payload, err := json.Marshal(answer)
 		if err != nil {

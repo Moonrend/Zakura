@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -54,13 +55,19 @@ func parallelToolBatch(ctx context.Context, calls []modelToolCall, catalog agent
 	return true
 }
 
-func (s *Service) startToolBatch(ctx context.Context, req TurnRequest, run string, calls []modelToolCall) error {
+// startToolBatch records the start of each call. With a catalog, MCP tools also
+// carry their display metadata so the chat card can show it.
+func (s *Service) startToolBatch(ctx context.Context, req TurnRequest, run string, calls []modelToolCall, catalog ...agentCatalog) error {
 	if _, err := s.store.GetSession(ctx, req.Tenant, req.Agent, req.Session); err != nil {
 		return err
 	}
 	return s.store.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, call := range calls {
-			if _, err := s.store.appendEventTx(ctx, tx, req.Session, "tool_call_start", &run, map[string]any{"toolCallId": call.ID, "name": call.Name}); err != nil {
+			payload := map[string]any{"toolCallId": call.ID, "name": call.Name}
+			if len(catalog) > 0 {
+				mcpToolEventMeta(payload, catalogTool(catalog[0], call.Name))
+			}
+			if _, err := s.store.appendEventTx(ctx, tx, req.Session, "tool_call_start", &run, payload); err != nil {
 				return err
 			}
 			if _, err := s.store.appendEventTx(ctx, tx, req.Session, "tool_call_args", &run, map[string]any{"toolCallId": call.ID, "arguments": defaultArgs(call.Arguments)}); err != nil {
@@ -93,7 +100,16 @@ func (s *Service) settleToolResult(ctx context.Context, req TurnRequest, sess Se
 	text = shrinkText(text, maxResult)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	_, err := s.store.AppendEvent(settle, req.Tenant, req.Agent, req.Session, "tool_call_result", &run, map[string]any{"toolCallId": call.ID, "name": call.Name, "resultText": text, "isError": isError, "durationMs": outcome.duration.Milliseconds()})
+	payload := map[string]any{"toolCallId": call.ID, "name": call.Name, "resultText": text, "isError": isError, "durationMs": outcome.duration.Milliseconds()}
+	if strings.HasPrefix(call.Name, "mcp__") && s.catalogProvider != nil {
+		// A reference to the tool's MCP App UI, never the HTML itself.
+		if catalog, err := s.catalogProvider(settle, req.Tenant, req.Agent); err == nil {
+			if ref := mcpToolAppRef(catalogTool(catalog, call.Name)); ref != nil {
+				payload["mcpApp"] = ref
+			}
+		}
+	}
+	_, err := s.store.AppendEvent(settle, req.Tenant, req.Agent, req.Session, "tool_call_result", &run, payload)
 	if err != nil {
 		return chatMessage{}, err
 	}
@@ -136,7 +152,7 @@ func (s *Service) toolPreflight(ctx context.Context, req TurnRequest, call model
 }
 
 func (s *Service) runParallelTools(ctx context.Context, req TurnRequest, sess Session, run string, calls []modelToolCall, catalog agentCatalog, enabled bool, maxResult int, messages *[]chatMessage) error {
-	if err := s.startToolBatch(ctx, req, run, calls); err != nil {
+	if err := s.startToolBatch(ctx, req, run, calls, catalog); err != nil {
 		return err
 	}
 	checks := make([]func() error, len(calls))

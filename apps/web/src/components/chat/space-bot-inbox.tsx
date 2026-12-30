@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,12 +14,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { chatDialogViewportClass } from "./dialog-viewport";
 import { labels, type Mood } from "./agent-character/state";
 import { useBotInboxActivity } from "./use-bot-inbox-activity";
 import { AgentCharacter } from "./agent-character";
 import { BotAvatar } from "./bot-avatar";
 import { Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useRevealAfterDelay } from "./use-switch-hold";
+import { SelectionGlide } from "./selection-glide";
 
 export type SpaceBotMember = {
   id: string;
@@ -75,19 +78,18 @@ export function isSpaceBotGroup(bot: Pick<SpaceBot, "id" | "kind" | "isGroup" | 
   );
 }
 
-const PILL_SPRING = {
-  type: "spring" as const,
-  stiffness: 480,
-  damping: 34,
-  mass: 0.68,
-};
-
 const AVATAR_SPRING = {
   type: "spring" as const,
   stiffness: 520,
   damping: 26,
   mass: 0.6,
 };
+
+/**
+ * Last inbox seen per Space. Coming back to a Space draws its list from here in
+ * the first frame instead of an empty "loading" inbox; the fetch then refreshes it.
+ */
+const inboxCache = new Map<string, { bots: SpaceBot[]; groups: SpaceBot[]; canManage: boolean }>();
 
 export function SpaceBotInbox({
   space,
@@ -98,6 +100,7 @@ export function SpaceBotInbox({
   onBotsLoaded,
   onGroupsLoaded,
   onCanManageLoaded,
+  onSettled,
   createWithBotId,
   onClearCreateWithBot,
   refreshNonce = 0,
@@ -112,6 +115,8 @@ export function SpaceBotInbox({
   onBotsLoaded?: (bots: SpaceBot[]) => void;
   onGroupsLoaded?: (groups: SpaceBot[]) => void;
   onCanManageLoaded?: (canManage: boolean) => void;
+  /** After each load attempt, success or not, once any auto-open has started. */
+  onSettled?: () => void;
   createWithBotId?: string | null;
   onClearCreateWithBot?: () => void;
   refreshNonce?: number;
@@ -120,15 +125,18 @@ export function SpaceBotInbox({
   const activity = useBotInboxActivity(space);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
-  const [bots, setBots] = useState<SpaceBot[] | null>(null);
-  const [groups, setGroups] = useState<SpaceBot[]>([]);
+  const [bots, setBots] = useState<SpaceBot[] | null>(() => inboxCache.get(space)?.bots ?? null);
+  const [groups, setGroups] = useState<SpaceBot[]>(() => inboxCache.get(space)?.groups ?? []);
   const [opening, setOpening] = useState<string | null>(null);
   const [clickedPulse, setClickedPulse] = useState<Record<string, number>>({});
-  const [canManage, setCanManage] = useState(false);
+  const [canManage, setCanManage] = useState(() => inboxCache.get(space)?.canManage ?? false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [members, setMembers] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  // First load of a Space without a cached inbox: no "loading" line for short waits.
+  const loadingRevealed = useRevealAfterDelay(bots === null && !error);
 
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -142,6 +150,8 @@ export function SpaceBotInbox({
   onGroupsLoadedRef.current = onGroupsLoaded;
   const onCanManageLoadedRef = useRef(onCanManageLoaded);
   onCanManageLoadedRef.current = onCanManageLoaded;
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
   const autoOpenedRef = useRef(false);
 
   useEffect(() => {
@@ -181,6 +191,7 @@ export function SpaceBotInbox({
           ].map((g) => ({ ...g, kind: "group" as const, isGroup: true }));
           setBots(realBots);
           setGroups(scopedGroups);
+          inboxCache.set(space, { bots: realBots, groups: scopedGroups, canManage: result.canManage });
           // Only sync REAL bots up into agents state — never pollute agents with group rooms!
           onBotsLoadedRef.current?.(realBots);
           onGroupsLoadedRef.current?.(scopedGroups);
@@ -214,6 +225,7 @@ export function SpaceBotInbox({
           setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
         pending = false;
+        if (!controller.signal.aborted) onSettledRef.current?.();
       }
     }
     queueMicrotask(refresh);
@@ -318,7 +330,7 @@ export function SpaceBotInbox({
           if (!opening) setCreating(value);
         }}
       >
-        <DialogContent className="max-h-[min(88dvh,calc(var(--vv-height,100dvh)-2rem))] overflow-auto sm:max-w-md">
+        <DialogContent size="sm" className={cn(chatDialogViewportClass, "max-h-[min(88dvh,calc(var(--vv-height,100dvh)-2rem))] overflow-auto")}>
           <DialogHeader>
             <DialogTitle>发起群聊</DialogTitle>
             <DialogDescription>
@@ -424,7 +436,7 @@ export function SpaceBotInbox({
             <DialogFooter>
               <Button
                 type="button"
-                variant="outline"
+                variant="secondary"
                 disabled={opening !== null}
                 onClick={() => setCreating(false)}
               >
@@ -432,6 +444,8 @@ export function SpaceBotInbox({
               </Button>
               <Button
                 type="submit"
+                variant="primary"
+                loading={opening === "group"}
                 disabled={
                   opening !== null || members.length < 2 || !name.trim()
                 }
@@ -448,7 +462,7 @@ export function SpaceBotInbox({
           {error}
         </p>
       )}
-      {!error && !bots?.length && groups.length === 0 && (
+      {!error && !bots?.length && groups.length === 0 && (bots || loadingRevealed) && (
         <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
           {bots ? "当前空间没有 Bot，请先在空间设置中添加 Agent。" : "正在载入会话…"}
         </p>
@@ -460,8 +474,14 @@ export function SpaceBotInbox({
       )}
 
       {!creating && totalMatches > 0 && (
-        <LayoutGroup id={`bot-inbox:${space}`}>
-          <div className="space-y-3">
+        <>
+          <div ref={setListEl} className="relative space-y-3">
+            {/* 唯一的选中底色：点另一个 Bot 时从旧行滑到新行 */}
+            <SelectionGlide
+              container={listEl}
+              selectedKey={opening !== null && opening !== "group" ? opening : selected}
+              className="rounded-lg bg-muted"
+            />
             {[
               ...(filteredGroups.length > 0
                 ? [{ key: "groups", label: `群聊 (${filteredGroups.length})`, items: filteredGroups }]
@@ -476,7 +496,7 @@ export function SpaceBotInbox({
                     {section.label}
                   </div>
                 ) : null}
-                {section.items.map((bot, idx) => {
+                {section.items.map((bot) => {
                   const isSelected = selected === bot.id;
                   const isOpening = opening === bot.id;
                   const highlightTarget =
@@ -507,25 +527,6 @@ export function SpaceBotInbox({
 
                   return (
                     <motion.button
-                      layout={prefersReducedMotion ? false : "position"}
-                      initial={
-                        prefersReducedMotion
-                          ? false
-                          : { opacity: 0, y: 6 }
-                      }
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{
-                        opacity: {
-                          duration: 0.16,
-                          delay: Math.min(idx * 0.025, 0.15),
-                        },
-                        y: {
-                          duration: 0.2,
-                          delay: Math.min(idx * 0.025, 0.15),
-                          ease: [0.32, 0.72, 0, 1],
-                        },
-                        layout: PILL_SPRING,
-                      }}
                       whileTap={
                         prefersReducedMotion ? undefined : { scale: 0.975 }
                       }
@@ -534,8 +535,9 @@ export function SpaceBotInbox({
                       disabled={isOpening || opening === "group"}
                       aria-busy={isOpening}
                       aria-pressed={isSelected}
+                      data-selected-row={highlightTarget || undefined}
                       className={cn(
-                        "group relative flex min-h-16 w-full items-center gap-3 overflow-hidden rounded-lg px-3 py-2 text-left transition-colors duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
+                        "group relative flex min-h-16 w-full items-center gap-3 overflow-hidden rounded-lg px-3 py-2 text-left hover:transition-colors hover:duration-150 md:min-h-[58px] md:gap-[9px] md:px-2.5",
                         !highlightTarget && "hover:bg-muted/60",
                       )}
                       onClick={async () => {
@@ -556,16 +558,6 @@ export function SpaceBotInbox({
                         }
                       }}
                     >
-                      {highlightTarget ? (
-                        <motion.span
-                          layoutId="bot-inbox-selected-pill"
-                          aria-hidden="true"
-                          transition={
-                            prefersReducedMotion ? { duration: 0.01 } : PILL_SPRING
-                          }
-                          className="pointer-events-none absolute inset-0 rounded-lg bg-muted"
-                        />
-                      ) : null}
 
                       <motion.span
                         key={`avatar:${bot.id}:${pulseCount}`}
@@ -650,32 +642,11 @@ export function SpaceBotInbox({
                             </span>
                           ) : null}
                         </span>
-                        <AnimatePresence mode="wait" initial={false}>
-                          {subtitle ? (
-                            <motion.span
-                              key={
-                                mood === "idle" || mood === "sending"
-                                  ? `preview:${subtitle}`
-                                  : `mood:${mood}`
-                              }
-                              initial={
-                                prefersReducedMotion
-                                  ? false
-                                  : { opacity: 0, y: 3 }
-                              }
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={
-                                prefersReducedMotion
-                                  ? undefined
-                                  : { opacity: 0, y: -3 }
-                              }
-                              transition={{ duration: 0.14 }}
-                              className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs"
-                            >
-                              {subtitle}
-                            </motion.span>
-                          ) : null}
-                        </AnimatePresence>
+                        {subtitle ? (
+                          <span className="mt-1 block truncate text-[15px] text-muted-foreground md:text-xs">
+                            {subtitle}
+                          </span>
+                        ) : null}
                       </span>
                     </motion.button>
                   );
@@ -683,7 +654,7 @@ export function SpaceBotInbox({
               </div>
             ))}
           </div>
-        </LayoutGroup>
+        </>
       )}
     </div>
   );

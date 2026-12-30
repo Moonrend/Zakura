@@ -1,12 +1,19 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ExternalLink, MoreHorizontal } from "lucide-react";
 import { toast } from "sonner";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
+import { SettingsRow, SettingsSection } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip } from "@/components/ui/tooltip";
 import { isSafeExternalHttpUrl } from "@/lib/safe-url";
 import {
   connectMeshOauth,
@@ -20,17 +27,17 @@ import {
   updateMeshOauthTags,
   type MeshPayload,
 } from "@/lib/network";
-import {
-  NetworkPage, buttonClass, inputClass, networkMessage, useNetworkAdmin, useNetworkData,
-} from "../network-ui";
+import { NetworkPage, networkMessage, useNetworkAdmin, useNetworkData } from "../network-ui";
 
-function DeviceList({ data }: { data: MeshPayload }) {
+const splitTags = (value: string) => value.split(/[,，\s]+/).filter(Boolean);
+
+function DeviceTable({ data }: { data: MeshPayload }) {
   const platform = data.meshProvider === "headscale-platform";
   const devices = (data.tailnetDevices ?? []).map((device) => ({
     key: `device-${device.id}`,
     name: device.hostname || device.name,
-    address: device.addresses?.join(", "),
-    detail: platform ? device.tags?.join(", ") : "",
+    address: device.addresses?.join(", ") ?? "",
+    detail: platform ? device.tags?.join(", ") ?? "" : "",
     status: device.online ? "在线" : "离线",
   }));
   if (platform || !devices.length) {
@@ -39,52 +46,62 @@ function DeviceList({ data }: { data: MeshPayload }) {
         key: `runner-${runner.id}`,
         name: runner.name,
         address: runner.tailscale?.ip || networkMessage(runner.endpoint ?? ""),
-        detail: platform ? "Runner" : "",
+        detail: platform ? "设备" : "",
         status: runner.status === "online" ? "在线" : runner.status === "draining" ? "正在下线" : "离线",
       });
     }
   }
 
-  if (!devices.length) {
-    return <p className="text-muted-foreground">暂无设备。安装 Runner 后可同步设备。</p>;
-  }
   return (
-    <ul className="space-y-2">
-      {devices.map((device) => (
-        <li key={device.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-          <div>
-            <p className="font-medium">{device.name}</p>
-            {device.detail && <p className="mt-1 text-muted-foreground">{device.detail}</p>}
-          </div>
-          {device.address && (
-            <span className="col-span-2 text-muted-foreground tabular-nums sm:col-span-1">{device.address}</span>
-          )}
-          <span className="col-start-2 row-start-1 sm:col-start-3">{device.status}</span>
-        </li>
-      ))}
-    </ul>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>名称</TableHead>
+          <TableHead>地址</TableHead>
+          <TableHead className="w-24">状态</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {devices.length ? devices.map((device, index) => (
+          <TableRow key={device.key} index={index}>
+            <TableCell className="max-w-64">
+              <div className="truncate font-medium text-foreground">{device.name}</div>
+              {device.detail ? <div className="truncate text-caption">{device.detail}</div> : null}
+            </TableCell>
+            <TableCell className="tabular-nums wrap-anywhere">{device.address}</TableCell>
+            <TableCell>{device.status}</TableCell>
+          </TableRow>
+        )) : (
+          <TableEmpty columns={3} title="暂无设备" description="安装设备后，点击同步设备。" rows={2} />
+        )}
+      </TableBody>
+    </Table>
   );
 }
 
 export default function NetworkMeshPage() {
-  const { data, setData, feedback } = useNetworkData(fetchMesh);
+  const { data, setData, feedback } = useNetworkData(fetchMesh, "组网状态");
   const { confirm } = useConfirmDialog();
   const canManage = useNetworkAdmin();
   const [open, setOpen] = useState(false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [tags, setTags] = useState("");
+  const [tagDraft, setTagDraft] = useState("");
   const [authKey, setAuthKey] = useState("");
   const [generatedKey, setGeneratedKey] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const savedTagText = (data?.oauth?.tags ?? []).join(", ");
+  useEffect(() => { setTagDraft(savedTagText); }, [savedTagText]);
 
-  if (!data) return <NetworkPage title="Runner 组网">{feedback}</NetworkPage>;
+  if (!data) return <NetworkPage title="组网">{feedback}</NetworkPage>;
 
   const platform = data.meshProvider === "headscale-platform";
   const connected = data.oauth?.status === "connected";
   const lastError = platform ? data.platform?.lastError : data.oauth?.lastError;
   const savedTags = data.oauth?.tags ?? [];
-  const tagList = tags.split(/[,，\s]+/).filter(Boolean);
+  const tagList = splitTags(tags);
+  const draftTags = splitTags(tagDraft);
 
   function changeDialog(next: boolean) {
     if (busy) return;
@@ -97,8 +114,9 @@ export default function NetworkMeshPage() {
     setOpen(next);
   }
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
+  async function run(name: string, action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(name);
     try {
       await action();
     } catch (err) {
@@ -106,7 +124,7 @@ export default function NetworkMeshPage() {
       toast.error(message.includes("complete OAuth in the network provider")
         ? "请在 Tailscale 客户端完成授权，或使用预授权密钥。" : message);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -127,27 +145,24 @@ export default function NetworkMeshPage() {
     setData(result);
     setGeneratedKey("");
     changeDialog(false);
-    toast.success("已连接 Tailscale");
   }
 
   async function updateTags(acl: boolean) {
-    const result = acl ? await ensureMeshAclTags(tagList) : await updateMeshOauthTags(tagList);
+    const result = acl ? await ensureMeshAclTags(draftTags) : await updateMeshOauthTags(draftTags);
     setData(Array.isArray(result.devices) ? result : await fetchMesh());
-    toast.success(acl ? "已写入访问规则，请在 OAuth 客户端勾选相同标签。" : "已更新设备标签");
+    if (acl) toast.success("已写入访问规则，请在 OAuth 客户端勾选相同标签。");
   }
 
   async function generateKey() {
     const { generatedKey: key, ...mesh } = await generateMeshAuthKey(savedTags.length ? { tags: savedTags } : undefined);
     setData(mesh);
     setGeneratedKey(key ?? "");
-    toast.success("预授权密钥已保存");
   }
 
   async function saveKey() {
     setData(await saveMeshAuthKey(authKey));
     setGeneratedKey("");
     changeDialog(false);
-    toast.success("预授权密钥已保存");
   }
 
   async function disconnect() {
@@ -156,7 +171,7 @@ export default function NetworkMeshPage() {
       description: "断开后，团队需要重新授权才能使用此连接。",
       confirmLabel: "断开连接",
     })) return;
-    await run(async () => {
+    await run("disconnect", async () => {
       const response = await disconnectMesh();
       const result = Array.isArray(response.devices) ? response : await fetchMesh();
       setData(result);
@@ -165,7 +180,6 @@ export default function NetworkMeshPage() {
         return;
       }
       setGeneratedKey("");
-      toast.success("已断开连接");
     });
   }
 
@@ -178,105 +192,135 @@ export default function NetworkMeshPage() {
     }
   }
 
+  const errorText = lastError ? <span role="alert" className="text-destructive">{networkMessage(lastError)}</span> : null;
+
   return (
-    <NetworkPage
-      title="Runner 组网"
-      actions={!platform && canManage && (
-        <Button className={buttonClass} disabled={busy} onClick={() => changeDialog(true)}>
-          {connected || data.hasAuthKey ? "配置连接" : "连接 Tailscale"}
-        </Button>
-      )}
-    >
-      <SettingsSection aria-label="连接状态">
+    <NetworkPage title="组网" description="设备通过 Tailscale 互相访问，无需公网地址。">
+      <SettingsSection title="连接">
         {platform ? (
-          <p>{data.platform?.status === "connected" || data.connected
-            ? "平台组网已启用，Runner 自动加入。" : "平台组网未连接"}</p>
+          <SettingsRow label="平台组网" description={errorText ?? "由平台托管，设备安装后自动加入。"}>
+            <span className="text-body text-muted-foreground">
+              {data.platform?.status === "connected" || data.connected ? "已启用" : "未连接"}
+            </span>
+          </SettingsRow>
         ) : (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 py-1">
-              <div className="min-w-0 space-y-1">
-                <p>Tailscale OAuth {connected ? "已连接" : "未连接"}</p>
-                {connected && data.oauth?.displayName && <p className="text-muted-foreground">{data.oauth.displayName}</p>}
-              </div>
+          <>
+            <SettingsRow label="Tailscale" description={errorText ?? (connected
+              ? `已连接${data.oauth?.displayName ? `：${data.oauth.displayName}` : ""}`
+              : "用 OAuth Client 连接你的 Tailscale 网络。")}>
+              {canManage && (connected ? (
+                <>
+                  <Button variant="secondary" size="compact" disabled={!!busy} onClick={() => changeDialog(true)}>更新授权</Button>
+                  <Button variant="ghost" size="compact" loading={busy === "disconnect"} disabled={!!busy}
+                    onClick={() => void disconnect()}>断开连接</Button>
+                </>
+              ) : (
+                <Button size="compact" disabled={!!busy} onClick={() => changeDialog(true)}>连接 Tailscale</Button>
+              ))}
+            </SettingsRow>
+            {connected && (
+              <SettingsRow label="设备标签" description="新设备加入时带上的标签，需与 OAuth Client 一致。" htmlFor="mesh-tags">
+                {canManage ? (
+                  <form className="flex min-w-0 items-center gap-2"
+                    onSubmit={(event) => { event.preventDefault(); void run("tags", () => updateTags(false)); }}>
+                    <Input id="mesh-tags" size="compact" className="w-56 max-w-full font-mono" placeholder="tag:zakura-runner"
+                      value={tagDraft} disabled={!!busy} onChange={(event) => setTagDraft(event.target.value)} />
+                    <Button type="submit" variant="secondary" size="compact" loading={busy === "tags"}
+                      disabled={!!busy || !draftTags.length || tagDraft === savedTagText}>保存</Button>
+                    <DropdownMenu size="compact">
+                      <Tooltip content="更多操作">
+                        <DropdownTrigger disabled={!!busy || !draftTags.length} render={
+                          <Button type="button" variant="ghost" size="icon-compact" aria-label="更多标签操作"><MoreHorizontal /></Button>
+                        } />
+                      </Tooltip>
+                      <DropdownContent align="end">
+                        <MenuItem index={0} label="写入访问规则" onSelect={() => void run("acl", () => updateTags(true))} />
+                      </DropdownContent>
+                    </DropdownMenu>
+                  </form>
+                ) : (
+                  <span className="text-body text-muted-foreground">{savedTagText || "未设置"}</span>
+                )}
+              </SettingsRow>
+            )}
+            <SettingsRow label="预授权密钥" description={generatedKey
+              ? "新密钥只显示这一次，请现在复制。"
+              : data.hasAuthKey ? "已配置，设备安装时用它加入网络。" : "未配置。"}>
               {connected && canManage && (
-                <Button variant="ghost" className={buttonClass} disabled={busy} onClick={() => void disconnect()}>断开连接</Button>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 py-1">
-              <span>预授权密钥{data.hasAuthKey ? "已配置" : "未配置"}</span>
-              {connected && canManage && (
-                <div className="flex flex-wrap gap-2">
-                  {generatedKey && <Button variant="outline" className={buttonClass} disabled={busy} onClick={() => void copyKey()}>复制新密钥</Button>}
-                  <Button variant="outline" className={buttonClass} disabled={busy} onClick={() => void run(generateKey)}>
+                <>
+                  {generatedKey && <Button variant="secondary" size="compact" onClick={() => void copyKey()}>复制新密钥</Button>}
+                  <Button variant="secondary" size="compact" loading={busy === "key"} disabled={!!busy}
+                    onClick={() => void run("key", generateKey)}>
                     {data.hasAuthKey ? "重新生成" : "生成密钥"}
                   </Button>
-                </div>
+                </>
               )}
-            </div>
-          </div>
+            </SettingsRow>
+          </>
         )}
-        {lastError && <p role="alert" className="pt-2">{networkMessage(lastError)}</p>}
       </SettingsSection>
 
-      <SettingsSection id="mesh-devices" title="设备" action={
-          <Button variant="outline" className={buttonClass} disabled={busy} onClick={() => void run(sync)}>同步设备</Button>
+      <SettingsSection title="设备" plain action={
+        <Button variant="secondary" size="compact" loading={busy === "sync"} disabled={!!busy}
+          onClick={() => void run("sync", sync)}>同步设备</Button>
       }>
-        <DeviceList data={data} />
+        <DeviceTable data={data} />
       </SettingsSection>
 
       {!platform && canManage && (
         <Dialog open={open} onOpenChange={changeDialog}>
-          <DialogContent className="grid-cols-1 gap-6 overflow-y-auto sm:max-w-lg">
-            <DialogHeader className="pr-8">
-              <DialogTitle className="text-xl font-normal leading-tight">连接 Tailscale</DialogTitle>
-            </DialogHeader>
-            <div className="space-y-2">
-              <label htmlFor="mesh-manual-authkey">预授权密钥（Auth Key）</label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  id="mesh-manual-authkey"
-                  type="password"
-                  autoComplete="off"
-                  className={inputClass}
-                  placeholder={data.hasAuthKey ? "输入新密钥可替换原密钥" : undefined}
-                  disabled={busy}
-                  value={authKey}
-                  onChange={(e) => setAuthKey(e.target.value)}
-                />
-                <Button className={buttonClass} disabled={busy || !authKey.trim()} onClick={() => void run(saveKey)}>保存密钥</Button>
-              </div>
-            </div>
-            <div className="space-y-4 rounded-xl bg-surface-2 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-medium">OAuth 客户端</h3>
-                <Button variant="link" className={buttonClass} disabled={busy} onClick={() => void run(openConsole)}>创建客户端</Button>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <label htmlFor="mesh-client-id">Client ID</label>
-                  <Input id="mesh-client-id" className={inputClass} autoComplete="off" disabled={busy} value={clientId} onChange={(e) => setClientId(e.target.value)} />
+          <DialogContent size="lg">
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              if (clientId.trim() && clientSecret.trim() && tagList.length) void run("connect", connect);
+            }}>
+              <DialogHeader>
+                <DialogTitle className="pr-7">{connected ? "更新 Tailscale 授权" : "连接 Tailscale"}</DialogTitle>
+                <DialogDescription>在 Tailscale 后台创建 OAuth Client，然后填写下面的信息。</DialogDescription>
+              </DialogHeader>
+              <fieldset disabled={!!busy} className="flex min-w-0 flex-col gap-4">
+                <div>
+                  <Button type="button" variant="tertiary" size="compact" trailingIcon={ExternalLink}
+                    onClick={() => void run("console", openConsole)}>打开 Tailscale 后台</Button>
                 </div>
-                <div className="space-y-2">
-                  <label htmlFor="mesh-client-secret">Client Secret</label>
-                  <Input id="mesh-client-secret" type="password" className={inputClass} autoComplete="off" disabled={busy} value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="mesh-client-id">Client ID</FieldLabel>
+                    <Input id="mesh-client-id" autoComplete="off" autoFocus value={clientId} onChange={(e) => setClientId(e.target.value)} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="mesh-client-secret">Client Secret</FieldLabel>
+                    <Input id="mesh-client-secret" type="password" autoComplete="off" value={clientSecret}
+                      onChange={(e) => setClientSecret(e.target.value)} />
+                  </Field>
                 </div>
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="mesh-oauth-tags">设备标签（与客户端一致）</label>
-                <Input id="mesh-oauth-tags" className={inputClass} placeholder="tag:zakura-runner" disabled={busy} value={tags} onChange={(e) => setTags(e.target.value)} />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button className={buttonClass} disabled={busy || !clientId.trim() || !clientSecret.trim() || !tagList.length} onClick={() => void run(connect)}>
-                  {connected ? "更新授权" : "连接 OAuth"}
+                <Field>
+                  <FieldLabel htmlFor="mesh-oauth-tags">设备标签</FieldLabel>
+                  <Input id="mesh-oauth-tags" className="font-mono" placeholder="tag:zakura-runner" value={tags}
+                    onChange={(e) => setTags(e.target.value)} />
+                  <FieldDescription>与 OAuth Client 的标签一致，多个用逗号分隔。</FieldDescription>
+                </Field>
+                <AdvancedFields>
+                  <Field>
+                    <FieldLabel htmlFor="mesh-manual-authkey">改用预授权密钥</FieldLabel>
+                    <div className="flex min-w-0 gap-2">
+                      <Input id="mesh-manual-authkey" type="password" autoComplete="off" className="min-w-0 flex-1"
+                        placeholder={data.hasAuthKey ? "输入新密钥可替换原密钥" : undefined}
+                        value={authKey} onChange={(e) => setAuthKey(e.target.value)} />
+                      <Button type="button" variant="secondary" loading={busy === "save-key"} disabled={!authKey.trim()}
+                        onClick={() => void run("save-key", saveKey)}>保存密钥</Button>
+                    </div>
+                  </Field>
+                </AdvancedFields>
+              </fieldset>
+              <DialogFooter>
+                <Button type="button" variant="secondary" disabled={!!busy} onClick={() => changeDialog(false)}>取消</Button>
+                <Button type="submit" loading={busy === "connect"}
+                  disabled={!!busy || !clientId.trim() || !clientSecret.trim() || !tagList.length}>
+                  {connected ? "更新授权" : "连接"}
                 </Button>
-                {connected && (
-                  <>
-                    <Button className={buttonClass} variant="outline" disabled={busy || !tagList.length} onClick={() => void run(() => updateTags(false))}>更新标签</Button>
-                    <Button className={buttonClass} variant="outline" disabled={busy || !tagList.length} onClick={() => void run(() => updateTags(true))}>写入访问规则</Button>
-                  </>
-                )}
-              </div>
-            </div>
+              </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
       )}

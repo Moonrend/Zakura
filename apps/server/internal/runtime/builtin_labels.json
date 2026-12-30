@@ -41,6 +41,7 @@
   "delegate_agent": "委派任务给 Agent",
   "bot_work": "管理后台任务",
   "acp_task": "管理 ACP 任务",
+  "acp_agents": "管理 ACP 代理",
   "list_mcp_resources": "列出 MCP 资源",
   "list_mcp_resource_templates": "列出 MCP 资源模板",
   "read_mcp_resource": "读取 MCP 资源",

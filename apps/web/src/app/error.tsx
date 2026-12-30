@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { reportClientError } from "@/lib/otel";
+import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
@@ -40,29 +41,34 @@ export default function AppError({
     }
   }, [error, chunkError]);
 
+  // The AuthScreen column, drawn by hand: an error page should depend on as
+  // little of the app as possible.
   return (
-    <div className="mx-auto flex min-h-svh max-w-md flex-col items-start justify-center gap-4 px-4">
-      <h1 className="text-[28px] font-normal sm:text-[34px]">
-        {chunkError ? "页面已更新" : "无法显示页面"}
-      </h1>
-      <p role="alert" className="wrap-anywhere text-sm text-muted-foreground">
-        {chunkError
-          ? "请刷新以加载新版本。"
-          : error.message || "请稍后重试。"}
-      </p>
-      <Button
-        className="h-10 rounded-[6px]"
-        type="button"
-        onClick={() => {
-          if (chunkError && typeof window !== "undefined") {
-            window.location.reload();
-            return;
-          }
-          reset();
-        }}
-      >
-        {chunkError ? "刷新页面" : "重试"}
-      </Button>
-    </div>
+    <main className="min-h-svh bg-background text-foreground">
+      <div className="mx-auto w-full max-w-[22.5rem] px-6 pt-16 pb-16 text-sm wrap-anywhere sm:px-0 sm:pt-[max(4rem,15vh)]">
+        <BrandMark iconClassName="size-7" />
+        <div className="mt-10 mb-7 grid gap-1.5">
+          <h1 className="text-[22px] leading-[30px] font-medium text-balance">
+            {chunkError ? "页面已更新" : "无法显示页面"}
+          </h1>
+          <p role="alert" className="leading-[22px] text-pretty text-muted-foreground">
+            {chunkError ? "请刷新以加载新版本。" : error.message || "请稍后重试。"}
+          </p>
+        </div>
+        <Button
+          className="w-full"
+          type="button"
+          onClick={() => {
+            if (chunkError && typeof window !== "undefined") {
+              window.location.reload();
+              return;
+            }
+            reset();
+          }}
+        >
+          {chunkError ? "刷新页面" : "重试"}
+        </Button>
+      </div>
+    </main>
   );
 }

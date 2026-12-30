@@ -108,13 +108,37 @@ func acpTurnRejected(err error) bool {
 
 // A missing model, file or provider is not a missing session. Do not use a
 // generic JSON-RPC internal error, or an arbitrary 'not found', as evidence.
-func acpSessionGone(err error) bool {
+func acpSessionGone(err error, sessionID string) bool {
 	var rpc *acpRPCError
 	if !errors.As(err, &rpc) || acpAuthRequired(err) {
 		return false
 	}
 	if rpc.Code == -32601 {
 		return true // session/load itself isn't implemented
+	}
+	if rpc.Code == -32600 {
+		// codex-acp ≥2.14 keeps a chat on the model provider it was created
+		// with. After the instance switches between its own account and the
+		// Zakura route, the old chat cannot be reopened, only replaced.
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		return json.Unmarshal(rpc.Data, &data) == nil && strings.HasPrefix(data.Reason, "model_provider_")
+	}
+	if rpc.Code == -32002 {
+		// ACP "Resource not found" names the missing session in data.sessionId.
+		// The same code for another resource (a file, a model) is not a loss.
+		var data map[string]any
+		if len(rpc.Data) == 0 || string(rpc.Data) == "null" {
+			return true
+		}
+		if json.Unmarshal(rpc.Data, &data) == nil {
+			if id, ok := data["sessionId"].(string); ok {
+				return id == sessionID
+			}
+			return len(data) == 0
+		}
+		return false
 	}
 	for _, text := range []string{rpc.Message, acpRPCErrorDetail(rpc.Data)} {
 		message := strings.ToLower(strings.TrimSpace(text))

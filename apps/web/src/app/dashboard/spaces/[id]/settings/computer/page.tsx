@@ -1,18 +1,19 @@
 "use client";
 
-import { Suspense, useCallback, useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ComputerCatalog } from "@/components/computer-catalog";
 import { ServerComputerControls } from "@/components/server-computer-controls";
+import { PageHeader, PageShell } from "@/components/settings-shell";
 import { SpaceDisksPanel } from "@/components/space-disks-panel";
+import { useScrollToSection } from "@/components/space-settings-section";
 import { PageLoading } from "@/components/ui/progress-linear";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-type ComputerTab = "workspace" | "computers" | "disks";
-
-function parseComputerTab(raw: string | null): ComputerTab {
-  if (raw === "computers" || raw === "disks") return raw;
-  return "workspace";
+// Old `?tab=` links land on the matching section of this one page.
+function sectionFor(tab: string | null, disk: string | null): string | null {
+  if (tab === "computers" || tab === "disks") return tab;
+  if (tab === "workspace" && disk) return "workspace";
+  return null;
 }
 
 function SpaceComputerPageContent() {
@@ -20,55 +21,29 @@ function SpaceComputerPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawTab = searchParams.get("tab");
-  const tab = parseComputerTab(rawTab);
 
   useEffect(() => {
     if (rawTab === "acp") {
-      router.replace(
-        `/dashboard/spaces/${encodeURIComponent(id)}/settings/plugins?category=acp`,
-      );
+      router.replace(`/dashboard/spaces/${encodeURIComponent(id)}/settings/agents`);
     }
   }, [id, rawTab, router]);
 
-  const handleTabChange = useCallback(
-    (next: string | number | null) => {
-      const value = parseComputerTab(typeof next === "string" ? next : null);
-      const base = `/dashboard/spaces/${encodeURIComponent(id)}/settings/computer`;
-      router.replace(value === "workspace" ? base : `${base}?tab=${value}`, {
-        scroll: false,
-      });
-    },
-    [id, router],
-  );
+  useScrollToSection(rawTab === "acp" ? null : sectionFor(rawTab, searchParams.get("disk")));
 
   if (rawTab === "acp") {
     return <PageLoading />;
   }
 
   return (
-    <div className="settings-page min-w-0 [overflow-wrap:anywhere]">
-      <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">工作区</h1>
-
-      <Tabs value={tab} onValueChange={handleTabChange}>
-        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start">
-          <TabsTrigger value="workspace">主工作区</TabsTrigger>
-          <TabsTrigger value="computers">其他电脑</TabsTrigger>
-          <TabsTrigger value="disks">数据盘</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="workspace" className="mt-4">
-          <ServerComputerControls key={id} spaceId={id} />
-        </TabsContent>
-
-        <TabsContent value="computers" className="mt-4">
-          <ComputerCatalog spaceId={id} />
-        </TabsContent>
-
-        <TabsContent value="disks" className="mt-4">
-          <SpaceDisksPanel spaceId={id} />
-        </TabsContent>
-      </Tabs>
-    </div>
+    <PageShell width="narrow">
+      <PageHeader
+        title="工作区"
+        description="Bot 运行命令和读写文件的电脑，以及保存文件的数据盘。"
+      />
+      <ServerComputerControls key={id} spaceId={id} />
+      <ComputerCatalog spaceId={id} />
+      <SpaceDisksPanel spaceId={id} />
+    </PageShell>
   );
 }
 

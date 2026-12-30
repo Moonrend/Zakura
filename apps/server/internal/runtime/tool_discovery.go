@@ -23,7 +23,9 @@ type toolDiscoveryQuery struct {
 
 type toolDiscoveryEntry struct {
 	Name         string         `json:"name"`
+	Title        string         `json:"title,omitempty"`
 	Description  string         `json:"description"`
+	Annotations  map[string]any `json:"annotations,omitempty"`
 	Server       string         `json:"server,omitempty"`
 	InputSchema  map[string]any `json:"inputSchema,omitempty"`
 	OutputSchema map[string]any `json:"outputSchema,omitempty"`
@@ -85,7 +87,7 @@ func discoverTools(tools []agentTool, disabled map[string]bool, query toolDiscov
 	start := max(0, min(query.Offset, len(candidates)))
 	end := min(start+limit, len(candidates))
 	for _, tool := range candidates[start:end] {
-		entry := toolDiscoveryEntry{Name: tool.Name, Description: tool.Description, Server: tool.ServerRef}
+		entry := toolDiscoveryEntry{Name: tool.Name, Title: tool.Title, Description: tool.Description, Server: tool.ServerRef, Annotations: tool.Annotations}
 		if query.IncludeSchemas || len(names) > 0 {
 			entry.InputSchema = normalizeToolSchema(tool.InputSchema)
 			entry.OutputSchema = normalizeOutputSchema(tool.OutputSchema)
@@ -121,6 +123,8 @@ func toolSearchOutputSchema() map[string]any {
 			"description": "Matched tool descriptors.",
 			"items": objectOutputSchema(map[string]any{
 				"name":         map[string]any{"type": "string", "description": "Exact tool name to call."},
+				"title":        map[string]any{"type": "string", "description": "Human-readable tool title from the MCP server, if any."},
+				"annotations":  map[string]any{"type": "object", "description": "Untrusted MCP behavior hints (readOnlyHint, destructiveHint, idempotentHint, openWorldHint)."},
 				"description":  map[string]any{"type": "string", "description": "Tool summary or full description."},
 				"server":       map[string]any{"type": "string", "description": "MCP server ref when backed by an upstream MCP server."},
 				"inputSchema":  map[string]any{"type": "object", "description": "JSON Schema of tool input arguments (included when includeSchemas is true or names is set)."},

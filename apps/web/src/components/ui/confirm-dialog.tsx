@@ -31,6 +31,8 @@ const ConfirmContext = createContext<ConfirmContextValue | null>(null);
 
 export function ConfirmDialogProvider({ children }: { children: React.ReactNode }) {
   const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  // The closing dialog keeps showing the question it asked while it animates out.
+  const [shown, setShown] = useState<ConfirmOptions | null>(null);
   const requestRef = useRef<ConfirmRequest | null>(null);
 
   const finish = useCallback((confirmed: boolean) => {
@@ -45,6 +47,7 @@ export function ConfirmDialogProvider({ children }: { children: React.ReactNode 
       const next = { ...options, resolve };
       requestRef.current = next;
       setRequest(next);
+      setShown(options);
     });
   }, []);
 
@@ -52,22 +55,22 @@ export function ConfirmDialogProvider({ children }: { children: React.ReactNode 
     <ConfirmContext.Provider value={{ confirm }}>
       {children}
       <Dialog open={Boolean(request)} onOpenChange={(open) => !open && finish(false)}>
-        <DialogContent>
+        <DialogContent size="sm">
           <DialogHeader>
-            <DialogTitle className="pr-7 leading-6 wrap-anywhere">{request?.title}</DialogTitle>
-            {request?.description ? (
-              <DialogDescription className="wrap-anywhere">{request.description}</DialogDescription>
+            <DialogTitle className="pr-7 wrap-anywhere">{shown?.title}</DialogTitle>
+            {shown?.description ? (
+              <DialogDescription className="wrap-anywhere">{shown.description}</DialogDescription>
             ) : null}
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => finish(false)}>
-              {request?.cancelLabel ?? "取消"}
+            <Button variant="secondary" onClick={() => finish(false)}>
+              {shown?.cancelLabel ?? "取消"}
             </Button>
             <Button
-              variant={request?.destructive === false ? "default" : "destructive"}
+              variant={shown?.destructive === false ? "primary" : "destructive"}
               onClick={() => finish(true)}
             >
-              {request?.confirmLabel ?? "确定"}
+              {shown?.confirmLabel ?? "确定"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,46 +1,44 @@
 "use client";
 
-import { FluidList, FluidItem } from "@/components/ui/fluid-hover";
-import { SettingsSection } from "@/components/settings-shell";
-import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { RunnerInstall, RunnerDetails } from "@/components/runner-details";
-import { toast } from "sonner";
-import { createRuntimeNode, kindLabel, listRuntimeNodes, type RuntimeNode } from "@/lib/runners";
-import { RunnerError, RunnerPage, runnerDialog, runnerStatus, runnerSystem, useCanManageRunners, useRunnerEvents } from "@/components/runner-page";
+import { useCallback, useEffect, useState } from "react";
+import { redirect, useSearchParams } from "next/navigation";
+import { useMe } from "@/components/me-context";
+import { RunnerInstall } from "@/components/runner-details";
+import {
+  RunnerError, runnerDescription, runnerStatus, useCachedImageUpdates, useCanManageRunners,
+  useRunnerEvents, useVisiblePolling,
+} from "@/components/runner-page";
+import { useUpdateAll } from "@/components/runner-updates";
+import { EmptyState, ListGroup, ListRow, PageHeader, PageShell } from "@/components/settings-shell";
 import { TailscaleMeshPanel, type TailscaleMeshReady } from "@/components/tailscale-mesh-panel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageLoading } from "@/components/ui/progress-linear";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { SearchField } from "@/components/ui/search-field";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
+import { pendingEntries } from "@/lib/runner-updates";
+import { createRuntimeNode, listRuntimeNodes, runnerErrorMessage, type RuntimeNode } from "@/lib/runners";
+import { cn } from "@/lib/utils";
 
 export default function RunnersPage() {
+  const device = useSearchParams().get("device");
+  // Old links opened a device dialog here; the device has its own page now.
+  if (device) redirect(`/dashboard/runners/${encodeURIComponent(device)}`);
+  return <DeviceList />;
+}
+
+function DeviceList() {
+  const { isPlatformAdmin } = useMe();
   const canManage = useCanManageRunners();
   const [rows, setRows] = useState<RuntimeNode[] | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const router = useRouter();
-  const params = useSearchParams();
-  const [selected, setSelected] = useState<string | null>(null);
-  const addTrigger = useRef<HTMLButtonElement>(null);
-  const deviceTrigger = useRef<HTMLElement>(null);
-  const deviceId = selected ?? params.get("device");
-  const device = rows?.find((row) => row.id === deviceId);
-  function closeDevice() {
-    // A link from Updates opens the dialog without a focused trigger.
-    deviceTrigger.current = document.getElementById(`device-${deviceId}`);
-    setSelected(null);
-    if (params.has("device")) {
-      const next = new URLSearchParams(params);
-      next.delete("device");
-      router.replace(`/dashboard/runners${next.size ? `?${next}` : ""}`, { scroll: false });
-    }
-  }
+  const [adding, setAdding] = useState(0);
+  const updates = useCachedImageUpdates();
+  const updateAll = useUpdateAll({ nodes: rows ?? [], checks: updates.checks, admin: isPlatformAdmin === true, replaceCheck: updates.replace });
   const filtered = useFuzzySearch(rows ?? [], query, {
     keys: [{ name: "name", weight: 3 }, "hostInfo.hostname", "hostInfo.primaryIp", "hostInfo.platform", "hostInfo.os", "hostInfo.arch"],
   });
@@ -54,96 +52,119 @@ export default function RunnersPage() {
   }, []);
   useEffect(() => { void load(); }, [load]);
   useRunnerEvents(load);
-  // A socket disconnect may have no corresponding platform event.
-  useEffect(() => {
-    if (!deviceId) return;
-    void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [deviceId, load]);
+
+  const add = canManage ? <Button onClick={() => setAdding((value) => value + 1)}>添加设备</Button> : null;
 
   return (
-    <RunnerPage title="设备" actions={
-      <>
-        {!!rows?.length && <Link className="px-2 py-2 hover:underline" href="/dashboard/runners/upgrades">设备更新</Link>}
-        {canManage && <Button ref={addTrigger} className="h-9 px-3" onClick={() => setOpen(true)}>添加设备</Button>}
-      </>
-    }>
+    <PageShell>
+      <PageHeader title="设备" actions={<>
+        {updateAll.targets.length > 0 || updateAll.running ? (
+          <Button variant="secondary" loading={updateAll.running} onClick={() => void updateAll.run()}>全部更新</Button>
+        ) : null}
+        {add}
+      </>} />
       {error && <RunnerError error={error} retry={load} />}
       {!rows && !error && <PageLoading />}
-      {rows && (rows.length > 5 || query) && (
-        <SearchField value={query} onValueChange={setQuery} placeholder="搜索设备名称、系统或 IP" className="max-w-sm" />
-      )}
-      {rows && (filtered.length ? (
-        <SettingsSection>
-          <FluidList role="list" gapClick={false} className="-mx-2 -my-2 space-y-1">
-            {filtered.map((node) => {
-              const description = [node.kind !== "runner" && kindLabel(node.kind), runnerSystem(node),
-                (node.access === "shared" || node.isShared) && "共享"].filter(Boolean).join(" · ");
+      {rows && (
+        <div className="flex min-w-0 flex-col gap-3">
+          {(rows.length > 5 || query) && (
+            <SearchField value={query} onValueChange={setQuery} placeholder="搜索设备名称、系统或 IP" className="max-w-sm" />
+          )}
+          <ListGroup aria-label="设备">
+            {!filtered.length ? (
+              query
+                ? <EmptyState title="没有匹配的设备" />
+                : <EmptyState title="还没有设备" description="添加一台电脑或服务器，工作区会运行在上面。" action={add} />
+            ) : filtered.map((node) => {
+              const run = updateAll.runs[node.id];
+              const pending = pendingEntries(updates.checks?.get(node.id)).length > 0;
+              const failed = run?.failed && !run.running;
               return (
-                <FluidItem role="listitem" key={node.id}>
-                  <button id={`device-${node.id}`} type="button" aria-haspopup="dialog" onClick={() => setSelected(node.id)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-lg px-2 py-3 text-left transition-colors duration-150 ease-fluid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:bg-foreground/10 motion-reduce:transition-none">
-                    <span className="min-w-0 space-y-1">
-                      <span className="block text-base">{node.name}</span>
-                      {description && <span className="block text-muted-foreground">{description}</span>}
-                    </span>
-                    <span className={node.status === "online" ? "shrink-0" : "shrink-0 text-muted-foreground"}>{runnerStatus(node)}</span>
-                  </button>
-                </FluidItem>
+                <ListRow key={node.id} href={`/dashboard/runners/${encodeURIComponent(node.id)}`} title={node.name}
+                  description={failed ? <span title={run.text}>{run.text}</span> : runnerDescription(node) || undefined}
+                  meta={<>
+                    {run?.text && !failed ? <span>{run.text}</span> : null}
+                    {failed ? <span className="text-destructive">更新失败</span> : null}
+                    {!run?.text && pending ? <span>有更新</span> : null}
+                    <span className={cn(node.status === "online" && "text-foreground")}>{runnerStatus(node)}</span>
+                  </>} />
               );
             })}
-          </FluidList>
-        </SettingsSection>
-      ) : <p className="text-muted-foreground">{query ? "没有匹配的设备" : "暂无设备"}</p>)}
-      <Dialog open={!!deviceId && !!rows} onOpenChange={(value) => { if (!value) closeDevice(); }}>
-        <DialogContent className={runnerDialog} finalFocus={() => deviceTrigger.current?.isConnected ? deviceTrigger.current : addTrigger.current}>
-          {device ? <RunnerDetails key={device.id} node={device} reload={load} close={closeDevice} /> : (
-            <>
-              <DialogTitle>找不到设备</DialogTitle>
-              <RunnerError error={error || "设备已删除或你没有访问权限。"} retry={load} />
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className={runnerDialog} finalFocus={addTrigger}>
-          <AddDevice rows={rows} reload={load} close={() => setOpen(false)} />
-        </DialogContent>
-      </Dialog>
-    </RunnerPage>
+          </ListGroup>
+        </div>
+      )}
+      {canManage && <AddDeviceDialog key={adding} open={adding > 0} rows={rows} reload={load} />}
+    </PageShell>
   );
 }
 
-function AddDevice({ rows, reload, close }: { rows: RuntimeNode[] | null; reload: () => void; close: () => void }) {
+function AddDeviceDialog({ open: initial, rows, reload }: {
+  open: boolean;
+  rows: RuntimeNode[] | null;
+  reload: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(initial);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent size="lg">
+        <AddDevice rows={rows} reload={reload} close={() => setOpen(false)} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type Created = Awaited<ReturnType<typeof createRuntimeNode>>;
+
+function AddDevice({ rows, reload, close }: {
+  rows: RuntimeNode[] | null;
+  reload: () => Promise<void>;
+  close: () => void;
+}) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"computer" | "server">("computer");
   const [tailscale, setTailscale] = useState(false);
   const [mesh, setMesh] = useState<TailscaleMeshReady | null>(null);
   const [busy, setBusy] = useState(false);
-  const [created, setCreated] = useState<Awaited<ReturnType<typeof createRuntimeNode>> | null>(null);
+  const [error, setError] = useState("");
+  const [created, setCreated] = useState<Created | null>(null);
   const canSubmit = name.trim() && (tailscale ? mesh?.ready : !mesh?.platformMode);
-
-  const current = created && rows?.find(row => row.id === created.node.id);
+  const current = created ? rows?.find((row) => row.id === created.node.id) : undefined;
   const connected = current?.status === "online" || current?.executable;
   // The installer may finish while the browser's event stream is offline.
-  useEffect(() => {
-    if (!created || connected) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") reload();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [created, connected, reload]);
+  useVisiblePolling(reload, !!created && !connected);
+
+  async function submit() {
+    if (busy || !canSubmit) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await createRuntimeNode({ name: name.trim(), kind, enableTailscale: tailscale });
+      setCreated(result);
+      void reload();
+    } catch (err) {
+      setError(runnerErrorMessage(err, "创建设备失败，请稍后重试。"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (created) {
     return (
       <>
-        <DialogHeader><DialogTitle className="pr-8">{created.node.name}</DialogTitle></DialogHeader>
-        {connected ? <p role="status">已连接</p> : <RunnerInstall node={created.node} mesh={tailscale} initial={created.install && !current?.lastSeenAt ? {
-          node: created.node, install: created.install, installTailscale: created.installTailscale ?? null,
-        } : undefined} />}
+        <DialogHeader>
+          <DialogTitle className="pr-7">添加设备</DialogTitle>
+          <DialogDescription>在「{created.node.name}」上运行安装命令，完成后它会自动连接。</DialogDescription>
+        </DialogHeader>
+        <div className="flex min-w-0 flex-col gap-4">
+          <p role="status" className={cn("text-body", connected ? "text-foreground" : "text-muted-foreground")}>
+            {connected ? "已连接" : "等待连接…"}
+          </p>
+          {!connected && (
+            <RunnerInstall node={created.node} mesh={tailscale} initial={created.install && !current?.lastSeenAt ? {
+              node: created.node, install: created.install, installTailscale: created.installTailscale ?? null,
+            } : undefined} />
+          )}
+        </div>
         <DialogFooter>
           <Button onClick={close}>完成</Button>
         </DialogFooter>
@@ -152,52 +173,44 @@ function AddDevice({ rows, reload, close }: { rows: RuntimeNode[] | null; reload
   }
 
   return (
-    <>
-      <DialogHeader><DialogTitle>添加设备</DialogTitle></DialogHeader>
-      <form className="space-y-4" onSubmit={async (event) => {
-        event.preventDefault();
-        if (busy || !canSubmit) return;
-        setBusy(true);
-        try {
-          setCreated(await createRuntimeNode({ name: name.trim(), kind, enableTailscale: tailscale }));
-          reload();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : String(err));
-        } finally {
-          setBusy(false);
-        }
-      }}>
-        <fieldset disabled={busy} className="min-w-0 space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="runner-name">设备名称</Label>
-            <Input id="runner-name" required autoFocus value={name} onChange={(event) => setName(event.target.value)} />
-          </div>
-          <fieldset className="flex flex-wrap gap-x-5 gap-y-2">
-            <legend className="mb-2 font-medium">设备类型</legend>
-            {(["computer", "server"] as const).map((value) => (
-              <label key={value} className="flex items-center gap-2 py-1">
-                <input type="radio" name="kind" checked={kind === value} onChange={() => setKind(value)} className="accent-foreground" />
-                {value === "computer" ? "直连电脑" : "Docker 服务器"}
-              </label>
-            ))}
-          </fieldset>
-          <fieldset className="flex flex-wrap gap-x-5 gap-y-2">
-            <legend className="mb-2 font-medium">连接方式</legend>
-            <label className="flex items-center gap-2 py-1 has-disabled:opacity-50">
-              <input type="radio" name="access" disabled={mesh?.platformMode} checked={!tailscale} className="accent-foreground"
-                onChange={() => { setTailscale(false); setMesh(null); }} />公网直连
-            </label>
-            <label className="flex items-center gap-2 py-1">
-              <input type="radio" name="access" checked={tailscale} onChange={() => setTailscale(true)} className="accent-foreground" />Tailscale 组网
-            </label>
-          </fieldset>
-          {tailscale && <TailscaleMeshPanel compact onStatusChange={setMesh} />}
-        </fieldset>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={close}>取消</Button>
-          <Button type="submit" disabled={busy || !canSubmit}>{busy ? "正在添加…" : "添加"}</Button>
-        </DialogFooter>
-      </form>
-    </>
+    <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <DialogHeader>
+        <DialogTitle className="pr-7">添加设备</DialogTitle>
+        <DialogDescription>工作区会运行在这台设备上。添加后按提示在设备上运行安装命令。</DialogDescription>
+      </DialogHeader>
+      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
+        <Field>
+          <FieldLabel htmlFor="runner-name">设备名称</FieldLabel>
+          <Input id="runner-name" required autoFocus value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <FieldSet className="gap-1">
+          <FieldLegend variant="label">设备类型</FieldLegend>
+          <RadioGroup className="w-full" value={kind} onValueChange={(value) => setKind(value === "server" ? "server" : "computer")}>
+            <RadioItem index={0} value="computer" label="直连电脑" />
+            <RadioItem index={1} value="server" label="Docker 服务器" />
+          </RadioGroup>
+        </FieldSet>
+        <FieldSet className="gap-1">
+          <FieldLegend variant="label">连接方式</FieldLegend>
+          <RadioGroup className="w-full" value={tailscale ? "tailscale" : "direct"} onValueChange={(value) => {
+            if (value === "tailscale") setTailscale(true);
+            else if (!mesh?.platformMode) {
+              setTailscale(false);
+              setMesh(null);
+            }
+          }}>
+            <RadioItem index={0} value="direct" label="公网直连" aria-disabled={mesh?.platformMode || undefined}
+              className={cn(mesh?.platformMode && "pointer-events-none opacity-50")} />
+            <RadioItem index={1} value="tailscale" label="Tailscale 组网" />
+          </RadioGroup>
+        </FieldSet>
+        {tailscale && <TailscaleMeshPanel compact onStatusChange={setMesh} />}
+        {error && <p role="alert" className="text-body text-destructive wrap-anywhere">{error}</p>}
+      </fieldset>
+      <DialogFooter>
+        <Button type="button" variant="secondary" onClick={close}>取消</Button>
+        <Button type="submit" loading={busy} disabled={!canSubmit}>添加设备</Button>
+      </DialogFooter>
+    </form>
   );
 }

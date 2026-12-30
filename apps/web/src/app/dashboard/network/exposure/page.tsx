@@ -1,13 +1,18 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useState } from "react";
+import { MoreHorizontal } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState, ListGroup, ListRow, SettingsRow, SettingsSection, switchLabelHidden } from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MenuItem } from "@/components/ui/menu-item";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip } from "@/components/ui/tooltip";
 import { fetchAgents } from "@/lib/agents";
 import {
   createCloudflareNamedTunnel,
@@ -20,26 +25,23 @@ import {
   type PortExposureDto,
   type TunnelProviderSettingDto,
 } from "@/lib/network";
-import {
-  NetworkPage, buttonClass, inputClass, networkMessage, providerNames, useNetworkAdmin, useNetworkData,
-} from "../network-ui";
+import { NetworkPage, networkMessage, providerNames, useNetworkAdmin, useNetworkData } from "../network-ui";
 
-function providerSummary({ provider, config, hasConfig, isDefault, meta, lastError, lastTestOk }: TunnelProviderSettingDto) {
+// At most two facts: what's missing or which endpoint, then default / private-only.
+function providerSummary({ provider, config, hasConfig, isDefault, meta }: TunnelProviderSettingDto) {
   const summary = [];
-  if (isDefault) summary.push("默认");
-  if (!meta.publicExposure) summary.push("仅限私网");
   if (provider === "cloudflare-named") {
-    if (config.tunnelName) summary.push(String(config.tunnelName));
     if (!config.tunnelTokenConfigured && !(config.accountId && (config.apiTokenConfigured || config.tokenConfigured))) {
       summary.push("待配置凭据");
-    }
+    } else if (config.tunnelName) summary.push(String(config.tunnelName));
   } else if (provider === "frp" && config.server) {
     summary.push(networkMessage(config.server));
   } else if (meta.requiresConfig && !hasConfig) {
     summary.push("待配置凭据");
   }
-  if (!lastError && lastTestOk) summary.push("上次测试通过");
-  return summary.join(" · ");
+  if (isDefault) summary.push("默认通道");
+  else if (!meta.publicExposure) summary.push("仅限私网");
+  return summary.slice(0, 2).join("，");
 }
 
 function ProviderRow({ provider, refresh, canManage }: {
@@ -93,7 +95,7 @@ function ProviderRow({ provider, refresh, canManage }: {
   async function test() {
     const result = await testProvider(id);
     const message = networkMessage(result.message);
-    if (result.ok) toast.success(result.publicUrl ? `${message} · ${networkMessage(result.publicUrl)}` : message);
+    if (result.ok) toast.success(result.publicUrl ? `${message}，${networkMessage(result.publicUrl)}` : message);
     else toast.error(message);
     await refresh();
   }
@@ -123,8 +125,6 @@ function ProviderRow({ provider, refresh, canManage }: {
       if (creating) {
         const result = await createCloudflareNamedTunnel(tunnelName.trim());
         toast.success(`已创建隧道 ${result.tunnelName}`);
-      } else {
-        toast.success("凭据已保存");
       }
       changeDialog(false);
     } finally {
@@ -133,125 +133,102 @@ function ProviderRow({ provider, refresh, canManage }: {
     }
   }
 
+  const menu: { label: string; run: () => void; disabled?: boolean }[] = [
+    ...(canConfigure ? [{ label: "配置凭据", run: () => changeDialog(true) }] : []),
+    { label: "测试连接", run: () => void run(test), disabled: !enabled },
+    ...(!isDefault ? [{ label: "设为默认", run: () => void run(() => update({ isDefault: true })) }] : []),
+  ];
+
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_auto_auto]">
-      <div className="space-y-1">
-        <h3 className="text-base font-medium">{meta.name}</h3>
-        {summary && <p className="text-muted-foreground">{summary}</p>}
-        {provider.lastError && <p role="alert">测试失败，{networkMessage(provider.lastError)}</p>}
-      </div>
-      {!canManage ? (
-        <span className="text-muted-foreground md:col-start-3">{enabled ? "已启用" : "未启用"}</span>
-      ) : (
-        <>
-          <Switch
-            className="col-start-2 row-start-1 md:col-start-3"
-            aria-label={`启用 ${meta.name}`}
-            checked={enabled}
-            disabled={busy}
-            onCheckedChange={(value) => void run(() => update({ enabled: value }))}
-          />
-          <div className="col-span-2 flex flex-wrap gap-1 md:col-span-1 md:col-start-2 md:row-start-1">
-            {canConfigure && (
-              <Button className={buttonClass} variant="outline" aria-label={`配置凭据 ${meta.name}`} disabled={busy} onClick={() => changeDialog(true)}>
-                配置凭据
-              </Button>
-            )}
-            <Button className={buttonClass} variant="ghost" aria-label={`测试连接 ${meta.name}`} disabled={busy || !enabled} onClick={() => void run(test)}>
-              测试连接
-            </Button>
-            {!isDefault && (
-              <Button className={buttonClass} variant="ghost" aria-label={`设为默认 ${meta.name}`} disabled={busy} onClick={() => void run(() => update({ isDefault: true }))}>
-                设为默认
-              </Button>
-            )}
-          </div>
-          {canConfigure && (
-            <Dialog open={open} onOpenChange={changeDialog}>
-              <DialogContent className="grid-cols-1 overflow-y-auto sm:max-w-md" showCloseButton={false}>
-                <DialogHeader>
-                  <DialogTitle className="text-xl font-normal leading-tight [overflow-wrap:anywhere]">{meta.name} 凭据</DialogTitle>
-                </DialogHeader>
+    <>
+      <SettingsRow label={meta.name} description={provider.lastError
+        ? <span role="alert" className="text-destructive">测试失败，{networkMessage(provider.lastError)}</span>
+        : summary || meta.description}>
+        {!canManage ? (
+          <span className="text-body text-muted-foreground">{enabled ? "已启用" : "未启用"}</span>
+        ) : (
+          <>
+            <DropdownMenu size="compact">
+              <Tooltip content="更多操作">
+                <DropdownTrigger disabled={busy} render={
+                  <Button variant="ghost" size="icon-compact" aria-label={`更多操作，${meta.name}`}><MoreHorizontal /></Button>
+                } />
+              </Tooltip>
+              <DropdownContent align="end">
+                {menu.map((item, index) => (
+                  <MenuItem key={item.label} index={index} label={item.label} disabled={item.disabled} onSelect={item.run} />
+                ))}
+              </DropdownContent>
+            </DropdownMenu>
+            <Switch label={`启用 ${meta.name}`} className={switchLabelHidden} checked={enabled} disabled={busy}
+              onToggle={() => void run(() => update({ enabled: !enabled }))} />
+          </>
+        )}
+      </SettingsRow>
+      {canManage && canConfigure && (
+        <Dialog open={open} onOpenChange={changeDialog}>
+          <DialogContent>
+            <form onSubmit={(event) => { event.preventDefault(); if (canSave) void run(save); }}>
+              <DialogHeader>
+                <DialogTitle className="pr-7 wrap-anywhere">{meta.name} 凭据</DialogTitle>
+                <DialogDescription>凭据只保存在服务器上，留空的字段保留原值。</DialogDescription>
+              </DialogHeader>
+              <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
                 {cloudflare && (
                   <>
-                    <div className="space-y-2">
-                      <label htmlFor="cf-tunnel-token">已有隧道的 Tunnel Token</label>
-                      <Input
-                        id="cf-tunnel-token"
-                        className={inputClass}
-                        type="password"
-                        autoComplete="off"
-                        disabled={busy || creating}
+                    <Field>
+                      <FieldLabel htmlFor="cf-tunnel-token">已有隧道的 Tunnel Token</FieldLabel>
+                      <Input id="cf-tunnel-token" type="password" autoComplete="off" autoFocus disabled={creating}
                         placeholder={config.tunnelTokenConfigured ? "留空保留原凭据" : undefined}
-                        value={token}
-                        onChange={(e) => setToken(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-4 rounded-xl bg-surface-2 p-4">
-                      <div className="space-y-2">
-                        <label htmlFor="cf-account-id">Account ID</label>
-                        <Input id="cf-account-id" className={inputClass} autoComplete="off" disabled={busy} value={accountId} onChange={(e) => setAccountId(e.target.value)} />
-                      </div>
-                      <div className="space-y-2">
-                        <label htmlFor="cf-api-token">API Token（需 Tunnel Edit 权限）</label>
-                        <Input
-                          id="cf-api-token"
-                          className={inputClass}
-                          type="password"
-                          autoComplete="off"
-                          disabled={busy}
+                        value={token} onChange={(e) => setToken(e.target.value)} />
+                    </Field>
+                    <FieldSet className="gap-4">
+                      <FieldLegend variant="label">或者用 API Token 创建新隧道</FieldLegend>
+                      <Field>
+                        <FieldLabel htmlFor="cf-account-id">Account ID</FieldLabel>
+                        <Input id="cf-account-id" autoComplete="off" value={accountId} onChange={(e) => setAccountId(e.target.value)} />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="cf-api-token">API Token</FieldLabel>
+                        <Input id="cf-api-token" type="password" autoComplete="off"
                           placeholder={hasApiToken ? "留空保留原凭据" : undefined}
-                          value={apiToken}
-                          onChange={(e) => setApiToken(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label htmlFor="cf-tunnel-name">新隧道名称</label>
-                        <Input
-                          id="cf-tunnel-name"
-                          className={inputClass}
-                          placeholder="留空仅保存凭据"
-                          disabled={busy || Boolean(token.trim())}
-                          value={tunnelName}
-                          onChange={(e) => setTunnelName(e.target.value)}
-                        />
-                      </div>
-                    </div>
+                          value={apiToken} onChange={(e) => setApiToken(e.target.value)} />
+                        <FieldDescription>需要 Tunnel Edit 权限。</FieldDescription>
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="cf-tunnel-name">新隧道名称</FieldLabel>
+                        <Input id="cf-tunnel-name" placeholder="留空仅保存凭据" disabled={Boolean(token.trim())}
+                          value={tunnelName} onChange={(e) => setTunnelName(e.target.value)} />
+                      </Field>
+                    </FieldSet>
                   </>
                 )}
                 {id === "frp" && (
-                  <div className="space-y-2">
-                    <label htmlFor="frp-server">服务器地址</label>
-                    <Input id="frp-server" className={inputClass} placeholder="host:7000" disabled={busy} value={server} onChange={(e) => setServer(e.target.value)} />
-                  </div>
+                  <Field>
+                    <FieldLabel htmlFor="frp-server">服务器地址</FieldLabel>
+                    <Input id="frp-server" placeholder="host:7000" autoFocus value={server} onChange={(e) => setServer(e.target.value)} />
+                  </Field>
                 )}
                 {!cloudflare && (
-                  <div className="space-y-2">
-                    <label htmlFor={`${id}-token`}>{id === "frp" ? "Token" : "Authtoken"}</label>
-                    <Input
-                      id={`${id}-token`}
-                      type="password"
-                      autoComplete="off"
-                      className={inputClass}
-                      disabled={busy}
+                  <Field>
+                    <FieldLabel htmlFor={`${id}-token`}>{id === "frp" ? "Token" : "Authtoken"}</FieldLabel>
+                    <Input id={`${id}-token`} type="password" autoComplete="off" autoFocus={id !== "frp"}
                       placeholder={id === "frp" ? config.tokenConfigured ? "留空保留原凭据" : undefined : provider.hasConfig ? "输入新凭据可替换原凭据" : undefined}
-                      value={token}
-                      onChange={(e) => setToken(e.target.value)}
-                    />
-                  </div>
+                      value={token} onChange={(e) => setToken(e.target.value)} />
+                  </Field>
                 )}
-                <DialogFooter>
-                  <Button className={buttonClass} variant="outline" disabled={busy} onClick={() => changeDialog(false)}>取消</Button>
-                  <Button className={buttonClass} disabled={busy || !canSave} onClick={() => void run(save)}>
-                    {creating ? "保存并创建隧道" : enabled ? "保存" : "保存并启用"}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
-          )}
-        </>
+              </fieldset>
+              <DialogFooter>
+                <Button type="button" variant="secondary" disabled={busy} onClick={() => changeDialog(false)}>取消</Button>
+                <Button type="submit" loading={busy} disabled={!canSave}>
+                  {creating ? "保存并创建隧道" : enabled ? "保存" : "保存并启用"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
-    </li>
+    </>
   );
 }
 
@@ -261,22 +238,22 @@ async function loadTunnels() {
 
 function TunnelAddress({ row }: { row: PortExposureDto }) {
   const url = row.publicUrl;
-  if (!url) return row.relayHost ? <p>{networkMessage(row.relayHost)}{row.relayPort && `:${row.relayPort}`}</p> : null;
+  if (!url) return row.relayHost ? <>{networkMessage(row.relayHost)}{row.relayPort && `:${row.relayPort}`}</> : null;
   const address = networkMessage(url);
-  if (!/^https?:\/\//i.test(url)) return <p>{address}</p>;
+  if (!/^https?:\/\//i.test(url)) return <>{address}</>;
   // Keep signed links usable without writing their credentials into the DOM.
   if (url !== address) {
     return (
       <button
         type="button"
-        className="block max-w-full text-left underline underline-offset-4"
+        className="max-w-full truncate text-left underline underline-offset-4 hover:text-foreground"
         onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
       >
         {address}
       </button>
     );
   }
-  return <a href={address} target="_blank" rel="noreferrer" className="block underline underline-offset-4">{address}</a>;
+  return <a href={address} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">{address}</a>;
 }
 
 function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSettingDto[]; canManage: boolean }) {
@@ -305,10 +282,8 @@ function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSett
     try {
       if (row) {
         await stopExposure(row.id);
-        toast.success(`已关闭端口 ${row.port} 的隧道`);
       } else {
-        const { stopped } = await stopAllExposures();
-        toast.success(`已关闭 ${stopped} 条隧道`);
+        await stopAllExposures();
       }
       await load();
     } catch (err) {
@@ -319,62 +294,58 @@ function ActiveTunnels({ providers, canManage }: { providers: TunnelProviderSett
   }
 
   return (
-    <SettingsSection id="active-tunnels" title="活跃隧道" action={
-        <div className="flex flex-wrap gap-2">
-          {!feedback && (
-            <Button variant="outline" className={buttonClass} disabled={busy || loading} onClick={() => void load()}>刷新</Button>
-          )}
-          {canManage && rows && rows.length > 0 && (
-            <Button variant="ghost" className={buttonClass} disabled={busy || loading} onClick={() => void stop()}>全部关闭</Button>
-          )}
-        </div>
-    }>
-      {feedback}
-      {rows?.length === 0 && <p className="text-muted-foreground">暂无活跃隧道</p>}
-      {rows && rows.length > 0 && (
-        <ul className="space-y-2">
-          {rows.map((row) => {
+    <SettingsSection id="active-tunnels" title="活跃隧道" plain action={!feedback && (
+      <>
+        <Button variant="secondary" size="compact" disabled={busy || loading} onClick={() => void load()}>刷新</Button>
+        {canManage && rows && rows.length > 0 && (
+          <Button variant="ghost" size="compact" disabled={busy || loading} onClick={() => void stop()}>全部关闭</Button>
+        )}
+      </>
+    )}>
+      {feedback ?? (rows && (
+        <ListGroup aria-label="活跃隧道">
+          {!rows.length ? <EmptyState title="暂无活跃隧道" description="Agent 或成员开放端口后会显示在这里。" /> : rows.map((row) => {
             const port = `${row.protocol?.toUpperCase() || "端口"} ${row.port}`;
-            const name = [row.agentName || names.get(row.agentId), row.name, port].filter(Boolean).join(" · ");
+            const agent = row.agentName || names.get(row.agentId);
+            const target = row.name ? `${row.name}（${port}）` : port;
+            const name = agent ? `${agent}：${target}` : target;
             const provider = providers.find((p) => p.provider === row.provider)?.meta.name || providerNames.get(row.provider) || row.provider;
+            const state = row.status === "active" ? "" : row.status === "error" || row.status === "failed" ? "连接失败" : "连接中";
             return (
-              <li key={row.id} className="flex items-start justify-between gap-3 py-4">
-                <div className="min-w-0 space-y-1">
-                  <h3 className="text-base font-medium">{name}</h3>
-                  <TunnelAddress row={row} />
-                  <p className="text-muted-foreground">
-                    {provider}
-                    {row.status !== "active" && (row.status === "error" || row.status === "failed" ? " · 连接失败" : " · 连接中")}
-                    {row.expiresAt && ` · ${new Date(row.expiresAt).toLocaleString()} 到期`}
-                  </p>
-                  {row.lastError && <p role="alert">{networkMessage(row.lastError)}</p>}
-                </div>
-                <Button variant="ghost" className={buttonClass} aria-label={`关闭隧道 ${name}`} disabled={busy || loading} onClick={() => void stop(row)}>关闭</Button>
-              </li>
+              <ListRow key={row.id} title={name}
+                description={row.lastError
+                  ? <span role="alert" className="text-destructive">{networkMessage(row.lastError)}</span>
+                  : <TunnelAddress row={row} />}
+                meta={<>
+                  <span>{provider}</span>
+                  {state ? <span>{state}</span> : row.expiresAt ? (
+                    <span className="tabular-nums">{new Date(row.expiresAt).toLocaleString()} 到期</span>
+                  ) : null}
+                </>}
+                actions={
+                  <Button variant="ghost" size="compact" aria-label={`关闭隧道 ${name}`} disabled={busy || loading}
+                    onClick={() => void stop(row)}>关闭</Button>
+                } />
             );
           })}
-        </ul>
-      )}
+        </ListGroup>
+      ))}
     </SettingsSection>
   );
 }
 
 export default function NetworkExposureProvidersPage() {
   const canManage = useNetworkAdmin();
-  const { data, feedback, load } = useNetworkData(fetchProviders);
+  const { data, feedback, load } = useNetworkData(fetchProviders, "转发通道");
   return (
-    <NetworkPage title="公网暴露">
+    <NetworkPage title="公网暴露" description="把工作区里的端口通过隧道开放出去。">
       <ActiveTunnels providers={data?.providers ?? []} canManage={canManage} />
-      <SettingsSection title="转发通道" id="exposure-providers">
-        {feedback}
-        {data?.providers.length === 0 && <p className="text-muted-foreground">暂无可用通道</p>}
-        {data && (
-          <ul className="space-y-2">
-            {data.providers.map((provider) => (
-              <ProviderRow key={provider.provider} provider={provider} refresh={load} canManage={canManage} />
-            ))}
-          </ul>
-        )}
+      <SettingsSection title="转发通道" id="exposure-providers" plain={!data?.providers.length}>
+        {feedback ?? (data && (data.providers.length
+          ? data.providers.map((provider) => (
+            <ProviderRow key={provider.provider} provider={provider} refresh={load} canManage={canManage} />
+          ))
+          : <ListGroup><EmptyState title="暂无可用通道" /></ListGroup>))}
       </SettingsSection>
     </NetworkPage>
   );

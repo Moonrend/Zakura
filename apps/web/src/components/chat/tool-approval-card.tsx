@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -13,9 +13,11 @@ const APPROVAL_EASE = [0.32, 0.72, 0, 1] as const;
 
 type ApprovalDecision = { requestId: string; decision: "approved" | "denied"; alwaysAllow?: boolean };
 
-export function ToolApprovalTray({ items, onResolve }: {
+export function ToolApprovalTray({ items, onResolve, inert }: {
   items: PendingToolApproval[];
   onResolve: (input: ApprovalDecision) => Promise<unknown>;
+  /** While another conversation opens: keep showing this one's tray, not actionable. */
+  inert?: boolean;
 }) {
   const [submitted, setSubmitted] = useState<Set<string>>(() => new Set());
   const [now, setNow] = useState(Date.now);
@@ -28,11 +30,14 @@ export function ToolApprovalTray({ items, onResolve }: {
     && (!item.expiresAt || Date.parse(item.expiresAt) > now));
   const item = pending[0];
   return (
-    <AnimatePresence>
+    // initial={false}: a tray that is already pending when its conversation
+    // opens is part of that conversation's first frame, not an arrival.
+    <AnimatePresence initial={false}>
       {item ? (
         <motion.aside
           key="tool-approval-tray"
           aria-label="待审批工具调用"
+          inert={inert || undefined}
           initial={{ opacity: 0, y: 12, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 10, scale: 0.96 }}
@@ -45,23 +50,14 @@ export function ToolApprovalTray({ items, onResolve }: {
                 <span>等待你的批准</span>
                 {pending.length > 1 ? <span>还有 {pending.length - 1} 项</span> : null}
               </div>
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={item.requestId}
-                  initial={{ opacity: 0, x: 10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10 }}
-                  transition={{ duration: 0.16, ease: APPROVAL_EASE }}
-                >
-                  <ToolApprovalCard
-                    item={item}
-                    onResolve={async (input) => {
-                      await onResolve(input);
-                      setSubmitted((current) => new Set(current).add(input.requestId));
-                    }}
-                  />
-                </motion.div>
-              </AnimatePresence>
+              <ToolApprovalCard
+                key={item.requestId}
+                item={item}
+                onResolve={async (input) => {
+                  await onResolve(input);
+                  setSubmitted((current) => new Set(current).add(input.requestId));
+                }}
+              />
             </div>
           </div>
         </motion.aside>
@@ -95,8 +91,8 @@ export function ToolApprovalCard({ item, onResolve }: {
   }
   if (item.resolved || expired) return null;
   return <div className="max-h-[min(26rem,calc(var(--vv-height,100dvh)*0.48))] space-y-2.5 overflow-y-auto p-3.5 text-sm">
-    <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{builtinToolLabel(item.qualifiedName || item.toolName) || item.title || item.qualifiedName || item.toolName || "工具调用"}</span></div>
-    {summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface-2/60 p-2.5 font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
+    <div className="flex items-start gap-2"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words font-medium">{builtinToolLabel(item.qualifiedName || item.toolName) || item.title || item.qualifiedName || item.toolName || "工具调用"}</span>{item.provider === "zakura" ? <span className="ml-auto shrink-0 pt-0.5 text-[11px] text-muted-foreground">Zakura 工具</span> : null}</div>
+    {item.summary ? <p className="whitespace-pre-wrap break-words rounded-xl bg-surface-2/60 p-2.5 font-mono text-xs">{item.summary}</p> : summary.length || argumentsText ? <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface-2/60 p-2.5 font-mono text-xs">{summary.length ? summary.join("\n") : argumentsText}</pre> : <p className="text-xs text-muted-foreground">未提供调用参数</p>}
     {item.ai?.degraded ? <p className="text-xs text-muted-foreground">AI 审批不可用，请人工确认。</p> : item.ai?.decision === "deny" ? <p className="text-xs text-muted-foreground">AI 建议拒绝{item.ai.rationale ? `：${item.ai.rationale}` : ""}</p> : item.reason === "ai_low_confidence" ? <p className="text-xs text-muted-foreground">AI 置信度不足，请人工确认。</p> : null}
     {argumentsText || item.ai ? (
       <div className="text-xs text-muted-foreground">
@@ -124,8 +120,8 @@ export function ToolApprovalCard({ item, onResolve }: {
     ) : null}
     <div className="flex items-center gap-2 pt-0.5">
       {seconds !== null ? <span className="mr-auto text-[11px] tabular-nums text-muted-foreground">{seconds < 60 ? `${seconds} 秒` : `${Math.ceil(seconds / 60)} 分钟`}后超时</span> : <span className="mr-auto" />}
-      <Button size="sm" variant="ghost" disabled={pending} onClick={() => void resolve("denied")}>拒绝</Button>
-      <Button size="sm" disabled={pending} onClick={() => void resolve("approved")}>{pending ? "处理中…" : "批准"}</Button>
+      <Button size="compact" variant="ghost" disabled={pending} onClick={() => void resolve("denied")}>拒绝</Button>
+      <Button size="compact" variant="primary" loading={pending} onClick={() => void resolve("approved")}>批准</Button>
     </div>
   </div>;
 }

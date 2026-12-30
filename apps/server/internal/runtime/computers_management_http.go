@@ -13,12 +13,18 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// canManageComputers is the management rule without the HTTP response, so
+// clients can be told in advance whether starting or configuring is allowed.
+func canManageComputers(p httpx.Principal, space string) bool {
+	return computerScopeAllowed(p, space, "") && (p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin) && (!p.APIKey || APIKeyScopeAllows(p, "computers:manage"))
+}
+
 // Configuration is deliberately narrower than execution. Agent-bound credentials
 // cannot manage computers; API keys additionally need an explicit manage scope.
 func (h *handler) manageComputerScope(w http.ResponseWriter, r *http.Request) bool {
 	p := principal(r)
 	space := chi.URLParam(r, "id")
-	if !computerScopeAllowed(p, space, "") || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) || (p.APIKey && !APIKeyScopeAllows(p, "computers:manage")) {
+	if !canManageComputers(p, space) {
 		httpx.Error(w, 403, "computer management permission required")
 		return false
 	}
@@ -149,16 +155,23 @@ func (h *handler) deleteComputer(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	space := chi.URLParam(r, "id")
 	computer := computerIDParam(r)
+	deleted, err := h.computerStore().Get(r.Context(), p.TenantID, space, computer)
+	if err != nil {
+		computerStatusError(w, err)
+		return
+	}
 	if err := h.prepareComputerDeletion(r.Context(), p.TenantID, space, computer); err != nil {
 		computerStatusError(w, err)
 		return
 	}
-	if err := h.computerStore().Delete(r.Context(), p.TenantID, space, computer); err != nil {
+	released, err := h.computerStore().DeleteReleasingSelections(r.Context(), p.TenantID, space, computer)
+	if err != nil {
 		computerStatusError(w, err)
 		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	defer cancel()
+	h.announceReleasedComputerSelections(cleanupCtx, deleted, released)
 	if err := h.finishAttachedComputerDeletion(cleanupCtx, p.TenantID, space, computer); err != nil {
 		computerStatusError(w, err)
 		return

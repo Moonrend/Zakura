@@ -215,6 +215,22 @@ ALTER TABLE runtime_nodes ADD COLUMN device_certificate TEXT NOT NULL DEFAULT ''
 ALTER TABLE acp_device_auth_attempts ADD COLUMN isolated_save INTEGER NOT NULL DEFAULT 0;`, ""},
 	{48, "acp_account_labels", `ALTER TABLE acp_active_homes ADD COLUMN account_label TEXT NOT NULL DEFAULT '';`, ""},
 	{49, "space_model_defaults", `CREATE INDEX IF NOT EXISTS model_catalog_by_model ON model_catalog_entries(tenant_id, model_id)`, ""},
+	{50, "recovery_codes_single_store", "", ""},
+	{51, "totp_replay_guard", "ALTER TABLE users ADD COLUMN totp_last_step BIGINT NOT NULL DEFAULT 0;", ""},
+	// Last good upstream tools/list per MCP instance (runtime/mcp_tools_cache.go).
+	// Rows written earlier into store_catalog_entries are dropped: they are a
+	// cache and were keyed by plain credential hashes.
+	{52, "mcp_tool_list_cache", `CREATE TABLE IF NOT EXISTS mcp_tool_list_cache (
+ tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+ instance_id TEXT NOT NULL REFERENCES component_instances(id) ON DELETE CASCADE,
+ cache_key TEXT NOT NULL,
+ tools_json TEXT NOT NULL,
+ ttl_ms BIGINT NOT NULL DEFAULT 0,
+ fetched_at TEXT NOT NULL,
+ PRIMARY KEY (tenant_id, instance_id)
+ );
+-- statement-breakpoint
+DELETE FROM store_catalog_entries WHERE kind = 'mcp_tools_cache';`, ""},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
@@ -259,6 +275,15 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 				m.sql = strings.Replace(m.sql, "/* legacy component bindings */", `AND NOT EXISTS (SELECT 1 FROM component_instances c WHERE c.runtime_node_id=n.id)`, 1)
 			}
 		}
+		if m.name == "totp_replay_guard" {
+			exists, err := columnExists(ctx, db, dialect, rebind, "users", "totp_last_step")
+			if err != nil {
+				return err
+			}
+			if exists {
+				m.sql = ""
+			}
+		}
 		if err := appdeps.InTx(ctx, db, func(tx *sql.Tx) error {
 			migrationSQL := m.sql
 			if dialect == "postgres" {
@@ -278,6 +303,11 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 			}
 			if m.name == "space_model_defaults" {
 				if err := migrateSpaceModels(ctx, tx, rebind); err != nil {
+					return err
+				}
+			}
+			if m.name == "recovery_codes_single_store" {
+				if err := migrateRecoveryCodes(ctx, tx, rebind); err != nil {
 					return err
 				}
 			}

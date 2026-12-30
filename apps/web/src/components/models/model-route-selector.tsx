@@ -18,6 +18,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { triggerVariants } from "@/components/ui/select";
+import { useShape } from "@/lib/shape-context";
+import { useSize } from "@/lib/size-context";
 import { cn } from "@/lib/utils";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -42,15 +45,33 @@ const FUZZY_KEYS = [
   { name: "hint", weight: 1 },
 ];
 
-const triggerClassName = (open: boolean, className?: string) =>
+// "quiet" is the toolbar look (chat composer); "field" matches the FF Select trigger for forms and settings rows.
+const quietTriggerClass = (open: boolean) =>
   cn(
-    "inline-flex h-8 max-w-[13rem] min-w-0 items-center gap-1 rounded-full pr-1.5 pl-2.5 text-[13px] whitespace-nowrap text-muted-foreground outline-none select-none",
-    "transition-[background-color,color] duration-200 ease-fluid hover:bg-muted/70 hover:text-foreground",
+    "inline-flex h-8 max-w-[13rem] min-w-0 items-center gap-1 rounded-[4px] pr-1.5 pl-2.5 text-[13px] whitespace-nowrap text-muted-foreground outline-none select-none",
+    "transition-[background-color,color] duration-80 hover:bg-hover hover:text-foreground",
     "focus-visible:ring-2 focus-visible:ring-ring/50",
     "disabled:pointer-events-none disabled:opacity-50",
-    open && "bg-muted/70 text-foreground",
+    open && "bg-active text-foreground",
+  );
+
+function useTriggerClass(variant: "field" | "quiet", open: boolean, hasValue: boolean, className?: string) {
+  const size = useSize();
+  const shape = useShape();
+  if (variant === "quiet") return cn(quietTriggerClass(open), className);
+  return cn(
+    triggerVariants({ variant: "bordered" }),
+    size.control,
+    size.text,
+    size.px,
+    size.gap,
+    shape.input,
+    "w-60 min-w-0 max-w-full select-none",
+    open && "bg-active",
+    !hasValue && "text-muted-foreground",
     className,
   );
+}
 
 /**
  * 统一模型选择器：主菜单选模型；多上游时子菜单选「自动」或具体提供商。
@@ -67,6 +88,9 @@ export function ModelRouteSelector({
   className,
   align = "start",
   side = "bottom",
+  variant = "field",
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
 }: {
   items: ModelRouteSelectorItem[];
   value?: string | null;
@@ -78,9 +102,19 @@ export function ModelRouteSelector({
   className?: string;
   align?: "start" | "center" | "end";
   side?: "top" | "bottom" | "left" | "right";
+  /** "field" (default) looks like a Select in a form; "quiet" is the borderless toolbar trigger. */
+  variant?: "field" | "quiet";
+  /** Controlled open state, for opening the picker from elsewhere. Omitted, it manages itself. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const isMobile = useIsMobile();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = openProp ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (openProp === undefined) setUncontrolledOpen(next);
+    onOpenChangeProp?.(next);
+  };
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const filtered = useFuzzySearch(items, query, { keys: FUZZY_KEYS });
@@ -109,6 +143,7 @@ export function ModelRouteSelector({
   }
 
   const triggerLabel = selected?.label ?? placeholder;
+  const triggerClass = useTriggerClass(variant, open, Boolean(selected), className);
 
   if (isMobile) {
     return (
@@ -119,28 +154,23 @@ export function ModelRouteSelector({
           aria-label={ariaLabel}
           aria-expanded={open}
           aria-haspopup="dialog"
-          className={triggerClassName(open, className)}
+          className={triggerClass}
           onClick={() => setOpen(true)}
         >
-          <span className="min-w-0 truncate">{triggerLabel}</span>
-          <ChevronDown
-            className={cn(
-              "size-3.5 shrink-0 opacity-55 transition-transform duration-300 ease-overshoot",
-              open && "rotate-180",
-            )}
-          />
+          <span className="min-w-0 flex-1 truncate text-left">{triggerLabel}</span>
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
 
         <SheetContent
           side="bottom"
           showCloseButton={false}
-          className="max-h-[min(calc(var(--vv-height,100dvh)-1rem),36rem)] gap-0 rounded-t-2xl p-0"
+          className="max-h-[min(calc(var(--vv-height,100dvh)-1rem),36rem)] gap-0 rounded-t-xl p-0"
         >
           <SheetHeader className="px-4 py-3">
             <SheetTitle>{ariaLabel}</SheetTitle>
           </SheetHeader>
 
-          <div className="flex items-center gap-2 mx-3 mb-2 rounded-xl bg-surface-2 px-3 py-2">
+          <div className="mx-3 mb-2 flex items-center gap-2 rounded-[4px] border border-border px-3 py-1">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               value={query}
@@ -154,7 +184,7 @@ export function ModelRouteSelector({
 
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2 pb-[max(0.75rem,var(--vv-safe-bottom,env(safe-area-inset-bottom)))]">
             {filtered.length === 0 ? (
-              <div className="px-2 py-8 text-center text-sm text-muted-foreground">
+              <div className="px-2 py-8 text-center text-body text-muted-foreground">
                 没有匹配的模型
               </div>
             ) : (
@@ -171,17 +201,17 @@ export function ModelRouteSelector({
                         <button
                           type="button"
                           className={cn(
-                            "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm",
-                            "hover:bg-muted/70 active:bg-muted",
-                            isSelectedModel && !routeId && "bg-muted/60",
+                            "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-body",
+                            "hover:bg-hover active:bg-active",
+                            isSelectedModel && !routeId && "bg-selected",
                           )}
                           onClick={() => selectModel(item.value, null)}
                         >
-                          <span className="min-w-0 flex-1 truncate font-medium">
+                          <span className="min-w-0 flex-1 truncate ">
                             {item.label}
                           </span>
                           {item.hint ? (
-                            <span className="max-w-32 shrink-0 truncate text-[11px] text-muted-foreground/70">
+                            <span className="max-w-32 shrink-0 truncate text-caption text-muted-foreground">
                               {item.hint}
                             </span>
                           ) : null}
@@ -199,9 +229,9 @@ export function ModelRouteSelector({
                         type="button"
                         aria-expanded={isExpanded}
                         className={cn(
-                          "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm",
-                          "hover:bg-muted/70 active:bg-muted",
-                          isSelectedModel && "bg-muted/40",
+                          "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-body",
+                          "hover:bg-hover active:bg-active",
+                          isSelectedModel && "bg-selected",
                         )}
                         onClick={() =>
                           setExpanded((current) =>
@@ -209,15 +239,12 @@ export function ModelRouteSelector({
                           )
                         }
                       >
-                        <span className="min-w-0 flex-1 truncate font-medium">
+                        <span className="min-w-0 flex-1 truncate ">
                           {item.label}
                         </span>
-                        <span className="text-[11px] text-muted-foreground/70">路由</span>
+                        <span className="text-caption text-muted-foreground">路由</span>
                         <ChevronRight
-                          className={cn(
-                            "size-4 shrink-0 opacity-55 transition-transform duration-200",
-                            isExpanded && "rotate-90",
-                          )}
+                          className={cn("size-4 shrink-0 text-muted-foreground", isExpanded && "rotate-90")}
                         />
                       </button>
                       {isExpanded ? (
@@ -226,16 +253,16 @@ export function ModelRouteSelector({
                             <button
                               type="button"
                               className={cn(
-                                "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm",
-                                "hover:bg-muted/70 active:bg-muted",
-                                isSelectedModel && !routeId && "bg-muted/60",
+                                "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-body",
+                                "hover:bg-hover active:bg-active",
+                                isSelectedModel && !routeId && "bg-selected",
                               )}
                               onClick={() => selectModel(item.value, null)}
                             >
                               <Route className="size-3.5 shrink-0 text-muted-foreground" />
                               <span className="min-w-0 flex-1">
                                 <span className="block">自动</span>
-                                <span className="block text-[11px] text-muted-foreground">
+                                <span className="block text-caption text-muted-foreground">
                                   动态路由
                                 </span>
                               </span>
@@ -249,18 +276,17 @@ export function ModelRouteSelector({
                               <button
                                 type="button"
                                 className={cn(
-                                  "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm",
-                                  "hover:bg-muted/70 active:bg-muted",
+                                  "flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-lg px-3 py-2.5 text-left text-body",
+                                  "hover:bg-hover active:bg-active",
                                   isSelectedModel &&
                                     routeId === provider.id &&
-                                    "bg-muted/60",
+                                    "bg-selected",
                                 )}
                                 onClick={() =>
                                   selectModel(item.value, provider.id)
                                 }
                               >
-                                <span className="size-1.5 shrink-0 rounded-full bg-foreground/45" />
-                                <span className="min-w-0 flex-1 truncate">
+                                                                <span className="min-w-0 flex-1 truncate">
                                   {provider.name}
                                 </span>
                                 {isSelectedModel && routeId === provider.id ? (
@@ -290,17 +316,12 @@ export function ModelRouteSelector({
           <button
             type="button"
             aria-label={ariaLabel}
-            className={triggerClassName(open, className)}
+            className={triggerClass}
           />
         }
       >
-        <span className="min-w-0 truncate">{triggerLabel}</span>
-        <ChevronDown
-          className={cn(
-            "size-3.5 shrink-0 opacity-55 transition-transform duration-300 ease-overshoot",
-            open && "rotate-180",
-          )}
-        />
+        <span className="min-w-0 flex-1 truncate text-left">{triggerLabel}</span>
+        <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
 
       <DropdownMenuContent
@@ -309,7 +330,7 @@ export function ModelRouteSelector({
         sideOffset={8}
         className="max-h-[min(25rem,var(--available-height))] w-auto min-w-48 max-w-[min(22rem,calc(100vw-1.5rem))]"
       >
-        <div className="sticky top-0 z-10 flex items-center gap-2 mb-1 rounded-lg bg-surface-2 px-2 py-1.5">
+        <div className="sticky top-0 z-10 mb-1 flex items-center gap-2 border-b border-border bg-popover px-2 py-1.5">
           <Search className="size-3.5 shrink-0 text-muted-foreground" />
           <input
             value={query}
@@ -317,13 +338,13 @@ export function ModelRouteSelector({
             onKeyDown={(event) => event.stopPropagation()}
             placeholder="搜索模型…"
             aria-label="搜索模型"
-            className="h-6 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-6 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted-foreground"
           />
         </div>
 
         <div className="pt-1">
           {filtered.length === 0 ? (
-            <div className="px-2 py-5 text-center text-xs text-muted-foreground">
+            <div className="px-2 py-5 text-center text-caption text-muted-foreground">
               没有匹配的模型
             </div>
           ) : (
@@ -340,7 +361,7 @@ export function ModelRouteSelector({
                   >
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {item.hint ? (
-                      <span className="max-w-32 shrink-0 truncate text-[11px] text-muted-foreground/70">
+                      <span className="max-w-32 shrink-0 truncate text-caption text-muted-foreground">
                         {item.hint}
                       </span>
                     ) : null}
@@ -355,7 +376,7 @@ export function ModelRouteSelector({
                 <DropdownMenuSub key={item.value}>
                   <DropdownMenuSubTrigger className="min-w-0 gap-2">
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    <span className="text-[11px] text-muted-foreground/70">路由</span>
+                    <span className="text-caption text-muted-foreground">路由</span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-44 max-w-[min(18rem,calc(100vw-1.5rem))]">
                     <DropdownMenuItem
@@ -365,7 +386,7 @@ export function ModelRouteSelector({
                       <Route className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
                         <span className="block">自动</span>
-                        <span className="block text-[11px] text-muted-foreground">
+                        <span className="block text-caption text-muted-foreground">
                           动态路由
                         </span>
                       </span>
@@ -379,8 +400,7 @@ export function ModelRouteSelector({
                         onClick={() => selectModel(item.value, provider.id)}
                         className="gap-2"
                       >
-                        <span className="size-1.5 shrink-0 rounded-full bg-foreground/45" />
-                        <span className="min-w-0 flex-1 truncate">{provider.name}</span>
+                                                <span className="min-w-0 flex-1 truncate">{provider.name}</span>
                         {item.value === value && routeId === provider.id ? (
                           <Check className="size-3.5 shrink-0" />
                         ) : null}

@@ -285,7 +285,7 @@ func TestACPImageSkipsPullWhenCachedAndSurvivesCallerTimeout(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if state == nil || state["state"] != "error" || !strings.Contains(state["error"].(string), "pull finished") {
+	if state == nil || state["state"] != "error" || state["code"] != acpCodeImageNotReady || !strings.Contains(acpText(state["errorDetail"]), "pull finished") {
 		t.Fatalf("background pull did not complete after caller timeout: %+v", state)
 	}
 }

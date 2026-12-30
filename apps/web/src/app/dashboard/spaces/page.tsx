@@ -1,15 +1,20 @@
 "use client";
 
-import { FluidItem, FluidList } from "@/components/ui/fluid-hover";
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { toast } from "sonner";
-import { ChevronRight, Loader2, Plus } from "lucide-react";
-import { SettingsSection, SettingsHeader } from "@/components/settings-shell";
+import { Plus } from "lucide-react";
+import {
+  EmptyState,
+  ListGroup,
+  ListRow,
+  PageHeader,
+  PageShell,
+  SettingsLoadError,
+} from "@/components/settings-shell";
+import { ListSkeleton } from "@/components/space-settings-section";
 import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -17,7 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { PageLoading } from "@/components/ui/progress-linear";
 import { createSpace, fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { WorkspaceStatus } from "./workspace-status";
 
@@ -25,17 +29,20 @@ export default function SpacesListPage() {
   const router = useRouter();
   const [list, setList] = useState<SpaceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
+  const [createError, setCreateError] = useState("");
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       setList(await fetchSpaces());
+      setLoadError("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (!silent) setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!silent) setLoading(false);
     }
@@ -48,129 +55,111 @@ export default function SpacesListPage() {
     return () => clearInterval(timer);
   }, [load]);
 
-  function resetCreate() {
+  function openCreate() {
     setName("");
     setDescription("");
-  }
-
-  function openCreate() {
-    resetCreate();
+    setCreateError("");
     setOpen(true);
   }
 
-  async function create() {
-    if (!name.trim()) {
-      toast.error("请填写名称");
-      return;
-    }
+  async function create(event: React.FormEvent) {
+    event.preventDefault();
+    if (!name.trim() || busy) return;
     setBusy(true);
+    setCreateError("");
     try {
       const res = await createSpace({
         name: name.trim(),
         description: description.trim() || undefined,
       });
       setOpen(false);
-      resetCreate();
       router.push(`/dashboard/spaces/${res.id}`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="settings-page">
-      <SettingsHeader
+    <PageShell>
+      <PageHeader
         title="空间"
-        className="items-center"
         actions={
-          <Button className="pointer-coarse:h-11" onClick={openCreate}>
-            <Plus />
+          <Button leadingIcon={Plus} onClick={openCreate}>
             新建空间
           </Button>
         }
       />
 
       {loading ? (
-        <PageLoading />
+        <ListSkeleton />
+      ) : loadError ? (
+        <SettingsLoadError label="空间" error={loadError} onRetry={() => void load()} />
       ) : list.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">还没有空间</p>
+        <ListGroup>
+          <EmptyState
+            title="还没有空间"
+            description="空间把 Bot、工作区和插件放在一起。"
+            action={<Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>新建空间</Button>}
+          />
+        </ListGroup>
       ) : (
-        <SettingsSection>
-          <FluidList role="list" gapClick={false} className="-mx-2 -my-2 space-y-1">
-            {list.map((space) => (
-              <FluidItem role="listitem" key={space.id}>
-                <Link
-                  href={`/dashboard/spaces/${encodeURIComponent(space.id)}`}
-                  className="flex min-h-14 items-center gap-3 rounded-lg px-2 active:bg-selected focus-visible:ring-2 focus-visible:ring-ring sm:gap-6"
-                >
-                  <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="truncate font-medium sm:text-[15px]" title={space.name}>
-                      {space.name}
-                    </span>
-                    {space.isDefault && <span className="shrink-0 text-xs text-muted-foreground">默认</span>}
-                  </span>
-                  <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
-                    {space.agentCount} 个 Bot
-                  </span>
-                  <span className="flex w-12 shrink-0">
-                    <WorkspaceStatus status={space.workspaceStatus} />
-                  </span>
-                  <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                </Link>
-              </FluidItem>
-            ))}
-          </FluidList>
-        </SettingsSection>
+        <ListGroup aria-label="空间">
+          {list.map((space) => (
+            <ListRow
+              key={space.id}
+              href={`/dashboard/spaces/${encodeURIComponent(space.id)}`}
+              title={space.isDefault ? <>{space.name}<span className="ml-2 font-normal text-caption text-muted-foreground">默认</span></> : space.name}
+              description={
+                space.description?.trim()
+                  ? `${space.agentCount} 个 Bot，${space.description.trim()}`
+                  : `${space.agentCount} 个 Bot`
+              }
+              meta={<WorkspaceStatus status={space.workspaceStatus} />}
+            />
+          ))}
+        </ListGroup>
       )}
 
-      <Dialog
-        open={open}
-        onOpenChange={(v) => {
-          setOpen(v);
-          if (!v) resetCreate();
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
+      <Dialog open={open} onOpenChange={(v) => { if (!busy) setOpen(v); }}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>新建空间</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="space-name">名称</Label>
+          <form className="flex flex-col gap-4" onSubmit={(event) => void create(event)}>
+            <Field>
+              <FieldLabel htmlFor="space-name">名称</FieldLabel>
               <Input
                 id="space-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如 research-team"
                 autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !busy) void create();
-                }}
+                required
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="space-desc">描述</Label>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="space-desc">描述</FieldLabel>
               <Input
                 id="space-desc"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="可选"
               />
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setOpen(false)}>
+            </Field>
+            {createError ? <p role="alert" className="text-caption text-destructive">{createError}</p> : null}
+            <DialogFooter className="mt-2">
+              <Button type="button" variant="secondary" disabled={busy} onClick={() => setOpen(false)}>
                 取消
               </Button>
-              <Button disabled={busy} onClick={() => void create()}>
-                {busy ? <Loader2 className="animate-spin" /> : null}
-                {busy ? "创建中…" : "创建"}
+              <Button type="submit" loading={busy} disabled={!name.trim()}>
+                新建空间
               </Button>
             </DialogFooter>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }

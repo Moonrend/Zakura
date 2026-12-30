@@ -11,12 +11,12 @@ const noop = () => {};
 
 test("plugin details and enabled state have distinct controls even while saving", () => {
   const html = renderToStaticMarkup(createElement(InstalledPluginRow, {
-    title: "Notes", category: "skills", provenance: "内置技能", checked: true,
+    title: "Notes", category: "skills", description: "内置技能", checked: true,
     switchDisabled: true, onOpen: noop, onToggle: noop,
   }));
   assert.match(html, /<button[^>]*>.*Notes.*<\/button>.*role="switch"/);
-  assert.match(html, /aria-label="切换 Notes"/);
-  assert.match(html, /aria-disabled="true"/);
+  assert.match(html, />启用 Notes</);
+  assert.match(html, /aria-disabled="true"|data-disabled/);
   assert.doesNotMatch(html, /role="checkbox"/);
 });
 

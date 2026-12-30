@@ -15,6 +15,8 @@ export type ImageUpdateSummary = {
   /** A probe failed somewhere — state is unknown, not "current". */
   hasErrors: boolean;
   loading: boolean;
+  /** Re-read the status, e.g. after an update finished. */
+  refresh: () => void;
 };
 
 const EMPTY: ImageUpdateSummary = {
@@ -22,12 +24,13 @@ const EMPTY: ImageUpdateSummary = {
   nodesNeedingRecreate: 0,
   hasErrors: false,
   loading: true,
+  refresh: () => {},
 };
 
 const ImageUpdateContext = createContext<ImageUpdateSummary>(EMPTY);
 
-function summarize(status: GlobalImageUpdateStatus | null): ImageUpdateSummary {
-  if (!status) return EMPTY;
+function summarize(status: GlobalImageUpdateStatus | null, refresh: () => void): ImageUpdateSummary {
+  if (!status) return { ...EMPTY, refresh };
   return {
     nodesWithUpdates: status.nodes.filter((n) => n.hasUpdates).length,
     // Counted separately: an image can be pulled while the container still runs
@@ -36,6 +39,7 @@ function summarize(status: GlobalImageUpdateStatus | null): ImageUpdateSummary {
     nodesNeedingRecreate: status.nodes.filter((n) => n.hasRunningStale).length,
     hasErrors: status.hasErrors ?? status.nodes.some((n) => hasImageProbeErrors(n)),
     loading: false,
+    refresh,
   };
 }
 
@@ -64,7 +68,7 @@ export function ImageUpdateProvider({ children }: { children: React.ReactNode })
     return () => clearInterval(timer);
   }, [load]);
 
-  const value = useMemo(() => summarize(status), [status]);
+  const value = useMemo(() => summarize(status, () => void load()), [status, load]);
   return <ImageUpdateContext.Provider value={value}>{children}</ImageUpdateContext.Provider>;
 }
 
@@ -73,8 +77,8 @@ export function useImageUpdateStatus(): ImageUpdateSummary {
 }
 
 /**
- * The state, shown where the action lives (the 升级中心 nav item) instead of as a
- * floating card.
+ * The state, shown where the action lives (the 设备 nav item, whose list has
+ * 全部更新) instead of as a floating card.
  *
  * A dismissible overlay was the wrong shape for this: it covered content, its
  * dismissal was global for 4 hours (so a new update on another node stayed hidden
@@ -88,20 +92,18 @@ export function ImageUpdateIndicator({ className }: { className?: string }) {
   if (!count && !hasErrors) return null;
 
   const title = nodesWithUpdates
-    ? `${nodesWithUpdates} 个节点有镜像更新`
+    ? `${nodesWithUpdates} 台设备有更新`
     : nodesNeedingRecreate
-      ? `${nodesNeedingRecreate} 个节点需重建工作区以生效`
-      : "部分节点镜像状态未知（探测失败）";
+      ? `${nodesNeedingRecreate} 台设备需要更新工作区`
+      : "部分设备的更新状态未知";
 
   return (
     <span
       title={title}
       aria-label={title}
       className={cn(
-        "ml-auto inline-flex min-w-4 shrink-0 items-center justify-center rounded px-1 text-[10px] font-medium tabular-nums",
-        count
-          ? "bg-foreground/10 text-foreground"
-          : "bg-transparent text-muted-foreground",
+        "ml-auto inline-flex min-w-4 shrink-0 items-center justify-center rounded-[4px] px-1 text-micro font-medium tabular-nums",
+        count ? "bg-active text-foreground" : "text-muted-foreground",
         className,
       )}
     >

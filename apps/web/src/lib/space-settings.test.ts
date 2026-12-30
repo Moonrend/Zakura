@@ -44,11 +44,11 @@ import {
 test("SPACE_SUBNAV includes Space model settings", () => {
   assert.deepEqual(
     SPACE_SUBNAV.map((item) => item.href),
-    ["plugins", "models", "computer", "approvals", "connect"],
+    ["plugins", "models", "computer", "agents", "approvals", "connect"],
   );
   assert.deepEqual(
     SPACE_SUBNAV.map((item) => item.label),
-    ["插件", "模型", "工作区", "审批", "接入"],
+    ["插件", "模型", "工作区", "ACP 代理", "审批", "接入"],
   );
 });
 

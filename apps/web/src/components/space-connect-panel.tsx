@@ -1,27 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { KeyRound } from "lucide-react";
 import { api } from "@/lib/api";
 import { createSpaceKey } from "@/lib/spaces";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { CodeBlock } from "@/components/ui/code-block";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { InputCopy } from "@/components/ui/input-copy";
 import { PageLoading } from "@/components/ui/progress-linear";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
 type ConnectMeta = {
@@ -36,38 +24,10 @@ type ConnectMeta = {
 type FormatId = "mcpServers" | "servers" | "request";
 
 const FORMATS: Array<{ value: FormatId; label: string }> = [
-  { value: "mcpServers", label: "mcpServers 格式" },
-  { value: "servers", label: "servers 格式" },
+  { value: "mcpServers", label: "mcpServers" },
+  { value: "servers", label: "servers" },
   { value: "request", label: "请求示例" },
 ];
-
-function CopyBlock({ title, value }: { title: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      toast.success(`${title}已复制`);
-    } catch {
-      toast.error("复制失败，请手动选择内容");
-    }
-  }
-
-  return (
-    <div className="space-y-2">
-      <div className="flex justify-end">
-        <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={() => void copy()}>
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-          {copied ? "已复制" : "复制"}
-        </Button>
-      </div>
-      <pre className="max-h-72 overflow-auto rounded-[6px] border p-3 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere">
-        <code>{value}</code>
-      </pre>
-    </div>
-  );
-}
 
 export type SpaceConnectPanelProps = {
   spaceId: string;
@@ -92,10 +52,8 @@ export function SpaceConnectPanel({
   const [rawKey, setRawKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [format, setFormat] = useState<FormatId>("mcpServers");
-  const [urlCopied, setUrlCopied] = useState(false);
-  const [keyCopied, setKeyCopied] = useState(false);
+  const [mintError, setMintError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -133,173 +91,75 @@ export function SpaceConnectPanel({
     } satisfies Record<FormatId, string>;
   }, [keyPlaceholder, mcpUrl, serverName]);
 
-  const copyUrl = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(mcpUrl);
-      setUrlCopied(true);
-    } catch {
-      toast.error("复制失败，请手动选择 URL");
-    }
-  }, [mcpUrl]);
-
   const mintKey = useCallback(async () => {
     setBusy(true);
+    setMintError("");
     try {
       const result = await createSpaceKey(spaceId, compact ? "onboarding" : "connect");
       setRawKey(result.rawKey);
-      setKeyCopied(false);
       onConfigured?.();
-      toast.success("访问 Key 已生成，请立即保存");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      setMintError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
   }, [spaceId, compact, onConfigured]);
 
-  async function copyKey() {
-    if (!rawKey) return;
-    try {
-      await navigator.clipboard.writeText(rawKey);
-      setKeyCopied(true);
-    } catch {
-      toast.error("复制失败");
-    }
-  }
-
   if (loading) {
-    return <PageLoading />;
+    return <PageLoading rows={3} />;
   }
 
   return (
-    <div className={cn("space-y-6", compact && "mx-auto max-w-2xl")}>
-      <section aria-labelledby={`mcp-url-${spaceId}`} className="space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <p id={`mcp-url-${spaceId}`} className="text-sm font-medium">MCP URL</p>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              在支持远程 MCP 的代理或自动化系统中添加此地址。
-            </p>
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setShowAdvanced(true)}
-          >
-            高级配置与示例
-          </Button>
-        </div>
-        <div className="flex items-center gap-2 rounded-[6px] border p-2 pl-3">
-          <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs text-foreground sm:text-sm">
-            {mcpUrl}
-          </code>
-          <Button type="button" size="sm" variant="outline" disabled={!mcpUrl} onClick={() => void copyUrl()}>
-            {urlCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            {urlCopied ? "已复制" : "复制 URL"}
-          </Button>
-        </div>
-      </section>
+    <div className={cn("flex min-w-0 flex-col gap-5", compact && "max-w-2xl")}>
+      <InputCopy label="MCP URL" value={mcpUrl} disabled={!mcpUrl} className="font-mono" />
 
-      <section className="rounded-xl bg-surface-2 p-4" aria-labelledby={`access-key-${spaceId}`}>
-        <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-          <div>
-            <p id={`access-key-${spaceId}`} className="text-sm font-medium">访问凭据</p>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0">
+            <p className="text-body font-medium">访问 Key</p>
+            <p className="text-caption text-muted-foreground">
               请求时使用 <code className="font-mono text-foreground">Authorization: Bearer &lt;key&gt;</code>。
             </p>
           </div>
           {!rawKey ? (
-            <Button type="button" disabled={busy || disabled} onClick={() => void mintKey()}>
-              {busy ? <Loader2 className="animate-spin" /> : <KeyRound className="size-4" />}
-              {busy ? "正在生成…" : "生成访问 Key"}
+            <Button variant="secondary" size="compact" leadingIcon={KeyRound} loading={busy} disabled={disabled} onClick={() => void mintKey()}>
+              生成访问 Key
             </Button>
           ) : null}
         </div>
-
         {rawKey ? (
-          <div className="mt-3 rounded-[6px] border p-3">
-            <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 select-all overflow-x-auto whitespace-nowrap font-mono text-xs">
-                {rawKey}
-              </code>
-              <Button type="button" size="sm" variant="outline" onClick={() => void copyKey()}>
-                {keyCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {keyCopied ? "已复制" : "复制 Key"}
-              </Button>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-              这个 Key 只显示一次，但可以随时生成新的。
-            </p>
-          </div>
+          <>
+            <InputCopy value={rawKey} variant="button" className="font-mono" />
+            <p className="text-caption text-muted-foreground">这个 Key 只显示一次，需要时可以再生成新的。</p>
+          </>
         ) : null}
-      </section>
+        {mintError ? <p role="alert" className="text-caption text-destructive">{mintError}</p> : null}
+      </div>
 
-      <Dialog open={showAdvanced} onOpenChange={setShowAdvanced}>
-        <DialogContent showCloseButton={false} className="grid-cols-1 overflow-y-auto p-4 sm:max-w-xl">
-          <DialogHeader className="flex-row items-center justify-between">
-            <DialogTitle>高级配置与示例</DialogTitle>
-            <DialogClose render={<Button variant="ghost" />}>关闭</DialogClose>
-          </DialogHeader>
-          <div className="min-w-0 space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor={`connect-format-${spaceId}`}>配置格式</Label>
-              <Select
-                value={format}
-                onValueChange={(value) => value && setFormat(value as FormatId)}
-                items={FORMATS}
-              >
-                <SelectTrigger
-                  id={`connect-format-${spaceId}`}
-                  className="w-full sm:w-56"
-                  aria-label="配置格式"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {FORMATS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+      <div className="flex flex-col gap-2">
+        <Field>
+          <FieldLabel htmlFor={`connect-format-${spaceId}`}>客户端配置</FieldLabel>
+          <Select value={format} onValueChange={(value) => setFormat(value as FormatId)}>
+            <SelectTrigger id={`connect-format-${spaceId}`} aria-label="配置格式" className="w-full sm:w-56" />
+            <SelectContent>
+              {FORMATS.map((item, index) => (
+                <SelectItem key={item.value} index={index} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <CodeBlock code={snippets[format]} language={format === "request" ? "bash" : "json"} wrap maxHeight={288} />
+      </div>
 
-            <CopyBlock
-              key={format}
-              title={FORMATS.find((item) => item.value === format)?.label ?? "配置"}
-              value={snippets[format]}
-            />
-
-            {meta?.authorizationServer ? (
-              <div className="space-y-2 pt-2">
-                <p className="text-xs font-medium text-foreground">OAuth 端点</p>
-                <dl className="grid grid-cols-1 gap-3 wrap-anywhere font-mono text-xs">
-                  <div>
-                    <dt className="font-sans text-xs text-muted-foreground">Authorization</dt>
-                    <dd className="mt-0.5 text-foreground">
-                      {meta.authorizationServer.authorization_endpoint}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="font-sans text-xs text-muted-foreground">Token</dt>
-                    <dd className="mt-0.5 text-foreground">
-                      {meta.authorizationServer.token_endpoint}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="font-sans text-xs text-muted-foreground">Protected Resource</dt>
-                    <dd className="mt-0.5 text-foreground">
-                      {meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            ) : null}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {meta?.authorizationServer ? (
+        <div className="flex flex-col gap-3">
+          <InputCopy label="OAuth Authorization" value={meta.authorizationServer.authorization_endpoint} className="font-mono" />
+          <InputCopy label="OAuth Token" value={meta.authorizationServer.token_endpoint} className="font-mono" />
+          <InputCopy label="Protected Resource" value={`${meta.publicBaseUrl}/.well-known/oauth-protected-resource/mcp`} className="font-mono" />
+        </div>
+      ) : null}
     </div>
   );
 }

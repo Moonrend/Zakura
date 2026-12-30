@@ -179,7 +179,6 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
       const res = await fsWrite(agentId, openPath, content, revision ?? undefined);
       setRevision(res.revision);
       setDirty(false);
-      toast.success("已保存");
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -209,7 +208,6 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
         setContent("");
         setDirty(false);
       }
-      toast.success("已删除");
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -225,11 +223,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
     try {
       if (dialog === "mkdir") {
         await fsMkdir(agentId, joinFsPath(cwd, name));
-        toast.success("文件夹已创建");
       } else if (dialog === "newFile") {
         const path = joinFsPath(cwd, name);
         await fsWrite(agentId, path, "");
-        toast.success("文件已创建");
         setDialog(null);
         await load();
         await openEntry({
@@ -244,7 +240,6 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
       } else if (dialog === "rename" && renameTarget) {
         const parent = parentFsPath(renameTarget);
         await fsRename(agentId, renameTarget, joinFsPath(parent, name));
-        toast.success("已重命名");
         if (openPath === renameTarget) setOpenPath(joinFsPath(parent, name));
       }
       setDialog(null);
@@ -285,31 +280,32 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
 
   return (
     <div className="grid min-h-[560px] gap-3 lg:grid-cols-[minmax(260px,340px)_1fr]">
-      <section className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-card shadow-surface-2">
-        <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5">
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
           <Button
-            size="icon-sm"
+            size="icon-compact"
             variant="ghost"
             disabled={cwd === "/"}
-            title="上级"
+            aria-label="上级" title="上级"
             onClick={() => setCwd(parentFsPath(cwd))}
           >
             <ArrowUp />
           </Button>
           <Button
-            size="icon-sm"
+            size="icon-compact"
             variant="ghost"
-            title="刷新"
+            aria-label="刷新" title="刷新"
             disabled={loading}
             onClick={() => void load()}
           >
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
+            <RefreshCw />
           </Button>
           {canWrite ? (
             <>
               <Button
-                size="sm"
+                size="icon-compact"
                 variant="ghost"
+                aria-label="新建文件"
                 title="新建文件"
                 onClick={() => {
                   setDialog("newFile");
@@ -319,8 +315,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                 <FilePlus />
               </Button>
               <Button
-                size="sm"
+                size="icon-compact"
                 variant="ghost"
+                aria-label="新建文件夹"
                 title="新建文件夹"
                 onClick={() => {
                   setDialog("mkdir");
@@ -330,8 +327,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                 <FolderPlus />
               </Button>
               <Button
-                size="sm"
+                size="icon-compact"
                 variant="ghost"
+                aria-label="上传"
                 title="上传"
                 onClick={() => uploadRef.current?.click()}
               >
@@ -342,8 +340,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
           {selectedList.length > 0 ? (
             <>
               <Button
-                size="sm"
+                size="icon-compact"
                 variant="ghost"
+                aria-label="下载"
                 title="下载"
                 onClick={() =>
                   void (selectedList.length === 1 && !entries.find((e) => e.path === selectedList[0])?.isDir
@@ -356,9 +355,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
               </Button>
               {canWrite ? (
                 <Button
-                  size="sm"
+                  size="icon-compact"
                   variant="ghost"
-                  className="text-destructive"
+                  aria-label="删除"
                   title="删除"
                   onClick={() => void handleDelete(selectedList)}
                 >
@@ -376,14 +375,14 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-0.5 border-b px-2 py-1.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-2 py-1.5 text-caption text-muted-foreground">
           {crumbs.map((c, i) => (
             <span key={c.path} className="inline-flex items-center gap-0.5">
               {i > 0 ? <ChevronRight className="size-3 opacity-50" /> : null}
               <button
                 type="button"
                 className={cn(
-                  "rounded px-1 hover:bg-accent hover:text-foreground",
+                  "rounded-[4px] px-1 hover:bg-hover hover:text-foreground",
                   c.path === cwd && "font-medium text-foreground",
                 )}
                 onClick={() => setCwd(c.path)}
@@ -396,9 +395,9 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
 
         <div className="min-h-[320px] flex-1 overflow-auto p-1">
           {loading ? (
-            <p className="p-3 text-xs text-muted-foreground">加载中…</p>
+            <div role="status" className="wait-reveal flex flex-col gap-2 p-2"><span className="sr-only">正在加载</span><div className="h-4 w-3/4 rounded-[4px] bg-hover" /><div className="h-4 w-1/2 rounded-[4px] bg-hover" /></div>
           ) : entries.length === 0 ? (
-            <p className="p-3 text-xs text-muted-foreground">空目录</p>
+            <p className="p-3 text-caption text-muted-foreground">空目录</p>
           ) : (
             <ul className="space-y-0.5">
               {entries.map((entry) => {
@@ -415,9 +414,8 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                   <li key={entry.path}>
                     <div
                       className={cn(
-                        "group flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1.5 text-sm transition-colors hover:bg-accent content-auto",
-                        active && "bg-accent",
-                        checked && "bg-primary/5",
+                        "group flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-1.5 text-body hover:bg-hover content-auto",
+                        (active || checked) && "bg-selected",
                       )}
                       onClick={() => void openEntry(entry)}
                       onDoubleClick={() => {
@@ -430,7 +428,6 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                     >
                       <Checkbox
                         aria-label={`选择 ${entry.name}`}
-                        className="size-3.5 after:-inset-1.5"
                         checked={checked}
                         onCheckedChange={(next) => selectEntry(entry.path, next)}
                         onClick={(event) => event.stopPropagation()}
@@ -439,16 +436,16 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                       <Icon className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                       {!entry.isDir ? (
-                        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-micro tabular-nums text-muted-foreground">
                           {formatSize(entry.size)}
                         </span>
                       ) : null}
                       <div className="hidden shrink-0 gap-0.5 group-hover:flex">
                         {!entry.isDir ? (
                           <Button
-                            size="sm"
+                            size="icon-compact"
                             variant="ghost"
-                            className="h-6 w-6 p-0"
+                            aria-label="下载"
                             title="下载"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -457,28 +454,28 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                               );
                             }}
                           >
-                            <Download className="size-3.5" />
+                            <Download />
                           </Button>
                         ) : null}
                         {canWrite && isArchiveFile(entry.name) ? (
                           <Button
-                            size="sm"
+                            size="icon-compact"
                             variant="ghost"
-                            className="h-6 w-6 p-0"
+                            aria-label="解压"
                             title="解压"
                             onClick={(e) => {
                               e.stopPropagation();
                               void handleExtract(entry.path);
                             }}
                           >
-                            <Archive className="size-3.5" />
+                            <Archive />
                           </Button>
                         ) : null}
                         {canWrite ? (
                           <Button
-                            size="sm"
+                            size="icon-compact"
                             variant="ghost"
-                            className="h-6 w-6 p-0"
+                            aria-label="重命名"
                             title="重命名"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -487,7 +484,7 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
                               setDialog("rename");
                             }}
                           >
-                            <Pencil className="size-3.5" />
+                            <Pencil />
                           </Button>
                         ) : null}
                       </div>
@@ -500,40 +497,39 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
         </div>
       </section>
 
-      <section className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-card shadow-surface-2">
-        <div className="flex items-center gap-2 border-b px-3 py-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+          <span className="min-w-0 flex-1 truncate text-body font-medium">
             {openName ?? "未选择文件"}
           </span>
           {openPath && isTextFile(openName ?? "") && canWrite ? (
-            <Button size="sm" disabled={!dirty || saving} onClick={() => void save()}>
-              <Save />
+            <Button size="compact" leadingIcon={Save} loading={saving} disabled={!dirty} onClick={() => void save()}>
               保存
             </Button>
           ) : null}
           {openPath && !isTextFile(openName ?? "") && !isImageFile(openName ?? "") ? (
             <Button
-              size="sm"
-              variant="outline"
+              size="compact"
+              variant="secondary"
+              leadingIcon={Download}
               onClick={() =>
                 void fsDownload(agentId, openPath).catch((err) =>
                   toast.error(err instanceof Error ? err.message : String(err)),
                 )
               }
             >
-              <Download />
               下载
             </Button>
           ) : null}
         </div>
         <div className="min-h-[320px] flex-1 overflow-auto p-3">
           {!openPath ? (
-            <div className="flex h-full min-h-[280px] items-center justify-center text-xs text-muted-foreground">
+            <div className="flex h-full min-h-[280px] items-center justify-center text-caption text-muted-foreground">
               选择文件以预览或编辑
             </div>
           ) : isTextFile(openName ?? "") ? (
             <Textarea
-              className="min-h-[420px] h-full resize-none font-mono text-xs leading-relaxed"
+              className="h-full max-h-none min-h-[420px] font-mono"
               value={content}
               readOnly={!canWrite}
               onChange={(e) => {
@@ -546,28 +542,28 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
             <img
               src={previewUrl}
               alt={openName ?? ""}
-              className="mx-auto max-h-[520px] max-w-full rounded-md border object-contain"
+              className="mx-auto max-h-[520px] max-w-full rounded-[4px] border border-border object-contain"
             />
           ) : (
-            <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+            <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-2 text-caption text-muted-foreground">
               <p>二进制文件，请下载查看</p>
               <Button
-                size="sm"
-                variant="outline"
+                size="compact"
+                variant="secondary"
+                leadingIcon={Download}
                 onClick={() =>
                   void fsDownload(agentId, openPath).catch((err) =>
                     toast.error(err instanceof Error ? err.message : String(err)),
                   )
                 }
               >
-                <Download />
                 下载
               </Button>
             </div>
           )}
         </div>
         {dirty ? (
-          <p className="border-t px-3 py-1.5 text-[11px] text-warning-foreground">未保存的更改</p>
+          <p className="border-t border-border px-3 py-1.5 text-caption text-muted-foreground">未保存的更改</p>
         ) : null}
       </section>
 
@@ -592,10 +588,12 @@ export function AgentFileManager({ agentId, canWrite = true }: Props) {
             }}
           />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(null)}>
+            <Button variant="secondary" onClick={() => setDialog(null)}>
               取消
             </Button>
-            <Button onClick={() => void submitDialog()}>确定</Button>
+            <Button onClick={() => void submitDialog()}>
+              {dialog === "mkdir" ? "新建文件夹" : dialog === "newFile" ? "新建文件" : "重命名"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

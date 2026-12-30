@@ -166,12 +166,27 @@ func (h *handler) resolveExecutionGuard(ctx context.Context, tenant, agent, sess
 		}
 		// No active slot yet. ReserveRuntime records intent only (idempotent, no
 		// provider call, no cost); a terminal session is surfaced as-is and is
-		// never silently recreated.
+		// never silently recreated: the user recreates it explicitly in the chat.
 		reserved, rErr := h.computerStore().ReserveRuntime(ctx, tenant, a.SpaceID, c.ID, scope, now)
+		if errors.Is(rErr, computers.ErrRuntimeEnded) {
+			return nil, fmt.Errorf("computer %s runtime ended; the user can recreate it in the chat or switch the chat to the workspace: %w", c.ID, rErr)
+		}
 		if rErr != nil {
 			return nil, rErr
 		}
 		active = reserved
+	}
+	// An approved creation left creating or unknown by a crash or a lost
+	// response is settled with a read-only lookup of the same operation before
+	// anything else; it never creates.
+	if (active.State == computers.Creating || active.State == computers.Unknown) && c.Provider != computers.Temporary {
+		active = h.reconcileUncertainCreation(ctx, active)
+		if active.State == computers.Unknown {
+			return nil, fmt.Errorf("computer %s runtime is unknown; the user must verify its creation before it can run commands: %w", c.ID, computers.ErrCreationUncertain)
+		}
+		if active.State == computers.Creating {
+			return nil, fmt.Errorf("computer %s is still being created: %w", c.ID, computers.ErrCreationInProgress)
+		}
 	}
 	// A temporary create whose outcome is unknown is recovered inline: verify
 	// whether the container actually exists and, only when it is provably gone,
@@ -196,7 +211,7 @@ func (h *handler) resolveExecutionGuard(ctx context.Context, tenant, agent, sess
 	// leaves the slot in Unknown and is never retried here.
 	if active.State == computers.PendingApproval {
 		if c.Provider != computers.Temporary {
-			return nil, fmt.Errorf("computer %s is awaiting creation approval; approve it in the computer settings before executing (a chosen computer never falls back to the server computer)", c.ID)
+			return nil, fmt.Errorf("computer %s is awaiting creation approval; approve it in the computer settings before executing (a chosen computer never falls back to the server computer): %w", c.ID, computers.ErrApprovalRequired)
 		}
 		provisioned, pErr := h.computerProvisioner().ApproveAndCreate(ctx, computers.Target{TenantID: tenant, SpaceID: a.SpaceID, ComputerID: c.ID, RuntimeID: active.ID, Incarnation: active.Incarnation}, active.CreateOperationID, "system")
 		if pErr != nil {

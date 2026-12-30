@@ -12,6 +12,11 @@ import {
 } from "react";
 import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { BuiltinToolDetail } from "./builtin-tool-detail";
+import { McpAppSlot, McpToolResultView, ToolRowOpenContext, parseMcpToolResult } from "./mcp-tool-result";
+import { splitCodedError } from "@/lib/mcp-elicitation";
+import { chatSessionHref, shouldLetBrowserHandleClick } from "@/lib/nav";
+import { useOpenConversation } from "./chat-navigation";
+import { McpToolIcon, mcpToolHintsText, mcpToolIcon, mcpToolTitle } from "@/components/mcp/capability-explorers";
 import { ChatMarkdown } from "@/components/markdown/chat-markdown";
 
 import {
@@ -75,6 +80,9 @@ export type ActivityStep =
       phase?: "start" | "summarizing";
       progress?: number;
       failed?: boolean;
+      provider?: "acp";
+      status?: "completed" | "failed" | "cancelled";
+      error?: string;
     };
 import {
   hostOf,
@@ -189,9 +197,9 @@ function Block({
         ref={preRef}
         className={cn(
           "max-h-56 overflow-auto rounded-lg bg-muted/40 px-2.5 py-2 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-muted-foreground",
-          tone === "error" && "bg-destructive/5 text-destructive",
-          tone === "remove" && "bg-destructive/5 text-destructive/85",
-          tone === "add" && "bg-foreground/5 text-foreground/85",
+          tone === "error" && "text-destructive",
+          tone === "remove" && "text-destructive",
+          tone === "add" && "text-foreground",
         )}
       >
         {text}
@@ -343,6 +351,8 @@ function MemoryResults({ items }: { items: MemoryItem[] }) {
 
 type Described = {
   icon: LucideIcon;
+  /** The MCP server's own 16px icon, used in place of `icon` when it passes the guard. */
+  iconNode?: ReactNode;
   /** 一行摘要（不含图标） */
   label: ReactNode;
   /** 运行中替换摘要的动词，例如「正在搜索…」 */
@@ -370,20 +380,36 @@ function detailOf(...parts: ReactNode[]): ReactNode {
 }
 
 /** 子代理/委派运行记录链接：完整对话已落库为独立会话，可跳转查看 */
-function ChildSessionLink({ call }: { call: TimelineToolCall }) {
-  if (!call.childSessionId) return null;
-  const params = new URLSearchParams({ session: call.childSessionId });
-  if (call.childAgentId) params.set("agent", call.childAgentId);
+/** A delegate_agent result that says its child is still working. */
+function delegateRunning(resultText: string | undefined): boolean {
+  if (!resultText || resultText[0] !== "{") return false;
+  try {
+    return (JSON.parse(resultText) as { status?: unknown }).status === "running";
+  } catch {
+    return false;
+  }
+}
+
+function ChildSessionLink({ call, running = false, agentId }: { call: TimelineToolCall; running?: boolean; agentId?: string | null }) {
+  const openConversation = useOpenConversation();
+  const childAgent = call.childAgentId || agentId;
+  if (!call.childSessionId || !childAgent) return null;
+  const childSession = call.childSessionId;
+  // A real link: a plain click opens the child here (with a history entry);
+  // ctrl/cmd/shift-click and middle-click are left to the browser.
   return (
     <a
-      href={`/chat?${params.toString()}`}
-      target="_blank"
-      rel="noreferrer"
-      onClick={(e: MouseEvent) => e.stopPropagation()}
+      href={chatSessionHref(childAgent, childSession)}
+      onClick={(e: MouseEvent<HTMLAnchorElement>) => {
+        e.stopPropagation();
+        if (!openConversation || shouldLetBrowserHandleClick(e)) return;
+        e.preventDefault();
+        openConversation(childAgent, childSession);
+      }}
       className="inline-flex items-center gap-1 text-[12px] text-muted-foreground underline decoration-border underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground/40"
     >
       <MessagesSquare className="h-3 w-3" />
-      查看完整对话记录
+      {running ? "运行中 · 打开子对话" : "打开子对话"}
     </a>
   );
 }
@@ -422,10 +448,8 @@ function ExitBadge({ code }: { code: number }) {
   return (
     <span
       className={cn(
-        "animate-pop shrink-0 rounded-md px-1.5 py-px font-mono text-[10px] tabular-nums",
-        code === 0
-          ? "bg-muted text-muted-foreground/80"
-          : "bg-destructive/10 text-destructive",
+        "shrink-0 px-1.5 py-px font-mono text-[10px] tabular-nums",
+        code === 0 ? "text-muted-foreground" : "text-destructive",
       )}
     >
       exit {code}
@@ -437,8 +461,10 @@ function ExitBadge({ code }: { code: number }) {
 function describeCall(
   call: TimelineToolCall,
   onOpenFile?: (path: string) => void,
+  agentId?: string | null,
+  sessionId?: string | null,
 ): Described {
-  const inner = describeCallBody(call, onOpenFile);
+  const inner = describeCallBody(call, onOpenFile, agentId, sessionId);
   const title = builtinToolLabel(call.name);
   if (title && !inner.runningLabel) inner.runningLabel = `正在${title}…`;
   if (!call.diffs?.length) return inner;
@@ -464,6 +490,8 @@ function describeCall(
 function describeCallBody(
   call: TimelineToolCall,
   onOpenFile?: (path: string) => void,
+  agentId?: string | null,
+  sessionId?: string | null,
 ): Described {
   const name = call.name.replace(/^re_/, "");
   const title = builtinToolLabel(name);
@@ -472,9 +500,15 @@ function describeCallBody(
   const done = call.status === "done";
   const ok = done && !call.isError;
   /** 结果解析不出结构时的兜底文本块；只有 ok 的确认信息不值得展开 */
+  // New tools fail as "code: message": the user reads the message, the code is a tooltip.
+  const coded = call.isError ? splitCodedError(result) : null;
   const resultBlock =
     done && result && !(ok && isBareAck(result)) ? (
-      <Block text={result} tone={call.isError ? "error" : undefined} />
+      coded?.code ? (
+        <div title={coded.code}><Block text={coded.message} tone="error" /></div>
+      ) : (
+        <Block text={result} tone={call.isError ? "error" : undefined} />
+      )
     ) : null;
 
   const fileVerb = (
@@ -762,7 +796,6 @@ function describeCallBody(
         detail: detailOf(
           str(args.task).length > 80 ? <Block text={str(args.task)} label="任务" /> : null,
           resultBlock,
-          call.childSessionId ? <ChildSessionLink call={call} /> : null,
         ),
       };
     case "spawn_subagent":
@@ -773,7 +806,6 @@ function describeCallBody(
         detail: detailOf(
           str(args.task).length > 90 ? <Block text={str(args.task)} label="任务" /> : null,
           resultBlock,
-          call.childSessionId ? <ChildSessionLink call={call} /> : null,
         ),
       };
     case "agent_info":
@@ -813,7 +845,13 @@ function describeCallBody(
   if (title && name !== "web_search" && name !== "web_fetch") {
     const icon = /session|messages|chat_|ask_user|bot_talk/.test(name) ? MessagesSquare : /routine|automation/.test(name) ? Layers : /browser/.test(name) ? Globe : /skill|resource/.test(name) ? FileText : /computer|desktop/.test(name) ? Monitor : /agent|bots/.test(name) ? Users : /patch|codemode/.test(name) ? Terminal : Wrench;
     const target = args.query ?? args.name ?? args.agent ?? args.url ?? args.selector;
-    return {icon, runningLabel: `正在${title}…`, label: <>{title}{typeof target === "string" && target && <span className="ml-1 text-muted-foreground">{target}</span>}</>, detail: detailOf(<BuiltinToolDetail name={name} args={args} result={result} failed={!!call.isError}/>, call.childSessionId ? <ChildSessionLink call={call}/> : null)};
+    // tool_execute returns the selected tool's own result; an MCP CallToolResult
+    // gets the MCP view (text, structured output, resource links).
+    const executed = name === "tool_execute" && done ? parseMcpToolResult(result) : null;
+    const executedArgs = executed && args.arguments && typeof args.arguments === "object" ? JSON.stringify(args.arguments, null, 2) : "";
+    return {icon, runningLabel: `正在${title}…`, label: <>{title}{typeof target === "string" && target && <span className="ml-1 text-muted-foreground">{target}</span>}</>, detail: executed
+      ? detailOf(executedArgs && executedArgs !== "{}" ? <Block text={truncate(executedArgs, 4000)} label="参数" /> : null, <McpToolResultView result={executed} agentId={agentId} />, appSlot(call, agentId, sessionId, executedArgs ? (args.arguments as Record<string, unknown>) : undefined))
+      : detailOf(<BuiltinToolDetail name={name} args={args} result={result} failed={!!call.isError}/>)};
   }
   // 搜索族：把返回值解析成网页来源，行尾显示站点图标堆，展开是来源 chip
   const query = str(args.query) || str(args.q) || str(args.keyword) || str(args.search);
@@ -865,19 +903,52 @@ function describeCallBody(
     };
   }
 
-  // 通用回退：工具名 + 参数/结果
-  const displayName = title || call.title?.trim() || name;
+  // 通用回退：工具名 + 参数/结果。MCP 工具有显示标题时标题在前、工具名作次要文字
+  const mcpTitle = mcpToolTitle({ title: call.title, annotations: call.annotations });
+  const displayName = title || mcpTitle || name;
   const argsText = call.arguments && call.arguments !== "{}" ? pretty(call.arguments) : "";
-  const genericDocs = ok ? parseMarkdownDocs(result, 1) : [];
+  const mcpResult = done ? parseMcpToolResult(result) : null;
+  const genericDocs = ok && !mcpResult ? parseMarkdownDocs(result, 1) : [];
+  const mcpTool = { qualifiedName: name, title: call.title, annotations: call.annotations, icons: call.icons };
   return {
     icon: Wrench,
+    iconNode: mcpToolIcon(mcpTool) ? <McpToolIcon tool={mcpTool} /> : undefined,
     runningLabel: `调用 ${displayName}…`,
-    label: <span className="font-mono">{displayName}</span>,
+    label: !title && mcpTitle ? (
+      <>
+        {mcpTitle}
+        <span className="ml-1.5 font-mono text-muted-foreground/70">{name}</span>
+      </>
+    ) : (
+      <span className="font-mono">{displayName}</span>
+    ),
     detail: detailOf(
       argsText ? <Block text={truncate(argsText, 4000)} label="参数" /> : null,
-      genericDocs.length > 0 ? <MarkdownDocBlock doc={genericDocs[0]!} /> : resultBlock,
+      mcpResult ? (
+        <McpToolResultView result={mcpResult} agentId={agentId} hints={mcpToolHintsText(call.annotations)} />
+      ) : genericDocs.length > 0 ? <MarkdownDocBlock doc={genericDocs[0]!} /> : resultBlock,
+      appSlot(call, agentId, sessionId, args),
     ),
   };
+}
+
+/** An MCP App's UI under the tool result (the text above stays as the fallback). */
+function appSlot(
+  call: TimelineToolCall,
+  agentId: string | null | undefined,
+  sessionId: string | null | undefined,
+  toolInput: Record<string, unknown> | undefined,
+): ReactNode {
+  if (!call.mcpApp || !agentId || !sessionId || !call.runId) return null;
+  return (
+    <McpAppSlot
+      scope={{ agentId, sessionId, runId: call.runId }}
+      appRef={call.mcpApp}
+      toolInput={toolInput}
+      resultText={call.resultText ?? ""}
+      cancelled={Boolean(call.cancelled)}
+    />
+  );
 }
 
 /** 状态图标：完成=语义图标, running=spinner, error=叉 */
@@ -885,10 +956,13 @@ function StatusIcon({
   running,
   error,
   Icon,
+  node,
 }: {
   running: boolean;
   error?: boolean;
   Icon: LucideIcon;
+  /** Replaces `Icon` when done (an MCP server's own icon). */
+  node?: ReactNode;
 }) {
   return (
     <span
@@ -905,7 +979,7 @@ function StatusIcon({
       ) : error ? (
         <X className="size-3.5" />
       ) : (
-        <Icon className="size-3.5 opacity-60" />
+        node ?? <Icon className="size-3.5 opacity-60" />
       )}
     </span>
   );
@@ -926,9 +1000,10 @@ function ToolRow({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const [openLocal, setOpenLocal] = useState(false);
+  // An MCP App card starts open so its UI shows inline (the frame mounts lazily).
+  const [openLocal, setOpenLocal] = useState(() => Boolean(call.mcpApp));
   /** 展开过才真正挂载详情：抓回来的整篇正文不该在折叠状态下白渲染一遍 */
-  const [mounted, setMounted] = useState(false);
+  const [mounted, setMounted] = useState(() => Boolean(call.mcpApp));
   const [hydrated, setHydrated] = useState<{
     arguments?: string;
     resultText?: string;
@@ -952,15 +1027,22 @@ function ToolRow({
   // 每条 SSE 事件都会重建 timeline，这里避免对同一份结果反复做 JSON 解析
   const {
     icon: Icon,
+    iconNode,
     label,
     runningLabel,
     trailing,
     detail,
   } = useMemo(
-    () => describeCall(effectiveCall, onOpenFile),
+    () => describeCall(effectiveCall, onOpenFile, agentId, sessionId),
     [
+      agentId,
+      sessionId,
+      effectiveCall.mcpApp,
+      effectiveCall.cancelled,
       effectiveCall.name,
       effectiveCall.title,
+      effectiveCall.annotations,
+      effectiveCall.icons,
       effectiveCall.arguments,
       effectiveCall.resultText,
       effectiveCall.status,
@@ -976,6 +1058,9 @@ function ToolRow({
     ],
   );
   const needsFetch = Boolean(call.detailPending && !hydrated && agentId && sessionId);
+  const failureCode = call.isError && call.resultText ? splitCodedError(call.resultText).code : "";
+  // A delegated child conversation opens from the row itself; 运行中 while it works.
+  const childRunning = Boolean(call.childSessionId) && (running || delegateRunning(effectiveCall.resultText));
   const expandable = detail != null || needsFetch;
   const duration =
     running && elapsed > 400
@@ -1028,6 +1113,7 @@ function ToolRow({
 
   return (
     <div className="flex w-full min-w-0 flex-col items-start">
+      <div className="flex max-w-full min-w-0 items-center gap-2">
       <button
         type="button"
         disabled={!expandable}
@@ -1045,14 +1131,14 @@ function ToolRow({
           call.isError && "text-destructive/85 hover:text-destructive",
         )}
       >
-        <StatusIcon running={running || loadingDetail} error={call.isError} Icon={Icon} />
+        <StatusIcon running={running || loadingDetail} error={call.isError} Icon={Icon} node={iconNode} />
         <span
           className={cn("min-w-0 whitespace-normal [overflow-wrap:anywhere]", running && runningLabel && "text-shimmer")}
         >
           {running && runningLabel ? runningLabel : label}
         </span>
         {trailing}
-        {call.isError && <span className="shrink-0 text-[11px]">失败</span>}
+        {call.isError && <span className="shrink-0 text-[11px]" title={failureCode || undefined}>失败</span>}
         {duration && (
           <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/50">
             {duration}
@@ -1066,14 +1152,24 @@ function ToolRow({
           )}
         />
       </button>
+      {call.childSessionId ? <ChildSessionLink call={call} running={childRunning} agentId={agentId} /> : null}
+      </div>
+      {running && call.progress ? (
+        // One quiet line; it never grows the card past a line.
+        <span className="-mt-0.5 block max-w-full truncate pl-[26px] text-[12px] text-muted-foreground/70" title={call.progress}>
+          {call.progress}
+        </span>
+      ) : null}
       {expandable ? (
         <Disclosure open={open} className={cn("max-w-full", DETAIL_WIDTH)}>
           <div className="min-w-0 space-y-1.5 py-1.5 pr-1 pl-[26px]">
-            {mounted ? (loadingDetail && !hydrated ? (
-              <span className="text-[12px] text-muted-foreground/70">加载详情…</span>
-            ) : (
-              detail
-            )) : null}
+            <ToolRowOpenContext.Provider value={open}>
+              {mounted ? (loadingDetail && !hydrated ? (
+                <span className="text-[12px] text-muted-foreground/70">加载详情…</span>
+              ) : (
+                detail
+              )) : null}
+            </ToolRowOpenContext.Provider>
           </div>
         </Disclosure>
       ) : null}
@@ -1376,9 +1472,13 @@ function CompactionStepRow({
 }: {
   step: Extract<ActivityStep, { kind: "compaction" }>;
 }) {
-  const [open, setOpen] = useState(false);
   const active = step.active;
   const failed = Boolean(step.failed);
+  const acp = step.provider === "acp";
+  // An ACP Agent's summary is Markdown; a short one is shown right away, a long
+  // one waits behind the row like the Zakura summary does.
+  const [openChoice, setOpen] = useState<boolean | null>(null);
+  const open = openChoice ?? (acp && !active && step.summary.length > 0 && step.summary.length <= ACP_SUMMARY_OPEN_CHARS);
   const saved = Math.max(0, step.beforeChars - step.afterChars);
   const savedTokens = saved > 0 ? Math.round(saved / 4) : 0;
   const sourceLabel =
@@ -1393,7 +1493,15 @@ function CompactionStepRow({
             : null;
   const activeLabel =
     step.phase === "summarizing" ? "生成摘要…" : "压缩上下文…";
-  const doneLabel = failed ? "压缩已降级" : "已压缩上下文";
+  const doneLabel = acp
+    ? step.status === "cancelled"
+      ? "已取消压缩"
+      : step.status === "failed"
+        ? "压缩失败"
+        : "已压缩上下文"
+    : failed
+      ? "压缩已降级"
+      : "已压缩上下文";
   const meta: string[] = [];
   if (sourceLabel) meta.push(sourceLabel);
   if (!active && savedTokens > 0 && !failed) {
@@ -1414,10 +1522,10 @@ function CompactionStepRow({
       <button
         type="button"
         aria-expanded={open}
-        disabled={active && !step.summary}
+        disabled={!step.summary}
         onClick={() => {
-          if (active && !step.summary) return;
-          setOpen((v) => !v);
+          if (!step.summary) return;
+          setOpen(!open);
         }}
         className={cn(
           "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground/75",
@@ -1425,7 +1533,7 @@ function CompactionStepRow({
           failed && "text-muted-foreground/65",
         )}
       >
-        <StatusIcon running={active} error={failed} Icon={Layers} />
+        <StatusIcon running={active} error={failed && step.status !== "cancelled"} Icon={Layers} />
         <span className={cn("min-w-0 truncate", active && "text-shimmer")}>
           {active ? activeLabel : doneLabel}
         </span>
@@ -1463,12 +1571,22 @@ function CompactionStepRow({
             "ml-[22px] mt-0.5 max-h-40 overflow-auto rounded-md border border-border/40 bg-muted/15 px-2.5 py-1.5 text-[12px] leading-relaxed text-muted-foreground/80",
           )}
         >
-          <pre className="whitespace-pre-wrap break-words font-sans">{step.summary}</pre>
+          {acp ? (
+            <ChatMarkdown content={step.summary} final={!active} fade={false} variant="compact" />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-sans">{step.summary}</pre>
+          )}
         </div>
+      ) : null}
+      {!active && step.error ? (
+        <p className={cn(DETAIL_WIDTH, "ml-[22px] text-[12px] text-destructive wrap-anywhere")}>{step.error}</p>
       ) : null}
     </div>
   );
 }
+
+/** ACP compaction summaries up to this length open by default. */
+const ACP_SUMMARY_OPEN_CHARS = 600;
 
 function ReasoningStepRow({
   id,

@@ -23,19 +23,19 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { ZAKURA_RUNTIME_ID, type ComposerSkillOption, type ComposerToolGroup } from "@zakura/shared";
 
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import type { IconComponentProps } from "@/lib/icon-context";
 import { computeComposerMaxHeight } from "@/lib/visual-viewport";
 import type { CloudAgentAttachment } from "@/lib/cloud-agent";
 import { formatSize } from "@/lib/agent-fs";
@@ -44,6 +44,7 @@ import {
   type ModelRouteSelectorItem,
 } from "@/components/models/model-route-selector";
 import { ContextWindowButton, type ContextWindowInfo } from "./context-window";
+import type { AcpSpeed } from "./chat-helpers";
 import {
   ComposerPlusMenu,
   SkillRequestChip,
@@ -64,6 +65,10 @@ const MAX_TEXTAREA_HEIGHT = 208;
 /** textarea 与远程 caret 镜像共用，避免换行/字号对不齐 */
 const COMPOSER_FIELD_CLASS =
   "box-border px-4 pt-3.5 pb-1 font-sans text-base leading-[1.5] whitespace-pre-wrap md:text-[15px]";
+
+function FilledPlay({ className, ...props }: IconComponentProps) {
+  return <Play {...props} className={cn("fill-current", className)} />;
+}
 
 /** 粘贴文本超过此阈值时改为附件，避免把大段内容塞进输入框 */
 const PASTE_AS_FILE_CHARS = 2000;
@@ -188,11 +193,11 @@ function AttachmentChip({
     <span
       title={attachment.path}
       className={cn(
-        "animate-pop group/chip relative flex items-center gap-2 rounded-lg py-1 pr-1 pl-1",
+        "group/chip relative flex items-center gap-2 rounded-lg py-1 pr-1 pl-1",
         "transition-colors duration-200 ease-fluid hover:bg-muted/50",
       )}
     >
-      <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/40">
+      <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md">
         {isImage ? (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img src={preview} alt="" className="size-full object-cover" />
@@ -211,12 +216,11 @@ function AttachmentChip({
       <Button
         type="button"
         variant="ghost"
-        size="icon"
+        size="icon-compact"
         aria-label={`移除 ${attachment.name}`}
-        className="size-5 text-muted-foreground hover:text-foreground"
         onClick={onRemove}
       >
-        <X className="size-3" />
+        <X />
       </Button>
     </span>
   );
@@ -234,14 +238,14 @@ function UploadingChip({
   return (
     <span
       title={upload.name}
-      className="animate-pop relative flex items-center gap-2 overflow-hidden rounded-lg py-1 pr-1 pl-1"
+      className="relative flex items-center gap-2 overflow-hidden rounded-lg py-1 pr-1 pl-1"
     >
       <span
         aria-hidden
         className="absolute inset-y-0 left-0 bg-muted/70 transition-[width] duration-200 ease-fluid"
         style={{ width: `${percent}%` }}
       />
-      <span className="relative flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40">
+      <span className="relative flex size-7 shrink-0 items-center justify-center rounded-md">
         <Upload className="size-3.5 text-muted-foreground" />
       </span>
       <span className="relative flex min-w-0 flex-col leading-tight">
@@ -253,12 +257,11 @@ function UploadingChip({
       <Button
         type="button"
         variant="ghost"
-        size="icon"
+        size="icon-compact"
         aria-label={`取消上传 ${upload.name}`}
-        className="relative size-5 text-muted-foreground hover:text-foreground"
         onClick={onCancel}
       >
-        <X className="size-3" />
+        <X />
       </Button>
     </span>
   );
@@ -302,6 +305,9 @@ export function Composer({
   onProjectChange,
   isNewSession,
   models,
+  modelControlsHeld = false,
+  modelPickerOpen,
+  onModelPickerOpenChange,
   model,
   modelRouteId,
   onModelSelection,
@@ -316,6 +322,9 @@ export function Composer({
   acpReasoning,
   onAcpReasoningChange,
   acpControlPending,
+  acpSpeed,
+  onAcpSpeedChange,
+  acpPicksDeferred = false,
   hideZakuraModel,
   contextWindow,
   contextWindowOpen,
@@ -324,6 +333,9 @@ export function Composer({
   onCompactContext,
   queueSlot,
   computerSlot,
+  runtimeNotice,
+  sendBlocked = false,
+  projectDisabledHint = null,
   canRecallQueued,
   onRecallQueued,
   editing,
@@ -373,6 +385,11 @@ export function Composer({
   onProjectChange?: (project: string | null) => void;
   isNewSession?: boolean;
   models: ComposerModelItem[];
+  /** The model controls show the previous Agent's state while the new config loads. */
+  modelControlsHeld?: boolean;
+  /** Controlled open state of the model picker (opened from the resource notice). */
+  modelPickerOpen?: boolean;
+  onModelPickerOpenChange?: (open: boolean) => void;
   model: string;
   modelRouteId?: string | null;
   onModelSelection: (value: string | null, routeId: string | null) => void;
@@ -386,7 +403,12 @@ export function Composer({
   onAcpModelChange?: (modelId: string) => void;
   acpReasoning?: { current?: string; available: Array<{ id: string; name: string }> };
   onAcpReasoningChange?: (value: string) => void;
-  acpControlPending?: "mode" | "model" | "reasoning" | null;
+  acpControlPending?: "mode" | "model" | "reasoning" | "speed" | null;
+  /** The Agent's speed option: a 快速 toggle or a menu. */
+  acpSpeed?: AcpSpeed;
+  onAcpSpeedChange?: (value: string | boolean) => void;
+  /** Picks are remembered and applied once the runtime is ready: keep the controls usable while it starts. */
+  acpPicksDeferred?: boolean;
   hideZakuraModel?: boolean;
   contextWindow: ContextWindowInfo;
   contextWindowOpen: boolean;
@@ -397,6 +419,12 @@ export function Composer({
   queueSlot?: ReactNode;
   /** 底部工具栏中的电脑选择 */
   computerSlot?: ReactNode;
+  /** A line next to the runtime selector (a failed Agent preparation and its one action). */
+  runtimeNotice?: ReactNode;
+  /** Sending is not possible right now (the chosen runtime isn't prepared). */
+  sendBlocked?: boolean;
+  /** The project control is locked (an ACP Agent is mid-turn), with the reason as its tooltip. */
+  projectDisabledHint?: string | null;
   /** 输入框为空时按 ↑ 可把最近排队的消息召回编辑（Codex edit_queued_message） */
   canRecallQueued?: boolean;
   onRecallQueued?: () => void;
@@ -469,7 +497,7 @@ export function Composer({
   const uploading = uploads.length > 0;
   // 不因 sending 禁用：首条 POST 进行中也可把下一句入队
   const canSend =
-    !switching && !preparing && routeReady && !uploading && (value.trim().length > 0 || attachments.length > 0);
+    !switching && !preparing && !sendBlocked && routeReady && !uploading && (value.trim().length > 0 || attachments.length > 0);
 
   const maxTextareaHeight = useMemo(
     () => computeComposerMaxHeight(viewportHeight, keyboardOpen, MAX_TEXTAREA_HEIGHT),
@@ -511,6 +539,10 @@ export function Composer({
 
   /** 运行中有内容时改为「入队」；无内容时仍是停止 */
   const showStop = !switching && runActive && !canSend;
+  // While the runtime starts, picks are remembered and applied once it's ready.
+  const acpControlsDisabled = acpPicksDeferred
+    ? Boolean(runActive || sending || acpControlPending)
+    : Boolean(runtimeLoading || runActive || sending || acpControlPending);
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (slashOpen) {
@@ -641,30 +673,21 @@ export function Composer({
         {queueSlot}
 
         <div className="relative">
-        <AnimatePresence>
-          {showContinue && !editing ? (
-            <motion.div
-              key="composer-continue"
-              initial={{ opacity: 0, y: 5, scale: 0.94 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 4, scale: 0.94 }}
-              transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
-              className="absolute top-0 left-0 z-20 -translate-y-[calc(100%+0.375rem)]"
+        {showContinue && !editing ? (
+          <div className="absolute top-0 left-0 z-20 -translate-y-[calc(100%+0.375rem)]">
+            <Button
+              type="button"
+              variant="tertiary"
+              size="compact"
+              leadingIcon={FilledPlay}
+              disabled={switching || !routeReady}
+              onClick={() => onContinue?.()}
+              className="bg-background"
             >
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={switching || !routeReady}
-                onClick={() => onContinue?.()}
-                className="h-7 gap-1 rounded-[6px] border bg-background px-3 text-sm font-normal text-foreground hover:text-foreground"
-              >
-                <Play className="size-3 fill-current" />
-                继续
-              </Button>
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
+              继续
+            </Button>
+          </div>
+        ) : null}
 
         <div className="rounded-[6px]">
         <div className="relative">
@@ -772,15 +795,12 @@ export function Composer({
                 </span>
                 <Button
                   type="button"
-                  size="sm"
+                  size="compact"
                   variant="ghost"
-                  className="h-7 px-2 text-xs text-muted-foreground"
+                  shortcut="Esc"
                   onClick={() => onCancelEdit?.()}
                 >
                   取消
-                  <kbd className="ml-1.5 rounded border border-border/70 bg-muted/50 px-1 font-sans text-[10px] text-muted-foreground/80">
-                    Esc
-                  </kbd>
                 </Button>
               </div>
             </motion.div>
@@ -798,14 +818,13 @@ export function Composer({
                   尚未连接模型
                 </span>
                 <Button
-                  size="sm"
+                  size="compact"
                   variant="ghost"
-                  nativeButton={false}
+                  trailingIcon={ArrowRight}
                   render={<Link href="/dashboard/models/upstreams" />}
-                  className="h-7 gap-1 px-2 text-xs text-foreground"
+                  className="text-foreground"
                 >
                   连接模型
-                  <ArrowRight className="size-3" />
                 </Button>
               </div>
             </motion.div>
@@ -917,10 +936,15 @@ export function Composer({
             }}
           />
 
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1">
+          <div
+            inert={modelControlsHeld || undefined}
+            aria-busy={modelControlsHeld || undefined}
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1"
+          >
           {acpModes && acpModes.available.length > 0 && onAcpModeChange ? (
             <RemoteNudge token={remoteFlash?.acpMode} className="min-w-0 rounded-md">
               <Select
+                size="compact"
                 value={
                   acpModes.available.some((m) => m.id === acpModes.currentId)
                     ? acpModes.currentId!
@@ -929,22 +953,19 @@ export function Composer({
                 onValueChange={(v) => {
                   if (v && v !== acpModes.currentId) onAcpModeChange(v);
                 }}
-                disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
-                items={acpModes.available.map((m) => ({ value: m.id, label: m.name }))}
+                disabled={acpControlsDisabled}
               >
                 <SelectTrigger
+                  variant="borderless"
                   aria-label="ACP 模式"
                   className={cn(
-                    "h-8 max-w-36 min-w-0 rounded-md border-0 px-2 text-xs text-muted-foreground shadow-none",
-                    "transition-[background-color,color,opacity] duration-200 ease-fluid hover:bg-muted hover:text-foreground dark:bg-transparent dark:hover:bg-muted",
+                    "max-w-36 min-w-0 text-muted-foreground hover:text-foreground",
                     acpControlPending === "mode" && "opacity-65",
                   )}
-                >
-                  <SelectValue className="block truncate" />
-                </SelectTrigger>
-                <SelectContent side="top" align="start" sideOffset={8}>
-                  {acpModes.available.map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
+                />
+                <SelectContent>
+                  {acpModes.available.map((m, i) => (
+                    <SelectItem key={m.id} index={i} value={m.id}>
                       {m.name}
                     </SelectItem>
                   ))}
@@ -960,6 +981,7 @@ export function Composer({
               {acpModels && acpModels.available.length > 0 && onAcpModelChange ? (
                 <RemoteNudge token={remoteFlash?.acpModel} className="min-w-0 rounded-md">
                 <ModelRouteSelector
+                  variant="quiet"
                   items={acpModels.available.map((m) => ({ value: m.id, label: m.name }))}
                   value={
                     acpModels.available.some((m) => m.id === acpModels.currentId)
@@ -969,7 +991,7 @@ export function Composer({
                   onSelectionChange={(v) => {
                     if (v && v !== acpModels.currentId) onAcpModelChange(v);
                   }}
-                  disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
+                  disabled={acpControlsDisabled}
                   side="top"
                   className={cn(
                     "max-w-[min(14rem,46vw)] rounded-md px-2 text-xs transition-opacity duration-200",
@@ -981,6 +1003,7 @@ export function Composer({
               {acpReasoning && acpReasoning.available.length > 0 && onAcpReasoningChange ? (
                 <RemoteNudge token={remoteFlash?.acpReasoning} className="min-w-0 rounded-md">
                 <Select
+                  size="compact"
                   value={
                     acpReasoning.available.some((m) => m.id === acpReasoning.current)
                       ? acpReasoning.current!
@@ -989,22 +1012,19 @@ export function Composer({
                   onValueChange={(v) => {
                     if (v && v !== acpReasoning.current) onAcpReasoningChange(v);
                   }}
-                  disabled={Boolean(runtimeLoading || runActive || sending || acpControlPending)}
-                  items={acpReasoning.available.map((m) => ({ value: m.id, label: m.name }))}
+                  disabled={acpControlsDisabled}
                 >
                   <SelectTrigger
+                    variant="borderless"
                     aria-label="ACP 思考强度"
                     className={cn(
-                      "h-8 max-w-28 min-w-0 rounded-md border-0 px-2 text-xs text-muted-foreground shadow-none",
-                      "transition-[background-color,color,opacity] duration-200 ease-fluid hover:bg-muted hover:text-foreground dark:bg-transparent dark:hover:bg-muted",
+                      "max-w-28 min-w-0 text-muted-foreground hover:text-foreground",
                       acpControlPending === "reasoning" && "opacity-65",
                     )}
-                  >
-                    <SelectValue className="block truncate" />
-                  </SelectTrigger>
-                  <SelectContent side="top" align="start" sideOffset={8}>
-                    {acpReasoning.available.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>
+                  />
+                  <SelectContent>
+                    {acpReasoning.available.map((m, i) => (
+                      <SelectItem key={m.id} index={i} value={m.id}>
                         {m.name}
                       </SelectItem>
                     ))}
@@ -1012,16 +1032,54 @@ export function Composer({
                 </Select>
                 </RemoteNudge>
               ) : null}
+              {acpSpeed && onAcpSpeedChange ? (
+                acpSpeed.type === "boolean" ? (
+                  <Button
+                    size="compact"
+                    variant="ghost"
+                    aria-pressed={acpSpeed.current}
+                    active={acpSpeed.current}
+                    disabled={acpControlsDisabled}
+                    className={cn("text-muted-foreground", acpControlPending === "speed" && "opacity-65")}
+                    onClick={() => onAcpSpeedChange(!acpSpeed.current)}
+                  >
+                    快速
+                  </Button>
+                ) : (
+                  <Select
+                    size="compact"
+                    value={acpSpeed.currentId ?? acpSpeed.available[0]?.id}
+                    onValueChange={(v) => {
+                      if (v && v !== acpSpeed.currentId) onAcpSpeedChange(v);
+                    }}
+                    disabled={acpControlsDisabled}
+                  >
+                    <SelectTrigger
+                      variant="borderless"
+                      aria-label="速度"
+                      className={cn("max-w-28 min-w-0 text-muted-foreground hover:text-foreground", acpControlPending === "speed" && "opacity-65")}
+                    />
+                    <SelectContent>
+                      {acpSpeed.available.map((m, i) => (
+                        <SelectItem key={m.id} index={i} value={m.id}>{m.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )
+              ) : null}
             </>
           ) : (
             <>
               {models.length > 0 && (
                 <RemoteNudge token={remoteFlash?.model} className="min-w-0 rounded-md">
                   <ModelRouteSelector
+                    variant="quiet"
                     items={models}
                     value={model}
                     routeId={modelRouteId}
                     onSelectionChange={onModelSelection}
+                    open={modelPickerOpen}
+                    onOpenChange={onModelPickerOpenChange}
                     side="top"
                     className={cn("max-w-[min(13rem,45vw)] rounded-md px-2 text-xs", remoteFlash?.model && "animate-remote-nudge")}
                   />
@@ -1030,26 +1088,23 @@ export function Composer({
               {routeReady && reasoningItems.length > 1 && (
                 <RemoteNudge token={remoteFlash?.reasoning} className="min-w-0 rounded-md">
                   <Select
+                    size="compact"
                     value={reasoning}
                     onValueChange={(v) => {
                       if (v) onReasoningChange(v as ComposerReasoningValue);
                     }}
-                    items={reasoningItems}
                   >
                     <SelectTrigger
+                      variant="borderless"
                       aria-label="思考强度"
                       className={cn(
-                        "h-8 max-w-28 min-w-0 rounded-md border-0 px-2 text-xs text-muted-foreground shadow-none dark:bg-transparent dark:hover:bg-muted",
-                        "transition-[background-color,color] duration-200 ease-fluid hover:bg-muted hover:text-foreground",
-                        "focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "max-w-28 min-w-0 text-muted-foreground hover:text-foreground",
                         remoteFlash?.reasoning && "animate-remote-nudge",
                       )}
-                    >
-                      <SelectValue className="block truncate" />
-                    </SelectTrigger>
-                    <SelectContent side="top" align="start" sideOffset={8}>
-                      {reasoningItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
+                    />
+                    <SelectContent>
+                      {reasoningItems.map((item, i) => (
+                        <SelectItem key={item.value} index={i} value={item.value}>
                           {item.label}
                         </SelectItem>
                       ))}
@@ -1062,66 +1117,22 @@ export function Composer({
 
           </div>
 
-          {!hideZakuraModel && routeReady ? (
+          {/* ACP Agents get the meter once they report usage; they compact on their own. */}
+          {(!hideZakuraModel && routeReady) || (hideZakuraModel && contextWindow.source === "measured") ? (
             <ContextWindowButton
               info={contextWindow}
               open={contextWindowOpen}
-              disabled={switching || !routeReady}
+              disabled={switching || (!hideZakuraModel && !routeReady)}
               compacting={compactingContext}
               onOpenChange={onContextWindowOpenChange}
               onCompact={onCompactContext}
+              compactable={!hideZakuraModel}
             />
           ) : null}
 
-          <Tooltip>
-            <TooltipTrigger render={<span className="inline-flex" />}>
-              {/* 发送 / 入队 / 停止：有内容时优先发送（运行中=入队），空内容且运行中才是停止 */}
-              <Button
-                size="icon"
-                variant={showStop ? "secondary" : "default"}
-                aria-label={
-                  showStop ? "停止生成" : editing ? "发送编辑" : runActive ? "加入队列" : "发送"
-                }
-                disabled={showStop ? false : !canSend}
-                onClick={() => (showStop ? onStop() : onSend())}
-                className="relative size-8 shrink-0 rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-60"
-              >
-                {showStop && (
-                  <svg
-                    viewBox="0 0 36 36"
-                    aria-hidden
-                    className="absolute inset-0 size-full animate-spin opacity-45 [animation-duration:1.8s]"
-                  >
-                    <circle
-                      cx="18"
-                      cy="18"
-                      r="16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeDasharray="24 76"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                )}
-                <span className="grid size-4 place-items-center">
-                  <ArrowUp
-                    className={cn(
-                      "col-start-1 row-start-1 size-4 transition-[transform,opacity] duration-300 ease-overshoot",
-                      showStop ? "rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100",
-                    )}
-                  />
-                  <Square
-                    className={cn(
-                      "col-start-1 row-start-1 size-3 transition-[transform,opacity] duration-300 ease-overshoot",
-                      showStop ? "rotate-0 scale-100 opacity-100" : "-rotate-90 scale-50 opacity-0",
-                    )}
-                  />
-                </span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {showStop
+          <Tooltip
+            content={
+              showStop
                 ? "停止生成"
                 : uploading
                   ? "等待附件上传完成"
@@ -1129,14 +1140,61 @@ export function Composer({
                     ? "发送编辑 · Esc 取消"
                     : runActive
                       ? (runSendHint ?? "发送到当前回合")
-                      : "发送 · Shift+Enter 换行"}
-            </TooltipContent>
+                      : "发送 · Shift+Enter 换行"
+            }
+          >
+            <span className="relative inline-flex shrink-0">
+              {/* 发送 / 入队 / 停止：有内容时优先发送（运行中=入队），空内容且运行中才是停止 */}
+              <Button
+                size="icon"
+                variant={showStop ? "secondary" : "primary"}
+                aria-label={
+                  showStop ? "停止生成" : editing ? "发送编辑" : runActive ? "加入队列" : "发送"
+                }
+                disabled={showStop ? false : !canSend}
+                onClick={() => (showStop ? onStop() : onSend())}
+                className="rounded-full"
+              >
+                <span className="grid size-4 place-items-center">
+                  <ArrowUp
+                    className={cn(
+                      "col-start-1 row-start-1 size-4 transition-[transform,opacity]! duration-300 ease-overshoot",
+                      showStop ? "rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100",
+                    )}
+                  />
+                  <Square
+                    className={cn(
+                      "col-start-1 row-start-1 size-3! transition-[transform,opacity]! duration-300 ease-overshoot",
+                      showStop ? "rotate-0 scale-100 opacity-100" : "-rotate-90 scale-50 opacity-0",
+                    )}
+                  />
+                </span>
+              </Button>
+              {showStop && (
+                <svg
+                  viewBox="0 0 36 36"
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 size-full animate-spin text-foreground opacity-45 [animation-duration:1.8s]"
+                >
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r="16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeDasharray="24 76"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
+            </span>
           </Tooltip>
         </div>
         </div>
         </div>
 
-        {computerSlot || showContext ? (
+        {computerSlot || showContext || runtimeNotice ? (
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1">
             {computerSlot}
             {showContext && runtimes && onRuntimeChange ? (
@@ -1152,8 +1210,11 @@ export function Composer({
                 onRuntimeChange={onRuntimeChange}
                 flashProject={remoteFlash?.project}
                 flashRuntime={remoteFlash?.runtime}
+                projectDisabled={Boolean(projectDisabledHint)}
+                projectDisabledHint={projectDisabledHint ?? undefined}
               />
             ) : null}
+            {runtimeNotice}
           </div>
         ) : null}
         </div>

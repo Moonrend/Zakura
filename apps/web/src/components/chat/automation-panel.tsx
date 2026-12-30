@@ -5,7 +5,6 @@
  * 新建走 Agent 对话创建；本面板只负责查看与管理。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   Copy,
@@ -41,7 +40,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
@@ -289,8 +287,7 @@ export function AutomationPanel({
                 到点或事件触发时自动跑，你不在线也会执行。
               </p>
             </div>
-            <Button size="sm" variant="ghost" onClick={openCreate}>
-              <Plus className="size-3.5" />
+            <Button size="compact" variant="ghost" leadingIcon={Plus} onClick={openCreate}>
               新建
             </Button>
           </div>
@@ -315,29 +312,18 @@ export function AutomationPanel({
                 <div key={name} className="mb-4">
                   <div className="px-2 pb-1 pt-2 text-sm font-medium text-foreground [overflow-wrap:anywhere]">{name}</div>
                   <FluidList>
-                    <AnimatePresence initial={false}>
-                      {items.map((s) => (
-                        <motion.div
-                          key={s.id}
-                          layout="position"
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
-                        >
-                          <FluidItem>
-                            <TaskPageRow
-                              schedule={s}
-                              busy={busyId === s.id}
-                              onOpen={() => openEdit(s)}
-                              onToggle={(on) => void toggleSchedule(s, on)}
-                              onRun={() => void runSchedule(s)}
-                              onDelete={() => void removeSchedule(s)}
-                            />
-                          </FluidItem>
-                        </motion.div>
-                      ))}
-                    </AnimatePresence>
+                    {items.map((s) => (
+                      <FluidItem key={s.id}>
+                        <TaskPageRow
+                          schedule={s}
+                          busy={busyId === s.id}
+                          onOpen={() => openEdit(s)}
+                          onToggle={(on) => void toggleSchedule(s, on)}
+                          onRun={() => void runSchedule(s)}
+                          onDelete={() => void removeSchedule(s)}
+                        />
+                      </FluidItem>
+                    ))}
                   </FluidList>
                 </div>
               ))}
@@ -345,29 +331,18 @@ export function AutomationPanel({
                 <div>
                   <div className="px-2 pb-1 pt-2 text-sm font-medium text-foreground [overflow-wrap:anywhere]">其他任务</div>
                   <FluidList>
-                    <AnimatePresence initial={false}>
-                      {groupedSchedules.unbound.map((s) => (
-                        <motion.div
-                          key={s.id}
-                          layout="position"
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
-                        >
-                          <FluidItem>
-                            <TaskPageRow
-                              schedule={s}
-                              busy={busyId === s.id}
-                              onOpen={() => openEdit(s)}
-                              onToggle={(on) => void toggleSchedule(s, on)}
-                              onRun={() => void runSchedule(s)}
-                              onDelete={() => void removeSchedule(s)}
-                            />
-                          </FluidItem>
-                        </motion.div>
-                      ))}
-                    </AnimatePresence>
+                    {groupedSchedules.unbound.map((s) => (
+                      <FluidItem key={s.id}>
+                        <TaskPageRow
+                          schedule={s}
+                          busy={busyId === s.id}
+                          onOpen={() => openEdit(s)}
+                          onToggle={(on) => void toggleSchedule(s, on)}
+                          onRun={() => void runSchedule(s)}
+                          onDelete={() => void removeSchedule(s)}
+                        />
+                      </FluidItem>
+                    ))}
                   </FluidList>
                 </div>
               ) : null}
@@ -443,9 +418,9 @@ export function AutomationPanel({
 
       {/* 新建：自然语言 → Agent */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent size="sm">
           <DialogHeader>
-            <DialogTitle className="text-base">新建 Routine</DialogTitle>
+            <DialogTitle>新建 Routine</DialogTitle>
           </DialogHeader>
           <div className="space-y-2 py-1">
             <Label htmlFor="at-goal">什么时候 / 听什么 / 做什么？</Label>
@@ -476,18 +451,12 @@ export function AutomationPanel({
                     if (v == null || v === "__none__") setCreateProject("");
                     else setCreateProject(v);
                   }}
-                  items={[
-                    { value: "__none__", label: "不绑定" },
-                    ...projects.map((p) => ({ value: p, label: p })),
-                  ]}
                 >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
+                  <SelectTrigger className="w-full" />
                   <SelectContent>
-                    <SelectItem value="__none__">不绑定</SelectItem>
-                    {projects.map((p) => (
-                      <SelectItem key={p} value={p}>
+                    <SelectItem index={0} value="__none__">不绑定</SelectItem>
+                    {projects.map((p, i) => (
+                      <SelectItem key={p} index={i + 1} value={p}>
                         {p}
                       </SelectItem>
                     ))}
@@ -497,10 +466,10 @@ export function AutomationPanel({
             ) : null}
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
               取消
             </Button>
-            <Button onClick={submitCreate} disabled={!createGoal.trim()}>
+            <Button variant="primary" onClick={submitCreate} disabled={!createGoal.trim()}>
               让 Agent 创建
             </Button>
           </DialogFooter>
@@ -509,9 +478,9 @@ export function AutomationPanel({
 
       {/* 编辑已有任务 */}
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent size="sm" className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-base">编辑任务</DialogTitle>
+            <DialogTitle>编辑任务</DialogTitle>
           </DialogHeader>
           {form ? (
             <div className="space-y-3 py-1">
@@ -534,17 +503,14 @@ export function AutomationPanel({
                 <Select
                   value={form.preset}
                   onValueChange={(v) => {
-                    if (v == null) return;
+                    if (!v) return;
                     setForm((f) => (f ? { ...f, preset: v as WhenPresetId } : f));
                   }}
-                  items={WHEN_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
                 >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
+                  <SelectTrigger className="w-full" />
                   <SelectContent>
-                    {WHEN_PRESETS.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
+                    {WHEN_PRESETS.map((p, i) => (
+                      <SelectItem key={p.id} index={i} value={p.id}>
                         {p.label}
                       </SelectItem>
                     ))}
@@ -594,26 +560,17 @@ export function AutomationPanel({
                       setForm((f) => (f ? { ...f, project: v } : f));
                     }
                   }}
-                  items={[
-                    { value: "__none__", label: "不绑定" },
-                    ...projects.map((p) => ({ value: p, label: p })),
-                    ...(form.project && !projects.includes(form.project)
-                      ? [{ value: form.project, label: `${form.project}（目录已删）` }]
-                      : []),
-                  ]}
                 >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
+                  <SelectTrigger className="w-full" />
                   <SelectContent>
-                    <SelectItem value="__none__">不绑定</SelectItem>
-                    {projects.map((p) => (
-                      <SelectItem key={p} value={p}>
+                    <SelectItem index={0} value="__none__">不绑定</SelectItem>
+                    {projects.map((p, i) => (
+                      <SelectItem key={p} index={i + 1} value={p}>
                         {p}
                       </SelectItem>
                     ))}
                     {form.project && !projects.includes(form.project) ? (
-                      <SelectItem value={form.project}>{form.project}（目录已删）</SelectItem>
+                      <SelectItem index={projects.length + 1} value={form.project}>{`${form.project}（目录已删）`}</SelectItem>
                     ) : null}
                   </SelectContent>
                 </Select>
@@ -622,20 +579,21 @@ export function AutomationPanel({
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm">启用</span>
                 <Switch
+                  label="启用"
                   checked={form.enabled}
-                  onCheckedChange={(v) =>
-                    setForm((f) => (f ? { ...f, enabled: v } : f))
+                  onToggle={() =>
+                    setForm((f) => (f ? { ...f, enabled: !f.enabled } : f))
                   }
+                  className="p-0 [&>span:last-child]:sr-only"
                 />
               </div>
             </div>
           ) : null}
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>
+            <Button variant="secondary" onClick={() => setEditOpen(false)} disabled={saving}>
               取消
             </Button>
-            <Button onClick={() => void saveEdit()} disabled={saving}>
-              {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            <Button variant="primary" onClick={() => void saveEdit()} loading={saving}>
               保存
             </Button>
           </DialogFooter>
@@ -648,7 +606,7 @@ export function AutomationPanel({
 function ApprovalBypassSwitch({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
   return <div className="flex items-start justify-between gap-4 py-2">
     <div className="space-y-1"><p className="text-sm">绕过始终审批</p><p className="text-xs text-muted-foreground">仅此任务运行时自动继续。显式拒绝、人工审批规则和 AI 审批仍然生效。</p></div>
-    <Switch className="mt-0.5 shrink-0" aria-label="绕过始终审批" checked={checked} onCheckedChange={onChange} />
+    <Switch className="mt-0.5 shrink-0 p-0 [&>span:last-child]:sr-only" label="绕过始终审批" checked={checked} onToggle={() => onChange(!checked)} />
   </div>;
 }
 
@@ -844,18 +802,19 @@ function WebhookSecretBlock({
       <div className="flex flex-wrap gap-1.5">
         <Button
           type="button"
-          size="sm"
-          variant="outline"
+          size="compact"
+          variant="secondary"
+          leadingIcon={Copy}
           onClick={() => void copy(schedule.webhookUrl ?? "")}
         >
-          <Copy className="size-3.5" />
           复制 URL
         </Button>
         <Button
           type="button"
-          size="sm"
+          size="compact"
           variant="ghost"
-          disabled={!agentId || busy}
+          disabled={!agentId}
+          loading={busy}
           onClick={() => {
             if (!agentId) return;
             setBusy(true);
@@ -868,7 +827,6 @@ function WebhookSecretBlock({
               .finally(() => setBusy(false));
           }}
         >
-          {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
           复制密钥
         </Button>
       </div>

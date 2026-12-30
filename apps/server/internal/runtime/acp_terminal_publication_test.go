@@ -145,7 +145,7 @@ func TestACPLoginOfficialTerminalPublication(t *testing.T) {
 				state.exit["exitCode"] = "0"
 			}
 			state.mu.Unlock()
-			if fmt.Sprint(command) != "[/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex login --device-auth]" || dir == "" || dir == active {
+			if fmt.Sprint(command) != fmt.Sprint(acpLoginCommand("codex")) || !strings.Contains(fmt.Sprint(command), "exec codex login --device-auth") || dir == "" || dir == active {
 				t.Fatal("wrong command or reused active directory")
 			}
 			state.home.mu.Lock()

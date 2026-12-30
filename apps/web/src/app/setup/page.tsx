@@ -3,9 +3,13 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import { api, setSession } from "@/lib/api";
-import { AuthScreen, AuthField } from "@/components/auth-screen";
+import {
+  AuthField,
+  AuthMessage,
+  AuthPasswordInput,
+  AuthScreen,
+} from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -13,19 +17,26 @@ import { Input } from "@/components/ui/input";
 export default function SetupPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     adminEmail: "",
     adminPassword: "",
     adminName: "Admin",
   });
 
+  function update(patch: Partial<typeof form>) {
+    setForm((f) => ({ ...f, ...patch }));
+    setError(null);
+  }
+
   return (
-    <AuthScreen title="创建管理员账号">
+    <AuthScreen title="创建管理员账号" description="这个账号管理整个服务器。">
       <form
-        className="space-y-4"
+        className="grid gap-4"
         onSubmit={async (e) => {
           e.preventDefault();
           setLoading(true);
+          setError(null);
           try {
             const res = await api<{ session: string }>("/api/setup", {
               method: "POST",
@@ -35,8 +46,7 @@ export default function SetupPage() {
             toast.success("安装完成");
             router.push("/onboarding");
           } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err));
-          } finally {
+            setError(err instanceof Error ? err.message : String(err));
             setLoading(false);
           }
         }}
@@ -46,33 +56,33 @@ export default function SetupPage() {
             id="email"
             type="email"
             required
+            autoFocus
             autoComplete="username"
             value={form.adminEmail}
-            onChange={(e) => setForm((f) => ({ ...f, adminEmail: e.target.value }))}
+            onChange={(e) => update({ adminEmail: e.target.value })}
           />
         </AuthField>
-        <AuthField htmlFor="password" label="密码（至少 8 位）">
-          <Input
+        <AuthField htmlFor="password" label="密码" hint="至少 8 位">
+          <AuthPasswordInput
             id="password"
-            type="password"
-            required
             minLength={8}
             autoComplete="new-password"
             value={form.adminPassword}
-            onChange={(e) => setForm((f) => ({ ...f, adminPassword: e.target.value }))}
+            onChange={(value) => update({ adminPassword: value })}
           />
         </AuthField>
         <AuthField htmlFor="adminName" label="显示名称">
           <Input
             id="adminName"
+            autoComplete="name"
             value={form.adminName}
-            onChange={(e) => setForm((f) => ({ ...f, adminName: e.target.value }))}
+            onChange={(e) => update({ adminName: e.target.value })}
           />
         </AuthField>
-        <Button type="submit" className="w-full" disabled={loading}>
-          {loading ? <Loader2 className="animate-spin" /> : null}
-          {loading ? "创建中…" : "创建账号"}
+        <Button type="submit" className="mt-1 w-full" loading={loading}>
+          创建账号
         </Button>
+        {error ? <AuthMessage>{error}</AuthMessage> : null}
       </form>
     </AuthScreen>
   );

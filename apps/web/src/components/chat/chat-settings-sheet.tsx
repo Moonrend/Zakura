@@ -12,7 +12,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 
 export interface ChatSettingsSheetProps {
@@ -57,17 +56,12 @@ export function ChatSettingsSheet({
                   onFollowUpModeChange(value);
                 }
               }}
-              items={[
-                { value: "steer", label: "本轮补充" },
-                { value: "queue", label: "下轮排队" },
-              ]}
+              size="compact"
             >
-              <SelectTrigger id="chat-follow-up-mode" className="w-24 rounded-[6px] shadow-none">
-                <SelectValue />
-              </SelectTrigger>
+              <SelectTrigger id="chat-follow-up-mode" className="w-28 min-w-28" />
               <SelectContent>
-                <SelectItem value="steer">本轮补充</SelectItem>
-                <SelectItem value="queue">下轮排队</SelectItem>
+                <SelectItem index={0} value="steer">本轮补充</SelectItem>
+                <SelectItem index={1} value="queue">下轮排队</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -75,13 +69,12 @@ export function ChatSettingsSheet({
           {spaceId ? (
             <div>
               <Button
-                variant="outline"
-                size="sm"
-                nativeButton={false}
+                variant="secondary"
+                size="compact"
+                trailingIcon={ArrowUpRight}
                 render={<Link href={`/dashboard/spaces/${encodeURIComponent(spaceId)}`} />}
               >
                 空间设置
-                <ArrowUpRight className="size-3.5 text-muted-foreground" />
               </Button>
             </div>
           ) : null}

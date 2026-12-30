@@ -69,6 +69,8 @@ export const CLOUD_AGENT_EVENT_TYPES = [
   /** 会话历史被压缩成可复用摘要（手动或自动触发） */
   "context_compacted",
   "session_update",
+  /** 回合结束后自动生成了会话标题 */
+  "session_title",
   /** 服务端后续消息队列快照（每次变更全量广播，多设备同步） */
   "queue_update",
   "queue.authorization_required",
@@ -86,8 +88,14 @@ export const CLOUD_AGENT_EVENT_TYPES = [
   /** 工具调用审批：策略 / 规则 / AI 门控触发，等待用户或 AI 决定 */
   "tool_approval_request",
   "tool_approval_resolved",
-  /** ACP：执行计划 */
+  /** ACP：执行计划（按 planId 替换，removed=true 时移除） */
   "acp_plan",
+  /** ACP：子代理（子会话）登记或状态变化 */
+  "acp_subagent",
+  /** ACP：子代理自己的文本与工具行 */
+  "acp_subagent_update",
+  /** ACP：会话之间的消息 */
+  "acp_session_message",
 ] as const;
 
 export type CloudAgentEventType = (typeof CLOUD_AGENT_EVENT_TYPES)[number];

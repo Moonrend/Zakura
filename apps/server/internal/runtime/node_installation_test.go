@@ -207,3 +207,58 @@ func TestComposeEnrollmentHTTP(t *testing.T) {
 		t.Fatal("missing credential")
 	}
 }
+
+// The Compose node adopts a pristine default Space whose node is unset or no
+// longer exists, on first enrollment and on every retry. A Space that already
+// has a workspace, or that points at another live node, is never moved.
+func TestComposeEnrollmentRebindsPristineDefaultSpace(t *testing.T) {
+	h := installationHandler(t)
+	tenant := setupInstallation(t, h)
+	stamp := runtimeTimeString(h.store.now())
+	insertSpace := func(id, slug string, node any, generation int) {
+		t.Helper()
+		if _, err := h.deps.DB.Exec(`INSERT INTO spaces(id,tenant_id,name,slug,runtime_node_id,workspace_kind,workspace_status,workspace_generation,created_at,updated_at) VALUES(?,?,?,?,?,'container','ready',?,?,?)`, id, tenant, id, slug, node, generation, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spaceNode := func(id string) string {
+		t.Helper()
+		var node *string
+		if err := h.deps.DB.QueryRow(`SELECT runtime_node_id FROM spaces WHERE id=?`, id).Scan(&node); err != nil {
+			t.Fatal(err)
+		}
+		if node == nil {
+			return ""
+		}
+		return *node
+	}
+	insertSpace("space-default", "default", "deleted-node", 0)
+	credential, err := h.provisionComposeNode(context.Background(), *h.nodeInstallation, "node-incarnation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spaceNode("space-default"); got != credential.NodeID {
+		t.Fatalf("default Space bound to missing node was not recovered: %q", got)
+	}
+	// A default Space that appears unbound after the first enrollment (for
+	// example restored from a backup) is adopted on the next retry.
+	if _, err := h.deps.DB.Exec(`UPDATE spaces SET runtime_node_id=NULL WHERE id='space-default'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.provisionComposeNode(context.Background(), *h.nodeInstallation, "node-incarnation"); err != nil {
+		t.Fatal(err)
+	}
+	if got := spaceNode("space-default"); got != credential.NodeID {
+		t.Fatalf("retry did not adopt unbound default Space: %q", got)
+	}
+	// Spaces with workspace history keep their binding for explicit migration.
+	if _, err := h.deps.DB.Exec(`UPDATE spaces SET runtime_node_id='deleted-node',workspace_generation=3 WHERE id='space-default'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.provisionComposeNode(context.Background(), *h.nodeInstallation, "node-incarnation"); err != nil {
+		t.Fatal(err)
+	}
+	if got := spaceNode("space-default"); got != "deleted-node" {
+		t.Fatalf("Space with workspace history was silently moved: %q", got)
+	}
+}

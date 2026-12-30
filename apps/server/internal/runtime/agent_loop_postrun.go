@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // afterTurn is best-effort enrichment; it never delays run_end or the queue.
@@ -51,19 +53,9 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 		}
 	}
 
-	if cfg.AutoTitle && origin.Platform != "zakurabot" && origin.Platform != "zakurabot-group" && (sess.Title == "" || sess.Title == "New conversation" || sess.Title == "新对话") {
-		title, err := s.postRunCompletion(ctx, req.Tenant, firstNonEmpty(cfg.TitleModel, model), "Write a short conversation title in the user's language, at most 20 characters. Return only the title without quotes.", req.Content+"\n\n"+shrinkText(effectiveReply, 1000))
-		if err == nil {
-			title = strings.Trim(strings.TrimSpace(strings.SplitN(title, "\n", 2)[0]), "\"'`「」")
-			title = string([]rune(title)[:min(len([]rune(title)), 80)])
-			if title != "" {
-				// Do not overwrite a title the user changed while generation ran.
-				updated := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_sessions").Where("id=? AND tenant_id=? AND agent_id=? AND title=?", req.Session, req.Tenant, req.Agent, sess.Title).Updates(map[string]any{"title": title, "updated_at": runtimeTimeString(s.store.now())})
-				if updated.Error == nil && updated.RowsAffected > 0 {
-					_, _ = s.store.AppendEvent(ctx, req.Tenant, req.Agent, req.Session, "session_title", nil, map[string]any{"title": title})
-				}
-			}
-		}
+	if cfg.AutoTitle && origin.Platform != "zakurabot" && origin.Platform != "zakurabot-group" && defaultSessionTitle(sess.Title) {
+		title, _ := s.generateSessionTitle(ctx, req.Tenant, firstNonEmpty(cfg.TitleModel, model), req.Content+"\n\n"+shrinkText(effectiveReply, 1000), req.Content)
+		s.replaceSessionTitle(ctx, req.Tenant, req.Agent, req.Session, sess.Title, title)
 	}
 	if !cfg.AutoMemory || !effectiveAgentMemoryEnabled(ctx, s.store, req.Tenant, agent) || s.memoryWriter == nil {
 		return
@@ -195,6 +187,175 @@ func (s *Service) afterTurn(req TurnRequest, agent Agent, sess Session, cfg clou
 			s.store.touchBotUserProfile(ctx, req.Tenant, req.Agent, *memUserID, req.UserName, channel, origin.GroupID, content)
 		}
 	}
+}
+
+func defaultSessionTitle(title string) bool {
+	return title == "" || title == "New conversation" || title == "新对话"
+}
+
+const sessionTitlePrompt = "Write a concise title for this conversation in the conversation's language. Chinese, Japanese or Korean: at most 12 characters. Other languages: at most 6 words. No quotes, no trailing punctuation, no emoji, and no preamble such as \"关于…\" or \"Discussion of…\". Return only the title."
+
+// generateSessionTitle asks the model for a title and tidies it. An unusable
+// answer falls back to an excerpt of fallback, then to the default title.
+func (s *Service) generateSessionTitle(ctx context.Context, tenant, model, content, fallback string) (string, error) {
+	title, err := s.postRunCompletion(ctx, tenant, model, sessionTitlePrompt, content)
+	if err != nil {
+		return "", err
+	}
+	return finishSessionTitle(title, fallback), nil
+}
+
+func (s *Service) replaceSessionTitle(ctx context.Context, tenant, agent, session, previous, title string) {
+	if title == "" || title == previous {
+		return
+	}
+	// Do not overwrite a title the user changed while generation ran.
+	updated := s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_sessions").Where("id=? AND tenant_id=? AND agent_id=? AND title=?", session, tenant, agent, previous).Updates(map[string]any{"title": title, "updated_at": runtimeTimeString(s.store.now())})
+	if updated.Error == nil && updated.RowsAffected > 0 {
+		_, _ = s.store.AppendEvent(ctx, tenant, agent, session, "session_title", nil, map[string]any{"title": title})
+	}
+}
+
+const sessionTitleMaxWidth = 28
+
+func finishSessionTitle(generated, fallback string) string {
+	if title := tidyTitle(generated, false); title != "" {
+		return title
+	}
+	if title := excerptTitle(fallback); title != "" {
+		return title
+	}
+	return "New conversation"
+}
+
+// excerptTitle shortens free text (a first message, a task instruction) into a
+// title, marking a cut with "…".
+func excerptTitle(text string) string { return tidyTitle(text, true) }
+
+var (
+	titleMarkdown = strings.NewReplacer("**", "", "__", "", "`", "")
+	titleLead     = regexp.MustCompile(`^(?:#+\s*|[-*+>]\s+|\d+[.)]\s+|(?i:title|标题)\s*[:：]\s*)+`)
+)
+
+// titleWrap pairs opening and closing wrappers; quotes are also dropped unpaired.
+var titleWrap = map[rune]rune{'"': '"', '\'': '\'', '`': '`', '*': '*', '_': '_', '#': '#', '“': '”', '‘': '’', '「': '」', '『': '』', '《': '》', '【': '】'}
+
+const titleQuotes = "\"'“”‘’「」『』"
+const titleTrailing = ".,;:!?。，、；：！？…~～-—·"
+
+// tidyTitle takes the first non-empty line, strips markdown, wrapping quotes,
+// emoji and trailing punctuation, then caps the display width (CJK counts 2).
+func tidyTitle(text string, ellipsis bool) string {
+	line := ""
+	for _, candidate := range strings.Split(text, "\n") {
+		if line = strings.Join(strings.Fields(candidate), " "); line != "" {
+			break
+		}
+	}
+	line = titleLead.ReplaceAllString(titleMarkdown.Replace(line), "")
+	line = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) || r == 0x200d || (r >= 0xfe00 && r <= 0xfe0f) {
+			return -1
+		}
+		return r
+	}, line)
+	line = strings.Join(strings.Fields(line), " ")
+	for prev := ""; prev != line; {
+		prev = line
+		if r := []rune(line); len(r) >= 2 && titleWrap[r[0]] == r[len(r)-1] {
+			line = string(r[1 : len(r)-1])
+		}
+		line = strings.TrimRight(strings.Trim(line, titleQuotes+" "), titleTrailing+" ")
+	}
+	runes := []rune(line)
+	limit, total := sessionTitleMaxWidth, 0
+	for _, r := range runes {
+		total += titleRuneWidth(r)
+	}
+	if total <= limit {
+		return line
+	}
+	if ellipsis {
+		limit--
+	}
+	n, used := 0, 0
+	for n < len(runes) && used+titleRuneWidth(runes[n]) <= limit {
+		used += titleRuneWidth(runes[n])
+		n++
+	}
+	// Spaced scripts end at a word boundary unless one word fills the limit.
+	if cut := n; titleWordRune(runes[cut-1]) && titleWordRune(runes[cut]) {
+		for cut > 0 && titleWordRune(runes[cut-1]) {
+			cut--
+		}
+		if cut > 0 {
+			n = cut
+		}
+	}
+	line = strings.TrimRight(string(runes[:n]), titleTrailing+" ")
+	if ellipsis {
+		line += "…"
+	}
+	return line
+}
+
+func titleWordRune(r rune) bool {
+	return titleRuneWidth(r) == 1 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '-' || r == '_')
+}
+
+func titleRuneWidth(r rune) int {
+	switch {
+	case r >= 0x1100 && r <= 0x115f, r >= 0x2e80 && r <= 0x303e, r >= 0x3041 && r <= 0x33ff,
+		r >= 0x3400 && r <= 0x4dbf, r >= 0x4e00 && r <= 0x9fff, r >= 0xa000 && r <= 0xa4cf,
+		r >= 0xac00 && r <= 0xd7a3, r >= 0xf900 && r <= 0xfaff, r >= 0xfe30 && r <= 0xfe4f,
+		r >= 0xff00 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6, r >= 0x20000 && r <= 0x3fffd:
+		return 2
+	}
+	return 1
+}
+
+// afterACPTurn titles an ACP conversation after a completed turn. It never uses
+// sess.Model: that is the ACP agent's own model, not a gateway route.
+func (s *Service) afterACPTurn(req TurnRequest, agent Agent, run string) {
+	ctx, cancel := context.WithTimeout(s.store.deps.RunContext(), 45*time.Second)
+	defer cancel()
+	sess, err := s.store.GetSession(ctx, req.Tenant, req.Agent, req.Session)
+	if err != nil || !(defaultSessionTitle(sess.Title) || strings.HasPrefix(sess.Title, "ACP · ")) || !parseCloudConfig(agent.Config).AutoTitle {
+		return
+	}
+	var origin struct {
+		Platform string `json:"platform"`
+	}
+	_ = json.Unmarshal(sess.Origin, &origin)
+	if origin.Platform == "zakurabot" || origin.Platform == "zakurabot-group" || origin.Platform == "acp-task" {
+		return
+	}
+	model := ""
+	if space, err := s.store.GetSpace(ctx, req.Tenant, agent.SpaceID); err == nil {
+		defaults := parseCloudConfig(space.Config)
+		model = firstNonEmpty(defaults.TitleModel, defaults.ModelRouteID, defaults.Model)
+	}
+	var replies []struct {
+		Payload string `gorm:"column:payload_json"`
+	}
+	_ = s.store.deps.Gorm.WithContext(ctx).Table("cloud_agent_events").Select("payload_json").
+		Where("session_id = ? AND run_id = ? AND type = 'assistant_message'", req.Session, run).
+		Order("seq").Limit(20).Scan(&replies).Error
+	parts := make([]string, 0, len(replies))
+	for _, reply := range replies {
+		var p map[string]any
+		if json.Unmarshal([]byte(reply.Payload), &p) == nil {
+			if text := strings.TrimSpace(gwStr(p["content"])); text != "" {
+				parts = append(parts, text)
+			}
+		}
+	}
+	// An empty model makes the gateway pick the tenant's default chat route.
+	title, err := s.generateSessionTitle(ctx, req.Tenant, model, req.Content+"\n\n"+shrinkText(strings.Join(parts, "\n"), 1000), req.Content)
+	if err != nil {
+		title = finishSessionTitle("", req.Content)
+	}
+	s.replaceSessionTitle(ctx, req.Tenant, req.Agent, req.Session, sess.Title, title)
 }
 
 func (s *Service) postRunCompletion(ctx context.Context, tenant, model, system, content string) (string, error) {

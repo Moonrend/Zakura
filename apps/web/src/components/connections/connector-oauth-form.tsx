@@ -1,19 +1,14 @@
 "use client";
 
-import { useId } from "react";
-import { ExternalLink, Loader2 } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { InputCopy } from "@/components/ui/input-copy";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { SettingsRow, switchLabelHidden } from "@/components/settings-shell";
 import { cn } from "@/lib/utils";
 
 export type ConnectorOauthField = {
@@ -71,154 +66,112 @@ export function ConnectorOauthForm({
 }: ConnectorOauthFormProps) {
   const resolvedTitle = title ?? (plain ? undefined : "OAuth 客户端");
 
-  const enabledId = useId();
   return (
-    <section
-      className={cn(
-        plain
-          ? "space-y-5"
-          : "space-y-4 rounded-xl bg-surface-2/60 p-4 ring-1 ring-border/65",
-        className,
-      )}
-    >
+    <section className={cn("flex flex-col gap-4", className)}>
       {resolvedTitle || description ? (
         <header>
-          {resolvedTitle ? <h2 className="text-sm font-medium">{resolvedTitle}</h2> : null}
+          {resolvedTitle ? <h2 className="text-subtitle font-medium">{resolvedTitle}</h2> : null}
           {description ? (
-            <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+            <p className="mt-0.5 text-caption text-muted-foreground">{description}</p>
           ) : null}
         </header>
       ) : null}
 
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <Label htmlFor={enabledId} className="leading-5">{enableLabel}</Label>
-          {enableHint ? (
-            <p className="text-xs text-muted-foreground">{enableHint}</p>
-          ) : null}
-        </div>
+      <SettingsRow label={enableLabel} description={enableHint} className="py-0">
         <Switch
-          id={enabledId}
+          label={enableLabel}
+          className={switchLabelHidden}
           checked={enabled}
-          onCheckedChange={onEnabledChange}
+          onToggle={() => onEnabledChange(!enabled)}
           disabled={!canManage}
         />
-      </div>
+      </SettingsRow>
 
-      <div className="space-y-4">
-        {fields.map((field) => (
-          <div key={field.key} className="space-y-1.5">
-            <Label htmlFor={`cred-${field.key}`}>
-              {field.label}
-              {field.required ? " *" : ""}
-            </Label>
-            {field.type === "boolean" ? (
-              <Switch
-                id={`cred-${field.key}`}
-                checked={draft[field.key] === "true"}
-                onCheckedChange={(checked) =>
-                  onDraftChange({ ...draft, [field.key]: String(checked) })
-                }
+      {fields.map((field) => {
+        const placeholder = configuredFields.includes(field.key)
+          ? "已保存；留空保持原值"
+          : field.placeholder ?? field.defaultValue;
+        const id = `cred-${field.key}`;
+        const label = `${field.label}${field.required ? " *" : ""}`;
+        if (field.type === "boolean") {
+          return (
+            <Switch
+              key={field.key}
+              label={field.label}
+              checked={draft[field.key] === "true"}
+              onToggle={() => onDraftChange({ ...draft, [field.key]: String(draft[field.key] !== "true") })}
+              disabled={!canManage}
+            />
+          );
+        }
+        return (
+          <Field key={field.key}>
+            <FieldLabel htmlFor={id}>{label}</FieldLabel>
+            {field.type === "select" ? (
+              <Select
+                value={(draft[field.key] ?? field.defaultValue ?? "") || undefined}
+                onValueChange={(value) => onDraftChange({ ...draft, [field.key]: value ?? "" })}
                 disabled={!canManage}
-              />
-            ) : field.type === "select" ? (
-              (() => {
-                const selectItems = (field.options ?? [])
-                  .filter((option) => option.value !== "")
-                  .map((option) => ({ value: option.value, label: option.label }));
-                const currentValue = (draft[field.key] ?? field.defaultValue ?? "") || null;
-                return (
-                  <Select
-                    value={currentValue}
-                    onValueChange={(value) =>
-                      onDraftChange({ ...draft, [field.key]: value ?? "" })
-                    }
-                    items={selectItems}
-                    disabled={!canManage}
-                  >
-                    <SelectTrigger id={`cred-${field.key}`} className="w-full">
-                      <SelectValue placeholder={field.placeholder ?? "请选择…"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {selectItems.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                );
-              })()
+              >
+                <SelectTrigger id={id} className="w-full" placeholder={field.placeholder ?? "请选择"} />
+                <SelectContent>
+                  {(field.options ?? [])
+                    .filter((option) => option.value !== "")
+                    .map((option, index) => (
+                      <SelectItem key={option.value} index={index} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
             ) : field.type === "textarea" ? (
               <Textarea
-                id={`cred-${field.key}`}
+                id={id}
                 value={draft[field.key] ?? ""}
-                onChange={(event) =>
-                  onDraftChange({ ...draft, [field.key]: event.target.value })
-                }
-                placeholder={
-                  configuredFields.includes(field.key)
-                    ? "已保存；留空保持原值"
-                    : field.placeholder ?? field.defaultValue
-                }
+                onChange={(event) => onDraftChange({ ...draft, [field.key]: event.target.value })}
+                placeholder={placeholder}
                 autoComplete="off"
                 disabled={!canManage}
               />
             ) : (
               <Input
-                id={`cred-${field.key}`}
+                id={id}
                 type={field.type === "secret" ? "password" : "text"}
                 value={draft[field.key] ?? ""}
-                onChange={(event) =>
-                  onDraftChange({ ...draft, [field.key]: event.target.value })
-                }
-                placeholder={
-                  configuredFields.includes(field.key)
-                    ? "已保存；留空保持原值"
-                    : field.placeholder ?? field.defaultValue
-                }
+                onChange={(event) => onDraftChange({ ...draft, [field.key]: event.target.value })}
+                placeholder={placeholder}
                 autoComplete="off"
                 disabled={!canManage}
               />
             )}
-            {field.help ? (
-              <p className="text-[11px] leading-4 text-muted-foreground">{field.help}</p>
-            ) : null}
-          </div>
-        ))}
+            {field.help ? <FieldDescription>{field.help}</FieldDescription> : null}
+          </Field>
+        );
+      })}
 
-        {redirectUri ? (
-          <div className="space-y-1.5">
-            <Label>OAuth 回调 URI</Label>
-            <code className="block break-all rounded-md bg-muted/50 px-2.5 py-2 text-xs">
-              {redirectUri}
-            </code>
-          </div>
-        ) : null}
+      {redirectUri ? <InputCopy label="OAuth 回调 URI" value={redirectUri} className="font-mono" /> : null}
 
-        {docsUrl ? (
-          <a
-            href={docsUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            打开厂商控制台
-            <ExternalLink className="size-3" />
-          </a>
-        ) : null}
-      </div>
+      {docsUrl ? (
+        <a
+          href={docsUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex w-fit items-center gap-1 rounded-[2px] text-caption text-muted-foreground hover:text-foreground"
+        >
+          打开厂商控制台
+          <ExternalLink aria-hidden="true" className="size-3" />
+        </a>
+      ) : null}
 
       <div className="flex items-center justify-between gap-3 pt-2">
         {!canManage ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-caption text-muted-foreground">
             {lockedHint ?? "仅管理员可修改"}
           </p>
         ) : (
           <span />
         )}
-        <Button onClick={onSave} disabled={saving || !canManage}>
-          {saving ? <Loader2 className="animate-spin" /> : null}
+        <Button onClick={onSave} loading={saving} disabled={!canManage}>
           保存
         </Button>
       </div>

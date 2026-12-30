@@ -38,7 +38,7 @@ func TestACPLoginTTYDocker(t *testing.T) {
 		}
 	}()
 	h := New("computer", t.TempDir())
-	const codex = "/usr/local/lib/node_modules/@agentclientprotocol/codex-acp/node_modules/.bin/codex"
+	const codex = "codex" // on PATH in codex-acp 2.x images
 	type probe struct {
 		name string
 		argv []string

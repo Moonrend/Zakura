@@ -1,58 +1,100 @@
 "use client";
 
-import { SettingsDialogContent } from "@/components/settings-dialog";
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { formatTotpSecret, QrSvg } from "@/lib/qr";
+import { QrSvg } from "@/lib/qr";
 import { RecoveryCodesView } from "@/components/account/recovery-codes";
+import { OtpField, SecondFactorField, errMessage, type SecondFactorMode } from "@/components/account/code-field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { InputCopy } from "@/components/ui/input-copy";
 
-function errMessage(err: unknown) {
-  return err instanceof Error ? err.message : String(err);
+function SavedCheck({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: string }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2 text-body">
+      <Checkbox checked={checked} onCheckedChange={onChange} className="mt-0.5" />
+      {children}
+    </label>
+  );
 }
-
-type SetupStep = "intro" | "scan" | "verify" | "recovery";
 
 export function TotpSetupDialog({
   open,
   onOpenChange,
   onDone,
+  replacing = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDone: () => void;
+  /** An authenticator is already set up: finishing replaces it and its recovery codes. */
+  replacing?: boolean;
 }) {
-  const [step, setStep] = useState<SetupStep>("intro");
+  const [step, setStep] = useState<"verify" | "scan" | "recovery">("scan");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [code, setCode] = useState("");
+  const [proofMode, setProofMode] = useState<SecondFactorMode>("totp");
+  const [proof, setProof] = useState("");
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [saved, setSaved] = useState(false);
+  const startedFor = useRef(false);
   const started = Boolean(secret) && step !== "recovery";
   const blocking = step === "recovery" && !saved;
 
-  function reset() {
-    setStep("intro");
-    setBusy(false);
+  // Replacing an authenticator needs the current one (or a recovery code) first.
+  async function begin(current?: Record<string, string>) {
+    setBusy(true);
     setError(null);
+    try {
+      const res = await api<{ secret: string; otpauthUrl: string }>("/api/me/mfa/totp/start", {
+        method: "POST",
+        ...(current ? { json: current } : {}),
+      });
+      setSecret(res);
+      setStep("scan");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function verifyCurrent() {
+    const trimmed = proof.trim();
+    if (trimmed.length < 6 || busy) return;
+    void begin(proofMode === "recovery" ? { recoveryCode: trimmed } : { code: trimmed });
+  }
+
+  // Opening the dialog is the choice to set one up: fetch the secret right away,
+  // unless the current authenticator has to be confirmed first.
+  useEffect(() => {
+    if (!open) {
+      startedFor.current = false;
+      return;
+    }
+    if (startedFor.current) return;
+    startedFor.current = true;
+    setStep(replacing ? "verify" : "scan");
     setSecret(null);
     setCode("");
+    setProofMode("totp");
+    setProof("");
+    setError(null);
     setRecovery(null);
     setSaved(false);
-  }
+    if (!replacing) void begin();
+  }, [open]);
 
   async function close(next: boolean) {
     if (next) {
@@ -63,22 +105,7 @@ export function TotpSetupDialog({
     if (started) {
       await api("/api/me/mfa/totp/cancel", { method: "POST" }).catch(() => undefined);
     }
-    reset();
     onOpenChange(false);
-  }
-
-  async function begin() {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api<{ secret: string; otpauthUrl: string }>("/api/me/mfa/totp/start", { method: "POST" });
-      setSecret(res);
-      setStep("scan");
-    } catch (err) {
-      setError(errMessage(err));
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function enable(nextCode: string) {
@@ -102,138 +129,105 @@ export function TotpSetupDialog({
   }
 
   function finish() {
-    reset();
     onOpenChange(false);
     onDone();
-    toast.success("验证器已启用");
+    toast.success(replacing ? "验证器已更换" : "验证器已启用");
   }
 
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <SettingsDialogContent className="sm:max-w-md" showCloseButton={!blocking}>
-        <DialogHeader>
-          <DialogTitle>
-            {step === "intro"
-              ? "绑定验证器"
-              : step === "scan"
-                ? "用验证器扫描"
-                : step === "verify"
-                  ? "输入验证码"
-                  : "保存恢复码"}
-          </DialogTitle>
-          <DialogDescription>
-            {step === "intro"
-              ? "登录时除了密码，还要输入验证器上的 6 位数字。"
-              : step === "scan"
-                ? "用验证器扫描二维码，或手动输入密钥。"
-                : step === "verify"
-                  ? "输入验证器显示的 6 位数字，每 30 秒更新。"
-                  : "这些码只显示一次。验证器丢失时，用它们登录。每个只能用一次。"}
-          </DialogDescription>
-        </DialogHeader>
+    <Dialog open={open} onOpenChange={(next) => void close(next)}>
+      <DialogContent size="sm" showCloseButton={!blocking} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (step === "verify") verifyCurrent();
+            else if (step === "scan") void enable(code);
+            else if (saved) finish();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{replacing ? "更换验证器" : "设置验证器"}</DialogTitle>
+            <DialogDescription>
+              {step === "verify"
+                ? "先用当前的验证器确认是你本人。验证器已经不在身边时，可以改用恢复码。"
+                : step === "scan"
+                ? replacing
+                  ? "用新的验证器扫描二维码，然后输入它显示的 6 位数字。完成后，旧验证器和旧恢复码都会失效。"
+                  : "用验证器应用扫描二维码，然后输入它显示的 6 位数字。"
+                : "验证器已绑定。验证器丢失时，用这些恢复码登录，每个只能用一次。它们只显示这一次。"}
+            </DialogDescription>
+          </DialogHeader>
 
-        {step === "intro" ? (
-          <ul className="list-disc space-y-1.5 pl-4 text-sm text-muted-foreground">
-            <li>手机或密码管理器里打开验证器，选添加账户。</li>
-            <li>扫描二维码或粘贴密钥。</li>
-            <li>回来输入 6 位数字完成绑定，并立刻保存恢复码。</li>
-          </ul>
-        ) : null}
-
-        {step === "scan" && secret ? (
-          <div className="space-y-3">
-            <QrSvg value={secret.otpauthUrl} label="验证器二维码" className="mx-auto" />
-            <div className="space-y-1.5">
-              <Label htmlFor="totp-secret">无法扫码时，手动输入</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="totp-secret"
-                  readOnly
-                  className="font-mono text-xs tracking-wide"
-                  value={formatTotpSecret(secret.secret)}
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  type="button"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(secret.secret);
-                    toast.success("密钥已复制");
-                  }}
-                >
-                  复制
-                </Button>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {step === "verify" ? (
-          <div className="space-y-1.5">
-            <Label htmlFor="totp-enable-code">6 位验证码</Label>
-            <Input
-              id="totp-enable-code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              autoFocus
-              maxLength={8}
-              className="h-10 text-center font-mono text-lg tracking-[0.4em]"
-              placeholder="000000"
-              value={code}
-              onChange={(e) => {
-                const next = e.target.value.replace(/\D/g, "").slice(0, 6);
-                setCode(next);
-                if (next.length === 6) void enable(next);
-              }}
-            />
-          </div>
-        ) : null}
-
-        {step === "recovery" && recovery ? (
-          <div className="space-y-3">
-            <RecoveryCodesView codes={recovery} />
-            <label className="flex items-start gap-2 text-sm">
-              <Checkbox checked={saved} onCheckedChange={(v) => setSaved(Boolean(v))} className="mt-0.5" />
-              我已把恢复码存到密码管理器或离线位置
-            </label>
-          </div>
-        ) : null}
-
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
-
-        <DialogFooter>
-          {step === "intro" ? (
-            <Button disabled={busy} onClick={() => void begin()}>
-              {busy ? <Loader2 className="animate-spin" /> : null}
-              开始绑定
-            </Button>
-          ) : null}
-          {step === "scan" ? (
-            <>
-              <Button variant="outline" disabled={busy} onClick={() => void close(false)}>
-                取消
-              </Button>
-              <Button onClick={() => { setError(null); setStep("verify"); }}>已添加到验证器</Button>
-            </>
-          ) : null}
           {step === "verify" ? (
-            <>
-              <Button variant="outline" disabled={busy} onClick={() => { setError(null); setStep("scan"); }}>
-                返回
-              </Button>
-              <Button disabled={busy || code.length !== 6} onClick={() => void enable(code)}>
-                {busy ? <Loader2 className="animate-spin" /> : null}
-                验证并启用
-              </Button>
-            </>
+            <SecondFactorField
+              id="totp-replace-current"
+              mode={proofMode}
+              onModeChange={(next) => {
+                setProofMode(next);
+                setProof("");
+                setError(null);
+              }}
+              value={proof}
+              onChange={setProof}
+            />
+          ) : step === "scan" ? (
+            <div className="flex flex-col gap-4">
+              {secret ? (
+                <QrSvg value={secret.otpauthUrl} label="验证器二维码" className="mx-auto" />
+              ) : (
+                <div aria-hidden className="mx-auto size-44 rounded-md bg-hover" />
+              )}
+              <InputCopy label="无法扫码时手动输入密钥" value={secret?.secret ?? ""} disabled={!secret} />
+              <OtpField
+                id="totp-enable-code"
+                value={code}
+                onChange={setCode}
+                onComplete={(value) => void enable(value)}
+                disabled={!secret}
+              />
+            </div>
+          ) : recovery ? (
+            <div className="flex flex-col gap-4">
+              <RecoveryCodesView codes={recovery} />
+              <SavedCheck checked={saved} onChange={setSaved}>我已把恢复码存到密码管理器或离线位置</SavedCheck>
+            </div>
           ) : null}
-          {step === "recovery" ? (
-            <Button disabled={!saved} onClick={finish}>
-              完成
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </SettingsDialogContent>
+
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
+
+          <DialogFooter>
+            {step === "verify" ? (
+              <>
+                <Button type="button" variant="secondary" onClick={() => void close(false)}>
+                  取消
+                </Button>
+                <Button type="submit" loading={busy} disabled={proof.trim().length < 6}>
+                  继续
+                </Button>
+              </>
+            ) : step === "scan" ? (
+              <>
+                <Button type="button" variant="secondary" onClick={() => void close(false)}>
+                  取消
+                </Button>
+                {!secret && error ? (
+                  <Button type="button" loading={busy} onClick={() => void begin()}>
+                    重试
+                  </Button>
+                ) : (
+                  <Button type="submit" loading={busy && Boolean(secret)} disabled={!secret || code.length !== 6}>
+                    验证并启用
+                  </Button>
+                )}
+              </>
+            ) : (
+              <Button type="submit" disabled={!saved}>
+                完成
+              </Button>
+            )}
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }
@@ -247,13 +241,13 @@ export function TotpDisableDialog({
   onOpenChange: (open: boolean) => void;
   onDone: () => void;
 }) {
-  const [mode, setMode] = useState<"totp" | "recovery">("totp");
+  const [mode, setMode] = useState<SecondFactorMode>("totp");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
       setMode("totp");
       setValue("");
       setBusy(false);
@@ -263,7 +257,7 @@ export function TotpDisableDialog({
 
   async function submit() {
     const trimmed = value.trim();
-    if (!trimmed || busy) return;
+    if (trimmed.length < 6 || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -283,55 +277,39 @@ export function TotpDisableDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>关闭验证器</DialogTitle>
-          <DialogDescription>
-            关闭后，下次登录不再需要第二因素。恢复码也会一并作废。
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="flex gap-3 text-sm">
-            <button
-              type="button"
-              className={mode === "totp" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}
-              onClick={() => { setMode("totp"); setValue(""); setError(null); }}
-            >
-              验证码
-            </button>
-            <button
-              type="button"
-              className={mode === "recovery" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}
-              onClick={() => { setMode("recovery"); setValue(""); setError(null); }}
-            >
-              恢复码
-            </button>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="totp-disable-code">{mode === "recovery" ? "恢复码" : "6 位验证码"}</Label>
-            <Input
-              id="totp-disable-code"
-              autoFocus
-              autoComplete={mode === "totp" ? "one-time-code" : "off"}
-              inputMode={mode === "totp" ? "numeric" : "text"}
-              className="font-mono tracking-wide"
-              value={value}
-              onChange={(e) => setValue(mode === "totp" ? e.target.value.replace(/\D/g, "").slice(0, 6) : e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void submit();
-              }}
-            />
-          </div>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button variant="destructive" disabled={busy || value.trim().length < 6} onClick={() => void submit()}>
-            {busy ? <Loader2 className="animate-spin" /> : null}
-            关闭验证器
-          </Button>
-        </DialogFooter>
-      </SettingsDialogContent>
+      <DialogContent size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>关闭验证器</DialogTitle>
+            <DialogDescription>关闭后，登录不再需要验证器，现有恢复码也会作废。</DialogDescription>
+          </DialogHeader>
+          <SecondFactorField
+            id="totp-disable-code"
+            mode={mode}
+            onModeChange={(next) => {
+              setMode(next);
+              setValue("");
+              setError(null);
+            }}
+            value={value}
+            onChange={setValue}
+          />
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" variant="destructive" loading={busy} disabled={value.trim().length < 6}>
+              关闭验证器
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }
@@ -350,17 +328,20 @@ export function RecoveryRotateDialog({
   const [error, setError] = useState<string | null>(null);
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [saved, setSaved] = useState(false);
+  const blocking = Boolean(recovery) && !saved;
 
-  function reset() {
-    setCode("");
-    setBusy(false);
-    setError(null);
-    setRecovery(null);
-    setSaved(false);
-  }
+  useEffect(() => {
+    if (open) {
+      setCode("");
+      setBusy(false);
+      setError(null);
+      setRecovery(null);
+      setSaved(false);
+    }
+  }, [open]);
 
-  async function rotate() {
-    const trimmed = code.replace(/\s+/g, "");
+  async function rotate(value = code) {
+    const trimmed = value.replace(/\s+/g, "");
     if (trimmed.length !== 6 || busy) return;
     setBusy(true);
     setError(null);
@@ -378,74 +359,63 @@ export function RecoveryRotateDialog({
     }
   }
 
+  function finish() {
+    onOpenChange(false);
+    onDone();
+    toast.success("恢复码已更新");
+  }
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && recovery && !saved) return;
-        if (!next) reset();
+        if (!next && blocking) return;
         onOpenChange(next);
       }}
     >
-      <SettingsDialogContent className="sm:max-w-md" showCloseButton={!(recovery && !saved)}>
-        <DialogHeader>
-          <DialogTitle>{recovery ? "保存新的恢复码" : "重新生成恢复码"}</DialogTitle>
-          <DialogDescription>
-            {recovery
-              ? "旧恢复码已作废。把新的码存好，这一屏只出现一次。"
-              : "生成后，之前没用过的恢复码立刻失效。需要当前验证器上的 6 位数字。"}
-          </DialogDescription>
-        </DialogHeader>
-        {recovery ? (
-          <div className="space-y-3">
-            <RecoveryCodesView codes={recovery} />
-            <label className="flex items-start gap-2 text-sm">
-              <Checkbox checked={saved} onCheckedChange={(v) => setSaved(Boolean(v))} className="mt-0.5" />
-              我已保存新的恢复码
-            </label>
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <Label htmlFor="totp-rotate-code">6 位验证码</Label>
-            <Input
-              id="totp-rotate-code"
-              autoFocus
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              className="h-10 text-center font-mono text-lg tracking-[0.4em]"
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void rotate();
-              }}
-            />
-          </div>
-        )}
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        <DialogFooter>
+      <DialogContent size="sm" showCloseButton={!blocking} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!recovery) void rotate();
+            else if (saved) finish();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>重新生成恢复码</DialogTitle>
+            <DialogDescription>
+              {recovery
+                ? "旧恢复码已作废。新的恢复码只显示这一次，请现在保存。"
+                : "生成后，之前未用过的恢复码立刻失效。"}
+            </DialogDescription>
+          </DialogHeader>
           {recovery ? (
-            <Button
-              disabled={!saved}
-              onClick={() => {
-                reset();
-                onOpenChange(false);
-                onDone();
-                toast.success("恢复码已更新");
-              }}
-            >
-              完成
-            </Button>
+            <div className="flex flex-col gap-4">
+              <RecoveryCodesView codes={recovery} />
+              <SavedCheck checked={saved} onChange={setSaved}>我已保存新的恢复码</SavedCheck>
+            </div>
           ) : (
-            <>
-              <Button variant="outline" onClick={() => { reset(); onOpenChange(false); }}>取消</Button>
-              <Button disabled={busy || code.length !== 6} onClick={() => void rotate()}>
-                {busy ? <Loader2 className="animate-spin" /> : null}
-                生成新恢复码
-              </Button>
-            </>
+            <OtpField id="totp-rotate-code" label="验证器上的 6 位验证码" value={code} onChange={setCode} />
           )}
-        </DialogFooter>
-      </SettingsDialogContent>
+          {error ? <p role="alert" className="mt-3 text-body text-destructive">{error}</p> : null}
+          <DialogFooter>
+            {recovery ? (
+              <Button type="submit" disabled={!saved}>
+                完成
+              </Button>
+            ) : (
+              <>
+                <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+                  取消
+                </Button>
+                <Button type="submit" loading={busy} disabled={code.length !== 6}>
+                  生成新恢复码
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }

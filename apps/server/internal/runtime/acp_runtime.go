@@ -144,6 +144,21 @@ type acpLiveRuntime struct {
 	previousSessionID            string
 	preferredModel               string
 	loadSupported                bool
+	resumeSupported              bool
+	closeSupported               bool                      // sessionCapabilities.close
+	systemPromptSupported        bool                      // sessionCapabilities.systemPrompt (append mode)
+	authStatusSupported          bool                      // agentCapabilities.auth.status
+	titleSupported               bool                      // sessionCapabilities.title
+	optionsSupported             bool                      // sessionCapabilities.options
+	urlElicitations              map[string]string         // elicitationId -> request id of a URL card
+	subagents                    map[string]*acpSubagent   // announced child sessions
+	projectSwitching             atomic.Bool               // detached by a project switch; ensure waits for close
+	pendingSwitch                *acpProjectSwitch         // first prompt carries the transcript excerpt
+	agentMessageID               string                    // last ContentChunk messageId of the agent's reply
+	plans                        map[string]bool           // identified plans shown by acp_plan (plan_update)
+	compactions                  map[string]*acpCompaction // compaction_update entities of the current turn
+	toolTerminals                map[string][]string       // toolCallId -> embedded terminal IDs
+	callbackCancels              map[string]*acpCallbackCancel
 	authMu                       sync.Mutex
 	approvalMu                   sync.Mutex
 	approvalUpdatePending        atomic.Bool
@@ -152,6 +167,8 @@ type acpLiveRuntime struct {
 	snapshotMu                   sync.Mutex
 	mcpHTTP                      bool
 	mcpSkipped                   bool
+	mcpWarning                   string // Zakura MCP not attached (gateway unreachable)
+	previousMCPWarning           string
 	mcpActor                     *httpx.Principal
 	mcpGrantHash                 string
 	stderr                       acpStderrTail
@@ -256,6 +273,20 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 			return m.ensure(ctx, tenantID, agentID, sid)
 		default:
 			m.mu.Unlock()
+			if current.projectSwitching.Load() {
+				// A project switch closes this process; wait for it, never
+				// run a second adapter in another mount.
+				if ctx.Value(acpExistingOnlyKey{}) != nil {
+					return nil, ErrNotFound
+				}
+				_ = current.close(nil)
+				m.mu.Lock()
+				if m.runtimes[key] == current {
+					delete(m.runtimes, key)
+				}
+				m.mu.Unlock()
+				return m.ensure(ctx, tenantID, agentID, sid)
+			}
 			if current.retiring.Load() {
 				return nil, errACPRuntimeBusy
 			}
@@ -334,7 +365,8 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 		if err != nil {
 			err = acpStartStoppedError{err}
 			failed := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: origin.ProfileID,
-				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "state": "error", "error": err.Error(), "processClosed": true}}
+				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "processClosed": true}}
+			setACPErrorState(failed.state, err, acpStartFailure(err))
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(startCtx), 5*time.Second)
 			_ = failed.persistSnapshot(persistCtx)
 			cancel()
@@ -350,7 +382,8 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 		if err != nil && rt == nil {
 			var stopped acpStartStoppedError
 			failed := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: origin.ProfileID,
-				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "state": "error", "error": err.Error(), "processClosed": errors.As(err, &stopped)}}
+				state: map[string]any{"runtimeId": "", "sessionId": sid, "profileId": origin.ProfileID, "processClosed": errors.As(err, &stopped)}}
+			setACPErrorState(failed.state, err, acpStartFailure(err))
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(startCtx), 5*time.Second)
 			_ = failed.persistSnapshot(persistCtx)
 			cancel()
@@ -673,7 +706,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		}
 		imageID, err = m.resolveImage(ctx, runner, image)
 		if err != nil {
-			return nil, fmt.Errorf("pull ACP adapter: %w", err)
+			return nil, acpImageError{err}
 		}
 	}
 	authToken := m.h.store.id()
@@ -725,6 +758,8 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	var containerID string
 	var shell *acpShell
 	var binding *acpHomeBinding
+	var subpaths []string // non-nil: the adapter sees only these workspace subpaths
+	unconfined := ""
 	startMethod, writeMethod, closeMethod := "host.pty.start", "host.pty.write", "host.pty.close"
 	preferred := acpSessionPreferredModel(sess)
 	if inFlight != nil && inFlight.deleted.Load() {
@@ -735,7 +770,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			return nil, err
 		}
 		if err := pullACPAdapterImage(ctx, runner, image, ""); err != nil {
-			return nil, fmt.Errorf("pull ACP adapter: %w", err)
+			return nil, acpImageError{err}
 		}
 	}
 	ctx, cancelLaunch := context.WithTimeout(ctx, 75*time.Second)
@@ -763,8 +798,16 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		if inFlight != nil && inFlight.deleted.Load() {
 			return nil, context.Canceled
 		}
+		project := acpSessionProject(sess)
+		if project != "" && binding.fs.projectMount {
+			subpaths = acpWorkspaceSubpaths(project, binding.fs.home)
+		} else if project != "" && binding.fs.projectMountReported {
+			unconfined = acpUnconfinedDocker
+		} else if project != "" {
+			unconfined = acpUnconfinedRunner
+		}
 		if eligibility.enabled && image == acpAdapterImage("codex", "") {
-			shell = m.warm.candidate(ctx, remote, exec, lease.Space, agent, sess, setup, imageID, workingDir, env, eligibility.files)
+			shell = m.warm.candidate(ctx, remote, exec, lease.Space, agent, sess, setup, imageID, workingDir, env, eligibility.files, subpaths...)
 		}
 		startMethod, writeMethod, closeMethod = "docker.attach", "docker.exec.write", "docker.exec.close"
 		if shell != nil {
@@ -786,7 +829,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			params = map[string]any{"id": containerID, "command": []string{"/usr/local/bin/acp-entrypoint"}, "workingDir": workingDir, "env": env}
 		} else {
 			setRemoteEffect(true)
-			containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, profileID, image, workingDir, env)
+			containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, profileID, image, workingDir, env, subpaths...)
 			if err != nil {
 				return nil, err
 			}
@@ -794,6 +837,10 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		}
 	} else {
 		space := lease.Space
+		unconfined = acpUnconfinedCustom
+		if space.WorkspaceKind == "host" {
+			unconfined = acpUnconfinedHost
+		}
 		params = map[string]any{"spaceId": exec.spaceID, "command": argv, "workingDir": workingDir, "env": env, "cols": 120, "rows": 40}
 		if space.WorkspaceKind != "host" {
 			observation, observeErr := m.h.observeSpaceWorkspace(ctx, space)
@@ -832,6 +879,12 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if inFlight != nil && inFlight.deleted.Load() {
 		return nil, context.Canceled
 	}
+	// A warm shell is already running: check its mounts before the adapter starts.
+	if shell != nil && len(subpaths) > 0 {
+		if err := verifyACPWorkspaceMounts(ctx, runner, containerID, subpaths); err != nil {
+			return nil, err
+		}
+	}
 	setRemoteEffect(true)
 	if err := remote.call(ctx, startMethod, params, &started); err != nil {
 		started.ID = ""
@@ -840,6 +893,14 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if started.ID == "" {
 		return nil, errors.New("runtime node returned no ACP process id")
 	}
+	// A per-session container starts with the process; check before the
+	// handshake. On failure the deferred cleanup removes it (and the process).
+	if shell == nil && containerID != "" && len(subpaths) > 0 {
+		if err := verifyACPWorkspaceMounts(ctx, runner, containerID, subpaths); err != nil {
+			started.ID = ""
+			return nil, err
+		}
+	}
 	userID := ""
 	if sess.CreatedByUserID != nil {
 		userID = *sess.CreatedByUserID
@@ -847,16 +908,20 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: profileID, runner: runner, processID: started.ID, containerID: containerID, computerID: resolvedHost, writeMethod: writeMethod, closeMethod: closeMethod, pending: map[string]chan acpRPCReply{}, inbound: map[string]acpInbound{}, done: make(chan struct{}), state: map[string]any{"runtimeId": started.ID, "sessionId": sid, "profileId": profileID, "state": "starting"}, userID: userID, toolStarted: map[string]time.Time{}, toolRecorded: map[string]bool{}}
 	rt.shell = shell
 	rt.homeBinding = binding
+	acpConfinementState(rt.state, acpSessionProject(sess), len(subpaths) > 0, unconfined)
 	// A reaper or restart between session/new and the next prompt must not
 	// swallow the notice. Only carry our own fixed message, not origin text.
 	var saved struct {
 		Runtime struct {
 			HistoryWarning string `json:"historyWarning"`
+			MCPWarning     string `json:"mcpWarning"`
 		} `json:"acpRuntimeState"`
 	}
 	if json.Unmarshal(sess.Origin, &saved) == nil && saved.Runtime.HistoryWarning == acpHistoryLostNotice {
 		rt.state["historyWarning"] = acpHistoryLostNotice
 	}
+	rt.previousMCPWarning = saved.Runtime.MCPWarning
+	rt.pendingSwitch = acpPendingProjectSwitch(sess)
 	if acpLaunchFingerprint != nil {
 		rt.launchFingerprint = acpLaunchFingerprint(profile)
 	}
@@ -895,7 +960,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	initCtx, cancel := context.WithTimeout(ctx, acpLoginHandshake)
 	defer cancel()
 	var initialized map[string]any
-	if err := rt.call(initCtx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"auth": map[string]any{"terminal": true}, "fs": map[string]any{"readTextFile": true, "writeTextFile": true}, "terminal": true, "elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}}, "session": map[string]any{"configOptions": map[string]any{"boolean": map[string]any{}}}}, "clientInfo": map[string]any{"name": "zakura", "title": "Zakura", "version": "go-rewrite"}}, &initialized); err != nil {
+	if err := rt.call(initCtx, "initialize", acpInitializeParams(), &initialized); err != nil {
 		setRemoteEffect(rt.close(err) != nil)
 		return rt, fmt.Errorf("ACP initialize: %w", err)
 	}
@@ -906,9 +971,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		setRemoteEffect(rt.close(err) != nil)
 		return rt, err
 	}
-	if err := rt.notify(initCtx, "notifications/initialized", map[string]any{}); err != nil {
+	if err := acpCheckProtocolVersion(initialized); err != nil {
 		setRemoteEffect(rt.close(err) != nil)
-		return rt, fmt.Errorf("ACP initialized notification: %w", err)
+		return rt, err
 	}
 	rt.mu.Lock()
 	rt.initialAccount = acpInitialAccount(acpAdapterID(profileID), initialized)
@@ -933,12 +998,21 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		if httpCap, _ := mcpCaps["http"].(bool); httpCap {
 			rt.mcpHTTP = true
 		}
+		sessionCaps, _ := caps["sessionCapabilities"].(map[string]any)
+		_, rt.resumeSupported = sessionCaps["resume"].(map[string]any)
+		_, rt.closeSupported = sessionCaps["close"].(map[string]any)
+		_, rt.systemPromptSupported = sessionCaps["systemPrompt"].(map[string]any)
+		_, rt.titleSupported = sessionCaps["title"].(map[string]any)
+		_, rt.optionsSupported = sessionCaps["options"].(map[string]any)
 		rt.state["promptCapabilities"] = caps["promptCapabilities"]
 		auth, _ := caps["auth"].(map[string]any)
 		_, logoutSupported := auth["logout"].(map[string]any)
+		_, rt.authStatusSupported = auth["status"].(map[string]any)
 		rt.state["logoutSupported"] = logoutSupported
 	}
 	rt.mu.Unlock()
+	// Lets the composer show "needs login" before the first prompt.
+	rt.refreshAuthStatus(initCtx)
 	if err := rt.openSession(initCtx); err != nil {
 		if !acpAuthRequired(err) {
 			setRemoteEffect(rt.close(err) != nil)
@@ -1007,16 +1081,33 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 		}
 	}()
 	params := map[string]any{"cwd": rt.workingDir, "mcpServers": servers}
+	if rt.systemPromptSupported {
+		rt.mu.Lock()
+		confined, _ := rt.state["confined"].(bool)
+		rt.mu.Unlock()
+		params["systemPrompt"] = map[string]any{"mode": "append", "content": []any{map[string]any{"type": "text", "text": acpSystemPrompt(rt.workingDir, confined, len(servers) > 0)}}}
+	}
 	var opened map[string]any
-	if rt.previousSessionID != "" && rt.loadSupported {
+	restorable := rt.loadSupported || rt.resumeSupported
+	if rt.previousSessionID != "" && restorable {
 		params["sessionId"] = rt.previousSessionID
-		err = rt.call(ctx, "session/load", params, &opened)
+		// Zakura keeps its own timeline and discards replayed history, so
+		// session/resume (no replay) is preferred whenever it is advertised.
+		if rt.resumeSupported {
+			err = rt.call(ctx, "session/resume", params, &opened)
+			if rt.loadSupported && ctx.Err() == nil && acpMethodNotFound(err) {
+				opened = nil
+				err = rt.call(ctx, "session/load", params, &opened)
+			}
+		} else {
+			err = rt.call(ctx, "session/load", params, &opened)
+		}
 		if acpAuthRequired(err) {
 			rt.refineAuthMethods(err)
 			return &acpRPCError{Code: -32000, Message: "ACP authentication required"}
 		}
 	}
-	create := rt.previousSessionID == "" || !rt.loadSupported || acpSessionGone(err)
+	create := rt.previousSessionID == "" || !restorable || acpSessionGone(err, rt.previousSessionID)
 	if create {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1037,9 +1128,9 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 			// tell an adapter reply from a lost response.
 			var rpcErr *acpRPCError
 			if errors.As(err, &rpcErr) {
-				return &acpRPCError{Code: rpcErr.Code, Message: "ACP session initialization with MCP failed; reopen the session"}
+				return acpMCPUnavailableError{&acpRPCError{Code: rpcErr.Code, Message: "ACP session initialization with MCP failed; reopen the session"}}
 			}
-			return errors.New("ACP session initialization with MCP failed; reopen the session")
+			return acpMCPUnavailableError{errors.New("ACP session initialization with MCP failed; reopen the session")}
 		}
 		return err
 	}
@@ -1061,6 +1152,15 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 		}
 	}
 	rt.mu.Lock()
+	mcpWarning, announced := rt.mcpWarning, rt.previousMCPWarning
+	rt.mu.Unlock()
+	if mcpWarning != "" && mcpWarning != announced {
+		// One notice per change; the snapshot's mcpWarning keeps it visible.
+		if _, err := rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "run_log", nil, map[string]any{"level": "warn", "message": mcpWarning, "data": map[string]any{"source": "acp-notice", "severity": "warning", "code": acpCodeMCPUnavailable}}); err != nil {
+			return err
+		}
+	}
+	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	select {
 	case <-rt.done:
@@ -1076,6 +1176,13 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 	rt.applySessionState(opened)
 	rt.state["state"], rt.state["acpSessionId"] = "idle", id
 	rt.state["mcpAttached"] = len(servers) > 0
+	if rt.mcpWarning != "" {
+		rt.state["mcpWarning"], rt.state["mcpWarningCode"] = rt.mcpWarning, acpCodeMCPUnavailable
+	} else {
+		delete(rt.state, "mcpWarning")
+		delete(rt.state, "mcpWarningCode")
+	}
+	rt.previousMCPWarning = rt.mcpWarning
 	if len(servers) > 0 {
 		if rt.mcpHTTP {
 			rt.state["mcpTransport"] = "http"
@@ -1294,8 +1401,17 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 	var params map[string]any
 	_ = json.Unmarshal(message.Params, &params)
 	if len(message.ID) == 0 || string(message.ID) == "null" {
-		if message.Method == "session/update" {
+		// Other notifications (elicitation/complete, auth/status_update and
+		// extension notifications) carry nothing Zakura acts on.
+		switch message.Method {
+		case "session/update":
 			rt.handleUpdate(params)
+		case "$/cancel_request":
+			rt.cancelInboundRequest(params)
+		case "auth/status_update":
+			rt.handleAuthStatusUpdate(params)
+		case "elicitation/complete":
+			go rt.handleElicitationComplete(params)
 		}
 		return
 	}
@@ -1352,11 +1468,14 @@ func optionalString(value string) *string {
 }
 
 func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
-	if rt.retiring.Load() || !rt.validSession(params) {
+	if rt.retiring.Load() {
 		return
 	}
 	update, _ := params["update"].(map[string]any)
 	if update == nil {
+		return
+	}
+	if rt.handleSessionScopedUpdate(params, update) || !rt.validSession(params) {
 		return
 	}
 	rt.mu.Lock()
@@ -1379,9 +1498,47 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 		rt.firstUpdate()
 		rt.firstUpdate = nil
 	}
+	// A changed ContentChunk messageId starts a new agent message.
+	var flushed []acpTimelineEvent
+	if kind == "agent_message_chunk" {
+		if id := acpText(update["messageId"]); id != "" {
+			if rt.agentMessageID != "" && id != rt.agentMessageID && rt.assistant.Len() > 0 && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
+				flushed = append(flushed, acpTimelineEvent{Type: "assistant_message", Payload: map[string]any{"messageId": rt.assistantID, "content": rt.assistant.String(), "provider": "acp"}})
+				rt.assistant.Reset()
+				rt.assistantID, rt.thoughtID = newEventID(), newEventID()
+			}
+			rt.agentMessageID = id
+		}
+	}
+	if kind == "tool_call" || kind == "tool_call_update" {
+		update = rt.embedTerminalOutputLocked(update)
+	}
 	// Use the same timeline vocabulary for live delivery and history. Finish
 	// the current text segment before a tool so the final answer cannot repeat it.
 	effect := translateACPUpdate(update, rt.assistantID, rt.thoughtID)
+	effect.events = append(flushed, effect.events...)
+	switch kind {
+	case "plan_update":
+		if effect.planID != "" {
+			if rt.plans == nil {
+				rt.plans = map[string]bool{}
+			}
+			if !rt.plans[effect.planID] && len(rt.plans) >= 64 {
+				effect.events = nil // bounded: drop new plans past the limit
+			} else {
+				rt.plans[effect.planID] = true
+			}
+		}
+	case "plan_removed":
+		// Clients MUST ignore a removal for an unknown plan ID.
+		if effect.planID == "" || !rt.plans[effect.planID] {
+			effect.events = nil
+		} else {
+			delete(rt.plans, effect.planID)
+		}
+	case "compaction_update", "compaction_summary_chunk":
+		effect.events = rt.applyCompactionLocked(kind, update)
+	}
 	if effect.rotateAssistant && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
 		if rt.assistant.Len() > 0 {
 			effect.events = append([]acpTimelineEvent{{Type: "assistant_message", Payload: map[string]any{"messageId": rt.assistantID, "content": rt.assistant.String(), "provider": "acp"}}}, effect.events...)
@@ -1441,6 +1598,9 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	}
 	if usage != nil && rt.manager.h.deps.RecordUsage != nil {
 		_ = rt.manager.h.deps.RecordUsage(eventCtx, *usage)
+	}
+	if kind == "session_info_update" && effect.sessionTitle != "" {
+		go rt.applyAgentTitle(effect.sessionTitle)
 	}
 	if effect.modeID != "" || effect.hasConfig || kind == "available_commands_update" {
 		_ = rt.persistSnapshot(rt.manager.h.deps.RunContext())
@@ -1619,6 +1779,11 @@ func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 	}
 	rt.state["config"] = config
 	rt.state["configOptions"] = options
+	if speed := acpSpeedOption(options); speed != nil {
+		rt.state["speed"] = speed
+	} else {
+		delete(rt.state, "speed")
+	}
 	parsed := parseACPConfigOptions(options)
 	if parsed.models != nil {
 		rt.state["models"] = parsed.models
@@ -1756,7 +1921,7 @@ func (rt *acpLiveRuntime) persistSnapshot(ctx context.Context) error {
 	origin["acpProfileId"] = rt.profileID
 	origin["acpRuntimeId"] = rt.processID
 	origin["acpRuntimeState"] = state
-	if sessionID, exists := state["acpSessionId"]; exists {
+	if sessionID, exists := state["acpSessionId"]; exists && !rt.projectSwitching.Load() {
 		origin["acpSessionId"] = sessionID
 	}
 	if rt.computerID != "" {
@@ -2085,6 +2250,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	rt.firstUpdate = acpPhase(ctx, "prompt.first_update")
 	rt.assistant.Reset()
 	rt.assistantID, rt.thoughtID = newEventID(), newEventID()
+	rt.agentMessageID, rt.compactions, rt.toolTerminals = "", nil, nil
 	rt.state["state"] = "active"
 	delete(rt.state, "error")
 	warning, _ := rt.state["historyWarning"].(string)
@@ -2130,7 +2296,26 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 			return err
 		}
 	}
-	err := rt.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": []any{map[string]any{"type": "text", "text": content}, map[string]any{"type": "text", "text": "Zakura host rendering capabilities (platform context, not a user request):\n" + generativeUIPrompt}}}, &result)
+	blocks := []any{map[string]any{"type": "text", "text": content}, map[string]any{"type": "text", "text": "Zakura host rendering capabilities (platform context, not a user request):\n" + generativeUIPrompt}}
+	rt.mu.Lock()
+	pendingSwitch := rt.pendingSwitch
+	rt.mu.Unlock()
+	if pendingSwitch != nil {
+		// The first prompt after a project switch carries the earlier
+		// conversation as a labeled block before the user's text.
+		if excerpt := rt.manager.h.acpSwitchTranscript(ctx, rt.sid, *pendingSwitch); excerpt != "" {
+			blocks = append([]any{map[string]any{"type": "text", "text": excerpt}}, blocks...)
+		}
+	}
+	err := rt.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": blocks}, &result)
+	if err == nil && pendingSwitch != nil {
+		rt.mu.Lock()
+		rt.pendingSwitch = nil
+		rt.mu.Unlock()
+		done := *pendingSwitch
+		done.Pending = false
+		_ = rt.manager.h.markACPProjectSwitch(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, done)
+	}
 	// ACP updates carry a session ID but no turn ID. Once the result is
 	// uncertain, retire this transport before accepting any subsequent turn.
 	if err == nil {
@@ -2206,6 +2391,9 @@ func (rt *acpLiveRuntime) close(reason error) error {
 		rt.state["error"] = reason.Error()
 		if !isServerShutdown && reason.Error() != "tenant runtime stopped" && reason.Error() != "ACP adapter closed" {
 			rt.state["state"] = "error"
+			if class, coded := classifyACPStartError(reason); coded {
+				setACPErrorState(rt.state, reason, class)
+			}
 		}
 		if rt.idleTimer != nil {
 			rt.idleTimer.Stop()

@@ -44,7 +44,11 @@ type acpTask struct {
 
 func (t acpTask) session() Session {
 	e := t.executor()
-	return Session{ID: t.ID, AgentID: t.AgentID, Kind: "acp", Title: "ACP · " + e.Name, Status: "active", Project: optionalString(e.Project), CreatedByUserID: &t.UserID, CreatedAt: parseTime(t.CreatedAt), Origin: raw(map[string]any{
+	title := excerptTitle(t.Instruction)
+	if title == "" {
+		title = e.Name
+	}
+	return Session{ID: t.ID, AgentID: t.AgentID, Kind: "acp", Title: title, Status: "active", Project: optionalString(e.Project), CreatedByUserID: &t.UserID, CreatedAt: parseTime(t.CreatedAt), Origin: raw(map[string]any{
 		"platform": "acp-task", "userId": t.UserID, "runtime": "acp", "acpProfileId": e.ProfileID, "acpComputerId": e.ComputerID, "parentSessionId": t.ParentID, "parentRunId": t.SourceRun, "parentToolCallId": t.CallID,
 	})}
 }

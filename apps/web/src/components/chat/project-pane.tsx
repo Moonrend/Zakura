@@ -3,7 +3,7 @@
 import { SettingsSection } from "@/components/settings-shell";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { FolderKanban, FolderOpen, Loader2, Plus, Settings2 } from "lucide-react";
+import { FolderKanban, FolderOpen, Plus, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -44,8 +44,7 @@ export function ProjectListPane({
             选择项目查看对话。项目可以不关联工作区目录。
           </p>
         </div>
-        <Button type="button" size="sm" variant="ghost" onClick={onCreate}>
-          <Plus className="h-3.5 w-3.5" />
+        <Button type="button" size="compact" variant="ghost" leadingIcon={Plus} onClick={onCreate}>
           新建
         </Button>
       </div>
@@ -92,13 +91,13 @@ export function ProjectListPane({
               </button>
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon"
                 variant="ghost"
                 aria-label={`${p.name} 的项目设置`}
-                className="mr-1 size-10 text-muted-foreground hover:text-foreground"
+                className="mr-1"
                 onClick={() => onSettings(p.slug)}
               >
-                <Settings2 className="h-4 w-4" />
+                <Settings2 />
               </Button>
             </div>
           );
@@ -195,8 +194,7 @@ export function ProjectSettingsPane({
           />
         </div>
         <div className="flex justify-end">
-          <Button type="button" size="sm" onClick={() => void save()} disabled={saving}>
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          <Button type="button" size="compact" variant="primary" onClick={() => void save()} loading={saving}>
             保存
           </Button>
         </div>
@@ -209,11 +207,11 @@ export function ProjectSettingsPane({
             {onOpenDir ? (
               <Button
                 type="button"
-                size="sm"
+                size="compact"
                 variant="ghost"
+                leadingIcon={FolderOpen}
                 onClick={() => onOpenDir(project.slug)}
               >
-                <FolderOpen className="h-3.5 w-3.5" />
                 打开
               </Button>
             ) : null}
@@ -225,12 +223,11 @@ export function ProjectSettingsPane({
             </p>
             <Button
               type="button"
-              size="sm"
-              variant="outline"
+              size="compact"
+              variant="secondary"
               onClick={() => void createWorkspace()}
-              disabled={creatingDir}
+              loading={creatingDir}
             >
-              {creatingDir ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
               创建工作区目录
             </Button>
           </div>
@@ -248,7 +245,7 @@ export function ProjectSettingsPane({
 
       {onDelete ? (
         <div className="flex justify-end">
-          <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(project.slug)}>
+          <Button type="button" size="compact" variant="destructive" onClick={() => onDelete(project.slug)}>
             删除项目
           </Button>
         </div>
@@ -296,8 +293,7 @@ export function NewProjectFields({
       <label className="flex items-center gap-2 pt-1 text-sm">
         <Checkbox
           checked={wantDir}
-          onCheckedChange={(v) => {
-            const on = Boolean(v);
+          onCheckedChange={(on) => {
             onWithWorkspaceChange(on);
             if (!on) onGitUrlChange("");
           }}

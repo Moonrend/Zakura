@@ -6,8 +6,10 @@ import { isSafeExternalHttpUrl } from "@/lib/safe-url";
 import { mergeLoginPoll } from "@/lib/subscription-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { InputCopy } from "@/components/ui/input-copy";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { SettingsRow } from "@/components/settings-shell";
 
 export type UpstreamAuthSnap = {
   loggedIn: boolean;
@@ -50,10 +52,13 @@ export function UpstreamAuthPanel(props: Props) {
   return <SubscriptionLogin key={props.upstreamId} {...props} />;
 }
 
+type BusyAction = "start" | "submit" | "logout";
+
 function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: Props) {
   const [snap, setSnap] = useState<LoginSnap | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const busy = busyAction !== null;
   const [paste, setPaste] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const onChangedRef = useRef(onChanged);
@@ -98,7 +103,7 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
   }, [upstreamId, snap, error]);
 
   async function start() {
-    setBusy(true);
+    setBusyAction("start");
     setError(null);
     setPaste("");
     setSetupToken("");
@@ -114,7 +119,7 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
         ? "OpenAI 不支持从当前服务器所在地区登录。模型路由由服务器发起请求，导入凭据也需要服务器能够访问 ChatGPT。"
         : err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -127,7 +132,7 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
   }
 
   async function submit(body: { code?: string; setupToken?: string; credentialsJson?: string }) {
-    setBusy(true);
+    setBusyAction("submit");
     setError(null);
     try {
       const next = await api<LoginSnap>(`/api/model-upstreams/${upstreamId}/auth/submit`, {
@@ -145,12 +150,12 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function logout() {
-    setBusy(true);
+    setBusyAction("logout");
     setError(null);
     try {
       await api(`/api/model-upstreams/${upstreamId}/auth/logout`, { method: "POST" });
@@ -159,61 +164,101 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
+  const errorLine = error ? (
+    <p role="alert" className="text-caption text-pretty text-destructive wrap-anywhere">{error}</p>
+  ) : null;
+
   if (auth?.loggedIn && (!snap || snap.status === "complete")) {
     return (
-      <div className="space-y-2 rounded-lg border border-border p-3">
-        <p className="text-sm font-medium">订阅登录</p>
-        <p className="text-xs text-muted-foreground">
-          {auth.email ? `${auth.email} · ` : ""}
-          {auth.expiresAt ? `凭证约至 ${formatExpiry(auth.expiresAt)}` : "已登录"}
-        </p>
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void logout()}>
-          退出登录
-        </Button>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <div className="flex min-w-0 flex-col gap-2">
+        <SettingsRow
+          className="py-0"
+          label="订阅登录"
+          description={
+            <>
+              {auth.email ? `${auth.email}，` : ""}
+              {auth.expiresAt ? `凭证约至 ${formatExpiry(auth.expiresAt)}` : "已登录"}
+            </>
+          }
+        >
+          <Button type="button" variant="secondary" size="compact" loading={busyAction === "logout"} disabled={busy} onClick={() => void logout()}>
+            退出登录
+          </Button>
+        </SettingsRow>
+        {errorLine}
       </div>
     );
   }
 
-  return (
-    <div className="space-y-2 rounded-lg border border-border p-3">
-      <p className="text-sm font-medium">订阅登录</p>
-      {protocol === "claude-code" ? (
-        <p className="text-xs text-muted-foreground">
-          Anthropic 可能拒绝第三方使用消费级 OAuth。失败时请改用 API Key，或粘贴{" "}
-          <code>claude setup-token</code>。
-        </p>
-      ) : null}
-      {protocol === "gemini-cli" ? (
-        <p className="text-xs text-muted-foreground">
-          可直接登录 Google，也可在本机执行 <code>gemini</code> 登录后，粘贴{" "}
-          <code>~/.gemini/oauth_creds.json</code>。
-        </p>
-      ) : null}
+  const protocolNote = protocol === "claude-code" ? (
+    <span className="mt-0.5 block">
+      Anthropic 可能拒绝第三方使用消费级 OAuth。失败时请改用 API Key，或粘贴 <code>claude setup-token</code>。
+    </span>
+  ) : protocol === "gemini-cli" ? (
+    <span className="mt-0.5 block">
+      可直接登录 Google，也可在本机执行 <code>gemini</code> 登录后，粘贴 <code>~/.gemini/oauth_creds.json</code>。
+    </span>
+  ) : null;
 
-      {snap ? (
-        <>
-          {snap.status === "pending" && snap.verificationUrl && isSafeExternalHttpUrl(snap.verificationUrl) ? (
-            <p className="text-xs text-muted-foreground">
-              打开{" "}
-              <a href={snap.verificationUrl} target="_blank" rel="noreferrer" className="underline">
-                {new URL(snap.verificationUrl).hostname} 授权页
-              </a>
-              {snap.userCode ? (
-                <>
-                  ，输入代码 <span className="font-mono text-foreground">{snap.userCode}</span>
-                </>
-              ) : null}
-            </p>
+  if (snap) {
+    const pasteKind = snap.kind === "pkce" || snap.kind === "paste";
+    const status = snap.status === "pending"
+      ? pasteKind
+        ? snap.hint ?? "授权后把内容粘贴回来"
+        : `等待确认…${snap.expiresIn ? `（约 ${Math.round(snap.expiresIn / 60)} 分钟内有效）` : ""}`
+      : snap.status === "complete"
+        ? "登录完成"
+        : snap.status === "cancelled"
+          ? "已取消"
+          : "登录失败";
+    const verificationUrl = snap.status === "pending" && snap.verificationUrl && isSafeExternalHttpUrl(snap.verificationUrl)
+      ? snap.verificationUrl
+      : null;
+    const failure = error ? `失败：${error}` : snap.status === "error" ? snap.error || "登录失败" : null;
+
+    return (
+      <div className="flex min-w-0 flex-col gap-3">
+        <SettingsRow
+          className="py-0"
+          label="订阅登录"
+          description={<>{status}{protocolNote}</>}
+        >
+          {error && snap.status === "pending" && (snap.kind === "device" || snap.kind === "sdk") ? (
+            <Button type="button" variant="secondary" size="compact" onClick={() => setError(null)}>
+              重试轮询
+            </Button>
           ) : null}
-          {snap.kind === "pkce" && snap.status === "pending" ? (
-            <div className="space-y-1">
-              <Label>授权码</Label>
+          <Button type="button" variant="secondary" size="compact" disabled={busy} onClick={() => void cancel()}>
+            {snap.status === "pending" ? "取消" : "返回"}
+          </Button>
+        </SettingsRow>
+        {failure ? (
+          <p role="alert" className="text-caption text-pretty text-destructive wrap-anywhere">{failure}</p>
+        ) : null}
+        {verificationUrl ? (
+          <div className="flex min-w-0 flex-col gap-2">
+            <p className="text-caption text-muted-foreground">
+              打开{" "}
+              <a href={verificationUrl} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-2">
+                {new URL(verificationUrl).hostname} 授权页
+              </a>
+              {snap.userCode ? "，输入下面的代码。" : "。"}
+            </p>
+            {snap.userCode ? (
+              <InputCopy value={snap.userCode} aria-label="验证码" className="max-w-72 font-mono" />
+            ) : null}
+          </div>
+        ) : null}
+        {snap.kind === "pkce" && snap.status === "pending" ? (
+          <Field>
+            <FieldLabel htmlFor={`auth-code-${upstreamId}`}>授权码</FieldLabel>
+            <div className="flex min-w-0 gap-2">
               <Input
+                id={`auth-code-${upstreamId}`}
                 type="password"
                 autoComplete="off"
                 value={paste}
@@ -222,105 +267,107 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
               />
               <Button
                 type="button"
-                size="sm"
+                loading={busyAction === "submit"}
                 disabled={busy || !paste.trim()}
                 onClick={() => void submit({ code: paste })}
               >
                 提交授权码
               </Button>
             </div>
-          ) : null}
-          {snap.kind === "paste" ? (
-            <div className="space-y-1">
-              <Label>oauth_creds.json</Label>
-              <Textarea
-                value={paste}
-                onChange={(e) => setPaste(e.target.value)}
-                placeholder='{"access_token":"...","refresh_token":"..."}'
-              />
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !paste.trim()}
-                onClick={() => void submit({ credentialsJson: paste })}
-              >
-                提交凭据
-              </Button>
-            </div>
-          ) : null}
-          <p className="text-xs text-muted-foreground">
-            {error
-              ? `失败：${error}`
-              : snap.status === "pending"
-                ? snap.kind === "pkce" || snap.kind === "paste"
-                  ? snap.hint ?? "授权后把内容粘贴回来"
-                  : `等待确认…${snap.expiresIn ? `（约 ${Math.round(snap.expiresIn / 60)} 分钟内有效）` : ""}`
-                : snap.status === "complete"
-                  ? "登录完成"
-                  : snap.error || snap.status}
-          </p>
-          <div className="flex gap-2">
-            {error && snap.status === "pending" && (snap.kind === "device" || snap.kind === "sdk") ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => setError(null)}>
-                重试轮询
-              </Button>
-            ) : null}
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void cancel()}>
-              {snap.status === "pending" ? "取消" : "返回"}
+          </Field>
+        ) : null}
+        {snap.kind === "paste" ? (
+          <Field>
+            <FieldLabel htmlFor={`auth-creds-${upstreamId}`}>oauth_creds.json</FieldLabel>
+            <Textarea
+              id={`auth-creds-${upstreamId}`}
+              value={paste}
+              onChange={(e) => setPaste(e.target.value)}
+              placeholder='{"access_token":"...","refresh_token":"..."}'
+            />
+            <Button
+              type="button"
+              size="compact"
+              className="mt-1 self-start"
+              loading={busyAction === "submit"}
+              disabled={busy || !paste.trim()}
+              onClick={() => void submit({ credentialsJson: paste })}
+            >
+              提交凭据
+            </Button>
+          </Field>
+        ) : null}
+      </div>
+    );
+  }
+
+  const showCredentials = protocol === "gemini-cli" || (protocol === "codex" && !!error);
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <SettingsRow
+        className="py-0"
+        label="订阅登录"
+        description={<>未登录{protocolNote}</>}
+      >
+        {authKind !== "paste" ? (
+          <Button type="button" variant="secondary" size="compact" loading={busyAction === "start"} disabled={busy} onClick={() => void start()}>
+            {authKind === "sdk" ? "打开 Cursor 登录" : "开始登录"}
+          </Button>
+        ) : null}
+      </SettingsRow>
+      {errorLine}
+      {protocol === "claude-code" ? (
+        <Field>
+          <FieldLabel htmlFor={`setup-token-${upstreamId}`}>setup-token（备选）</FieldLabel>
+          <div className="flex min-w-0 gap-2">
+            <Input
+              id={`setup-token-${upstreamId}`}
+              type="password"
+              value={setupToken}
+              onChange={(e) => setSetupToken(e.target.value)}
+              placeholder="粘贴 claude setup-token 的输出"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              loading={busyAction === "submit"}
+              disabled={busy || !setupToken.trim()}
+              onClick={() => void submit({ setupToken })}
+            >
+              使用 setup-token
             </Button>
           </div>
-        </>
-      ) : (
-        <div className="space-y-2">
-          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-          {protocol === "claude-code" ? (
-            <div className="space-y-1">
-              <Label>setup-token（备选）</Label>
-              <Input
-                type="password"
-                value={setupToken}
-                onChange={(e) => setSetupToken(e.target.value)}
-                placeholder="粘贴 claude setup-token 的输出"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy || !setupToken.trim()}
-                onClick={() => void submit({ setupToken })}
-              >
-                使用 setup-token
-              </Button>
-            </div>
+        </Field>
+      ) : null}
+      {showCredentials ? (
+        <Field>
+          <FieldLabel htmlFor={`auth-creds-${upstreamId}`}>
+            {protocol === "codex" ? "导入专用于模型路由的 ~/.codex/auth.json" : "oauth_creds.json"}
+          </FieldLabel>
+          {protocol === "codex" ? (
+            <FieldDescription>仅在服务支持的地区使用。导入的账号供租户内的模型路由使用，刷新令牌轮换可能影响原 CLI 登录。</FieldDescription>
           ) : null}
-          {protocol === "gemini-cli" || protocol === "codex" && error ? (
-            <div className="space-y-1">
-              <Label>{protocol === "codex" ? "导入专用于模型路由的 ~/.codex/auth.json" : "oauth_creds.json"}</Label>
-              {protocol === "codex" && <p className="text-xs text-muted-foreground">仅在服务支持的地区使用。导入的账号供租户内的模型路由使用，刷新令牌轮换可能影响原 CLI 登录。</p>}
-              <Textarea
-                autoComplete="off"
-                spellCheck={false}
-                value={paste}
-                onChange={(e) => setPaste(e.target.value)}
-                placeholder='{"access_token":"...","refresh_token":"..."}'
-              />
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || !paste.trim()}
-                onClick={() => void submit({ credentialsJson: paste })}
-              >
-                提交凭据
-              </Button>
-            </div>
-          ) : null}
-          {authKind !== "paste" ? (
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void start()}>
-              {authKind === "sdk" ? "打开 Cursor 登录" : "开始登录"}
-            </Button>
-          ) : null}
-        </div>
-      )}
+          <Textarea
+            id={`auth-creds-${upstreamId}`}
+            autoComplete="off"
+            spellCheck={false}
+            value={paste}
+            onChange={(e) => setPaste(e.target.value)}
+            placeholder='{"access_token":"...","refresh_token":"..."}'
+          />
+          <Button
+            type="button"
+            size="compact"
+            className="mt-1 self-start"
+            loading={busyAction === "submit"}
+            disabled={busy || !paste.trim()}
+            onClick={() => void submit({ credentialsJson: paste })}
+          >
+            提交凭据
+          </Button>
+        </Field>
+      ) : null}
     </div>
   );
 }

@@ -167,7 +167,7 @@ export const PLUGIN_CATEGORIES: PluginCategoryMeta[] = [
     actionVerb: "安装",
     actionNoun: "插件",
     tenantSubtitle: "在团队全局安装技能与远程 HTTP MCP 服务，并配置团队共享的网页检索与长期记忆。",
-    spaceSubtitle: "管理该空间继承的团队插件，或为该空间的工作区与 Agent 安装扩展与 ACP 代理。",
+    spaceSubtitle: "管理该空间继承的团队插件，或为该空间的工作区与 Agent 安装扩展。",
     agentSubtitle: "管理该 Agent 继承的团队与空间插件，或单独为该 Agent 安装专属技能、MCP 与消息通道。",
   },
   {
@@ -187,15 +187,6 @@ export const PLUGIN_CATEGORIES: PluginCategoryMeta[] = [
     tenantSubtitle: "在团队全局接入远程 HTTP MCP 服务，对所有 Space 与 Agent 生效；Stdio 服务请切换至具体 Space 或 Agent 安装。",
     spaceSubtitle: "挂载或停用团队远程 MCP 服务，并管理运行在该空间服务器上的 Stdio MCP。",
     agentSubtitle: "为该 Agent 安装专属 HTTP 或 Stdio MCP 服务，也可独立开关从团队与空间继承的 MCP。",
-  },
-  {
-    id: "acp",
-    label: "ACP 代理",
-    actionVerb: "配置",
-    actionNoun: "ACP 代理",
-    tenantSubtitle: "ACP 编程代理运行在具体 Space 的工作区电脑中。",
-    spaceSubtitle: "在该空间的服务器电脑上拉取、探测并登录 Claude Code、Codex、Gemini CLI 等代理。",
-    agentSubtitle: "ACP 编程代理按所属 Space 的服务器电脑统一配置。",
   },
   {
     id: "connectors",

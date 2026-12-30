@@ -1,36 +1,43 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
-import { safeConnectionText } from "@/lib/connection-text";
-
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import { api } from "@/lib/api";
-import { useMe } from "@/components/me-context";
+import { safeConnectionText } from "@/lib/connection-text";
 import { isSaaSEdition, validateSaaSEndpointUrl } from "@/lib/saas-policy";
-import { Button } from "@/components/ui/button";
-import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { SearchableSelect } from "@/components/ui/searchable-select";
+import { useMe } from "@/components/me-context";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
 import { UpstreamModelSetup } from "@/components/models/upstream-model-setup";
 import { UpstreamAuthPanel, type UpstreamAuthSnap } from "@/components/models/upstream-auth-panel";
+import { ListSkeleton, RowMenu } from "@/components/plugins/plugin-row-card";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  EmptyState,
+  ListGroup,
+  ListRow,
+  PageHeader,
+  PageShell,
+  SettingsFooter,
+  SettingsLoadError,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings-shell";
+import { Button } from "@/components/ui/button";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { PageLoading } from "@/components/ui/progress-linear";
+import { SearchableSelect } from "@/components/ui/searchable-select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import {
   BAILIAN_ENDPOINTS,
   MODEL_UPSTREAM_DEFAULT_BASE_URLS,
@@ -84,6 +91,18 @@ const REGION_ITEMS: { value: string; label: string }[] = [
   { value: "intl", label: "国际" },
 ];
 
+const BASE_PATH = "/dashboard/models/upstreams";
+
+const FIELD_IDS: Record<FormField, string> = {
+  region: "provider-region",
+  baseUrl: "provider-url",
+  apiKey: "provider-key",
+  apiVersion: "provider-azure-version",
+  deploymentId: "provider-deployment",
+  anthropicVersion: "provider-anthropic-version",
+  rerankBaseUrl: "provider-rerank-url",
+};
+
 function fieldsFor(protocol: string, protocols: ProtocolMeta[]): FormField[] {
   return (
     protocols.find((p) => p.protocol === protocol)?.fields ?? ["baseUrl", "apiKey"]
@@ -123,23 +142,36 @@ function connectionMessage(error: unknown, apiKey = "") {
 }
 
 export default function ModelUpstreamsPage() {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <ModelUpstreamsPageInner />
+    </Suspense>
+  );
+}
+
+function ModelUpstreamsPageInner() {
   const me = useMe();
   const isSaaS = isSaaSEdition(me);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const detailId = searchParams.get("id");
   const { confirm } = useConfirmDialog();
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [testing, setTesting] = useState<Set<string>>(new Set());
   const [protocols, setProtocols] = useState<ProtocolMeta[]>(FALLBACK_PROTOCOLS);
-  const [open, setOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [edit, setEdit] = useState<Upstream | null>(null);
-  const [panel, setPanel] = useState("models");
+  const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [syncKey, setSyncKey] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [selectedUpstreams, setSelectedUpstreams] = useState<Set<string>>(new Set());
+  const [formError, setFormError] = useState("");
+  const [baseline, setBaseline] = useState("");
 
   const [name, setName] = useState("");
-  const [protocol, setProtocol] = useState("openai");
+  const [protocol, setProtocol] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiVersion, setApiVersion] = useState("2024-08-01-preview");
@@ -147,6 +179,7 @@ export default function ModelUpstreamsPage() {
   const [deploymentId, setDeploymentId] = useState("");
   const [rerankBaseUrl, setRerankBaseUrl] = useState("");
   const [region, setRegion] = useState("cn");
+  const autoNameRef = useRef("");
 
   const protocolItems = useMemo(() => {
     const filtered = isSaaS
@@ -154,7 +187,7 @@ export default function ModelUpstreamsPage() {
       : protocols;
     const items = filtered.map((p) => ({
       value: p.protocol,
-      label: p.protocol === "typesafe" ? "Jev" : p.group === "agent" ? `订阅 · ${p.name}` : p.name,
+      label: p.protocol === "typesafe" ? "Jev" : p.group === "agent" ? `${p.name}（订阅）` : p.name,
       keywords: [...(p.keywords ?? []), ...(p.group === "agent" ? ["agent", "订阅"] : [])],
       group: p.group,
     }));
@@ -169,9 +202,6 @@ export default function ModelUpstreamsPage() {
     [protocol, protocols],
   );
 
-  const allUpstreamSelected =
-    upstreams.length > 0 && upstreams.every((u) => selectedUpstreams.has(u.id));
-
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError("");
@@ -180,7 +210,6 @@ export default function ModelUpstreamsPage() {
         "/api/model-upstreams",
       );
       setUpstreams(res.upstreams ?? []);
-      setSelectedUpstreams(new Set());
       if (res.protocols?.length) {
         setProtocols(
           res.protocols.map((p) => {
@@ -207,51 +236,102 @@ export default function ModelUpstreamsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    if (new URLSearchParams(window.location.search).get("provider") === "typesafe") {
-      setProtocol("typesafe");
-      setName("Jev");
-      setBaseUrl(defaultBaseUrlFor("typesafe"));
-      setOpen(true);
-    }
-  }, [load]);
-
   function providerType(u: Upstream) {
     return protocolItems.find((item) => item.value === u.protocol)?.label ?? u.meta?.name;
   }
 
-  function resetForm(u?: Upstream | null) {
-    setEdit(u ?? null);
-    setName(u?.name ?? "");
-    const nextProtocol = u?.protocol ?? "openai";
-    const nextRegion = String(u?.config.region ?? "cn");
-    setProtocol(nextProtocol);
-    setBaseUrl(
-      String(u?.config.baseUrl ?? u?.resolvedConfig?.baseUrl ?? "") ||
-        defaultBaseUrlFor(nextProtocol, nextRegion),
-    );
-    setApiKey("");
-    setApiVersion(String(u?.config.apiVersion ?? "2024-08-01-preview"));
-    setAnthropicVersion(String(u?.config.anthropicVersion ?? "2023-06-01"));
-    setDeploymentId(String(u?.config.deploymentId ?? ""));
-    setRerankBaseUrl(String(u?.config.rerankBaseUrl ?? ""));
-    setRegion(nextRegion);
+  function snapshot(values: Record<string, string>) {
+    return JSON.stringify(values);
   }
 
-  function openEdit(u: Upstream, section = "models") {
-    setPanel(section);
-    resetForm(u);
-    setOpen(true);
+  function resetForm(u?: Upstream | null) {
+    setEdit(u ?? null);
+    setFormError("");
+    const nextName = u?.name ?? "";
+    const nextProtocol = u?.protocol ?? "";
+    const nextRegion = String(u?.config.region ?? "cn");
+    const nextBaseUrl =
+      String(u?.config.baseUrl ?? u?.resolvedConfig?.baseUrl ?? "") ||
+      (nextProtocol ? defaultBaseUrlFor(nextProtocol, nextRegion) : "");
+    const next = {
+      name: nextName,
+      baseUrl: nextBaseUrl,
+      apiVersion: String(u?.config.apiVersion ?? "2024-08-01-preview"),
+      anthropicVersion: String(u?.config.anthropicVersion ?? "2023-06-01"),
+      deploymentId: String(u?.config.deploymentId ?? ""),
+      rerankBaseUrl: String(u?.config.rerankBaseUrl ?? ""),
+      region: nextRegion,
+    };
+    autoNameRef.current = "";
+    setName(next.name);
+    setProtocol(nextProtocol);
+    setBaseUrl(next.baseUrl);
+    setApiKey("");
+    setApiVersion(next.apiVersion);
+    setAnthropicVersion(next.anthropicVersion);
+    setDeploymentId(next.deploymentId);
+    setRerankBaseUrl(next.rerankBaseUrl);
+    setRegion(next.region);
+    setBaseline(snapshot(next));
+  }
+
+  function chooseProtocol(value: string) {
+    setProtocol(value);
+    // Follow the chosen provider's name until the user types their own.
+    const label = value === "typesafe" ? "Jev" : protocols.find((p) => p.protocol === value)?.name ?? "";
+    if (!name.trim() || name === autoNameRef.current) {
+      setName(label);
+      autoNameRef.current = label;
+    }
+    setBaseUrl(defaultBaseUrlFor(value, region));
+  }
+
+  useEffect(() => {
+    void load();
+    if (new URLSearchParams(window.location.search).get("provider") === "typesafe") {
+      resetForm(null);
+      chooseProtocol("typesafe");
+      setCreateOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
+
+  // The detail view loads its own fresh copy, so login state and saved config are current.
+  useEffect(() => {
+    if (!detailId) {
+      setEdit(null);
+      return;
+    }
+    let cancelled = false;
+    const known = upstreams.find((u) => u.id === detailId);
+    if (known && edit?.id !== detailId) resetForm(known);
+    void api<Upstream>(`/api/model-upstreams/${encodeURIComponent(detailId)}`, { cacheTtlMs: false })
+      .then((fresh) => {
+        if (!cancelled) resetForm(fresh);
+      })
+      .catch(() => {
+        /* list fallback above */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailId]);
+
+  function openDetail(id: string) {
+    router.push(`${pathname}?id=${encodeURIComponent(id)}`);
+  }
+
+  function closeDetail() {
+    router.push(pathname);
   }
 
   function openCreate() {
-    setPanel("connection");
     resetForm(null);
     if (new URLSearchParams(window.location.search).get("provider") === "typesafe") {
-      setProtocol("typesafe"); setName("Jev"); setBaseUrl(defaultBaseUrlFor("typesafe"));
+      chooseProtocol("typesafe");
     }
-    setOpen(true);
+    setCreateOpen(true);
   }
 
   function buildConfig(): Record<string, unknown> {
@@ -273,38 +353,33 @@ export default function ModelUpstreamsPage() {
     return config;
   }
 
-  async function save() {
-    if (!name.trim()) {
-      toast.error("请填写名称");
-      return;
-    }
+  function validate(): string | null {
+    if (!protocol) return "请选择供应商";
+    if (!name.trim()) return "请填写名称";
     const fields = fieldsFor(protocol, protocols);
     const agent = isAgentSubscriptionProtocol(protocol);
     if (!edit && fields.includes("apiKey") && !apiKey.trim() && protocol !== "custom" && !agent) {
-      toast.error("请填写 API 密钥");
-      return;
+      return "请填写 API 密钥";
     }
-    if (isSaaS && protocol === "ollama") {
-      toast.error("云端无法连接本地 Ollama");
-      return;
-    }
+    if (isSaaS && protocol === "ollama") return "云端无法连接本地 Ollama";
     const resolvedBaseUrl = baseUrl.trim() || defaultBaseUrlFor(protocol, region);
-    if (!resolvedBaseUrl) {
-      toast.error("请填写 API 地址");
-      return;
-    }
+    if (!resolvedBaseUrl) return "请填写 API 地址";
     const saasBaseErr = validateSaaSEndpointUrl(resolvedBaseUrl, isSaaS);
-    if (saasBaseErr) {
-      toast.error(saasBaseErr);
-      return;
-    }
+    if (saasBaseErr) return saasBaseErr;
     if (rerankBaseUrl.trim()) {
       const saasRerankErr = validateSaaSEndpointUrl(rerankBaseUrl.trim(), isSaaS);
-      if (saasRerankErr) {
-        toast.error(saasRerankErr);
-        return;
-      }
+      if (saasRerankErr) return saasRerankErr;
     }
+    return null;
+  }
+
+  async function save() {
+    const invalid = validate();
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
+    setFormError("");
     setBusy(true);
     try {
       const config = buildConfig();
@@ -341,36 +416,16 @@ export default function ModelUpstreamsPage() {
           method: "POST",
           json: { name: name.trim(), protocol, config },
         });
-        toast.success("已添加供应商");
-        resetForm(created);
-        setPanel(isAgentSubscriptionProtocol(created.protocol) ? "connection" : "models");
+        setCreateOpen(false);
+        setApiKey("");
+        setJustCreatedId(created.id);
         await load();
+        openDetail(created.id);
       }
     } catch (err) {
-      toast.error(connectionMessage(err, apiKey));
+      setFormError(connectionMessage(err, apiKey));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function removeSelectedUpstreams() {
-    const ids = [...selectedUpstreams];
-    if (ids.length === 0) return;
-    if (!(await confirm({
-      title: `删除选中的 ${ids.length} 个供应商？`,
-      description: "这些供应商下的所有模型也会删除，此操作不可恢复。",
-      confirmLabel: "删除供应商",
-    }))) return;
-    try {
-      await api("/api/model-upstreams/batch-delete", {
-        method: "POST",
-        json: { ids },
-      });
-      toast.success(`已删除 ${ids.length} 个供应商`);
-      if (edit && ids.includes(edit.id)) setOpen(false);
-      await load();
-    } catch (err) {
-      toast.error(connectionMessage(err, apiKey));
     }
   }
 
@@ -379,11 +434,12 @@ export default function ModelUpstreamsPage() {
       title: "删除供应商？",
       description: `「${name}」下的所有模型也会删除，此操作不可恢复。`.replace(/[!-~]{18}/g, "$&\u200b"),
       confirmLabel: "删除供应商",
+      destructive: true,
     }))) return;
     try {
       await api(`/api/model-upstreams/${id}`, { method: "DELETE" });
       toast.success("已删除");
-      if (edit?.id === id) setOpen(false);
+      if (detailId === id) closeDetail();
       await load();
     } catch (err) {
       toast.error(connectionMessage(err, apiKey));
@@ -428,313 +484,351 @@ export default function ModelUpstreamsPage() {
     }
   }
 
+  function statusText(u: Upstream) {
+    if (isAgentSubscriptionProtocol(u.protocol) && u.auth?.loggedIn === false) return "需要登录";
+    if (u.status === "disabled") return "已停用";
+    if (u.status && u.status !== "ready") return "连接异常";
+    return undefined;
+  }
+
   const savedBaseUrl = String(edit?.config.baseUrl ?? edit?.resolvedConfig?.baseUrl ?? "");
   const savedRerankUrl = String(edit?.config.rerankBaseUrl ?? "");
   const hideBaseUrl = privateEndpoint(savedBaseUrl) && baseUrl === savedBaseUrl;
   const hideRerankUrl = privateEndpoint(savedRerankUrl) && rerankBaseUrl === savedRerankUrl;
+  const dirty =
+    Boolean(apiKey.trim()) ||
+    snapshot({ name, baseUrl, apiVersion, anthropicVersion, deploymentId, rerankBaseUrl, region }) !== baseline;
+
+  const fieldControls = {
+    region: (
+      <Select
+        value={region}
+        onValueChange={(v) => {
+          setRegion(v);
+          setBaseUrl(defaultBaseUrlFor(protocol, v));
+        }}
+      >
+        <SelectTrigger id="provider-region" className="w-full" placeholder="选择区域" />
+        <SelectContent>
+          {REGION_ITEMS.map((r, index) => (
+            <SelectItem key={r.value} index={index} value={r.value}>{r.label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    ),
+    baseUrl: (
+      <Input
+        id="provider-url"
+        type={privateEndpoint(baseUrl) ? "password" : "text"}
+        autoComplete="off"
+        spellCheck={false}
+        value={hideBaseUrl ? "" : baseUrl}
+        onChange={(e) => setBaseUrl(e.target.value || (privateEndpoint(savedBaseUrl) ? savedBaseUrl : ""))}
+        placeholder={hideBaseUrl ? "已配置，留空不变" : defaultBaseUrlFor(protocol, region)}
+      />
+    ),
+    apiKey: (
+      <Input
+        id="provider-key"
+        type="password"
+        autoComplete="new-password"
+        value={apiKey}
+        onChange={(e) => setApiKey(e.target.value)}
+        placeholder={edit?.config.hasApiKey ? "已配置，留空不变" : undefined}
+      />
+    ),
+    apiVersion: (
+      <Input id="provider-azure-version" value={apiVersion} onChange={(e) => setApiVersion(e.target.value)} />
+    ),
+    deploymentId: (
+      <Input id="provider-deployment" value={deploymentId} onChange={(e) => setDeploymentId(e.target.value)} />
+    ),
+    anthropicVersion: (
+      <Input id="provider-anthropic-version" value={anthropicVersion} onChange={(e) => setAnthropicVersion(e.target.value)} />
+    ),
+    rerankBaseUrl: (
+      <Input
+        id="provider-rerank-url"
+        type={privateEndpoint(rerankBaseUrl) ? "password" : "text"}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={hideRerankUrl ? "已配置，留空不变" : undefined}
+        value={hideRerankUrl ? "" : rerankBaseUrl}
+        onChange={(e) => setRerankBaseUrl(e.target.value || (privateEndpoint(savedRerankUrl) ? savedRerankUrl : ""))}
+      />
+    ),
+  };
+
+  const FIELD_TEXT: Record<Exclude<FormField, "region">, { label: string; description: string }> = {
+    baseUrl: { label: "API 地址", description: "供应商的接口地址，一般保持默认。" },
+    apiKey: { label: "API 密钥", description: "在供应商控制台创建的密钥。" },
+    apiVersion: { label: "Azure API 版本", description: "Azure OpenAI 的 api-version 参数。" },
+    deploymentId: { label: "默认部署名称", description: "可选。未指定部署的请求使用它。" },
+    anthropicVersion: { label: "Anthropic API 版本", description: "anthropic-version 请求头。" },
+    rerankBaseUrl: { label: "重排序 API 地址", description: "可选。重排序接口不在主地址下时填写。" },
+  };
+
+  // The dialog asks for the address only when the provider has no default one.
+  const baseUrlEssential = Boolean(protocol) && !defaultBaseUrlFor(protocol, region);
+
+  if (detailId) {
+    const current = edit?.id === detailId ? edit : null;
+    if (!current) {
+      return (
+        <PageShell width="narrow">
+          <PageHeader back={{ href: BASE_PATH, label: "上游供应商" }} title="供应商" />
+          {!loading && !upstreams.some((u) => u.id === detailId) ? (
+            loadError ? (
+              <SettingsLoadError label="供应商" error={`供应商加载失败，${loadError}`} onRetry={() => void load()} />
+            ) : (
+              <ListGroup>
+                <EmptyState title="找不到这个供应商" description="它可能已被删除。" />
+              </ListGroup>
+            )
+          ) : (
+            <PageLoading rows={4} />
+          )}
+        </PageShell>
+      );
+    }
+    const type = providerType(current);
+    const host = endpointHost(String(current.resolvedConfig?.baseUrl || current.config.baseUrl || ""));
+    const agent = isAgentSubscriptionProtocol(current.protocol);
+    const needsLogin = agent && current.auth?.loggedIn === false;
+    const connectionFields = (["region", "baseUrl", "apiKey", "apiVersion", "deploymentId", "anthropicVersion", "rerankBaseUrl"] as const)
+      .filter((field) => visibleFields.has(field));
+    return (
+      <PageShell width="narrow">
+        <PageHeader
+          back={{ href: BASE_PATH, label: "上游供应商" }}
+          title={current.name}
+          description={[type !== current.name ? type : null, host].filter(Boolean).join("，") || undefined}
+          actions={
+            <Button variant="secondary" loading={testing.has(current.id)} onClick={() => void health(current)}>
+              测试连接
+            </Button>
+          }
+        />
+
+        {agent ? (
+          <SettingsSection title="订阅账号" description={needsLogin ? "登录后才能使用这个供应商的模型。" : undefined}>
+            <UpstreamAuthPanel
+              protocol={current.protocol}
+              upstreamId={current.id}
+              authKind={
+                current.meta?.authKind ??
+                protocols.find((p) => p.protocol === current.protocol)?.authKind
+              }
+              auth={current.auth}
+              onChanged={() => void refreshEdit()}
+            />
+          </SettingsSection>
+        ) : null}
+
+        <SettingsSection plain>
+          <UpstreamModelSetup
+            key={current.id}
+            upstreamId={current.id}
+            protocol={current.protocol}
+            syncKey={syncKey}
+            autoSync={justCreatedId === current.id && !agent}
+          />
+        </SettingsSection>
+
+        <SettingsSection title="连接">
+          <SettingsRow label="名称" description="在模型列表中显示的名字。" htmlFor="provider-name">
+            <Input id="provider-name" className="w-64 max-w-full" value={name} onChange={(e) => setName(e.target.value)} />
+          </SettingsRow>
+          {connectionFields.map((field) => (
+            <SettingsRow
+              key={field}
+              label={field === "region" ? "区域" : FIELD_TEXT[field].label}
+              description={field === "region" ? "选择离服务器较近的接入点。" : FIELD_TEXT[field].description}
+              htmlFor={FIELD_IDS[field]}
+            >
+              <div className="w-64 max-w-full">{fieldControls[field]}</div>
+            </SettingsRow>
+          ))}
+          <div className="flex flex-col gap-2">
+            {formError ? <p role="alert" className="text-body text-destructive wrap-anywhere">{formError}</p> : null}
+            <SettingsFooter>
+              <Button disabled={!dirty || !name.trim()} loading={busy} onClick={() => void save()}>保存</Button>
+            </SettingsFooter>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection title="删除供应商" description="这个供应商下的所有模型也会删除。">
+          <SettingsRow label="删除供应商" description="此操作不可恢复。">
+            <Button variant="destructive" onClick={() => void removeOneUpstream(current)}>删除供应商</Button>
+          </SettingsRow>
+        </SettingsSection>
+      </PageShell>
+    );
+  }
+
+  const advancedFields = (["apiVersion", "deploymentId", "anthropicVersion", "rerankBaseUrl"] as const)
+    .filter((field) => visibleFields.has(field));
+  const showBaseUrlInAdvanced = visibleFields.has("baseUrl") && !baseUrlEssential;
+  const agentProtocol = isAgentSubscriptionProtocol(protocol);
 
   return (
-    <div className="settings-page min-w-0">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">模型供应商</h1>
-        <Button className="h-9 px-3" onClick={openCreate}>添加供应商</Button>
-      </header>
+    <PageShell width="narrow">
+      <PageHeader
+        title="上游供应商"
+        description="连接模型供应商，再从中导入要使用的模型。"
+        actions={<Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button>}
+      />
 
-      {loadError && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="[overflow-wrap:anywhere]">供应商加载失败，{loadError}</span>
-          <Button variant="outline" onClick={() => void load()}>重试</Button>
-        </div>
-      )}
-      {upstreams.length > 0 ? (
-        <SettingsSection aria-label="已添加的供应商">
-          <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <Checkbox
-                id="select-all-providers"
-                checked={allUpstreamSelected}
-                onCheckedChange={(checked) => setSelectedUpstreams(new Set(checked ? upstreams.map((u) => u.id) : []))}
-              />
-              <Label htmlFor="select-all-providers" className="font-normal">全选</Label>
-            </div>
-            {selectedUpstreams.size > 0 && (
-              <Button variant="outline" onClick={() => void removeSelectedUpstreams()}>
-                删除已选（{selectedUpstreams.size}）
-              </Button>
-            )}
-          </div>
-          <ul className="-mx-2 space-y-1">
-            {upstreams.map((u) => {
-              const type = providerType(u);
-              const host = endpointHost(String(u.resolvedConfig?.baseUrl || u.config.baseUrl || ""));
-              const needsLogin = isAgentSubscriptionProtocol(u.protocol) && u.auth?.loggedIn === false;
-              const details = [
-                type !== u.name ? type : null,
-                host !== u.name ? host : null,
-                u.status === "disabled" ? "已停用" : u.status && u.status !== "ready" && !needsLogin ? "连接异常" : null,
-              ].filter(Boolean).join(" · ");
-              return (
-                <li key={u.id} className="flex items-start gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-hover has-[[data-slot=checkbox][data-checked]]:bg-selected">
-                  <Checkbox
-                    className="mt-1"
-                    id={`upstream-${u.id}`}
-                    checked={selectedUpstreams.has(u.id)}
-                    onCheckedChange={(checked) => setSelectedUpstreams((prev) => toggleId(prev, u.id, checked))}
-                    aria-label={`选择 ${u.name}`}
-                  />
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
-                    <div className="min-w-0 flex-[1_1_12rem] space-y-1 [overflow-wrap:anywhere]">
-                      <Label htmlFor={`upstream-${u.id}`} className="block cursor-pointer leading-5">{u.name}</Label>
-                      {details && <p className="text-sm text-muted-foreground">{details}</p>}
-                    </div>
-                    <div className="flex max-w-full flex-wrap items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        className="h-9 px-1 sm:px-2"
-                        aria-label={`管理模型 · ${u.name}`}
-                        onClick={() => openEdit(u)}
-                      >
-                        管理模型
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className="h-9 px-1 sm:px-2"
-                        aria-label={`${u.name} ${needsLogin ? "登录订阅" : "连接设置"}`}
-                        onClick={() => openEdit(u, "connection")}
-                      >
-                        {needsLogin ? "登录订阅" : "连接设置"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className="h-9 px-1 sm:px-2"
-                        disabled={testing.has(u.id)}
-                        aria-label={`测试 ${u.name} 的连接`}
-                        onClick={() => void health(u)}
-                      >
-                        {testing.has(u.id) ? "测试中…" : "测试"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-9 text-muted-foreground"
-                        aria-label={`删除 ${u.name}`}
-                        title="删除供应商"
-                        onClick={() => void removeOneUpstream(u)}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </SettingsSection>
-      ) : loading ? (
-        <p role="status" className="text-sm text-muted-foreground">正在加载供应商…</p>
-      ) : !loadError ? (
-        <p className="py-6 text-sm text-muted-foreground">尚未添加供应商</p>
+      {loadError ? (
+        <SettingsLoadError label="供应商" error={`供应商加载失败，${loadError}`} onRetry={() => void load()} />
       ) : null}
 
-      <Sheet
-        open={open}
+      {loading && upstreams.length === 0 ? (
+        <ListSkeleton rows={3} label="正在加载供应商" />
+      ) : upstreams.length > 0 ? (
+        <ListGroup aria-label="已添加的供应商">
+          {upstreams.map((u) => {
+            const type = providerType(u);
+            const host = endpointHost(String(u.resolvedConfig?.baseUrl || u.config.baseUrl || ""));
+            const description = type && type !== u.name ? type : host !== u.name ? host : undefined;
+            return (
+              <ListRow
+                key={u.id}
+                title={u.name}
+                description={description}
+                meta={statusText(u)}
+                href={`${BASE_PATH}?id=${encodeURIComponent(u.id)}`}
+                actions={
+                  <RowMenu
+                    label={`${u.name} 的更多操作`}
+                    items={[
+                      { label: testing.has(u.id) ? "正在测试…" : "测试连接", disabled: testing.has(u.id), onSelect: () => void health(u) },
+                      { label: "删除", destructive: true, onSelect: () => void removeOneUpstream(u) },
+                    ]}
+                  />
+                }
+              />
+            );
+          })}
+        </ListGroup>
+      ) : !loadError ? (
+        <ListGroup>
+          <EmptyState
+            title="还没有供应商"
+            description="连接 OpenAI、Anthropic 等供应商，或使用订阅账号登录。"
+            action={<Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button>}
+          />
+        </ListGroup>
+      ) : null}
+
+      <Dialog
+        open={createOpen}
         onOpenChange={(next) => {
-          setOpen(next);
+          setCreateOpen(next);
           if (!next) setApiKey("");
         }}
       >
-        <SheetContent
-          side="right"
-          className="gap-0 overflow-hidden border-l p-0 data-[side=right]:w-full sm:max-w-2xl"
-        >
-          <SheetHeader className="pr-12">
-            <SheetTitle className="text-xl font-normal [overflow-wrap:anywhere]">
-              {edit ? edit.name : "添加供应商"}
-            </SheetTitle>
-          </SheetHeader>
-
-          <Tabs
-            value={edit ? panel : "connection"}
-            onValueChange={(value) => setPanel(String(value))}
-            className="min-h-0 flex-1 gap-4 overflow-y-auto p-4"
+        <DialogContent size="lg">
+          <form
+            className="flex min-w-0 flex-col gap-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
           >
-            {edit && (
-              <TabsList variant="line" aria-label="供应商设置" className="shrink-0 gap-3 p-0">
-                <TabsTrigger value="models">管理模型</TabsTrigger>
-                <TabsTrigger value="connection">连接设置</TabsTrigger>
-              </TabsList>
-            )}
-            <TabsContent value="connection" className="min-w-0 space-y-4 rounded-xl bg-surface-2 p-4">
-              {!edit ? (
-                <div role="group" aria-labelledby="provider-type" className="space-y-2">
-                  <p id="provider-type">服务类型</p>
-                  <SearchableSelect
-                    items={protocolItems}
-                    value={protocol}
-                    onValueChange={(value) => {
-                      if (!value) return;
-                      setProtocol(value);
-                      if (value === "typesafe" && !name.trim()) setName("Jev");
-                      setBaseUrl(defaultBaseUrlFor(value, region));
-                    }}
-                    triggerClassName="h-9"
-                    placeholder="选择供应商"
-                    searchPlaceholder="搜索供应商…"
-                  />
-                </div>
-              ) : providerType(edit) && providerType(edit) !== edit.name ? (
-                <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{providerType(edit)}</p>
-              ) : null}
-              <div>
-                <Label htmlFor="provider-name">名称</Label>
-                <Input
-                  id="provider-name"
-                  className="mt-2 h-9"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
+            <DialogHeader>
+              <DialogTitle>添加供应商</DialogTitle>
+              <DialogDescription>先选择供应商，再填写它需要的信息。</DialogDescription>
+            </DialogHeader>
+
+            <div className="flex min-w-0 flex-col gap-4">
+              <Field>
+                <FieldLabel>供应商</FieldLabel>
+                <SearchableSelect
+                  items={protocolItems}
+                  value={protocol || null}
+                  onValueChange={(value) => {
+                    if (value) chooseProtocol(value);
+                  }}
+                  placeholder="选择供应商"
+                  searchPlaceholder="搜索供应商…"
                 />
-              </div>
-              {visibleFields.has("region") ? (
-                <div>
-                  <Label htmlFor="provider-region">区域</Label>
-                  <Select
-                    value={region}
-                    onValueChange={(v) => {
-                      if (v == null) return;
-                      setRegion(v);
-                      setBaseUrl(defaultBaseUrlFor(protocol, v));
-                    }}
-                    items={REGION_ITEMS}
-                  >
-                    <SelectTrigger id="provider-region" className="mt-2 w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {REGION_ITEMS.map((r) => (
-                        <SelectItem key={r.value} value={r.value}>
-                          {r.label}
-                        </SelectItem>
+                {protocol ? (
+                  <FieldDescription>
+                    {protocols.find((p) => p.protocol === protocol)?.description}
+                  </FieldDescription>
+                ) : null}
+              </Field>
+
+              {protocol ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="provider-name">名称</FieldLabel>
+                    <Input
+                      id="provider-name"
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        autoNameRef.current = "";
+                      }}
+                      required
+                    />
+                  </Field>
+                  {visibleFields.has("region") ? (
+                    <Field>
+                      <FieldLabel htmlFor="provider-region">区域</FieldLabel>
+                      {fieldControls.region}
+                    </Field>
+                  ) : null}
+                  {visibleFields.has("baseUrl") && baseUrlEssential ? (
+                    <Field>
+                      <FieldLabel htmlFor="provider-url">API 地址</FieldLabel>
+                      {fieldControls.baseUrl}
+                    </Field>
+                  ) : null}
+                  {visibleFields.has("apiKey") ? (
+                    <Field>
+                      <FieldLabel htmlFor="provider-key">
+                        {protocol === "custom" || agentProtocol ? "API 密钥（可选）" : "API 密钥"}
+                      </FieldLabel>
+                      {fieldControls.apiKey}
+                    </Field>
+                  ) : null}
+                  {agentProtocol ? (
+                    <p className="text-caption text-muted-foreground">添加后在供应商页面登录订阅账号。</p>
+                  ) : null}
+                  {showBaseUrlInAdvanced || advancedFields.length > 0 ? (
+                    <AdvancedFields>
+                      {showBaseUrlInAdvanced ? (
+                        <Field>
+                          <FieldLabel htmlFor="provider-url">API 地址</FieldLabel>
+                          {fieldControls.baseUrl}
+                        </Field>
+                      ) : null}
+                      {advancedFields.map((field) => (
+                        <Field key={field}>
+                          <FieldLabel htmlFor={FIELD_IDS[field]}>{FIELD_TEXT[field].label}</FieldLabel>
+                          {fieldControls[field]}
+                          <FieldDescription>{FIELD_TEXT[field].description}</FieldDescription>
+                        </Field>
                       ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                    </AdvancedFields>
+                  ) : null}
+                </>
               ) : null}
+            </div>
 
-              <div>
-                <Label htmlFor="provider-url">API 地址</Label>
-                <Input
-                  id="provider-url"
-                  className="mt-2 h-9"
-                  type={privateEndpoint(baseUrl) ? "password" : "text"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={hideBaseUrl ? "" : baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value || (privateEndpoint(savedBaseUrl) ? savedBaseUrl : ""))}
-                  placeholder={hideBaseUrl ? "已配置，留空不变" : defaultBaseUrlFor(protocol, region)}
-                  required={!hideBaseUrl}
-                />
-              </div>
+            {formError ? <p role="alert" className="text-body text-destructive wrap-anywhere">{formError}</p> : null}
 
-              {visibleFields.has("apiKey") ? (
-                <div>
-                  <Label htmlFor="provider-key">API 密钥</Label>
-                  <Input
-                    id="provider-key"
-                    className="mt-2 h-9"
-                    type="password"
-                    autoComplete="new-password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={edit?.config.hasApiKey ? "已配置，留空不变" : undefined}
-                  />
-                </div>
-              ) : null}
-
-              {visibleFields.has("apiVersion") ? (
-                <div>
-                  <Label htmlFor="provider-azure-version">Azure API 版本</Label>
-                  <Input
-                    id="provider-azure-version"
-                    className="mt-2 h-9"
-                    value={apiVersion}
-                    onChange={(e) => setApiVersion(e.target.value)}
-                  />
-                </div>
-              ) : null}
-
-              {visibleFields.has("deploymentId") ? (
-                <div>
-                  <Label htmlFor="provider-deployment">默认部署名称（可选）</Label>
-                  <Input
-                    id="provider-deployment"
-                    className="mt-2 h-9"
-                    value={deploymentId}
-                    onChange={(e) => setDeploymentId(e.target.value)}
-                  />
-                </div>
-              ) : null}
-
-              {visibleFields.has("anthropicVersion") ? (
-                <div>
-                  <Label htmlFor="provider-anthropic-version">Anthropic API 版本</Label>
-                  <Input
-                    id="provider-anthropic-version"
-                    className="mt-2 h-9"
-                    value={anthropicVersion}
-                    onChange={(e) => setAnthropicVersion(e.target.value)}
-                  />
-                </div>
-              ) : null}
-
-              {visibleFields.has("rerankBaseUrl") ? (
-                <div>
-                  <Label htmlFor="provider-rerank-url">重排序 API 地址（可选）</Label>
-                  <Input
-                    id="provider-rerank-url"
-                    className="mt-2 h-9"
-                    type={privateEndpoint(rerankBaseUrl) ? "password" : "text"}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={hideRerankUrl ? "已配置，留空不变" : undefined}
-                    value={hideRerankUrl ? "" : rerankBaseUrl}
-                    onChange={(e) => setRerankBaseUrl(e.target.value || (privateEndpoint(savedRerankUrl) ? savedRerankUrl : ""))}
-                  />
-                </div>
-              ) : null}
-
-              {isAgentSubscriptionProtocol(protocol) && edit ? (
-                <UpstreamAuthPanel
-                  protocol={edit.protocol}
-                  upstreamId={edit.id}
-                  authKind={
-                    edit.meta?.authKind ??
-                    protocols.find((p) => p.protocol === protocol)?.authKind
-                  }
-                  auth={edit.auth}
-                  onChanged={() => void refreshEdit()}
-                />
-              ) : null}
-
-              <div className="flex justify-end pt-2">
-                <Button
-                  className="h-9 px-3"
-                  disabled={busy || !name.trim()}
-                  onClick={() => void save()}
-                >
-                  {busy ? "保存中…" : edit ? "保存连接" : isAgentSubscriptionProtocol(protocol) ? "添加并继续登录" : "添加供应商"}
-                </Button>
-              </div>
-            </TabsContent>
-
-            {edit ? (
-              <TabsContent value="models" className="min-w-0 [overflow-wrap:anywhere]">
-                <UpstreamModelSetup key={edit.id} upstreamId={edit.id} protocol={edit.protocol} syncKey={syncKey} />
-              </TabsContent>
-            ) : null}
-          </Tabs>
-        </SheetContent>
-      </Sheet>
-    </div>
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>取消</Button>
+              <Button type="submit" disabled={!protocol || !name.trim()} loading={busy}>
+                {agentProtocol ? "添加并登录" : "添加供应商"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </PageShell>
   );
 }

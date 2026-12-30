@@ -33,8 +33,9 @@ func (h *Handler) workspaceDockerCreate(ctx context.Context, binding protocol.Bi
 	}
 	var request struct {
 		docker.RunSpec
-		Workspace protocol.Binding       `json:"workspace"`
-		Operation docker.CreateOperation `json:"operation"`
+		Workspace         protocol.Binding       `json:"workspace"`
+		Operation         docker.CreateOperation `json:"operation"`
+		WorkspaceSubpaths []string               `json:"workspaceSubpaths,omitempty"`
 	}
 	if err := decodeDockerCreate(raw, &request); err != nil {
 		return docker.ContainerInfo{}, err
@@ -63,6 +64,9 @@ func (h *Handler) workspaceDockerCreate(ctx context.Context, binding protocol.Bi
 	if len(request.Volumes) != 1 || request.Volumes[0] != mount {
 		return docker.ContainerInfo{}, fmt.Errorf("workspace create must mount its exact disk")
 	}
+	if len(request.WorkspaceSubpaths) > 0 && op.Purpose != "acp-adapter" {
+		return docker.ContainerInfo{}, fmt.Errorf("workspace subpaths are only for ACP adapters")
+	}
 	if err := docker.ValidateCreate(request.RunSpec, op); err != nil {
 		return docker.ContainerInfo{}, err
 	}
@@ -71,6 +75,14 @@ func (h *Handler) workspaceDockerCreate(ctx context.Context, binding protocol.Bi
 		return docker.ContainerInfo{}, err
 	}
 	defer guard.Close()
+	if len(request.WorkspaceSubpaths) > 0 {
+		// Validate under the pinned disk root, then mount only those subpaths.
+		volumes, err := scopedWorkspaceVolumes(ctx, guard.Root, mount, request.WorkspaceSubpaths)
+		if err != nil {
+			return docker.ContainerInfo{}, err
+		}
+		request.Volumes = volumes
+	}
 	if component != "" {
 		parent := guard.Root
 		for _, name := range []string{".zakura", "components", component} {

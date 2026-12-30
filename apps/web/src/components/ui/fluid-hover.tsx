@@ -16,7 +16,7 @@ import {
   type UseFluidHoverOptions,
   type UseFluidHoverReturn,
 } from "@/hooks/use-fluid-hover";
-import { FluidHoverHighlight } from "@/components/ui/fluid-hover-highlight";
+import { FluidHoverHighlight } from "@/components/fluid-hover-highlight";
 
 const FluidHoverContext = createContext<UseFluidHoverReturn | null>(null);
 const FluidHoverAllocContext = createContext<{ claim: () => number } | null>(null);

@@ -64,6 +64,11 @@ func (h *handler) authorizeAgentTool(ctx context.Context, tenant, agent, session
 				}
 			}
 			h.agentToolMu.Unlock()
+			if instanceID == "" {
+				// MCP Apps tools hidden from the model are absent from the
+				// catalog but still pass the same policy for app calls.
+				instanceID, local = h.mcpAppOnlyToolTarget(ctx, tenant, agent, a.SpaceID, name)
+			}
 		} else {
 			instanceID, local, _ = strings.Cut(name, ":")
 		}

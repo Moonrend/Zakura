@@ -16,7 +16,6 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import {
@@ -30,7 +29,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type CloudSession } from "@/lib/cloud-agent";
 import { chatSessionHref, shouldLetBrowserHandleClick } from "@/lib/nav";
-import { resolveSessionKindBadge, type SessionKindBadge } from "./chat-helpers";
+import { displaySessionTitle, resolveSessionKindBadge, type SessionKindBadge } from "./chat-helpers";
 import { PresenceAvatars } from "./presence-avatars";
 import type { PresenceLocation } from "@zakura/shared";
 
@@ -41,6 +40,8 @@ export interface ChatSessionRowProps {
   sessionId: string | null;
   /** 正在切换中的会话（乐观高亮 + spinner） */
   pendingSessionId: string | null;
+  /** The switch has taken long enough to show the row's spinner (short ones show none). */
+  pendingRevealed?: boolean;
   acpRuntimes: { id: string; label: string }[];
   projects: { slug: string; name: string }[];
   renamingId: string | null;
@@ -59,13 +60,6 @@ export interface ChatSessionRowProps {
   /** 侧栏当前所在项目；被钉住的会话可能属于别的项目 */
   listProject?: string | null;
 }
-
-const SESSION_INDICATOR_SPRING = {
-  type: "spring" as const,
-  stiffness: 500,
-  damping: 38,
-  mass: 0.7,
-};
 
 export function SessionKindPill({ badge }: { badge: SessionKindBadge }) {
   const Icon =
@@ -104,6 +98,7 @@ export function ChatSessionRow({
   agentId,
   sessionId,
   pendingSessionId,
+  pendingRevealed = false,
   acpRuntimes,
   projects,
   renamingId,
@@ -127,30 +122,17 @@ export function ChatSessionRow({
   return (
     <div
       aria-busy={s.id === pendingSessionId || undefined}
+      // The list draws one selection background that glides between rows (SelectionGlide).
+      data-selected-row={isActive || undefined}
       className={cn(
-        "group animate-rise relative flex items-center rounded-lg text-sm",
-        "transition-colors duration-150 ease-fluid",
+        "group relative flex items-center rounded-lg text-sm",
+        // Selection switches instantly; only the pointer's own hover eases in.
+        "hover:transition-colors hover:duration-150 hover:ease-fluid",
         isActive
           ? "text-foreground session-row-active"
           : "text-foreground/70 hover:text-foreground",
       )}
     >
-      {isActive && (
-        <>
-          <motion.span
-            layoutId="chat-active-session-bg"
-            transition={SESSION_INDICATOR_SPRING}
-            aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-lg bg-background shadow-[0_0_0_1px_var(--border)]"
-          />
-          <motion.span
-            layoutId="chat-active-session-bar"
-            transition={SESSION_INDICATOR_SPRING}
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-0 z-[1] h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-foreground/65"
-          />
-        </>
-      )}
       {renamingId === s.id ? (
         <Input
           autoFocus
@@ -164,7 +146,8 @@ export function ChatSessionRow({
             }
             if (e.key === "Escape") onRenamingIdChange(null);
           }}
-          className="mx-1 my-0.5 h-7 min-w-0 flex-1 px-2 text-base md:text-sm"
+          size="compact"
+          className="mx-1 my-0.5 min-w-0 flex-1 px-2 text-base md:text-sm"
         />
       ) : (
         <>
@@ -185,14 +168,14 @@ export function ChatSessionRow({
               onCloseNav();
             }}
           >
-            <span className="min-w-0 flex-1 truncate">{s.title}</span>
+            <span className="min-w-0 flex-1 truncate">{displaySessionTitle(s.title)}</span>
             {kindBadge ? <SessionKindPill badge={kindBadge} /> : null}
             {s.project && s.project !== listProject ? (
               <span className="max-w-[5.5rem] shrink-0 truncate text-[10px] text-muted-foreground">
                 {s.project}
               </span>
             ) : null}
-            {s.id === pendingSessionId ? (
+            {s.id === pendingSessionId && pendingRevealed ? (
               <Loader2
                 aria-label="加载中"
                 className="size-3 shrink-0 animate-spin text-muted-foreground"
@@ -232,7 +215,7 @@ export function ChatSessionRow({
                 onClick={() => {
                   // 等菜单把焦点还回去再切到输入框，否则立刻 blur 把重命名提交掉
                   const id = s.id;
-                  const title = s.title;
+                  const title = displaySessionTitle(s.title);
                   window.setTimeout(() => {
                     onRenamingIdChange(id);
                     onRenameValueChange(title);

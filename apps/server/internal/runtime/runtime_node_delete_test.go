@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -148,5 +149,40 @@ func TestRuntimeNodeDeletionPermission(t *testing.T) {
 	router.ServeHTTP(w, r.WithContext(httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", Role: "owner"})))
 	if w.Code != http.StatusOK {
 		t.Fatalf("offline node deletion failed: %d %s", w.Code, w.Body)
+	}
+}
+
+// Attached computers have their own runtime_node_id. Deleting their node used
+// to succeed and leave them pointing at a node that no longer exists.
+func TestRuntimeNodeDeletionRefusesAttachedComputers(t *testing.T) {
+	d := testDeps(t)
+	seedTenant(t, d, "tenant")
+	h := &handler{deps: d, store: NewStore(d)}
+	for _, statement := range []string{
+		`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES('node','tenant','Node','node','computer','offline','/fixture','before','before')`,
+		`INSERT INTO spaces(id,tenant_id,name,slug,created_at,updated_at) VALUES('space','tenant','Space','space','before','before')`,
+		`INSERT INTO computers(id,tenant_id,space_id,name,provider,role,runtime_node_id,created_at,updated_at) VALUES('laptop','tenant','space','Laptop','remote_agent','attached','node','before','before')`,
+	} {
+		if _, err := d.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := chi.NewRouter()
+	router.Delete("/runtime-nodes/{id}", h.deleteRuntimeNode)
+	call := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodDelete, "/runtime-nodes/node", nil)
+		router.ServeHTTP(w, r.WithContext(httpx.WithPrincipal(context.Background(), httpx.Principal{TenantID: "tenant", Role: "owner"})))
+		return w
+	}
+	w := call()
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"runtime_node_has_computers"`) {
+		t.Fatalf("node with attached computer: %d %s", w.Code, w.Body)
+	}
+	if _, err := d.DB.Exec(`DELETE FROM computers WHERE id='laptop'`); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(); w.Code != http.StatusOK {
+		t.Fatalf("node without computers: %d %s", w.Code, w.Body)
 	}
 }

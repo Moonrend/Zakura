@@ -1,23 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -27,20 +18,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
+import { EmptyState, ListGroup, ListRow } from "@/components/settings-shell";
 import { api } from "@/lib/api";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
@@ -64,6 +47,8 @@ type Props = {
   /** onboarding 只需选择对话模型；manage 可管理全部能力。 */
   variant?: "onboarding" | "manage";
   confirmLabel?: string;
+  /** The onboarding confirm button. Secondary by default, so it doesn't compete with the page's own primary action. */
+  confirmVariant?: "primary" | "secondary";
   onReady?: (model: UpstreamModelItem) => void | Promise<void>;
 };
 
@@ -108,6 +93,12 @@ function formatUnmatchedModels(models?: SyncResult["unmatchedModels"]): string |
     .join("、")}`;
 }
 
+function modelLabel(model: UpstreamModelItem) {
+  return model.displayName && model.displayName !== model.nativeModel
+    ? `${model.displayName}（${model.nativeModel}）`
+    : model.nativeModel;
+}
+
 export function UpstreamModelSetup({
   upstreamId,
   protocol,
@@ -115,6 +106,7 @@ export function UpstreamModelSetup({
   syncKey = 0,
   variant = "manage",
   confirmLabel = "使用所选模型",
+  confirmVariant = "secondary",
   onReady,
 }: Props) {
   const { confirm } = useConfirmDialog();
@@ -247,9 +239,10 @@ export function UpstreamModelSetup({
       setSelectedRemoteIds(new Set());
       setPickerSearch("");
       setCollapsedGroups(new Set());
-      setPickerOpen(true);
       if (result.message) setSyncMessage(result.message);
-      if ((result.models ?? []).length === 0) setManualOpen(true);
+      // 供应商什么都没返回时直接手动添加，两个对话框不叠开。
+      if (discovered.length === 0) setManualOpen(true);
+      else setPickerOpen(true);
     } catch (error) {
       setSyncMessage(error instanceof Error ? error.message : String(error));
       setManualOpen(true);
@@ -272,7 +265,6 @@ export function UpstreamModelSetup({
       setPickerOpen(false);
       await load();
       if (unmatchedText) toast.message(unmatchedText);
-      toast.success(`已添加 ${result.synced} 个模型`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -314,7 +306,6 @@ export function UpstreamModelSetup({
       setManualOpen(false);
       setSelectedId(created.capability === "chat" ? created.id : selectedId);
       await load();
-      toast.success("模型已添加");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -345,11 +336,10 @@ export function UpstreamModelSetup({
     setSaving(true);
     try {
       const ids = items.map(model => model.id);
-      const result = await api<{ deleted: number }>("/api/upstream-models/batch-delete", { method: "POST", json: { ids, upstreamId } });
+      await api<{ deleted: number }>("/api/upstream-models/batch-delete", { method: "POST", json: { ids, upstreamId } });
       ++modelRequestId.current;
       const deleted = new Set(ids);
       applyModels(modelsRef.current.filter(model => !deleted.has(model.id)));
-      toast.success(`已删除 ${result.deleted} 个模型`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -357,313 +347,376 @@ export function UpstreamModelSetup({
     }
   }
 
+  function toggleMarked(id: string, checked: boolean) {
+    setMarked((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function submitManual(event: FormEvent) {
+    event.preventDefault();
+    if (saving || !nativeModel.trim()) return;
+    void addManualModel();
+  }
+
+  const allMarked = matchingModels.length > 0 && marked.size === matchingModels.length;
+  const manage = variant === "manage";
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">
-            {evaluationOnly ? "评估模型" : variant === "onboarding" ? "选择对话模型" : "模型"}
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {evaluationOnly ? "Jev 用于工具审批，不用于对话。" : variant === "onboarding"
-              ? "已自动读取提供商中的可用模型。选择一个作为默认模型。"
-              : "从上游自动解析模型；不支持模型列表的服务也可手动添加。"}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {!evaluationOnly ? <Button
-            size="sm"
-            variant="outline"
-            disabled={syncing || loading || saving}
-            onClick={() => void fetchRemoteModels()}
-          >
-            <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
-            {syncing ? "正在解析" : "从供应商导入"}
-          </Button> : null}
-          <Button size="sm" variant="outline" disabled={saving} onClick={() => setManualOpen(true)}>
-            <Plus className="size-3.5" />
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="min-w-0">
+        <p className="text-subtitle font-medium">
+          {evaluationOnly ? "评估模型" : variant === "onboarding" ? "选择对话模型" : "模型"}
+        </p>
+        <p className="mt-0.5 text-caption text-pretty text-muted-foreground">
+          {evaluationOnly ? "Jev 用于工具审批，不用于对话。" : variant === "onboarding"
+            ? "已自动读取提供商中的可用模型。选择一个作为默认模型。"
+            : "从上游自动解析模型；不支持模型列表的服务也可手动添加。"}
+        </p>
+      </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {manage && visibleModels.length > 0 ? (
+          <Input
+            size="compact"
+            className="min-w-40 flex-1 sm:max-w-64"
+            disabled={saving}
+            aria-label="搜索已添加模型"
+            placeholder="搜索模型 ID、名称或能力"
+            value={modelQuery}
+            onChange={(event) => { setModelQuery(event.target.value); setMarked(new Set()); }}
+          />
+        ) : null}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!evaluationOnly ? (
+            <Button
+              size="compact"
+              variant="secondary"
+              leadingIcon={RefreshCw}
+              loading={syncing}
+              disabled={loading || saving}
+              onClick={() => void fetchRemoteModels()}
+            >
+              从供应商导入
+            </Button>
+          ) : null}
+          <Button size="compact" variant="secondary" leadingIcon={Plus} disabled={saving} onClick={() => setManualOpen(true)}>
             手动添加
           </Button>
         </div>
       </div>
 
       {syncing ? (
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-3 text-xs text-muted-foreground" role="status">
-          <Loader2 className="size-3.5 animate-spin" />
-          正在连接提供商并解析模型…
-        </div>
+        <p className="text-caption text-muted-foreground" role="status">正在连接提供商并解析模型…</p>
       ) : syncMessage ? (
-        <p className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-          {syncMessage}
-        </p>
+        <p className="text-caption text-pretty text-muted-foreground wrap-anywhere">{syncMessage}</p>
       ) : null}
 
-      <Dialog open={manualOpen} onOpenChange={setManualOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>手动添加模型</DialogTitle>
-            <DialogDescription className="sr-only">
-              填写模型 ID、规范名与能力类型以手动添加上游模型
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3.5">
-            <div className="space-y-1.5">
-              <Label htmlFor={`native-model-${upstreamId}`}>模型 ID</Label>
-              <Input
-                id={`native-model-${upstreamId}`}
-                value={nativeModel}
-                onChange={(event) => setNativeModel(event.target.value)}
-                placeholder="例如 claude-sonnet-4-20250514"
-              />
-            </div>
-            {variant === "manage" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor={`canonical-model-${upstreamId}`}>规范名（可选）</Label>
-                  <Input
-                    id={`canonical-model-${upstreamId}`}
-                    value={canonicalModel}
-                    onChange={(event) => setCanonicalModel(event.target.value)}
-                    placeholder="自动匹配"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={`capability-model-${upstreamId}`}>能力</Label>
-                  <Select
-                    value={evaluationOnly ? "evaluation" : capability}
-                    onValueChange={(value) => value && setCapability(value)}
-                    items={capabilityItems}
-                  >
-                    <SelectTrigger id={`capability-model-${upstreamId}`} className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {capabilityItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            ) : null}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setManualOpen(false)}>
-              取消
-            </Button>
-            <Button disabled={saving || !nativeModel.trim()} onClick={() => void addManualModel()}>
-              {saving ? <Loader2 className="animate-spin" /> : null}
-              添加
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       {loading && !syncing ? (
-        <div className="flex items-center gap-2 py-5 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" />
-          加载模型…
-        </div>
+        <ModelRowsSkeleton />
       ) : visibleModels.length > 0 ? (
-        variant === "manage" ? (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Input className="w-full sm:max-w-64" disabled={saving} aria-label="搜索已添加模型" placeholder="搜索模型 ID、名称或能力" value={modelQuery} onChange={event => {setModelQuery(event.target.value); setMarked(new Set());}} />
-              <Button size="sm" variant="outline" disabled={saving || !matchingModels.length} onClick={() => setMarked(marked.size === matchingModels.length ? new Set() : new Set(matchingModels.map(model => model.id)))}>{marked.size > 0 && marked.size === matchingModels.length ? "取消全选" : `全选当前结果（${matchingModels.length}）`}</Button>
-              {marked.size > 0 && <Button size="sm" variant="destructive" disabled={saving} onClick={() => void removeModels(matchingModels.filter(model => marked.has(model.id)))}><Trash2 />删除已选（{marked.size}）</Button>}
+        manage ? (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-h-7 flex-wrap items-center justify-between gap-2 px-4">
+              <Field orientation="horizontal" className="w-auto">
+                <Checkbox
+                  id={`mark-all-${upstreamId}`}
+                  checked={allMarked}
+                  indeterminate={marked.size > 0 && !allMarked}
+                  disabled={saving || !matchingModels.length}
+                  onCheckedChange={() => setMarked(allMarked ? new Set() : new Set(matchingModels.map(model => model.id)))}
+                />
+                <FieldLabel htmlFor={`mark-all-${upstreamId}`} className="text-caption text-muted-foreground">
+                  全选当前结果（{matchingModels.length}）
+                </FieldLabel>
+              </Field>
+              {marked.size > 0 ? (
+                <Button
+                  size="compact"
+                  variant="destructive"
+                  leadingIcon={Trash2}
+                  disabled={saving}
+                  onClick={() => void removeModels(matchingModels.filter(model => marked.has(model.id)))}
+                >
+                  删除已选（{marked.size}）
+                </Button>
+              ) : null}
             </div>
-            <div className="flex max-h-80 flex-wrap gap-2 overflow-y-auto py-1" aria-label="已添加模型">
-              {matchingModels.map(model => (
-                <div key={model.id} className={cn("inline-flex max-w-full items-center rounded-full border px-2 text-xs", marked.has(model.id) && "border-primary bg-muted")}>
-                  <Label
-                    title={[model.displayName, model.nativeModel, CAPABILITY_LABEL[model.capability]].filter(Boolean).join(" · ")}
-                    className="min-w-0 cursor-pointer gap-1.5 py-1.5 text-xs font-normal has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50"
-                  >
+            <ListGroup aria-label="已添加模型">
+              {matchingModels.length ? matchingModels.map(model => (
+                <ListRow
+                  key={model.id}
+                  leading={
                     <Checkbox
                       checked={marked.has(model.id)}
                       disabled={saving}
                       aria-label={`选择 ${model.nativeModel}`}
-                      className="size-3.5 after:-inset-1.5"
-                      onCheckedChange={(checked) => setMarked((current) => {
-                        const next = new Set(current);
-                        if (checked) next.add(model.id);
-                        else next.delete(model.id);
-                        return next;
-                      })}
+                      onCheckedChange={(checked) => toggleMarked(model.id, checked)}
                     />
-                    <span className="truncate">{model.nativeModel}</span>
-                  </Label>
-                  <button type="button" disabled={saving} className="ml-1 rounded-full p-1 hover:bg-muted hover:text-destructive" aria-label={`删除 ${model.nativeModel}`} onClick={() => void removeModels([model])}><X className="size-3.5" /></button>
-                </div>
-              ))}
-              {!matchingModels.length && <p className="text-sm text-muted-foreground">没有匹配的模型</p>}
-            </div>
+                  }
+                  title={model.nativeModel}
+                  description={model.displayName && model.displayName !== model.nativeModel ? model.displayName : undefined}
+                  meta={CAPABILITY_LABEL[model.capability] ?? model.capability}
+                  actions={
+                    <Tooltip content="删除">
+                      <Button
+                        variant="ghost"
+                        size="icon-compact"
+                        disabled={saving}
+                        aria-label={`删除 ${model.nativeModel}`}
+                        onClick={() => void removeModels([model])}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </Tooltip>
+                  }
+                />
+              )) : (
+                <EmptyState title="没有匹配的模型" />
+              )}
+            </ListGroup>
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {visibleModels.map(model => <button type="button" key={model.id} aria-pressed={selectedId === model.id} className={cn("flex items-center gap-2 rounded-full border px-3 py-1", selectedId === model.id && "border-primary bg-muted")} onClick={() => setSelectedId(model.id)}>{selectedId === model.id && <Check className="size-3" />}<ModelName model={model} /></button>)}
+          <div className="max-h-80 min-w-0 overflow-y-auto rounded-xl border border-border bg-card p-1">
+            <RadioGroup
+              aria-label="对话模型"
+              value={selectedId ?? undefined}
+              onValueChange={(value) => setSelectedId(value)}
+            >
+              {visibleModels.map((model, index) => (
+                <RadioItem key={model.id} index={index} value={model.id} label={modelLabel(model)} />
+              ))}
+            </RadioGroup>
           </div>
         )
       ) : !syncing ? (
-        <div className="rounded-lg border border-dashed px-4 py-8 text-center">
-          <p className="text-sm text-muted-foreground">没有解析到可用模型</p>
-          <Button className="mt-3" size="sm" variant="outline" onClick={() => setManualOpen(true)}>
-            手动添加模型
-          </Button>
+        <div className="rounded-xl border border-border bg-card">
+          <EmptyState
+            title="没有解析到可用模型"
+            description="可以手动填写模型 ID 添加。"
+            action={
+              <Button size="compact" variant="secondary" leadingIcon={Plus} onClick={() => setManualOpen(true)}>
+                手动添加
+              </Button>
+            }
+          />
         </div>
       ) : null}
 
       {variant === "onboarding" && visibleModels.length > 0 ? (
-        <Button className="w-full" disabled={!selectedId || saving} onClick={() => void chooseDefault()}>
-          {saving ? <Loader2 className="animate-spin" /> : null}
-          {saving ? "正在保存…" : confirmLabel}
+        <Button className="w-full" variant={confirmVariant} loading={saving} disabled={!selectedId} onClick={() => void chooseDefault()}>
+          {confirmLabel}
         </Button>
       ) : null}
 
-      <Sheet open={pickerOpen} onOpenChange={setPickerOpen}>
-        <SheetContent
-          side="right"
-          className="w-full gap-0 overflow-hidden p-0 sm:max-w-xl"
-        >
-          <SheetHeader className="pr-12">
-            <SheetTitle className="flex items-center gap-2">
-              选择要添加的模型
-              <Badge variant="secondary">{remoteModels.length.toLocaleString()} 个</Badge>
-            </SheetTitle>
-            <SheetDescription>
-              选择要导入此供应商的模型。{alreadyAdded > 0 && `已跳过 ${alreadyAdded} 个已添加的模型。`}
-            </SheetDescription>
-          </SheetHeader>
-
-          <div className="px-4 pb-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={pickerSearch}
-                onChange={(event) => setPickerSearch(event.target.value)}
-                placeholder="搜索模型名或提供商…"
-                className="pl-9 pr-9"
-                autoFocus
-              />
-              {pickerSearch ? (
-                <button
-                  type="button"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  onClick={() => setPickerSearch("")}
-                  aria-label="清除搜索"
-                >
-                  <X className="size-3.5" />
-                </button>
+      <Dialog open={manualOpen} onOpenChange={setManualOpen}>
+        <DialogContent>
+          <form onSubmit={submitManual}>
+            <DialogHeader>
+              <DialogTitle>手动添加模型</DialogTitle>
+              <DialogDescription className="sr-only">
+                填写模型 ID、规范名与能力类型以手动添加上游模型
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel htmlFor={`native-model-${upstreamId}`}>模型 ID</FieldLabel>
+                <Input
+                  id={`native-model-${upstreamId}`}
+                  value={nativeModel}
+                  autoFocus
+                  onChange={(event) => setNativeModel(event.target.value)}
+                  placeholder="例如 claude-sonnet-4-20250514"
+                />
+              </Field>
+              {manage ? (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor={`canonical-model-${upstreamId}`}>规范名（可选）</FieldLabel>
+                    <Input
+                      id={`canonical-model-${upstreamId}`}
+                      value={canonicalModel}
+                      onChange={(event) => setCanonicalModel(event.target.value)}
+                      placeholder="自动匹配"
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`capability-model-${upstreamId}`}>能力</FieldLabel>
+                    <Select
+                      value={evaluationOnly ? "evaluation" : capability}
+                      onValueChange={(value) => value && setCapability(value)}
+                    >
+                      <SelectTrigger id={`capability-model-${upstreamId}`} placeholder="选择能力" />
+                      <SelectContent>
+                        {capabilityItems.map((item, index) => (
+                          <SelectItem key={item.value} index={index} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
               ) : null}
             </div>
-            <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-              <span>显示 {filteredRemoteModels.length.toLocaleString()} 个模型</span>
-              <span className="font-medium text-foreground">
-                当前显示已选 {selectedVisibleCount.toLocaleString()} 个
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setManualOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" loading={saving} disabled={!nativeModel.trim()}>
+                添加模型
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+        <DialogContent size="lg">
+          <DialogHeader className="pr-8">
+            <DialogTitle>选择要添加的模型</DialogTitle>
+            <DialogDescription>
+              供应商提供 {remoteModels.length.toLocaleString()} 个可添加的模型。
+              {alreadyAdded > 0 && `已跳过 ${alreadyAdded} 个已添加的模型。`}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex min-w-0 flex-col gap-3">
+            <Input
+              type="search"
+              value={pickerSearch}
+              onChange={(event) => setPickerSearch(event.target.value)}
+              placeholder="搜索模型名或提供商…"
+              aria-label="搜索模型"
+              autoFocus
+            />
+            <div className="flex min-h-7 flex-wrap items-center justify-between gap-2 text-caption text-muted-foreground">
+              <span>
+                显示 {filteredRemoteModels.length.toLocaleString()} 个，已选 {selectedVisibleCount.toLocaleString()} 个
                 {selectedVisibleCount !== selectedRemoteCount
-                  ? ` · 共已选 ${selectedRemoteCount.toLocaleString()} 个`
+                  ? `，共已选 ${selectedRemoteCount.toLocaleString()} 个`
                   : ""}
               </span>
+              {selectedRemoteCount > 0 ? (
+                <Button size="compact" variant="ghost" onClick={() => setSelectedRemoteIds(new Set())}>
+                  清空选择
+                </Button>
+              ) : null}
             </div>
-          </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {modelGroups.length > 0 ? (
-              <div className="space-y-2">
-                {modelGroups.map((group) => {
-                  const collapsed = collapsedGroups.has(group.key);
-                  const selectedCount = group.models.filter((model) => selectedRemoteIds.has(model.id)).length;
-                  const allSelected = selectedCount === group.models.length;
-                  return (
-                    <section key={group.key} className="rounded-xl bg-surface-2 p-1">
-                      <div className="flex items-center gap-2 px-3 py-1">
-                        <button
-                          type="button"
-                          className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() => setCollapsedGroups((current) => {
-                            const next = new Set(current);
-                            if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
-                            return next;
-                          })}
-                          aria-expanded={!collapsed}
-                        >
-                          {collapsed ? <ChevronRight className="size-4 text-muted-foreground" /> : <ChevronDown className="size-4 text-muted-foreground" />}
-                          <span className="truncate text-sm font-semibold">{group.label}</span>
-                          <span className="text-xs text-muted-foreground">{group.models.length}</span>
-                        </button>
-                        <Checkbox
-                          checked={allSelected}
-                          indeterminate={selectedCount > 0 && !allSelected}
-                          onCheckedChange={(checked) => setSelectedInScope(group.models, checked)}
-                          aria-label={`选择当前显示的 ${group.label} 模型${selectedCount > 0 && !allSelected ? "（部分已选）" : ""}`}
-                        />
-                        <span className="sr-only">选择整组</span>
-                      </div>
-                      {!collapsed ? (
-                        <div className="space-y-1">
-                          {group.models.map((model) => {
-                            const checked = selectedRemoteIds.has(model.id);
-                            return (
-                              <label key={model.id} className={cn("flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-hover active:bg-selected", checked && "bg-selected")}>
-                                <Checkbox
-                                  checked={checked}
-                                  onCheckedChange={(value) => setSelectedRemoteIds((current) => {
-                                    const next = new Set(current);
-                                    if (value) next.add(model.id); else next.delete(model.id);
-                                    return next;
-                                  })}
-                                  aria-label={`选择 ${model.name || model.id}`}
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="block truncate text-sm">{model.name || model.id}</span>
-                                  <code className="mt-0.5 block truncate text-[11px] text-muted-foreground">{model.id}</code>
-                                </span>
-                              </label>
-                            );
-                          })}
+            <div className="-mx-2 max-h-[60dvh] min-h-0 overflow-y-auto px-2">
+              {modelGroups.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  {modelGroups.map((group) => {
+                    const collapsed = collapsedGroups.has(group.key);
+                    const selectedCount = group.models.filter((model) => selectedRemoteIds.has(model.id)).length;
+                    const allSelected = selectedCount === group.models.length;
+                    return (
+                      <section key={group.key} className="flex flex-col">
+                        <div className="flex min-h-9 items-center gap-2 border-b border-border px-2">
+                          <button
+                            type="button"
+                            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-[4px] text-left outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]"
+                            onClick={() => setCollapsedGroups((current) => {
+                              const next = new Set(current);
+                              if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
+                              return next;
+                            })}
+                            aria-expanded={!collapsed}
+                          >
+                            {collapsed
+                              ? <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                              : <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+                            <span className="truncate text-body font-medium">{group.label}</span>
+                            <span className="text-caption text-muted-foreground">{group.models.length}</span>
+                          </button>
+                          <Checkbox
+                            checked={allSelected}
+                            indeterminate={selectedCount > 0 && !allSelected}
+                            onCheckedChange={(checked) => setSelectedInScope(group.models, checked)}
+                            aria-label={`选择当前显示的 ${group.label} 模型${selectedCount > 0 && !allSelected ? "（部分已选）" : ""}`}
+                          />
                         </div>
-                      ) : null}
-                    </section>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="rounded-lg border border-dashed px-4 py-10 text-center">
-                <p className="text-sm font-medium">{pickerSearch ? "没有匹配的模型" : alreadyAdded ? "可发现的模型均已添加" : "供应商没有返回模型"}</p>
-              </div>
-            )}
+                        {!collapsed ? (
+                          <div className="flex flex-col py-1">
+                            {group.models.map((model) => {
+                              const checked = selectedRemoteIds.has(model.id);
+                              return (
+                                <label
+                                  key={model.id}
+                                  className={cn(
+                                    "flex min-h-11 cursor-pointer items-center gap-3 rounded-[4px] px-2 py-1.5 hover:bg-hover",
+                                    checked && "bg-selected",
+                                  )}
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(value) => setSelectedRemoteIds((current) => {
+                                      const next = new Set(current);
+                                      if (value) next.add(model.id); else next.delete(model.id);
+                                      return next;
+                                    })}
+                                    aria-label={`选择 ${model.name || model.id}`}
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-body">{model.name || model.id}</span>
+                                    {model.name && model.name !== model.id ? (
+                                      <span className="block truncate text-caption text-muted-foreground">{model.id}</span>
+                                    ) : null}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : (
+                <EmptyState
+                  className="px-0"
+                  title={pickerSearch ? "没有匹配的模型" : alreadyAdded ? "可发现的模型均已添加" : "供应商没有返回模型"}
+                />
+              )}
+            </div>
           </div>
 
-          <SheetFooter className="bg-background sm:flex-row sm:items-center sm:justify-between">
-            <Button variant="ghost" onClick={() => setSelectedRemoteIds(new Set())} disabled={selectedRemoteCount === 0}>
-              清空选择
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setPickerOpen(false)}>取消</Button>
+            <Button loading={saving} disabled={!selectedRemoteCount} onClick={() => void confirmRemoteModels()}>
+              {selectedRemoteCount > 0 ? `添加 ${selectedRemoteCount.toLocaleString()} 个模型` : "添加模型"}
             </Button>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setPickerOpen(false)}>取消</Button>
-              <Button disabled={saving || !selectedRemoteCount} onClick={() => void confirmRemoteModels()}>
-                {saving ? <Loader2 className="animate-spin" /> : null}
-                确定添加{selectedRemoteCount > 0 ? `（${selectedRemoteCount}）` : ""}
-              </Button>
-            </div>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
-function ModelName({ model }: { model: UpstreamModelItem }) {
+function ModelRowsSkeleton() {
+  // 加载很快时不闪一下占位。
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 300);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
-    <span className="min-w-0 flex-1">
-      <span className="block truncate text-sm font-medium">
-        {model.displayName || model.nativeModel}
-      </span>
-      <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
-        <code className="truncate text-[11px] text-muted-foreground">{model.nativeModel}</code>
-        <Badge variant="outline">{CAPABILITY_LABEL[model.capability] ?? model.capability}</Badge>
-      </span>
-    </span>
+    <div
+      aria-busy="true"
+      aria-label="加载模型"
+      className={cn("flex flex-col gap-0.5 rounded-xl border border-border bg-card p-1", !visible && "invisible")}
+    >
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex min-h-11 items-center gap-3 px-3 py-2">
+          <span className="size-4 shrink-0 rounded-[4px] bg-hover" />
+          <span className="h-3 w-48 max-w-[60%] rounded-[4px] bg-hover" />
+          <span className="ml-auto h-3 w-10 rounded-[4px] bg-hover" />
+        </div>
+      ))}
+    </div>
   );
 }

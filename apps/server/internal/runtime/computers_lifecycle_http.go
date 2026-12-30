@@ -135,29 +135,36 @@ func (h *handler) computerLifecycleScope(w http.ResponseWriter, r *http.Request)
 	// The server computer is the Space workspace; its container follows the
 	// workspace lifecycle, never a provider runtime.
 	if c.IsServer() {
-		httpx.Error(w, http.StatusConflict, computers.ErrServerComputerManaged.Error())
+		writeComputerError(w, http.StatusConflict, computers.CodeServerManaged, computers.ErrServerComputerManaged.Error(), nil)
 		return computers.Computer{}, false
 	}
 	// Adapters without a registered provider stay unavailable rather than
 	// failing at dispatch.
 	if !computerLifecycleAdapterAvailable(c.Provider) {
-		httpx.Error(w, http.StatusNotImplemented, "computer lifecycle adapter is unavailable")
+		writeComputerError(w, http.StatusNotImplemented, computers.CodeUnavailable, "computer lifecycle adapter is unavailable", nil)
 		return computers.Computer{}, false
 	}
 	return c, true
 }
 func computerLifecycleError(w http.ResponseWriter, err error) {
+	computerLifecycleErrorWith(w, err, nil)
+}
+
+// computerLifecycleErrorWith answers with a stable code. runtime, when known,
+// tells the client which runtime the failure is about.
+func computerLifecycleErrorWith(w http.ResponseWriter, err error, runtime *computerRuntimeResponse) {
+	code := computers.ErrorCode(err)
 	switch {
 	case errors.Is(err, computers.ErrProviderUnavailable):
-		httpx.Error(w, 503, "computer provider unavailable")
+		writeComputerError(w, 503, code, "computer provider unavailable", runtime)
 	case errors.Is(err, computers.ErrCreationUncertain):
-		httpx.Error(w, 409, "computer creation outcome uncertain; reconcile the same runtime before any further action")
-	case errors.Is(err, computers.ErrTransitionConflict), errors.Is(err, computers.ErrApprovalRequired), errors.Is(err, computers.ErrRuntimeEnded), errors.Is(err, computers.ErrReplaceUnavailable), errors.Is(err, computers.ErrServerComputerManaged):
-		httpx.Error(w, 409, err.Error())
+		writeComputerError(w, 409, code, "computer creation outcome uncertain; reconcile the same runtime before any further action", runtime)
+	case errors.Is(err, computers.ErrOwnerDeleting), errors.Is(err, computers.ErrCreationInProgress), errors.Is(err, computers.ErrTransitionConflict), errors.Is(err, computers.ErrApprovalRequired), errors.Is(err, computers.ErrRuntimeEnded), errors.Is(err, computers.ErrReplaceUnavailable), errors.Is(err, computers.ErrServerComputerManaged):
+		writeComputerError(w, 409, code, err.Error(), runtime)
 	case errors.Is(err, sql.ErrNoRows):
-		httpx.Error(w, 404, "computer runtime not found")
+		writeComputerError(w, 404, computers.CodeStateChanged, "computer runtime not found", runtime)
 	default:
-		httpx.Error(w, 500, "computer lifecycle operation failed")
+		writeComputerError(w, 500, "", "computer lifecycle operation failed", runtime)
 	}
 }
 func (h *handler) reserveComputerRuntime(w http.ResponseWriter, r *http.Request) {
@@ -175,10 +182,33 @@ func (h *handler) reserveComputerRuntime(w http.ResponseWriter, r *http.Request)
 	}
 	result, err := h.computerStore().ReserveRuntime(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"), computerIDParam(r), session, time.Now())
 	if err != nil {
+		// An ended runtime is returned with the error so the client can offer
+		// an explicit replacement of exactly that runtime.
+		if errors.Is(err, computers.ErrRuntimeEnded) && result.ID != "" {
+			ended := h.publicComputerRuntime(r.Context(), result)
+			computerLifecycleErrorWith(w, err, &ended)
+			return
+		}
 		computerLifecycleError(w, err)
 		return
 	}
+	result = h.reconcileUncertainCreation(r.Context(), result)
 	httpx.JSON(w, 200, h.publicComputerRuntime(r.Context(), result))
+}
+
+// reconcileUncertainCreation settles an approved creation left in creating or
+// unknown (a crash, a timeout, a lost response) with one read-only provider
+// lookup of the same operation. It never creates; when the instance is not
+// observed the runtime is returned unchanged for explicit reconciliation.
+func (h *handler) reconcileUncertainCreation(ctx context.Context, rt computers.Runtime) computers.Runtime {
+	if rt.State != computers.Creating && rt.State != computers.Unknown {
+		return rt
+	}
+	target := computers.Target{TenantID: rt.TenantID, SpaceID: rt.SpaceID, ComputerID: rt.ComputerID, RuntimeID: rt.ID, Incarnation: rt.Incarnation}
+	if settled, err := h.computerProvisioner().ReconcileCreation(ctx, target); err == nil {
+		return settled
+	}
+	return rt
 }
 func (h *handler) computerRuntimeTarget(r *http.Request, incarnation string) computers.Target {
 	return computers.Target{TenantID: principal(r).TenantID, SpaceID: chi.URLParam(r, "id"), ComputerID: computerIDParam(r), RuntimeID: chi.URLParam(r, "rid"), Incarnation: incarnation}
@@ -221,7 +251,8 @@ func (h *handler) mutateComputerRuntime(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if stored.CreateOperationID != in.Operation {
-		computerLifecycleError(w, computers.ErrTransitionConflict)
+		current := h.publicComputerRuntime(r.Context(), stored)
+		computerLifecycleErrorWith(w, computers.ErrTransitionConflict, &current)
 		return
 	}
 	provisioner := h.computerProvisioner()
@@ -236,8 +267,18 @@ func (h *handler) mutateComputerRuntime(w http.ResponseWriter, r *http.Request, 
 	} else {
 		result, err = provisioner.ReconcileCreation(r.Context(), target)
 	}
+	// A repeated approval of a creation that is still running is accepted: the
+	// client sees the creating runtime and keeps polling, nothing is created twice.
+	if approve && errors.Is(err, computers.ErrCreationInProgress) {
+		err = nil
+	}
 	if err != nil {
-		computerLifecycleError(w, err)
+		current := h.publicComputerRuntime(r.Context(), result)
+		if result.ID == "" {
+			computerLifecycleError(w, err)
+			return
+		}
+		computerLifecycleErrorWith(w, err, &current)
 		return
 	}
 	httpx.JSON(w, 200, h.publicComputerRuntime(r.Context(), result))
@@ -282,7 +323,8 @@ func (h *handler) replaceComputerRuntime(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if stored.CreateOperationID != in.Operation {
-		computerLifecycleError(w, computers.ErrTransitionConflict)
+		current := h.publicComputerRuntime(r.Context(), stored)
+		computerLifecycleErrorWith(w, computers.ErrTransitionConflict, &current)
 		return
 	}
 	result, err := h.computerProvisioner().PrepareReplacement(r.Context(), target, principal(r).UserID)

@@ -2,23 +2,32 @@
 
 import { safeConnectionText } from "@/lib/connection-text";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
-import { Cloud, ExternalLink, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAutoSave } from "@/hooks/use-auto-save";
 import {
+  EmptyState,
+  ListGroup,
+  ListRow,
+  SettingsLoadError,
+  SettingsRow,
   SettingsSaveIndicator,
+  SettingsSection,
 } from "@/components/settings-shell";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { PageLoading } from "@/components/ui/progress-linear";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
+import { MenuItem } from "@/components/ui/menu-item";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -27,7 +36,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 
 type ExtraField = {
@@ -146,6 +154,17 @@ function managedFor(
 
 const ZAKURA_AUTO_NAME = "Zakura 自动";
 
+/** Services whose endpoint can be overridden even though they don't require one. */
+const OPTIONAL_BASE_URL = new Set([
+  "searxng",
+  "sogou",
+  "yandex",
+  "firecrawl",
+  "crawl4ai",
+  "jina-reader",
+  "cloudflare-markdown",
+]);
+
 function isZakuraAutoOnly(slots: SlotPublic[] | undefined): boolean {
   const list = slots ?? [];
   return list.length > 0 && list.every((s) => s.usePlatform);
@@ -191,6 +210,8 @@ export function GlobalWebPanel({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKind, setPickerKind] = useState<"search" | "fetch">("search");
   const [editRow, setEditRow] = useState<FlatRow | null>(null);
+  // The editor opened right after picking a provider keeps the 添加 title.
+  const [addingFromPicker, setAddingFromPicker] = useState(false);
 
   const multiTenant = platformDefaults?.multiTenant === true;
 
@@ -349,7 +370,13 @@ export function GlobalWebPanel({
 
   function openPicker(kind: "search" | "fetch") {
     setPickerKind(kind);
+    setAddingFromPicker(false);
     setPickerOpen(true);
+  }
+
+  function openEditor(row: FlatRow) {
+    setAddingFromPicker(false);
+    setEditRow(row);
   }
 
   function addSlot(
@@ -420,10 +447,6 @@ export function GlobalWebPanel({
           serviceId,
         ),
       });
-    } else {
-      toast.success(
-        opts.usePlatform ? "已添加 Zakura 自动" : `已添加 ${meta.name}`,
-      );
     }
   }
 
@@ -532,6 +555,11 @@ export function GlobalWebPanel({
     setEditRow(null);
   }
 
+  function closeDialog() {
+    if (editRow) closeEditor();
+    setPickerOpen(false);
+  }
+
   const pickerCatalog = useMemo((): PickerItem[] => {
     const mapKind = pickerKind === "search" ? "search-engine" : "fetch-backend";
     const platformForKind = managed.filter((m) => m.mapsTo.kind === mapKind);
@@ -553,6 +581,7 @@ export function GlobalWebPanel({
   }, [pickerKind, engines, backends, managed]);
 
   function onPickItem(item: PickerItem) {
+    setAddingFromPicker(true);
     if (item.type === "zakura-auto") {
       addSlot(item.kind, item.serviceId, {
         usePlatform: true,
@@ -564,310 +593,312 @@ export function GlobalWebPanel({
     addSlot(item.kind, item.meta.id, { usePlatform: false, openEditor: true });
   }
 
-  if (loadError) return (
-    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-      {loadError}
-      <Button variant="outline" size="sm" onClick={() => void load()}>重试</Button>
-    </div>
-  );
+  const kindLabel = (kind: "search" | "fetch") => (kind === "search" ? "搜索" : "抓取");
+  const dialogKind = editRow?.kind ?? pickerKind;
+  const indicator = <SettingsSaveIndicator status={status} error={error && safeConnectionText(error)} />;
+
+  if (loadError) {
+    return <SettingsLoadError label="网页检索" error={loadError} onRetry={() => void load()} />;
+  }
+
+  if (!loaded) {
+    return (
+      <div className="flex flex-col gap-8" aria-label="正在加载网页检索">
+        {["搜索引擎", "网页抓取"].map((title) => (
+          <SettingsSection key={title} title={title} plain>
+            <div className="flex flex-col gap-0.5 rounded-xl border border-border bg-card p-1">
+              {[0, 1].map((i) => (
+                <div key={i} className="flex min-h-11 items-center gap-3 px-3 py-2">
+                  <div className="h-4 w-36 rounded-[4px] bg-hover" />
+                  <div className="ml-auto h-3 w-16 rounded-[4px] bg-hover" />
+                </div>
+              ))}
+            </div>
+          </SettingsSection>
+        ))}
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      {loaded && (status !== "idle" || error) && (
-        <SettingsSaveIndicator status={status} error={error && safeConnectionText(error)} />
-      )}
-      {!loaded ? (
-        <PageLoading />
-      ) : (
-        <>
-          <ServiceSection
-            title="搜索"
-            defaultLabel="默认引擎"
-            defaultValue={searchConfig.defaultEngine ?? searchEnabledIds[0] ?? ""}
-            defaultItems={searchEnabledIds.map((id) => {
-              const metaName = engines.find((e) => e.id === id)?.name ?? id;
-              return {
-                value: id,
-                label: serviceDisplayName(
-                  metaName,
-                  searchConfig.engines[id]?.slots,
-                ),
-              };
-            })}
-            onDefaultChange={handleDefaultEngineChange}
-            rows={searchRows}
-            onAdd={() => openPicker("search")}
-            onEdit={setEditRow}
-            onRemove={(row) => removeSlot("search", row.serviceId, row.slot.id)}
-          />
+    <div className="flex flex-col gap-8">
+      <ServiceSection
+        title="搜索引擎"
+        description="Agent 搜索网页时使用。同一引擎添加多个账号会轮流使用。"
+        status={indicator}
+        defaultLabel="默认引擎"
+        defaultDescription="Agent 搜索时先用它。"
+        defaultValue={searchConfig.defaultEngine ?? searchEnabledIds[0] ?? ""}
+        defaultItems={searchEnabledIds.map((id) => {
+          const metaName = engines.find((e) => e.id === id)?.name ?? id;
+          return {
+            value: id,
+            label: serviceDisplayName(
+              metaName,
+              searchConfig.engines[id]?.slots,
+            ),
+          };
+        })}
+        onDefaultChange={handleDefaultEngineChange}
+        rows={searchRows}
+        addLabel="添加搜索服务"
+        onAdd={() => openPicker("search")}
+        onEdit={openEditor}
+        onRemove={(row) => removeSlot("search", row.serviceId, row.slot.id)}
+      />
 
-          <ServiceSection
-            title="抓取"
-            defaultLabel="默认抓取服务"
-            defaultValue={fetchConfig.defaultBackend ?? fetchEnabledIds[0] ?? ""}
-            defaultItems={fetchEnabledIds.map((id) => {
-              const metaName = backends.find((b) => b.id === id)?.name ?? id;
-              return {
-                value: id,
-                label: serviceDisplayName(
-                  metaName,
-                  fetchConfig.backends[id]?.slots,
-                ),
-              };
-            })}
-            onDefaultChange={handleDefaultBackendChange}
-            rows={fetchRows}
-            onAdd={() => openPicker("fetch")}
-            onEdit={setEditRow}
-            onRemove={(row) => removeSlot("fetch", row.serviceId, row.slot.id)}
-          />
-        </>
-      )}
+      <ServiceSection
+        title="网页抓取"
+        description="Agent 打开链接、读取网页正文时使用。"
+        defaultLabel="默认抓取服务"
+        defaultDescription="Agent 读取网页时先用它。"
+        defaultValue={fetchConfig.defaultBackend ?? fetchEnabledIds[0] ?? ""}
+        defaultItems={fetchEnabledIds.map((id) => {
+          const metaName = backends.find((b) => b.id === id)?.name ?? id;
+          return {
+            value: id,
+            label: serviceDisplayName(
+              metaName,
+              fetchConfig.backends[id]?.slots,
+            ),
+          };
+        })}
+        onDefaultChange={handleDefaultBackendChange}
+        rows={fetchRows}
+        addLabel="添加抓取服务"
+        onAdd={() => openPicker("fetch")}
+        onEdit={openEditor}
+        onRemove={(row) => removeSlot("fetch", row.serviceId, row.slot.id)}
+      />
 
-      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
-        <DialogContent className="overflow-y-auto sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>
-              添加{pickerKind === "search" ? "搜索" : "抓取"}提供商
-            </DialogTitle>
-          </DialogHeader>
-          <div className="max-h-[60vh] space-y-1 overflow-y-auto">
-            {pickerCatalog.length === 0 && <p className="py-3 text-sm text-muted-foreground">暂无可添加的服务</p>}
-            {pickerCatalog.map((item) => {
-              if (item.type === "zakura-auto") {
-                const multiAuto =
-                  pickerCatalog.filter((i) => i.type === "zakura-auto").length > 1;
-                return (
-                  <button
-                    key={`zakura-auto:${item.platform.key}`}
-                    type="button"
-                    onClick={() => onPickItem(item)}
-                    className="flex w-full items-center justify-between rounded-xl gap-3 px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
-                  >
-                    <span className="min-w-0">
-                      <span className="inline-flex items-center gap-1.5 text-sm font-medium">
-                        <Cloud className="size-3.5 shrink-0 text-muted-foreground" />
-                        {multiAuto && !multiTenant
-                          ? `Zakura 自动 · ${item.platform.name}`
-                          : "Zakura 自动"}
-                      </span>
-                      <span className="block text-xs text-muted-foreground">
-                        使用平台托管，无需配置
-                      </span>
-                    </span>
-                  </button>
-                );
-              }
-              return (
-                <button
-                  key={item.meta.id}
-                  type="button"
-                  onClick={() => onPickItem(item)}
-                  className="flex w-full items-center justify-between rounded-xl gap-2 px-2 py-2.5 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
-                >
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium">{item.meta.name}</span>
-                    {item.meta.requiresApiKey ? (
-                      <span className="block text-xs text-muted-foreground">需 API Key</span>
-                    ) : item.meta.requiresBaseUrl ? (
-                      <span className="block text-xs text-muted-foreground">需自建端点</span>
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </DialogContent>
-      </Dialog>
-
+      {/* One dialog: pick a provider, then its settings replace the list in place. */}
       <Dialog
-        open={Boolean(editRow)}
+        open={pickerOpen || Boolean(editRow)}
         onOpenChange={(o) => {
-          if (!o) closeEditor();
+          if (!o) closeDialog();
         }}
       >
-        <DialogContent className="overflow-y-auto sm:max-w-md">
+        <DialogContent size="sm" className="max-h-[90dvh] overflow-y-auto overscroll-contain">
           {editRow ? (
             <>
               <DialogHeader>
-                <DialogTitle>
-                  {editRow.slot.usePlatform
-                    ? "Zakura 自动"
-                    : editRow.serviceName}
-                  {!editRow.slot.usePlatform && editRow.slot.label
-                    ? ` · ${editRow.slot.label}`
-                    : ""}
+                <DialogTitle className="pr-7">
+                  {addingFromPicker
+                    ? `添加${kindLabel(dialogKind)}服务`
+                    : editRow.slot.usePlatform
+                      ? ZAKURA_AUTO_NAME
+                      : editRow.serviceName}
                 </DialogTitle>
-              </DialogHeader>
-              <div className="space-y-3">
-                {!editRow.slot.usePlatform && (editRow.meta.apiKeyUrl || editRow.meta.docsUrl) ? (
-                  <div className="flex flex-wrap gap-3 text-[12px]">
-                    {editRow.meta.apiKeyUrl ? (
-                      <a
-                        href={editRow.meta.apiKeyUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-primary hover:underline"
-                      >
-                        获取 API Key
-                        <ExternalLink className="size-3" />
-                      </a>
-                    ) : null}
-                    {editRow.meta.docsUrl ? (
-                      <a
-                        href={editRow.meta.docsUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-muted-foreground hover:underline"
-                      >
-                        文档
-                        <ExternalLink className="size-3" />
-                      </a>
-                    ) : null}
-                  </div>
+                {addingFromPicker || (!editRow.slot.usePlatform && editRow.slot.label) ? (
+                  <DialogDescription>
+                    {addingFromPicker
+                      ? editRow.slot.usePlatform ? ZAKURA_AUTO_NAME : editRow.serviceName
+                      : editRow.slot.label}
+                  </DialogDescription>
                 ) : null}
-
-                {editRow.slot.usePlatform ? (
-                  <p className="text-sm text-muted-foreground">
-                    由平台托管，无需额外配置。
-                  </p>
-                ) : (
-                  <>
-                    <div className="space-y-1">
-                      <Label htmlFor="web-label">备注（可选）</Label>
-                      <Input
-                        id="web-label"
-                        value={editRow.slot.label ?? ""}
-                        placeholder="如：主账号 / 备用"
-                        onChange={(e) =>
-                          patchSlot(editRow.kind, editRow.serviceId, editRow.slot.id, {
-                            label: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
-
-                    {(editRow.meta.requiresApiKey ||
-                      editRow.slot.hasApiKey ||
-                      editRow.slot.apiKey !== undefined) && (
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <Label htmlFor="web-key">API Key</Label>
-                        </div>
-                        <Input
-                          type="password"
-                          autoComplete="off"
-                          id="web-key"
-                          value={editRow.slot.apiKey ?? ""}
-                          placeholder={
-                            editRow.slot.hasApiKey ? "•••• 留空不改" : "必填"
-                          }
-                          onChange={(e) =>
-                            patchSlot(
-                              editRow.kind,
-                              editRow.serviceId,
-                              editRow.slot.id,
-                              { apiKey: e.target.value },
-                            )
-                          }
-                        />
-                      </div>
-                    )}
-
-                    {editRow.meta.requiresBaseUrl ||
-                    editRow.serviceId === "searxng" ||
-                    editRow.serviceId === "sogou" ||
-                    editRow.serviceId === "yandex" ||
-                    editRow.serviceId === "firecrawl" ||
-                    editRow.serviceId === "crawl4ai" ||
-                    editRow.serviceId === "jina-reader" ||
-                    editRow.serviceId === "cloudflare-markdown" ? (
-                      <div className="space-y-1">
-                        <Label htmlFor="web-url">Base URL</Label>
-                        <Input
-                          className="font-mono text-sm"
-                          id="web-url"
-                          autoComplete="off"
-                          type={safeConnectionText(editRow.slot.baseUrl ?? "") === (editRow.slot.baseUrl ?? "") ? "text" : "password"}
-                          value={editRow.slot.baseUrl ?? ""}
-                          placeholder={
-                            editRow.serviceId === "jina-reader"
-                              ? "默认 https://r.jina.ai"
-                              : editRow.serviceId === "cloudflare-markdown"
-                                ? "默认 https://markdown.new"
-                                : "https://..."
-                          }
-                          onChange={(e) =>
-                            patchSlot(
-                              editRow.kind,
-                              editRow.serviceId,
-                              editRow.slot.id,
-                              { baseUrl: e.target.value },
-                            )
-                          }
-                        />
-                      </div>
-                    ) : null}
-
-                    {editRow.kind === "search" &&
-                      ((editRow.meta as EngineMeta).extraFields ?? []).map((f) => (
-                        <div key={f.key} className="space-y-1">
-                          <Label className="text-xs">{f.title}</Label>
-                          <Input
-                            aria-label={f.title}
-                            type={f.secret ? "password" : "text"}
-                            value={editRow.slot.extra?.[f.key] ?? ""}
-                            placeholder={f.placeholder}
-                            onChange={(e) =>
-                              patchSlot(
-                                editRow.kind,
-                                editRow.serviceId,
-                                editRow.slot.id,
-                                {
-                                  extra: {
-                                    ...(editRow.slot.extra ?? {}),
-                                    [f.key]: e.target.value,
-                                  },
-                                },
-                              )
-                            }
-                          />
-                        </div>
-                      ))}
-                  </>
-                )}
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <Button size="sm" variant="outline" onClick={closeEditor}>
-                    完成
-                  </Button>
-                </div>
-              </div>
+              </DialogHeader>
+              <SlotEditor
+                row={editRow}
+                onPatch={(patch) => patchSlot(editRow.kind, editRow.serviceId, editRow.slot.id, patch)}
+              />
+              <DialogFooter className="items-center">
+                <div className="mr-auto min-w-0">{indicator}</div>
+                <Button variant="primary" onClick={closeEditor}>
+                  完成
+                </Button>
+              </DialogFooter>
             </>
-          ) : null}
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle className="pr-7">添加{kindLabel(pickerKind)}服务</DialogTitle>
+                <DialogDescription>选择一个服务，下一步填写它需要的信息。</DialogDescription>
+              </DialogHeader>
+              {pickerCatalog.length === 0 ? (
+                <p className="text-body text-muted-foreground">暂无可添加的服务。</p>
+              ) : (
+                <ListGroup aria-label="可添加的服务" className="-mx-1 border-0 bg-transparent p-0">
+                  {pickerCatalog.map((item) => {
+                    if (item.type === "zakura-auto") {
+                      const multiAuto =
+                        pickerCatalog.filter((i) => i.type === "zakura-auto").length > 1;
+                      return (
+                        <ListRow
+                          key={`zakura-auto:${item.platform.key}`}
+                          title={multiAuto && !multiTenant
+                            ? `${ZAKURA_AUTO_NAME}（${item.platform.name}）`
+                            : ZAKURA_AUTO_NAME}
+                          description="平台托管，无需配置"
+                          onClick={() => onPickItem(item)}
+                        />
+                      );
+                    }
+                    return (
+                      <ListRow
+                        key={item.meta.id}
+                        title={item.meta.name}
+                        description={
+                          item.meta.requiresApiKey
+                            ? "需要 API Key"
+                            : item.meta.requiresBaseUrl
+                              ? "需要自建服务地址"
+                              : item.meta.description || undefined
+                        }
+                        onClick={() => onPickItem(item)}
+                      />
+                    );
+                  })}
+                </ListGroup>
+              )}
+              <DialogFooter>
+                <Button variant="secondary" onClick={() => setPickerOpen(false)}>
+                  取消
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>
   );
 }
 
+function SlotEditor({
+  row,
+  onPatch,
+}: {
+  row: FlatRow;
+  onPatch: (patch: Partial<SlotPublic>) => void;
+}) {
+  const { slot, meta, serviceId, kind } = row;
+
+  if (slot.usePlatform) {
+    return <p className="text-body text-muted-foreground">由平台托管，无需额外配置。</p>;
+  }
+
+  const showKey = meta.requiresApiKey || slot.hasApiKey || slot.apiKey !== undefined;
+  const showUrl = meta.requiresBaseUrl || OPTIONAL_BASE_URL.has(serviceId);
+  const extraFields = kind === "search" ? (meta as EngineMeta).extraFields ?? [] : [];
+
+  const keyField = (
+    <Field>
+      <FieldLabel htmlFor="web-key">API Key</FieldLabel>
+      <Input
+        type="password"
+        autoComplete="off"
+        id="web-key"
+        value={slot.apiKey ?? ""}
+        placeholder={slot.hasApiKey ? "•••• 留空不改" : meta.requiresApiKey ? "必填" : "可选"}
+        onChange={(e) => onPatch({ apiKey: e.target.value })}
+      />
+    </Field>
+  );
+  const urlField = (
+    <Field>
+      <FieldLabel htmlFor="web-url">Base URL</FieldLabel>
+      <Input
+        className="font-mono"
+        id="web-url"
+        autoComplete="off"
+        type={safeConnectionText(slot.baseUrl ?? "") === (slot.baseUrl ?? "") ? "text" : "password"}
+        value={slot.baseUrl ?? ""}
+        placeholder={
+          serviceId === "jina-reader"
+            ? "默认 https://r.jina.ai"
+            : serviceId === "cloudflare-markdown"
+              ? "默认 https://markdown.new"
+              : "https://..."
+        }
+        onChange={(e) => onPatch({ baseUrl: e.target.value })}
+      />
+    </Field>
+  );
+
+  const links: ReactNode[] = [];
+  if (meta.apiKeyUrl) {
+    links.push(
+      <a key="key" href={meta.apiKeyUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+        获取 API Key
+      </a>,
+    );
+  }
+  if (meta.docsUrl) {
+    links.push(
+      <a key="docs" href={meta.docsUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+        文档
+      </a>,
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {meta.requiresApiKey && showKey ? keyField : null}
+      {meta.requiresBaseUrl ? urlField : null}
+      {extraFields.map((f) => (
+        <Field key={f.key}>
+          <FieldLabel htmlFor={`web-extra-${f.key}`}>{f.title}</FieldLabel>
+          <Input
+            id={`web-extra-${f.key}`}
+            type={f.secret ? "password" : "text"}
+            autoComplete="off"
+            value={slot.extra?.[f.key] ?? ""}
+            placeholder={f.placeholder}
+            onChange={(e) =>
+              onPatch({
+                extra: {
+                  ...(slot.extra ?? {}),
+                  [f.key]: e.target.value,
+                },
+              })
+            }
+          />
+        </Field>
+      ))}
+      {links.length ? (
+        <p className="flex flex-wrap gap-3 text-caption text-muted-foreground">{links}</p>
+      ) : null}
+      <AdvancedFields>
+        <Field>
+          <FieldLabel htmlFor="web-label">备注</FieldLabel>
+          <Input
+            id="web-label"
+            value={slot.label ?? ""}
+            placeholder="如：主账号、备用"
+            onChange={(e) => onPatch({ label: e.target.value })}
+          />
+        </Field>
+        {!meta.requiresApiKey && showKey ? keyField : null}
+        {!meta.requiresBaseUrl && showUrl ? urlField : null}
+      </AdvancedFields>
+    </div>
+  );
+}
+
 function ServiceSection({
   title,
+  description,
+  status,
   defaultLabel,
+  defaultDescription,
   defaultValue,
   defaultItems,
   onDefaultChange,
   rows,
+  addLabel,
   onAdd,
   onEdit,
   onRemove,
 }: {
   title: string;
+  description: string;
+  status?: ReactNode;
   defaultLabel: string;
+  defaultDescription: string;
   defaultValue: string;
   defaultItems: { value: string; label: string }[];
   onDefaultChange: (v: string) => void;
   rows: FlatRow[];
+  addLabel: string;
   onAdd: () => void;
   onEdit: (row: FlatRow) => void;
   onRemove: (row: FlatRow) => void;
@@ -881,72 +912,86 @@ function ServiceSection({
     return m;
   }, [rows]);
 
-  return (
-    <Card className="gap-4 px-5">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-medium">{title}</h2>
-        <Button size="sm" variant="outline" aria-label={`添加${title}服务`} onClick={onAdd}>
-          <Plus />添加
-        </Button>
-      </div>
-      {defaultItems.length > 1 ? (
-        <div className="mb-3 max-w-xs space-y-2">
-          <Label className="text-xs">{defaultLabel}</Label>
-          <Select
-            value={defaultValue}
-            onValueChange={(v) => {
-              if (v != null) onDefaultChange(v);
-            }}
-            items={defaultItems}
-          >
-            <SelectTrigger aria-label={defaultLabel} className="w-full">
-              <SelectValue placeholder="选择默认">
-                {(value) => {
-                  const v = Array.isArray(value) ? value[0] : value;
-                  if (v == null || v === "") return null;
-                  return (
-                    defaultItems.find((it) => it.value === v)?.label ?? "请选择"
-                  );
-                }}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {defaultItems.map((it) => (
-                <SelectItem key={it.value} value={it.value} label={it.label}>
-                  {it.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ) : null}
+  const addButton = (
+    <Button variant="secondary" size="compact" leadingIcon={Plus} aria-label={addLabel} onClick={onAdd}>
+      添加
+    </Button>
+  );
 
-      {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">尚未添加{title}服务</p>
-      ) : (
-        <ul className="space-y-1">
-          {rows.map((row) => {
-            const label = row.slot.label?.trim();
-            const name = label && label !== row.serviceName ? `${row.serviceName} · ${label}` : row.serviceName;
-            const needsKey = !row.slot.usePlatform && row.meta.requiresApiKey && !row.slot.hasApiKey && !row.slot.apiKey?.trim();
-            const needsUrl = !row.slot.usePlatform && row.meta.requiresBaseUrl && !row.slot.baseUrl?.trim();
-            const detail = [needsKey && "请填写 API Key", needsUrl && "请填写服务地址", (counts.get(row.serviceId) ?? 0) > 1 && "轮询"].filter(Boolean).join(" · ");
-            return (
-              <li key={`${row.serviceId}:${row.slot.id}`} className="-mx-2 flex items-center gap-3 rounded-xl p-2 transition-colors hover:bg-hover">
-                <button type="button" onClick={() => onEdit(row)} className="min-w-0 flex-1 py-1 text-left text-sm hover:underline">
-                  {name}
-                  {detail && <span className="mt-1 block text-[13px] text-muted-foreground">{detail}</span>}
-                </button>
-                <Button variant="ghost" size="icon" aria-label={`删除 ${name}`} onClick={async () => {
-                  if (await confirm({ title: `删除「${name}」？`, description: `此${title}配置将从团队中移除。`, confirmLabel: "删除" })) onRemove(row);
-                }}>
-                  <Trash2 />
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </Card>
+  async function confirmRemove(row: FlatRow, name: string) {
+    if (await confirm({ title: `删除「${name}」？`, description: `此${title}配置将从团队中移除。`, confirmLabel: "删除" })) {
+      onRemove(row);
+    }
+  }
+
+  return (
+    <SettingsSection
+      title={title}
+      description={description}
+      action={<>{status}{rows.length > 0 ? addButton : null}</>}
+      plain
+    >
+      <div className="flex flex-col gap-3">
+        {rows.length === 0 ? (
+          <div className="rounded-xl border border-border bg-card">
+            <EmptyState title={`还没有${title}服务`} action={addButton} />
+          </div>
+        ) : (
+          <ListGroup aria-label={title}>
+            {rows.map((row) => {
+              const label = row.slot.label?.trim();
+              const name = label && label !== row.serviceName ? `${row.serviceName}（${label}）` : row.serviceName;
+              const needsKey = !row.slot.usePlatform && row.meta.requiresApiKey && !row.slot.hasApiKey && !row.slot.apiKey?.trim();
+              const needsUrl = !row.slot.usePlatform && row.meta.requiresBaseUrl && !row.slot.baseUrl?.trim();
+              const detail = [needsKey && "缺少 API Key", needsUrl && "缺少服务地址", (counts.get(row.serviceId) ?? 0) > 1 && "轮询"].filter(Boolean).join("，");
+              return (
+                <ListRow
+                  key={`${row.serviceId}:${row.slot.id}`}
+                  title={row.serviceName}
+                  description={label && label !== row.serviceName ? label : undefined}
+                  meta={detail || null}
+                  aria-haspopup="dialog"
+                  onClick={() => onEdit(row)}
+                  actions={
+                    <DropdownMenu size="compact">
+                      <Tooltip content="更多操作">
+                        <DropdownTrigger
+                          render={
+                            <Button variant="ghost" size="icon-compact" aria-label={`更多操作，${name}`}>
+                              <MoreHorizontal />
+                            </Button>
+                          }
+                        />
+                      </Tooltip>
+                      <DropdownContent align="end">
+                        <MenuItem index={0} label="编辑" onSelect={() => onEdit(row)} />
+                        <MenuItem index={1} label="删除" destructive onSelect={() => void confirmRemove(row, name)} />
+                      </DropdownContent>
+                    </DropdownMenu>
+                  }
+                />
+              );
+            })}
+          </ListGroup>
+        )}
+
+        {defaultItems.length > 1 ? (
+          <div className="rounded-xl border border-border bg-card px-4">
+            <SettingsRow label={defaultLabel} description={defaultDescription}>
+              <Select value={defaultValue} onValueChange={onDefaultChange}>
+                <SelectTrigger aria-label={defaultLabel} placeholder="选择默认" className="w-56" />
+                <SelectContent>
+                  {defaultItems.map((it, i) => (
+                    <SelectItem key={it.value} index={i} value={it.value}>
+                      {it.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingsRow>
+          </div>
+        ) : null}
+      </div>
+    </SettingsSection>
   );
 }

@@ -42,6 +42,7 @@ func (h *handler) registerACP(r chi.Router) {
 	r.Post("/agents/{id}/acp/agents/{profileId}/install", h.installACPProfile)
 	r.Get("/agents/{id}/acp/installs", h.acpInstalls)
 	r.Post("/agents/{id}/acp/draft", h.acpDraft)
+	r.Get("/agents/{id}/acp/options", h.getACPOptions)
 	r.Get("/agents/{id}/sessions/{sid}/acp-runtime", h.getACPRuntime)
 	r.Post("/agents/{id}/sessions/{sid}/acp-runtime/reconnect", h.reconnectACPRuntime)
 	r.Post("/agents/{id}/sessions/{sid}/acp-runtime/close", h.closeACPRuntime)
@@ -447,6 +448,7 @@ func (h *handler) deleteACPProfile(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
+	h.forgetACPAgentMeta(r.Context(), s.TenantID, s.ID, id)
 	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 func (h *handler) acpProfile(ctx context.Context, tenant, agent, id string) (map[string]any, error) {
@@ -717,25 +719,22 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Title, ProfileID, Model string
 		Project                 *string `json:"project"`
+		RequestID               string  `json:"requestId"`
 	}
 	_ = httpx.DecodeJSON(r, &b)
 	if b.ProfileID == "" {
-		httpx.Error(w, http.StatusBadRequest, "profileId required")
+		writeACPBadRequest(w, errors.New("profileId required"))
 		return
 	}
-	profile, err := h.acpProfile(r.Context(), p.TenantID, chi.URLParam(r, "id"), b.ProfileID)
-	if err != nil {
-		statusErr(w, err)
+	if b.RequestID != "" && !acpDraftRequestIDPattern.MatchString(b.RequestID) {
+		writeACPBadRequest(w, errACPDraftRequestID)
 		return
 	}
-	if b.Title == "" {
-		display, _ := profile["displayName"].(string)
-		if display == "" {
-			display = b.ProfileID
-		}
-		b.Title = "ACP · " + display
+	if _, err := h.acpProfile(r.Context(), p.TenantID, chi.URLParam(r, "id"), b.ProfileID); err != nil {
+		writeACPStartError(w, err)
+		return
 	}
-	origin, _ := json.Marshal(map[string]any{"runtime": "acp", "acpProfileId": b.ProfileID})
+	originFields := map[string]any{"runtime": "acp", "acpProfileId": b.ProfileID}
 	model := &b.Model
 	if b.Model == "" {
 		model = nil
@@ -744,6 +743,24 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 	if p.APIKey {
 		user = ""
 	}
+	if b.RequestID != "" {
+		defer acpDraftLock(p.TenantID + "\x00" + user + "\x00" + chi.URLParam(r, "id") + "\x00" + b.ProfileID + "\x00" + b.RequestID)()
+		existing, err := h.findACPDraft(r.Context(), p.TenantID, user, chi.URLParam(r, "id"), b.ProfileID, b.RequestID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		if existing != nil {
+			runtime, _ := h.acp.snapshot(r.Context(), p.TenantID, existing.AgentID, existing.ID)
+			if runtime == nil {
+				runtime = map[string]any{"runtimeId": "", "sessionId": existing.ID, "profileId": b.ProfileID, "state": "starting"}
+			}
+			httpx.JSON(w, http.StatusCreated, map[string]any{"session": existing, "runtime": runtime, "replayed": true})
+			return
+		}
+		originFields["acpDraftRequestId"] = b.RequestID
+	}
+	origin, _ := json.Marshal(originFields)
 	sess, e := h.store.CreateSession(r.Context(), p.TenantID, user, chi.URLParam(r, "id"), Session{Title: b.Title, Kind: "acp", Origin: origin, Model: model, Project: b.Project})
 	if e != nil {
 		statusErr(w, e)
@@ -755,7 +772,9 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		if _, startErr := h.acp.ensure(ctx, p.TenantID, sess.AgentID, sess.ID); startErr != nil {
 			if state, snapErr := h.acp.snapshot(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID); snapErr != nil || state == nil || state["state"] != "error" {
-				_, _ = h.store.AppendEvent(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID, "acp.runtime.updated", nil, map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID, "state": "error", "error": startErr.Error()})
+				state := map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID}
+				setACPErrorState(state, startErr, acpStartFailure(startErr))
+				_, _ = h.store.AppendEvent(context.WithoutCancel(ctx), p.TenantID, sess.AgentID, sess.ID, "acp.runtime.updated", nil, state)
 			}
 		}
 	}()

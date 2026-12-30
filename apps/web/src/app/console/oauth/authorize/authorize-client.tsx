@@ -2,12 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { isSafeOAuthRedirectUrl } from "@/lib/safe-url";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
+import { AuthField, AuthMessage, AuthPending, AuthScreen } from "@/components/auth-screen";
 import { Button } from "@/components/ui/button";
-import { AuthScreen } from "@/components/auth-screen";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 
 type AuthorizeInfo = {
   issuer: string;
@@ -35,6 +35,7 @@ export default function OauthAuthorizePage() {
   const [infoError, setInfoError] = useState<string | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [busy, setBusy] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
   const [spaces, setSpaces] = useState<SpaceItem[] | null>(null);
   const [spaceId, setSpaceId] = useState("");
   const chooseSpace = !!info && info.resource === `${info.issuer.replace(/\/+$/, "")}/mcp` && !info.agent;
@@ -85,6 +86,7 @@ export default function OauthAuthorizePage() {
 
   async function approve() {
     setBusy(true);
+    setApproveError(null);
     try {
       const res = await api<{ redirect: string }>("/api/oauth/consent", {
         method: "POST",
@@ -105,7 +107,7 @@ export default function OauthAuthorizePage() {
       }
       window.location.href = res.redirect;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      setApproveError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   }
@@ -134,49 +136,77 @@ export default function OauthAuthorizePage() {
     }
   }
 
+  const loading = !infoError && (!info || !me || (chooseSpace && !spaces));
+  const noSpaces = !!me && chooseSpace && !!spaces && spaces.length === 0;
+  const description = info ? (
+    <>
+      <bdi className="text-foreground">{info.client.clientName}</bdi>
+      {info.client.registrationType === "dynamic" ? "（动态注册）" : ""}
+      {" "}请求访问你的账号。
+    </>
+  ) : undefined;
+
   return (
-    <AuthScreen title="授权接入 MCP">
-      {infoError ? <p role="alert" className="mb-4">{infoError}</p> : null}
-      {info && (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 [&_dt]:text-muted-foreground">
-          <dt>应用</dt>
-          <dd>
-            <bdi>{info.client.clientName}</bdi>
-            <span className="ml-2 text-muted-foreground">
-              {info.client.registrationType === "dynamic" ? "动态注册" : info.client.registrationType}
-            </span>
-          </dd>
-          {me && <><dt>账号</dt><dd>{me.user.email}<span className="block text-muted-foreground">{me.tenant.name}</span></dd></>}
-          <dt>权限</dt><dd>{info.scope}</dd>
-          {info.agent && <><dt>助手</dt><dd>{info.agent}</dd></>}
-          {info.resource && <><dt>资源</dt><dd><bdi dir="ltr">{info.resource}</bdi></dd></>}
-          <dt>回调地址</dt><dd><bdi dir="ltr">{info.redirectUri}</bdi></dd>
-        </dl>
-      )}
-      {!infoError && (!info || !me || (chooseSpace && !spaces)) && (
-        <p role="status" className="text-muted-foreground">正在加载授权请求…</p>
-      )}
-      {me && chooseSpace && spaces && (spaces.length ? (
-        <label className="mt-5 grid gap-2">
-          授权空间
-          <select className="h-10 w-full min-w-0 rounded-lg border bg-background px-2" value={spaceId} onChange={event => setSpaceId(event.target.value)}>
-            <option value="">选择空间</option>
-            {spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
-          </select>
-        </label>
-      ) : <p role="alert" className="mt-4">没有可授权的空间，请联系管理员。</p>)}
-      {me && (
-        <div className="mt-6 flex gap-2">
-          {infoError ? (
-            <Button className="flex-1" variant="outline" onClick={() => window.location.reload()}>重试</Button>
-          ) : (
-            <Button className="flex-1" disabled={busy || !info || (chooseSpace && !spaceId)} onClick={() => void approve()}>
-              {busy ? "授权中…" : "批准接入"}
-            </Button>
-          )}
-          <Button variant="outline" disabled={busy} onClick={deny}>拒绝</Button>
-        </div>
-      )}
+    <AuthScreen title="授权接入 MCP" description={description}>
+      <div className="grid gap-6">
+        {infoError ? <AuthMessage>{infoError}</AuthMessage> : null}
+        {loading ? <AuthPending label="正在加载授权请求" /> : null}
+        {!loading && info ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3 [&_dt]:text-muted-foreground">
+            {me ? (
+              <>
+                <dt>账号</dt>
+                <dd>
+                  {me.user.email}
+                  <span className="block text-muted-foreground">{me.tenant.name}</span>
+                </dd>
+              </>
+            ) : null}
+            <dt>权限</dt>
+            <dd>{info.scope}</dd>
+            {info.agent ? <><dt>助手</dt><dd>{info.agent}</dd></> : null}
+            {info.resource ? <><dt>资源</dt><dd><bdi dir="ltr">{info.resource}</bdi></dd></> : null}
+            <dt>回调地址</dt>
+            <dd><bdi dir="ltr">{info.redirectUri}</bdi></dd>
+          </dl>
+        ) : null}
+        {me && chooseSpace && spaces && spaces.length > 0 ? (
+          <AuthField label="授权空间" htmlFor="oauth-space">
+            <Select value={spaceId} onValueChange={setSpaceId}>
+              <SelectTrigger id="oauth-space" className="w-full" placeholder="选择空间" />
+              <SelectContent>
+                {spaces.map((space, index) => (
+                  <SelectItem key={space.id} index={index} value={space.id}>
+                    {space.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </AuthField>
+        ) : null}
+        {noSpaces ? <AuthMessage>没有可授权的空间，请联系管理员。</AuthMessage> : null}
+        {me ? (
+          <div className="grid gap-4">
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="secondary" disabled={busy} onClick={deny}>
+                拒绝
+              </Button>
+              {infoError ? (
+                <Button onClick={() => window.location.reload()}>重试</Button>
+              ) : (
+                <Button
+                  loading={busy}
+                  disabled={!info || loading || noSpaces || (chooseSpace && !spaceId)}
+                  onClick={() => void approve()}
+                >
+                  允许
+                </Button>
+              )}
+            </div>
+            {approveError ? <AuthMessage>{approveError}</AuthMessage> : null}
+          </div>
+        ) : null}
+      </div>
     </AuthScreen>
   );
 }

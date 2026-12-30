@@ -1,26 +1,30 @@
 "use client";
 
-import { SettingsSection } from "@/components/settings-shell";
-import { safeConnectionText } from "@/lib/connection-text";
-
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import { api } from "@/lib/api";
+import { safeConnectionText } from "@/lib/connection-text";
 import {
   modelCatalogRefreshSummary,
   modelCatalogUnmatchedReason,
   type ModelCatalogRefreshResult,
 } from "@/lib/model-catalog";
-import { useConfirmDialog } from "@/components/ui/confirm-dialog";
+import { AdvancedFields } from "@/components/admin/advanced-fields";
+import { ListSkeleton, RowMenu } from "@/components/plugins/plugin-row-card";
+import {
+  EmptyState,
+  ListGroup,
+  ListRow,
+  PageHeader,
+  PageShell,
+  SettingsLoadError,
+  SettingsSection,
+} from "@/components/settings-shell";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { PageLoading } from "@/components/ui/progress-linear";
-import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -29,19 +33,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { PageLoading } from "@/components/ui/progress-linear";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 type CapabilityMeta = { capability?: string; id?: string; name: string };
 type Upstream = { id: string; name: string };
@@ -84,6 +80,15 @@ const CAPABILITY_LABEL: Record<string, string> = {
   image: "生图",
   video: "视频生成",
   evaluation: "评估",
+};
+
+const CAPABILITY_DESCRIPTION: Record<string, string> = {
+  chat: "对话、工具调用和后台任务使用的模型。",
+  embedding: "把文本转成向量，用于记忆和检索。",
+  rerank: "对检索结果重新排序。",
+  image: "根据提示生成图片。",
+  video: "根据提示生成视频。",
+  evaluation: "评估工具调用是否需要人工确认。",
 };
 
 type FlatRow = Deployment & {
@@ -177,11 +182,9 @@ function ModelRoutesPageInner() {
   const [metadataRefresh, setMetadataRefresh] = useState<ModelCatalogRefreshResult | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
-  const [metaOpen, setMetaOpen] = useState(false);
-  const [metaDraft, setMetaDraft] = useState("{}");
   const [editDep, setEditDep] = useState<FlatRow | null>(null);
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [formError, setFormError] = useState("");
 
   const [upstreamId, setUpstreamId] = useState("");
   const [nativeModel, setNativeModel] = useState("");
@@ -206,11 +209,6 @@ function ModelRoutesPageInner() {
     }));
   }, [capabilities]);
 
-  const upstreamItems = useMemo(
-    () => upstreams.map((u) => ({ value: u.id, label: u.name })),
-    [upstreams],
-  );
-
   const rows = useMemo<FlatRow[]>(() => {
     const names = new Map(upstreams.map((u) => [u.id, u.name]));
     return groups.flatMap((group) => (group.deployments ?? [])
@@ -222,8 +220,22 @@ function ModelRoutesPageInner() {
       })));
   }, [groups, upstreams, capFilter]);
 
-  const allSelected =
-    rows.length > 0 && rows.every((r) => selected.has(r.id));
+  // One section per capability, in the order the server lists capabilities.
+  const sections = useMemo(() => {
+    const order = capabilityItems.map((item) => item.value);
+    const byCap = new Map<string, FlatRow[]>();
+    for (const row of rows) {
+      const list = byCap.get(row.capability);
+      if (list) list.push(row);
+      else byCap.set(row.capability, [row]);
+    }
+    return [...byCap.entries()].sort(([a], [b]) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+  }, [rows, capabilityItems]);
+
   const formReasoningPresets = useMemo(() => {
     const presets = reasoningPresetsFromLevels(readReasoningLevelsFromMetaJson(metaJson));
     if (!presets.some((item) => item.value === reasoningPreset)) {
@@ -247,7 +259,6 @@ function ModelRoutesPageInner() {
       ]);
       setUpstreams(upRes.upstreams ?? []);
       setGroups(modelRes.models ?? []);
-      setSelected(new Set());
       if (modelRes.capabilities?.length) setCapabilities(modelRes.capabilities);
     } catch (err) {
       setLoadError(safeConnectionText(err));
@@ -288,6 +299,7 @@ function ModelRoutesPageInner() {
 
   function openAdd() {
     setEditDep(null);
+    setFormError("");
     setUpstreamId(upstreams[0]?.id ?? "");
     setNativeModel("");
     setCanonicalModel("");
@@ -297,12 +309,12 @@ function ModelRoutesPageInner() {
     setReasoningPreset("default");
     setReasoningBudget("");
     setMetaJson("{}");
-    setMetaOpen(false);
     setAddOpen(true);
   }
 
   function openEdit(d: FlatRow) {
     setEditDep(d);
+    setFormError("");
     setUpstreamId(d.upstreamId);
     setNativeModel(d.nativeModel);
     setCanonicalModel(d.canonicalModel);
@@ -323,25 +335,24 @@ function ModelRoutesPageInner() {
         : "",
     );
     setMetaJson(JSON.stringify(d.meta ?? {}, null, 2));
-    setMetaOpen(false);
     setAddOpen(true);
   }
 
   async function save() {
     if (!upstreamId || !nativeModel.trim()) {
-      toast.error("请选择供应商并填写模型名称");
+      setFormError("请选择供应商并填写模型名称");
       return;
     }
+    let parsedMeta: Record<string, unknown> | undefined;
+    try {
+      parsedMeta = metaJson.trim() ? JSON.parse(metaJson) : {};
+    } catch {
+      setFormError("元数据 JSON 格式不正确");
+      return;
+    }
+    setFormError("");
     setBusy(true);
     try {
-      let parsedMeta: Record<string, unknown> | undefined;
-      try {
-        parsedMeta = metaJson.trim() ? JSON.parse(metaJson) : {};
-      } catch {
-        toast.error("元数据 JSON 格式不正确");
-        setBusy(false);
-        return;
-      }
       const options = {
         ...(reasoningPreset === "default"
           ? {}
@@ -374,7 +385,6 @@ function ModelRoutesPageInner() {
             meta: parsedMeta,
           },
         });
-        toast.success("已更新");
       } else {
         await api("/api/upstream-models", {
           method: "POST",
@@ -389,12 +399,11 @@ function ModelRoutesPageInner() {
             meta: parsedMeta,
           },
         });
-        toast.success("已添加");
       }
       setAddOpen(false);
       await load();
     } catch (err) {
-      toast.error(safeConnectionText(err));
+      setFormError(safeConnectionText(err));
     } finally {
       setBusy(false);
     }
@@ -405,6 +414,7 @@ function ModelRoutesPageInner() {
       title: "删除模型？",
       description: `将从「${model.providerName}」移除「${model.modelName}」，此操作不可恢复。`.replace(/[!-~]{18}/g, "$&\u200b"),
       confirmLabel: "删除模型",
+      destructive: true,
     }))) return;
     try {
       await api(`/api/upstream-models/${model.id}`, { method: "DELETE" });
@@ -415,394 +425,282 @@ function ModelRoutesPageInner() {
     }
   }
 
-  async function removeSelected() {
-    const ids = [...selected];
-    if (ids.length === 0) return;
-    if (!(await confirm({
-      title: `删除选中的 ${ids.length} 个模型？`,
-      description: "此操作不可恢复。",
-      confirmLabel: "删除",
-    }))) return;
-    try {
-      await api("/api/upstream-models/batch-delete", {
-        method: "POST",
-        json: { ids },
-      });
-      toast.success(`已删除 ${ids.length} 个模型`);
-      await load();
-    } catch (err) {
-      toast.error(safeConnectionText(err));
-    }
-  }
+  const showFilter = groups.length > 0 && capabilityItems.length > 1;
+  const filterItems = [{ value: "all", label: "全部能力" }, ...capabilityItems];
 
   return (
-    <div className="settings-page min-w-0">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] font-normal leading-tight md:text-[34px]">模型</h1>
-        {upstreams.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {groups.length > 0 && (
-              <Button
-                variant="outline"
-                className="h-9 px-3"
-                disabled={refreshingMeta}
-                onClick={() => void refreshMeta()}
-              >
-                {refreshingMeta ? "刷新中…" : "刷新模型信息"}
+    <PageShell width="narrow">
+      <PageHeader
+        title="模型路由"
+        description="把供应商提供的模型按能力登记，请求按权重分配到这些模型。"
+        actions={upstreams.length > 0 ? (
+          <>
+            {groups.length > 0 ? (
+              <Button variant="secondary" loading={refreshingMeta} onClick={() => void refreshMeta()}>
+                刷新模型信息
               </Button>
-            )}
-            <Button className="h-9 px-3" onClick={openAdd}>添加模型</Button>
-          </div>
-        ) : !loading && !loadError ? (
-          <Link
-            href="/dashboard/models/upstreams"
-            className="inline-flex h-9 items-center rounded-lg bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/80"
-          >
-            配置供应商
-          </Link>
+            ) : null}
+            <Button leadingIcon={Plus} onClick={openAdd}>添加模型</Button>
+          </>
         ) : null}
-      </header>
+      />
 
-      {loadError && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="[overflow-wrap:anywhere]">模型加载失败，{loadError}</span>
-          <Button variant="outline" onClick={() => void load()}>重试</Button>
-        </div>
-      )}
-
-      {metadataRefresh?.unmatchedModels?.length ? (
-        <button
-          type="button"
-          className="block text-sm underline underline-offset-4"
-          onClick={() => setUnmatchedOpen(true)}
-        >
-          查看 {metadataRefresh.unmatchedModels.length} 个未匹配模型
-        </button>
+      {loadError ? (
+        <SettingsLoadError label="模型" error={`模型加载失败，${loadError}`} onRetry={() => void load()} />
       ) : null}
 
-      {groups.length > 0 ? (
-        <SettingsSection aria-label="已添加的模型">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              {rows.length > 0 && (
-                <Checkbox
-                  checked={allSelected}
-                  onCheckedChange={(checked) => setSelected(new Set(checked ? rows.map((r) => r.id) : []))}
-                  aria-label="全选当前模型"
-                />
-              )}
+      {metadataRefresh?.unmatchedModels?.length ? (
+        <div className="-mt-4">
+          <Button variant="tertiary" size="compact" onClick={() => setUnmatchedOpen(true)}>
+            查看 {metadataRefresh.unmatchedModels.length} 个未匹配模型
+          </Button>
+        </div>
+      ) : null}
+
+      {loading && groups.length === 0 ? (
+        <ListSkeleton rows={4} label="正在加载模型" />
+      ) : loadError && groups.length === 0 ? null : upstreams.length === 0 ? (
+        <ListGroup>
+          <EmptyState
+            title="还没有供应商"
+            description="添加模型前，先连接一个模型供应商。"
+            action={<Button render={<Link href="/dashboard/models/upstreams" />}>添加供应商</Button>}
+          />
+        </ListGroup>
+      ) : groups.length === 0 ? (
+        <ListGroup>
+          <EmptyState
+            title="还没有模型"
+            description="从供应商导入模型，或手动添加一个。"
+            action={<Button leadingIcon={Plus} onClick={openAdd}>添加模型</Button>}
+          />
+        </ListGroup>
+      ) : (
+        <>
+          {showFilter ? (
+            <div className="-mb-4 flex justify-end">
               <Select
+                size="compact"
                 value={capFilter}
-                onValueChange={(value) => {
-                  if (value != null) {
-                    setSelected(new Set());
-                    setCapFilter(value);
-                  }
-                }}
-                items={[{ value: "all", label: "全部能力" }, ...capabilityItems]}
+                onValueChange={(value) => setCapFilter(value)}
               >
-                <SelectTrigger aria-label="筛选模型能力" className="w-32">
-                  <SelectValue />
-                </SelectTrigger>
+                <SelectTrigger aria-label="筛选模型能力" className="w-36" placeholder="全部能力" />
                 <SelectContent>
-                  <SelectItem value="all">全部能力</SelectItem>
-                  {capabilityItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                  {filterItems.map((item, index) => (
+                    <SelectItem key={item.value} index={index} value={item.value}>{item.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            {selected.size > 0 && (
-              <Button variant="outline" onClick={() => void removeSelected()}>
-                删除已选（{selected.size}）
-              </Button>
-            )}
-          </div>
-          {rows.length === 0 ? (
-            <p className="py-6 text-sm text-muted-foreground">暂无符合条件的模型</p>
-          ) : (
-            <ul className="-mx-2 space-y-1">
-              {rows.map((d) => (
-                <li key={d.id} className="flex items-center gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-hover has-[[data-slot=checkbox][data-checked]]:bg-selected">
-                  <Checkbox
-                    id={`model-${d.id}`}
-                    checked={selected.has(d.id)}
-                    onCheckedChange={(checked) => setSelected((prev) => {
-                      const next = new Set(prev);
-                      if (checked) next.add(d.id);
-                      else next.delete(d.id);
-                      return next;
-                    })}
-                    aria-label={`选择 ${d.providerName} 的 ${d.modelName}`}
+          ) : null}
+          {sections.length === 0 ? (
+            <ListGroup>
+              <EmptyState title="没有这种能力的模型" />
+            </ListGroup>
+          ) : sections.map(([cap, list]) => (
+            <SettingsSection
+              key={cap}
+              title={CAPABILITY_LABEL[cap] ?? cap}
+              description={CAPABILITY_DESCRIPTION[cap]}
+              plain
+            >
+              <ListGroup aria-label={`${CAPABILITY_LABEL[cap] ?? cap}模型`}>
+                {list.map((d) => (
+                  <ListRow
+                    key={d.id}
+                    title={d.modelName}
+                    description={d.nativeModel !== d.modelName ? `${d.providerName}，${d.nativeModel}` : d.providerName}
+                    meta={d.weight !== 100 ? `权重 ${d.weight}` : undefined}
+                    aria-haspopup="dialog"
+                    onClick={() => openEdit(d)}
+                    actions={
+                      <RowMenu
+                        label={`${d.modelName} 的更多操作`}
+                        items={[
+                          { label: "编辑", onSelect: () => openEdit(d) },
+                          { label: "删除", destructive: true, onSelect: () => void remove(d) },
+                        ]}
+                      />
+                    }
                   />
-                  <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
-                    <Label htmlFor={`model-${d.id}`} className="block cursor-pointer leading-5">{d.modelName}</Label>
-                    <p className="text-sm text-muted-foreground">
-                      {[d.providerName, CAPABILITY_LABEL[d.capability] ?? d.capability,
-                        d.nativeModel !== d.modelName ? d.nativeModel : null].filter(Boolean).join(" · ")}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      className="h-9 px-2"
-                      aria-label={`编辑 ${d.providerName} 的 ${d.modelName}`}
-                      onClick={() => openEdit(d)}
-                    >
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 text-muted-foreground"
-                      aria-label={`删除 ${d.providerName} 的 ${d.modelName}`}
-                      title="删除模型"
-                      onClick={() => void remove(d)}
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </SettingsSection>
-      ) : loading ? (
-        <p role="status" className="text-sm text-muted-foreground">正在加载模型…</p>
-      ) : !loadError ? (
-        <p className="py-6 text-sm text-muted-foreground">
-          {upstreams.length ? "尚未添加模型" : "添加模型前，请先连接供应商。"}
-        </p>
-      ) : null}
+                ))}
+              </ListGroup>
+            </SettingsSection>
+          ))}
+        </>
+      )}
 
-      <Sheet open={addOpen} onOpenChange={setAddOpen}>
-        <SheetContent
-          side="right"
-          className="gap-0 overflow-hidden border-l p-0 data-[side=right]:w-full sm:max-w-xl"
-        >
-          <SheetHeader className="pr-12">
-            <SheetTitle className="text-xl font-normal">{editDep ? "编辑模型" : "添加模型"}</SheetTitle>
-          </SheetHeader>
+      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <DialogContent size="lg">
+          <form
+            className="flex min-w-0 flex-col gap-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{editDep ? "编辑模型" : "添加模型"}</DialogTitle>
+              <DialogDescription>
+                {editDep ? `供应商：${editDep.providerName}` : "选择供应商，填写它提供的模型名。"}
+              </DialogDescription>
+            </DialogHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto bg-background p-4">
-            <SettingsSection>
+            <div className="flex min-w-0 flex-col gap-4">
               {!editDep ? (
-                <div>
-                  <Label htmlFor="model-provider">供应商</Label>
-                  <Select
-                    value={upstreamId || null}
-                    onValueChange={(v) => {
-                      if (v != null) setUpstreamId(v);
-                    }}
-                    items={upstreamItems}
-                  >
-                    <SelectTrigger id="model-provider" className="mt-2 w-full">
-                      <SelectValue className="min-w-0 truncate" placeholder="选择供应商" />
-                    </SelectTrigger>
+                <Field>
+                  <FieldLabel htmlFor="model-provider">供应商</FieldLabel>
+                  <Select value={upstreamId} onValueChange={setUpstreamId}>
+                    <SelectTrigger id="model-provider" className="w-full" placeholder="选择供应商" />
                     <SelectContent>
-                      {upstreamItems.map((u) => (
-                        <SelectItem key={u.value} value={u.value} className="[&>span]:min-w-0">
-                          <span className="whitespace-normal [overflow-wrap:anywhere]">{u.label}</span>
-                        </SelectItem>
+                      {upstreams.map((u, index) => (
+                        <SelectItem key={u.id} index={index} value={u.id}>{u.name}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-                  供应商 · {editDep.providerName}
-                </p>
-              )}
-              <div>
-                <Label htmlFor="model-native">供应商模型名</Label>
+                </Field>
+              ) : null}
+              <Field>
+                <FieldLabel htmlFor="model-native">供应商模型名</FieldLabel>
                 <Input
                   id="model-native"
-                  className="mt-2 h-9"
                   value={nativeModel}
                   onChange={(e) => setNativeModel(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
                   required
                 />
-              </div>
-              <div>
-                <Label htmlFor="model-canonical">统一模型名（可选）</Label>
-                <Input
-                  id="model-canonical"
-                  className="mt-2 h-9"
-                  value={canonicalModel}
-                  onChange={(e) => setCanonicalModel(e.target.value)}
-                />
-              </div>
-              <div>
-                <Label htmlFor="model-display">显示名称（可选）</Label>
-                <Input
-                  id="model-display"
-                  className="mt-2 h-9"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="使用目录名称"
-                />
-              </div>
-            </SettingsSection>
-            <SettingsSection className="mt-4">
-              <div>
-                <Label htmlFor="model-capability">能力</Label>
-                <Select
-                  value={capability}
-                  onValueChange={(v) => {
-                    if (v != null) setCapability(v);
-                  }}
-                  items={capabilityItems}
-                >
-                  <SelectTrigger id="model-capability" className="mt-2 w-full">
-                    <SelectValue />
-                  </SelectTrigger>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="model-capability">能力</FieldLabel>
+                <Select value={capability} onValueChange={setCapability}>
+                  <SelectTrigger id="model-capability" className="w-full" placeholder="选择能力" />
                   <SelectContent>
-                    {capabilityItems.map((c) => (
-                      <SelectItem key={c.value} value={c.value}>
-                        {c.label}
-                      </SelectItem>
+                    {capabilityItems.map((c, index) => (
+                      <SelectItem key={c.value} index={index} value={c.value}>{c.label}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <Label htmlFor="model-weight">分配权重</Label>
-                <Input
-                  id="model-weight"
-                  className="mt-2 h-9"
-                  type="number"
-                  min={1}
-                  value={weight}
-                  onChange={(e) => setWeight(e.target.value)}
-                />
-              </div>
-              {formReasoningPresets.length > 1 && (
-                <div className="space-y-4">
-                  <div>
-                    <Label htmlFor="model-reasoning">默认思考强度</Label>
+              </Field>
+
+              <AdvancedFields>
+                <Field>
+                  <FieldLabel htmlFor="model-display">显示名称</FieldLabel>
+                  <Input
+                    id="model-display"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="使用目录名称"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-canonical">统一模型名</FieldLabel>
+                  <Input
+                    id="model-canonical"
+                    value={canonicalModel}
+                    onChange={(e) => setCanonicalModel(e.target.value)}
+                    placeholder="自动匹配"
+                    spellCheck={false}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-weight">分配权重</FieldLabel>
+                  <Input
+                    id="model-weight"
+                    type="number"
+                    min={1}
+                    value={weight}
+                    onChange={(e) => setWeight(e.target.value)}
+                  />
+                </Field>
+                {formReasoningPresets.length > 1 ? (
+                  <Field>
+                    <FieldLabel htmlFor="model-reasoning">默认思考强度</FieldLabel>
                     <Select
                       value={reasoningPreset}
                       onValueChange={(v) => {
-                        if (!v) return;
                         setReasoningChanged(true);
                         setReasoningPreset(v as ReasoningPreset);
                         if (v === "default" || v === "off") setReasoningBudget("");
                       }}
-                      items={formReasoningPresets}
                     >
-                      <SelectTrigger id="model-reasoning" className="mt-2 w-full">
-                        <SelectValue />
-                      </SelectTrigger>
+                      <SelectTrigger id="model-reasoning" className="w-full" placeholder="默认" />
                       <SelectContent>
-                        {formReasoningPresets.map((preset) => (
-                          <SelectItem key={preset.value} value={preset.value}>
+                        {formReasoningPresets.map((preset, index) => (
+                          <SelectItem key={preset.value} index={index} value={preset.value}>
                             {preset.label}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                  </div>
-                  {reasoningPreset !== "default" && reasoningPreset !== "off" ? (
-                    <div>
-                      <Label htmlFor="model-budget">思考预算（Token）</Label>
-                      <Input
-                        id="model-budget"
-                        className="mt-2 h-9"
-                        type="number"
-                        min={1}
-                        value={reasoningBudget}
-                        onChange={(e) => {
-                          setReasoningChanged(true);
-                          setReasoningBudget(e.target.value);
-                        }}
-                        placeholder="自动"
-                      />
-                    </div>
-                  ) : null}
-                </div>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setMetaDraft(metaJson);
-                  setMetaOpen(true);
-                }}
-              >
-                编辑元数据 JSON
-              </Button>
-            </SettingsSection>
-          </div>
+                  </Field>
+                ) : null}
+                {formReasoningPresets.length > 1 && reasoningPreset !== "default" && reasoningPreset !== "off" ? (
+                  <Field>
+                    <FieldLabel htmlFor="model-budget">思考预算（Token）</FieldLabel>
+                    <Input
+                      id="model-budget"
+                      type="number"
+                      min={1}
+                      value={reasoningBudget}
+                      onChange={(e) => {
+                        setReasoningChanged(true);
+                        setReasoningBudget(e.target.value);
+                      }}
+                      placeholder="自动"
+                    />
+                  </Field>
+                ) : null}
+                <Field>
+                  <FieldLabel htmlFor="model-meta">元数据 JSON</FieldLabel>
+                  <Textarea
+                    id="model-meta"
+                    className="max-h-[40dvh] min-w-0 font-mono"
+                    rows={6}
+                    spellCheck={false}
+                    value={metaJson}
+                    onChange={(e) => setMetaJson(e.target.value)}
+                  />
+                </Field>
+              </AdvancedFields>
+            </div>
 
-          <div className="flex shrink-0 justify-end gap-2 bg-surface-2 p-4">
-            <Button className="h-9 px-3" disabled={busy} onClick={() => void save()}>
-              {busy ? "保存中…" : editDep ? "保存" : "添加模型"}
-            </Button>
-          </div>
-        </SheetContent>
-      </Sheet>
+            {formError ? <p role="alert" className="text-body text-destructive wrap-anywhere">{formError}</p> : null}
+
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>取消</Button>
+              <Button type="submit" loading={busy}>{editDep ? "保存" : "添加模型"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={unmatchedOpen} onOpenChange={setUnmatchedOpen}>
-        <DialogContent className="overflow-y-auto sm:max-w-lg">
-          <DialogHeader className="pr-8">
-            <DialogTitle className="text-xl font-normal">
-              未匹配模型（{metadataRefresh?.unmatchedModels?.length ?? 0}）
-            </DialogTitle>
-            <DialogDescription className="sr-only">
-              刷新模型目录元数据时未能匹配的模型名称及原因
+        <DialogContent size="lg">
+          <DialogHeader>
+            <DialogTitle>未匹配的模型</DialogTitle>
+            <DialogDescription>
+              刷新模型信息时，这些模型没有在模型目录中找到对应条目。
             </DialogDescription>
           </DialogHeader>
-          <ul className="min-w-0 space-y-1">
+          <ul className="max-h-[50dvh] min-w-0 overflow-y-auto">
             {(metadataRefresh?.unmatchedModels ?? []).map((model) => (
               <li
                 key={model.id}
-                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3"
+                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-border py-2.5 first:border-t-0"
               >
-                <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
-                  {model.nativeModel}
-                </span>
-                <span className="text-sm text-muted-foreground">
+                <span className="min-w-0 text-body wrap-anywhere">{model.nativeModel}</span>
+                <span className="text-caption text-muted-foreground">
                   {modelCatalogUnmatchedReason(model.reason)}
                 </span>
               </li>
             ))}
           </ul>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={metaOpen} onOpenChange={setMetaOpen}>
-        <DialogContent className="overflow-y-auto sm:max-w-lg" showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle className="text-xl font-normal">编辑元数据 JSON</DialogTitle>
-          </DialogHeader>
-          <Textarea
-            aria-label="模型元数据 JSON"
-            className="max-h-[50dvh] min-w-0 font-mono text-sm"
-            rows={10}
-            value={metaDraft}
-            onChange={(e) => setMetaDraft(e.target.value)}
-          />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setMetaOpen(false)}>
-              取消
-            </Button>
-            <Button
-              onClick={() => {
-                try {
-                  JSON.parse(metaDraft.trim() || "{}");
-                } catch {
-                  toast.error("元数据 JSON 格式不正确");
-                  return;
-                }
-                setMetaJson(metaDraft);
-                setMetaOpen(false);
-              }}
-            >
-              完成
-            </Button>
+            <Button variant="secondary" onClick={() => setUnmatchedOpen(false)}>关闭</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }

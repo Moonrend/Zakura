@@ -70,6 +70,13 @@ func acpTaskCaller(sess Session) bool {
 	return (sess.Kind == "chat" && !o.BotMode && o.Platform == "") || (sess.Kind == "system" && o.Platform == "zakurabot")
 }
 
+// acpTaskACPParent is an ACP conversation calling acp_task through Zakura's
+// MCP server. Task workers never qualify (they hold no MCP grant either).
+func acpTaskACPParent(sess Session) bool {
+	o := acpOrigin(sess)
+	return sess.Kind == "acp" && !strings.HasPrefix(sess.ID, acpTaskPrefix) && !o.BotMode && o.Platform == ""
+}
+
 func acpDeviceRelation(a, b string) string {
 	if a == "" || b == "" {
 		return "unknown"
@@ -94,7 +101,7 @@ func (s *Store) acpTaskScope(ctx context.Context, tenant string, parent Session)
 	}
 	target.SpaceID = a.SpaceID
 	o := acpOrigin(parent)
-	if !acpTaskCaller(parent) || parent.CreatedByUserID == nil || *parent.CreatedByUserID != p.UserID || httpx.AuthorizeResource(ctx, s.deps, p, a.SpaceID, a.ID) != nil {
+	if !(acpTaskCaller(parent) || acpTaskACPParent(parent)) || parent.CreatedByUserID == nil || *parent.CreatedByUserID != p.UserID || httpx.AuthorizeResource(ctx, s.deps, p, a.SpaceID, a.ID) != nil {
 		return target, ErrNotFound
 	}
 	db := s.deps.Gorm.WithContext(ctx)

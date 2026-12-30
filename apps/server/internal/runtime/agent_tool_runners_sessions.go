@@ -613,90 +613,101 @@ func (h *handler) runDelegateAgent(ctx context.Context, tenant, agent, session, 
 	}
 	ref := strings.TrimSpace(builtinStringArg(parsed, "agent"))
 	prompt := builtinStringArg(parsed, "prompt")
+	child, err := h.startDelegatedRun(ctx, tenant, agent, session, ref, prompt, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	if toolCallID != "" {
+		_, _ = h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_result", nil, map[string]any{"toolCallId": toolCallID, "childSessionId": child.session, "childAgentId": child.agent})
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	current, err := h.awaitRun(waitCtx, tenant, child.agent, child.session, child.run, 10*time.Minute)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, errors.New("delegation timed out")
+		}
+		return nil, err
+	}
+	switch current.Status {
+	case "completed":
+		response, err := h.lastAssistantMessage(waitCtx, tenant, child.agent, child.session)
+		if err != nil {
+			return nil, err
+		}
+		return builtinJSON(map[string]any{"childSessionId": child.session, "childAgentId": child.agent, "status": current.Status, "response": response})
+	case "failed":
+		message := ""
+		if current.Error != nil {
+			message = *current.Error
+		}
+		return nil, errors.New("delegated run failed: " + message)
+	case "cancelled":
+		return nil, errors.New("delegated run cancelled")
+	}
+	return nil, errors.New("delegation timed out")
+}
+
+// startDelegatedRun creates the child session and starts its run. A delegated
+// session can never delegate again, which bounds every chain. origin, when
+// set, links the child to an ACP conversation (acpCaller); such a caller is
+// not a Zakura run of its Agent, so it may hand work to that same Agent.
+func (h *handler) startDelegatedRun(ctx context.Context, tenant, agent, session, ref, prompt string, origin json.RawMessage, acpCaller bool) (delegatedChild, error) {
 	if ref == "" || strings.TrimSpace(prompt) == "" {
-		return nil, errors.New("agent and prompt are required")
+		return delegatedChild{}, errors.New("agent and prompt are required")
 	}
 	if session == "" {
-		return nil, errors.New("delegate_agent requires an active session")
+		return delegatedChild{}, errors.New("delegate_agent requires an active session")
 	}
 	current, err := h.store.GetSession(ctx, tenant, agent, session)
 	if err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
 	if current.Kind == "delegate" {
-		return nil, errors.New("delegation is not available in delegated sessions")
+		return delegatedChild{}, errors.New("delegation is not available in delegated sessions")
 	}
 	child, err := h.findDelegateAgent(ctx, tenant, agent, ref)
 	if err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
-	if child.ID == agent {
-		return nil, errors.New("cannot delegate to yourself")
+	if child.ID == agent && !acpCaller {
+		return delegatedChild{}, errors.New("cannot delegate to yourself")
 	}
 	parentAgent, err := h.store.GetAgent(ctx, tenant, agent)
 	if err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
 	var group struct {
 		Members []string `json:"botGroupMembers"`
 	}
 	if err := json.Unmarshal(parentAgent.Config, &group); err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
 	if group.Members != nil && !slices.Contains(group.Members, child.ID) {
-		return nil, errors.New("target is not a member of this group")
+		return delegatedChild{}, errors.New("target is not a member of this group")
 	}
-	spec := Session{Kind: "delegate", Title: "Delegated: " + truncateText(prompt, 60)}
+	spec := Session{Kind: "delegate", Title: "Delegated: " + truncateText(prompt, 60), Origin: origin}
 	var parent botOrigin
-	if group.Members != nil && json.Unmarshal(current.Origin, &parent) == nil && parent.Platform == "zakurabot" && current.ActiveRunID != nil {
+	if !acpCaller && group.Members != nil && json.Unmarshal(current.Origin, &parent) == nil && parent.Platform == "zakurabot" && current.ActiveRunID != nil {
 		spec.Origin, _ = json.Marshal(botOrigin{Platform: "group-member", ParentAgent: agent, ParentSession: session, ParentRun: *current.ActiveRunID})
 	}
 	childSession, err := h.store.CreateSession(ctx, tenant, "", child.ID, spec)
 	if err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
-	_, _ = h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_delegate", nil, map[string]any{"childSessionId": childSession.ID, "childAgentId": child.ID})
-	if toolCallID != "" {
-		_, _ = h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_result", nil, map[string]any{"toolCallId": toolCallID, "childSessionId": childSession.ID, "childAgentId": child.ID})
+	// An ACP conversation's timeline belongs to its adapter; the child link is
+	// returned to the caller instead of being written into it.
+	if !acpCaller {
+		_, _ = h.store.AppendEvent(ctx, tenant, agent, session, "tool_call_delegate", nil, map[string]any{"childSessionId": childSession.ID, "childAgentId": child.ID})
 	}
 	run, queued, err := h.service.StartTurn(ctx, tenant, child.ID, childSession.ID, prompt, nil, nil, false)
 	if err != nil {
-		return nil, err
+		return delegatedChild{}, err
 	}
 	if queued != nil {
-		return nil, errors.New("target agent is busy")
+		return delegatedChild{}, errors.New("target agent is busy")
 	}
-	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-pollCtx.Done():
-			return nil, errors.New("delegation timed out")
-		case <-ticker.C:
-		}
-		current, err := h.store.GetRun(pollCtx, tenant, child.ID, childSession.ID, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		switch current.Status {
-		case "completed":
-			response, err := h.lastAssistantMessage(pollCtx, tenant, child.ID, childSession.ID)
-			if err != nil {
-				return nil, err
-			}
-			return builtinJSON(map[string]any{"childSessionId": childSession.ID, "childAgentId": child.ID, "status": current.Status, "response": response})
-		case "failed":
-			message := ""
-			if current.Error != nil {
-				message = *current.Error
-			}
-			return nil, errors.New("delegated run failed: " + message)
-		case "cancelled":
-			return nil, errors.New("delegated run cancelled")
-		}
-	}
+	return delegatedChild{agent: child.ID, session: childSession.ID, run: run.ID}, nil
 }
 
 func runtimeOutputSummary(results ...map[string]any) string {

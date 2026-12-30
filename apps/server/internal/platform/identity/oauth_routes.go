@@ -64,7 +64,7 @@ func (s *Service) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/") {
 		resource += "/" + strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/")
 	}
-	httpx.JSON(w, 200, map[string]any{"resource": resource, "authorization_servers": []string{s.deps.PublicURL}, "bearer_methods_supported": []string{"header"}, "scopes_supported": []string{"mcp", "api", "openid", "email", "profile", "offline_access"}, "resource_documentation": s.deps.PublicURL + "/"})
+	httpx.JSON(w, 200, map[string]any{"resource": resource, "authorization_servers": []string{s.deps.PublicURL}, "bearer_methods_supported": []string{"header"}, "scopes_supported": []string{"mcp", "api", "openid", "email", "profile"}, "resource_documentation": s.deps.PublicURL + "/"})
 }
 func (s *Service) jwks(w http.ResponseWriter, r *http.Request) {
 	key, err := s.signingKey(r.Context())
@@ -263,9 +263,7 @@ func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 		if b.State != "" {
 			rq.Set("state", b.State)
 		}
-		if redirect.Scheme == "http" || redirect.Scheme == "https" {
-			rq.Set("iss", s.deps.PublicURL)
-		}
+		rq.Set("iss", s.deps.PublicURL)
 		redirect.RawQuery = rq.Encode()
 		httpx.JSON(w, 200, map[string]any{"redirect": redirect.String(), "redirectUrl": redirect.String()})
 		return
@@ -316,9 +314,9 @@ func (s *Service) consent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rq.Set("code", code)
-	if redirect.Scheme == "http" || redirect.Scheme == "https" {
-		rq.Set("iss", s.deps.PublicURL)
-	}
+	// RFC 9207: metadata advertises iss support, so every response carries it
+	// (clients MUST reject a response without iss in that case).
+	rq.Set("iss", s.deps.PublicURL)
 	if b.State != "" {
 		rq.Set("state", b.State)
 	}

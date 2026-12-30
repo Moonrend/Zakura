@@ -131,3 +131,12 @@ export async function fetchAgents() {
 export async function fetchAgent(id: string) {
   return api<AgentDetail>(`/api/agents/${id}`);
 }
+
+/**
+ * The agent without its MCP inventory. The full read asks every MCP server in
+ * the Space for its tools, which can take seconds; profile and settings forms
+ * don't need them.
+ */
+export async function fetchAgentProfile(id: string) {
+  return api<AgentListItem>(`/api/agents/${id}?inventory=0`);
+}

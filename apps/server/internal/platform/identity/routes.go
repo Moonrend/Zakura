@@ -357,15 +357,17 @@ func changePasswordHandler(s *Service) http.HandlerFunc {
 			httpx.Error(w, 400, "password must be at most 72 bytes")
 			return
 		}
-		var dbUser models.User
-		old := ""
-		if err := s.gdb(r.Context()).Select("password_hash").Where("id = ?", p.UserID).Take(&dbUser).Error; err != nil {
-			httpx.Error(w, 400, "current password is incorrect")
-			return
-		}
-		old = derefString(dbUser.PasswordHash)
-		if bcrypt.CompareHashAndPassword([]byte(old), []byte(b.Current)) != nil {
-			httpx.Error(w, 400, "current password is incorrect")
+		if err := s.limitSecondFactor(r.Context(), "session", p.UserID, func() error {
+			var dbUser models.User
+			if err := s.gdb(r.Context()).Select("password_hash").Where("id = ?", p.UserID).Take(&dbUser).Error; err != nil {
+				return errors.New("current password is incorrect")
+			}
+			if bcrypt.CompareHashAndPassword([]byte(derefString(dbUser.PasswordHash)), []byte(b.Current)) != nil {
+				return errors.New("current password is incorrect")
+			}
+			return nil
+		}); err != nil {
+			writeReauthError(w, err)
 			return
 		}
 		hash, hashErr := hashPassword(b.New, 8)

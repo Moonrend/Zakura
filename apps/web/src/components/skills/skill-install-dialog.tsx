@@ -3,28 +3,25 @@
 import { safeConnectionText } from "@/lib/connection-text";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
-import {
-  AlertTriangle,
-  Eye,
-  ExternalLink,
-  FileText,
-  Loader2,
-} from "lucide-react";
+import { AlertTriangle, Check, ExternalLink, X } from "lucide-react";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { SkillMarkdown } from "@/components/skills/skill-markdown";
-import { cn } from "@/lib/utils";
 import {
   formatBytes,
   installSkill,
@@ -44,6 +41,18 @@ export type SkillTargetScope =
       spaceName?: string;
       label?: string;
     };
+
+/** preview → choose (only when the source holds several skills) → done. Forward only. */
+type Step = "preview" | "choose" | "done";
+
+type InstallOutcome = {
+  installed: string[];
+  failed: Array<{ name: string; error?: string | null }>;
+  warnings: string[];
+};
+
+const optionClass =
+  "flex min-h-11 min-w-0 cursor-pointer items-center gap-3 rounded-[4px] px-3 py-2 hover:bg-hover has-data-disabled:pointer-events-none has-data-disabled:opacity-50";
 
 export function SkillInstallDialog({
   open,
@@ -70,15 +79,21 @@ export function SkillInstallDialog({
   const resolveAgentId =
     effectiveScope.kind === "agent" ? effectiveScope.agentId : undefined;
 
+  const [step, setStep] = useState<Step>("preview");
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [resolved, setResolved] = useState<SkillResolveResult | null>(null);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [activeSkill, setActiveSkill] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<InstallOutcome | null>(null);
 
   const load = useCallback(async () => {
     if (!source.trim()) return;
+    setStep("preview");
+    setOutcome(null);
+    setInstallError(null);
     setLoading(true);
     setError(null);
     setResolved(null);
@@ -123,9 +138,43 @@ export function SkillInstallDialog({
         : Boolean(effectiveScope.agentId));
   const bundled = active?.files.filter((f) => f.path !== "SKILL.md") ?? [];
 
+  const destLabel =
+    effectiveScope.kind === "tenant"
+      ? "团队全局"
+      : effectiveScope.kind === "space"
+        ? effectiveScope.label
+          ? `「${effectiveScope.label}」`
+          : "当前空间"
+        : effectiveScope.label
+          ? `Agent「${effectiveScope.label}」`
+          : "当前 Agent";
+
+  const scopeNote =
+    effectiveScope.kind === "tenant"
+      ? "为团队所有空间安装并启用。"
+      : effectiveScope.kind === "space"
+        ? effectiveScope.label
+          ? `为「${effectiveScope.label}」的所有 Agent 安装并启用。`
+          : "为当前空间所有 Agent 安装并启用。"
+        : effectiveScope.label
+          ? `仅为「${effectiveScope.label}」安装并启用。`
+          : "仅为当前 Agent 安装并启用。";
+
+  const singleSelected =
+    selectedSkills.length === 1
+      ? resolved?.skills.find((s) => s.name === selectedSkills[0])
+      : undefined;
+  const installLabel =
+    selectedSkills.length > 1
+      ? `安装 ${selectedSkills.length} 个`
+      : (multi ? singleSelected?.installed : active?.installed)
+        ? "重新安装"
+        : "安装";
+
   async function install() {
     if (!canInstall) return;
     setInstalling(true);
+    setInstallError(null);
     try {
       const res = await installSkill(
         effectiveScope.kind === "tenant"
@@ -149,233 +198,241 @@ export function SkillInstallDialog({
               },
       );
       const names = res.skills.map((s) => s.name);
-      const failed = (res.installs ?? []).filter((i) => i.status === "error");
-      if (failed.length) {
-        toast.warning(
-          `部分安装失败：${failed.map((f) => f.name).join("、")}`,
-          {
-            description: res.warnings[0] && safeConnectionText(res.warnings[0]),
-          },
-        );
-      } else {
-        const destLabel =
-          effectiveScope.kind === "tenant"
-            ? "团队全局"
-            : effectiveScope.kind === "space"
-              ? effectiveScope.label
-                ? `「${effectiveScope.label}」`
-                : "当前空间"
-              : effectiveScope.label
-                ? `Agent「${effectiveScope.label}」`
-                : "当前 Agent";
-        toast.success(
-          `已安装 ${names.join("、")} 到${destLabel}`,
-          res.warnings.length ? { description: res.warnings[0] && safeConnectionText(res.warnings[0]) } : undefined,
-        );
-      }
+      const failed = (res.installs ?? [])
+        .filter((i) => i.status === "error")
+        .map((i) => ({ name: i.name, error: i.error }));
+      const failedNames = new Set(failed.map((f) => f.name));
+      setOutcome({
+        installed: names.filter((n) => !failedNames.has(n)),
+        failed,
+        warnings: res.warnings,
+      });
+      setStep("done");
       onInstalled?.(names);
-      onOpenChange(false);
     } catch (err) {
-      toast.error(safeConnectionText(err));
+      setInstallError(safeConnectionText(err));
     } finally {
       setInstalling(false);
     }
   }
 
+  const allSelected = resolved ? selectedSkills.length === resolved.skills.length : false;
+  const warning =
+    step === "done" ? outcome?.warnings[0] : resolved?.warnings[0];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl",
-          "h-[100dvh] max-h-[100dvh] max-w-full rounded-none",
-          "sm:h-[min(86vh,780px)] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-2xl",
-        )}
-      >
-        <DialogHeader className="shrink-0 gap-1 px-4 py-3 pr-12 sm:px-5">
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <span className="truncate">{active?.name ?? "安装技能"}</span>
-            {active?.installed ? (
-              <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                已注册
-              </span>
-            ) : null}
-          </DialogTitle>
-          <DialogDescription className="truncate font-mono text-xs">
+      <DialogContent size="xl" className="flex h-[min(86dvh,760px)] flex-col p-0">
+        <DialogHeader className="mb-0 shrink-0 px-6 pt-6 pb-4">
+          <DialogTitle className="pr-7">安装技能</DialogTitle>
+          <DialogDescription className="truncate font-mono text-caption">
             {safeConnectionText(source)}
           </DialogDescription>
         </DialogHeader>
 
-        {loading ? (
-          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            正在解析来源…
-          </div>
-        ) : error ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-            <AlertTriangle className="size-6 text-destructive" />
-            <p className="text-sm text-destructive">{error}</p>
-            <Button size="sm" variant="outline" onClick={() => void load()}>
-              重试
-            </Button>
-          </div>
-        ) : resolved && active ? (
-          <>
-            {multi ? (
-              <Card size="sm" className="mx-4 shrink-0 gap-2 bg-muted/60 px-3 shadow-none sm:mx-5">
-                <div className="flex items-center justify-between gap-2 text-sm">
-                  <span aria-live="polite">已选 {selectedSkills.length} / {resolved.skills.length} 个技能</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={installing}
-                    onClick={() => setSelectedSkills(
-                      selectedSkills.length === resolved.skills.length ? [] : resolved.skills.map((s) => s.name),
-                    )}
-                  >
-                    {selectedSkills.length === resolved.skills.length ? "全不选" : "全选"}
-                  </Button>
-                </div>
-                <div role="group" aria-label="选择要安装的技能" className="grid max-h-[min(28dvh,12rem)] gap-1 overflow-y-auto sm:grid-cols-2">
-                  {resolved.skills.map((skill) => {
-                    const previewing = active.name === skill.name;
-                    return (
-                      <div key={skill.name} className={cn(
-                        "flex min-w-0 items-center rounded-lg transition-colors hover:bg-hover",
-                        previewing && "bg-popover shadow-surface-1",
-                      )}>
-                        <div className="flex size-11 shrink-0 items-center justify-center">
-                          <Checkbox
-                            aria-label={`选择安装 ${skill.name}`}
-                            checked={selectedSkills.includes(skill.name)}
-                            disabled={installing}
-                            onCheckedChange={(checked) => setSelectedSkills((prev) =>
-                              checked ? [...prev, skill.name] : prev.filter((name) => name !== skill.name),
-                            )}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          aria-label={`预览 ${skill.name}`}
-                          aria-current={previewing ? "true" : undefined}
-                          onClick={() => setActiveSkill(skill.name)}
-                          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg pr-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-active"
-                          title={skill.description}
-                        >
-                          <span className="truncate">{skill.name}</span>
-                          <Eye aria-hidden className={cn("size-4 shrink-0", !previewing && "text-muted-foreground")} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-            ) : null}
-
-            <ScrollArea className="min-h-0 flex-auto">
-              <div key={active.name} className="px-4 py-4 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 sm:px-6">
-                <div className="mb-5 space-y-2">
-                  <p className="text-sm leading-5">{active.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1">
-                      <FileText className="size-3" />
-                      {active.files.length} 个文件 ·{" "}
-                      {formatBytes(active.sizeBytes)}
-                    </span>
-                    {active.version ? (
-                      <span className="font-mono">
-                        {active.version.slice(0, 12)}
-                      </span>
-                    ) : null}
-                    {active.license ? <span>{active.license}</span> : null}
-                    {active.homepage ? (
-                      <a
-                        href={active.homepage}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
-                      >
-                        来源
-                        <ExternalLink className="size-3" />
-                      </a>
-                    ) : null}
-                  </div>
-                </div>
-
-                <SkillMarkdown content={active.body} />
-
-                {bundled.length ? (
-                  <div className="mt-6 rounded-xl bg-muted/50 p-3">
-                    <p className="mb-1.5 text-xs text-muted-foreground">
-                      捆绑文件（{bundled.length}）
-                    </p>
-                    <ul className="space-y-0.5 font-mono text-xs text-muted-foreground">
-                      {bundled.map((f) => (
-                        <li key={f.path} className="flex gap-2">
-                          <span className="truncate">{f.path}</span>
-                          <span className="shrink-0 opacity-60">
-                            {formatBytes(f.size)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+          {loading ? (
+            <div aria-label="正在解析来源" className="flex flex-col gap-3">
+              <div className="h-5 w-48 rounded-[4px] bg-hover" />
+              <div className="h-4 w-80 max-w-full rounded-[4px] bg-hover" />
+              <div className="mt-3 flex flex-col gap-2">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-4 rounded-[4px] bg-hover" style={{ width: `${90 - i * 12}%` }} />
+                ))}
               </div>
-            </ScrollArea>
-          </>
-        ) : null}
-
-        <div className="shrink-0 bg-muted/40">
-          {resolved?.warnings.length ? (
-            <p className="flex items-start gap-1.5 px-4 py-2 text-xs text-warning-foreground sm:px-5">
-              <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-              <span>{safeConnectionText(resolved.warnings[0])}</span>
-            </p>
-          ) : null}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
-            <p className="text-xs text-muted-foreground">
-              {effectiveScope.kind === "tenant"
-                ? "为团队所有空间安装并启用。"
-                : effectiveScope.kind === "space"
-                  ? effectiveScope.label
-                    ? `为「${effectiveScope.label}」的所有 Agent 安装并启用。`
-                    : "为当前空间所有 Agent 安装并启用。"
-                  : effectiveScope.label
-                    ? `仅为「${effectiveScope.label}」安装并启用。`
-                    : "仅为当前 Agent 安装并启用。"}
-            </p>
-            <div className="ml-auto flex items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onOpenChange(false)}
-              >
-                取消
-              </Button>
-              <Button
-                size="sm"
-                disabled={!canInstall}
-                onClick={() => void install()}
-              >
-                {installing ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : null}
-                {multi && selectedSkills.length > 1
-                  ? `安装 ${selectedSkills.length} 个`
-                  : active?.installed
-                    ? "重新安装"
-                    : "安装"}
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-start gap-3">
+              <p role="alert" className="text-body text-destructive wrap-anywhere">{error}</p>
+              <Button size="compact" variant="secondary" onClick={() => void load()}>
+                重试
               </Button>
             </div>
-          </div>
+          ) : step === "done" && outcome ? (
+            <DoneContent outcome={outcome} destLabel={destLabel} />
+          ) : step === "choose" && resolved ? (
+            <div role="group" aria-label="选择要安装的技能" className="flex flex-col gap-0.5">
+              <label className={optionClass}>
+                <Checkbox
+                  checked={allSelected}
+                  indeterminate={!allSelected && selectedSkills.length > 0}
+                  disabled={installing}
+                  onCheckedChange={(checked) =>
+                    setSelectedSkills(checked ? resolved.skills.map((s) => s.name) : [])
+                  }
+                />
+                <span className="min-w-0 flex-1 text-body font-medium">全选</span>
+                <span aria-live="polite" className="shrink-0 text-caption text-muted-foreground">
+                  已选 {selectedSkills.length} / {resolved.skills.length}
+                </span>
+              </label>
+              {resolved.skills.map((skill) => (
+                <label key={skill.name} className={optionClass}>
+                  <Checkbox
+                    checked={selectedSkills.includes(skill.name)}
+                    disabled={installing}
+                    onCheckedChange={(checked) => setSelectedSkills((prev) =>
+                      checked ? [...prev, skill.name] : prev.filter((name) => name !== skill.name),
+                    )}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium">{skill.name}</span>
+                    {skill.description ? (
+                      <span className="block truncate text-caption text-muted-foreground">{skill.description}</span>
+                    ) : null}
+                  </span>
+                  {skill.installed ? (
+                    <span className="shrink-0 text-caption text-muted-foreground">已注册</span>
+                  ) : null}
+                </label>
+              ))}
+            </div>
+          ) : resolved && active ? (
+            <div className="flex flex-col gap-6">
+              {multi ? (
+                <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+                  <p className="min-w-0 flex-1 basis-56 text-caption text-muted-foreground">
+                    来源里有 {resolved.skills.length} 个技能，下一步选择要安装的。
+                  </p>
+                  <Select value={active.name} onValueChange={setActiveSkill}>
+                    <SelectTrigger aria-label="预览技能" placeholder="预览技能" className="w-56" />
+                    <SelectContent>
+                      {resolved.skills.map((skill, i) => (
+                        <SelectItem key={skill.name} index={i} value={skill.name}>
+                          {skill.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+
+              <div className="flex flex-col gap-1">
+                <p className="flex items-baseline gap-2 text-body">
+                  <span className="truncate font-medium">{active.name}</span>
+                  {active.installed ? (
+                    <span className="shrink-0 text-caption text-muted-foreground">已注册</span>
+                  ) : null}
+                </p>
+                {active.description ? <p className="text-body text-muted-foreground">{active.description}</p> : null}
+                <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
+                  <span>{active.files.length} 个文件，{formatBytes(active.sizeBytes)}</span>
+                  {active.version ? <span className="font-mono">{active.version.slice(0, 12)}</span> : null}
+                  {active.license ? <span>{active.license}</span> : null}
+                  {active.homepage ? (
+                    <a
+                      href={active.homepage}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
+                    >
+                      来源
+                      <ExternalLink aria-hidden className="size-3" />
+                    </a>
+                  ) : null}
+                </p>
+              </div>
+
+              <SkillMarkdown content={active.body} />
+
+              {bundled.length ? (
+                <div className="flex flex-col gap-1.5 border-t border-border pt-4">
+                  <p className="text-caption text-muted-foreground">捆绑文件（{bundled.length}）</p>
+                  <ul className="flex flex-col gap-0.5 font-mono text-caption text-muted-foreground">
+                    {bundled.map((f) => (
+                      <li key={f.path} className="flex gap-2">
+                        <span className="truncate">{f.path}</span>
+                        <span className="shrink-0">{formatBytes(f.size)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
+
+        <DialogFooter className="mt-0 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t border-border px-6 py-4">
+          <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
+            {installError ? (
+              <p role="alert" className="text-caption text-destructive wrap-anywhere">{installError}</p>
+            ) : step !== "done" ? (
+              <p className="text-caption text-muted-foreground">{scopeNote}</p>
+            ) : null}
+            {warning && !loading ? (
+              <p className="flex items-start gap-1.5 text-caption text-muted-foreground">
+                <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
+                <span className="wrap-anywhere">{safeConnectionText(warning)}</span>
+              </p>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {step === "done" ? (
+              <Button variant="primary" onClick={() => onOpenChange(false)}>
+                完成
+              </Button>
+            ) : (
+              <>
+                <Button variant="secondary" onClick={() => onOpenChange(false)}>
+                  取消
+                </Button>
+                {step === "preview" && multi ? (
+                  <Button variant="primary" disabled={loading || !resolved} onClick={() => setStep("choose")}>
+                    下一步
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    disabled={!canInstall}
+                    loading={installing}
+                    onClick={() => void install()}
+                  >
+                    {installLabel}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
+function DoneContent({ outcome, destLabel }: { outcome: InstallOutcome; destLabel: string }) {
+  const { installed, failed } = outcome;
+  return (
+    <div className="flex flex-col gap-3" aria-live="polite">
+      <p className="text-body">
+        {failed.length === 0
+          ? `已安装到${destLabel}。`
+          : installed.length
+            ? `已安装 ${installed.length} 个到${destLabel}，${failed.length} 个失败。`
+            : "安装失败。"}
+      </p>
+      <ul className="flex flex-col gap-1">
+        {installed.map((name) => (
+          <li key={name} className="flex items-center gap-2 text-body">
+            <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{name}</span>
+          </li>
+        ))}
+        {failed.map((f) => (
+          <li key={f.name} className="flex items-start gap-2 text-body">
+            <X aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+            <span className="min-w-0">
+              <span className="block truncate">{f.name}</span>
+              <span className="block text-caption text-destructive wrap-anywhere">
+                {f.error ? safeConnectionText(f.error) : "安装失败"}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function SkillLabel({ children }: { children: React.ReactNode }) {
-  return <Label className="text-xs text-muted-foreground">{children}</Label>;
+  return <Label className="text-caption text-muted-foreground">{children}</Label>;
 }

@@ -61,6 +61,13 @@ function SpacePluginsPageInner() {
     return isPluginCategory(raw) ? raw : "all";
   }, [searchParams]);
 
+  // ACP agents moved to Space settings → 智能体.
+  useEffect(() => {
+    if (searchParams.get("category") === "acp") {
+      router.replace(`/dashboard/spaces/${encodeURIComponent(id)}/settings/agents`);
+    }
+  }, [id, router, searchParams]);
+
   const defaultAddOpen = searchParams.get("add") === "1";
   const defaultManageMcpId = searchParams.get("mcp");
   const defaultManageMcpOauth = searchParams.get("oauth") === "1";

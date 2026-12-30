@@ -24,8 +24,11 @@ func mcpAgentBuiltin(name string) bool {
 	return false
 }
 
+// mcpSpaceBuiltin is the set of native tools the MCP server dispatches itself.
+// The ACP-conversation tools are included so their calls reach callMCPBuiltin,
+// which still refuses them for any caller that is not an ACP conversation.
 func mcpSpaceBuiltin(name string) bool {
-	return name == "list_computers" || name == "list_skills" || name == "read_skill" ||
+	return name == "list_computers" || name == "list_skills" || name == "read_skill" || mcpACPCallerBuiltin(name) ||
 		computerBoundTool(name) && !strings.HasPrefix(name, "mcp__") && !strings.Contains(name, ":") && !strings.Contains(name, "mcp_resource")
 }
 
@@ -82,9 +85,22 @@ func (h *handler) mcpBuiltinTools(ctx context.Context, p httpx.Principal, space 
 		return nil, err
 	}
 	definitions := builtinToolDefinitions(agent, true, false, webDefaults)
+	// The caller type comes from the request context the ACP gateway set:
+	// no extra query per tools/list or tools/call.
+	_, acpCaller := acpMCPCallerFrom(ctx)
 	out := []agentTool{}
 	for _, tool := range definitions {
 		if (!mcpSpaceBuiltin(tool.Name) && !mcpAgentBuiltin(tool.Name)) || !policies.builtinAllowed(tool.Name) {
+			continue
+		}
+		if acpCaller {
+			// An ACP conversation always works on its own main computer.
+			if tool.Name != "list_computers" {
+				out = append(out, acpCallerToolDefinition(tool))
+			}
+			continue
+		}
+		if mcpACPCallerBuiltin(tool.Name) {
 			continue
 		}
 		if tool.Name == "list_computers" {
@@ -114,6 +130,7 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 		return nil, errors.New("tool arguments must be a JSON object")
 	}
 	ctx := r.Context()
+	caller, acpCaller := acpMCPCallerFrom(ctx)
 	auditAgent := p.AgentID
 	defer func() {
 		status, detail := "ok", ""
@@ -122,6 +139,9 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 		}
 		h.auditToolCall(context.WithoutCancel(ctx), mcpScopedPrincipal(p, space, auditAgent), mcpInstance{Ref: "zakura"}, name, args, status, detail, time.Since(started))
 	}()
+	if _, pinned := args["computerId"]; pinned && acpCaller && computerBoundTool(name) {
+		return nil, toolCoded(codeACPComputerFixed, "ACP 对话只能使用自己的主电脑，请去掉 computerId。")
+	}
 	tools, err := h.mcpBuiltinTools(ctx, p, space)
 	if err != nil {
 		return nil, err
@@ -179,8 +199,24 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 	if err != nil {
 		return nil, err
 	}
-	if approval.decision(name, raw) != "allow" {
-		return nil, errors.New("tool requires approval through an Agent run")
+	if decision := approval.decision(name, raw); decision != "allow" {
+		if !acpCaller {
+			return nil, errors.New("tool requires approval through an Agent run")
+		}
+		if decision == "deny" {
+			return nil, toolCoded(codeACPToolApprovalDenied, "空间的审批策略禁止这个工具。")
+		}
+		// An ACP conversation has a person to ask: show the approval card there.
+		approved, err := caller.requestToolApproval(ctx, name, raw)
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
+			return nil, toolCoded(codeACPToolApprovalDenied, "用户拒绝了这次工具调用。")
+		}
+	}
+	if acpCaller && mcpACPCallerBuiltin(name) {
+		return h.runACPCallerTool(ctx, caller, p, name, raw)
 	}
 	if agentID != "" && mcpAgentBuiltin(name) {
 		if err := h.authorizeAgentTool(ctx, p.TenantID, agentID, "", name, raw); err != nil {

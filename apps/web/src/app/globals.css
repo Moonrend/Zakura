@@ -5,60 +5,63 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Fluid Functionalism × Material Design 3 Surface Container 色阶与同心圆角体系 */
+/* 无色相的灰白色阶：浅色靠阴影分层，深色靠明度分层。圆角 4px（控件）/ 8px（弹层）。 */
 :root {
-  --surface-1: #f7f8fa;
-  --surface-2: #f1f3f6;
+  --surface-1: #fafafa;
+  --surface-2: #f4f4f4;
   --surface-3: #ffffff;
   --surface-4: #ffffff;
   --surface-5: #ffffff;
   --surface-6: #ffffff;
   --surface-7: #ffffff;
   --surface-8: #ffffff;
-  --shadow-color: rgb(15 23 42 / 0.065);
-  --shadow-1: 0 0 0 1px rgb(15 23 42 / 0.055);
-  --shadow-2: 0 0 0 1px rgb(15 23 42 / 0.055), 0 1px 2px -0.5px rgb(15 23 42 / 0.06);
-  --shadow-3: 0 0 0 1px rgb(15 23 42 / 0.06), 0 1px 2px -0.5px rgb(15 23 42 / 0.05),
-    0 4px 8px -2px rgb(15 23 42 / 0.06);
-  --shadow-4: 0 0 0 1px rgb(15 23 42 / 0.06), 0 2px 4px -1px rgb(15 23 42 / 0.05),
-    0 8px 16px -4px rgb(15 23 42 / 0.07);
-  --shadow-5: 0 0 0 1px rgb(15 23 42 / 0.065), 0 4px 8px -2px rgb(15 23 42 / 0.06),
-    0 14px 28px -6px rgb(15 23 42 / 0.09);
-  --shadow-6: 0 0 0 1px rgb(15 23 42 / 0.07), 0 6px 12px -3px rgb(15 23 42 / 0.07),
-    0 24px 44px -10px rgb(15 23 42 / 0.12);
-  --hover: rgb(15 23 42 / 0.045);
-  --active: rgb(15 23 42 / 0.075);
-  --selected: oklch(0.918 0.008 265);
+  --shadow-color: rgb(0 0 0 / 0.06);
+  --shadow-1: 0 0 0 1px var(--shadow-color);
+  --shadow-2: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color);
+  --shadow-3: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
+    0 3px 3px -1.5px var(--shadow-color);
+  --shadow-4: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
+    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color);
+  --shadow-5: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
+    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color),
+    0 12px 12px -6px var(--shadow-color);
+  --shadow-6: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color),
+    0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color),
+    0 12px 12px -6px var(--shadow-color), 0 24px 24px -12px var(--shadow-color);
+  --hover: rgb(0 0 0 / 0.04);
+  --active: rgb(0 0 0 / 0.07);
+  --selected: rgb(0 0 0 / 0.06);
   --destructive-light: #fef2f2;
-  --focus-ring: #6b97ff;
+  --focus-ring: oklch(0.708 0 0);
+  --fluid-accent: #171717;
 
   --background: var(--surface-1);
-  --foreground: oklch(0.165 0.006 265);
+  --foreground: #171717;
   --card: var(--surface-3);
-  --card-foreground: oklch(0.165 0.006 265);
+  --card-foreground: #171717;
   --popover: var(--surface-4);
-  --popover-foreground: oklch(0.165 0.006 265);
-  --primary: oklch(0.22 0.008 265);
-  --primary-foreground: oklch(0.988 0 0);
-  --secondary: oklch(0.956 0.004 265);
-  --secondary-foreground: oklch(0.22 0.008 265);
-  --muted: oklch(0.956 0.004 265);
-  --muted-foreground: oklch(0.51 0.01 265);
-  --accent: oklch(0.956 0.004 265);
-  --accent-foreground: oklch(0.22 0.008 265);
+  --popover-foreground: #171717;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #171717;
+  --muted: #f0f0f0;
+  --muted-foreground: #6b6b6b;
+  --accent: #f0f0f0;
+  --accent-foreground: #171717;
   --destructive: oklch(0.577 0.215 27.325);
-  --border: oklch(0.912 0.004 265);
-  --input: oklch(0.902 0.005 265);
+  --border: #e6e6e6;
+  --input: #dedede;
   --ring: var(--focus-ring);
-  --radius: 0.75rem;
+  --radius: 0.25rem;
 
   --sidebar: var(--surface-2);
-  --sidebar-foreground: oklch(0.185 0.006 265);
-  --sidebar-primary: oklch(0.22 0.008 265);
-  --sidebar-primary-foreground: oklch(0.988 0 0);
+  --sidebar-foreground: #171717;
+  --sidebar-primary: #171717;
+  --sidebar-primary-foreground: #fafafa;
   --sidebar-accent: var(--hover);
-  --sidebar-accent-foreground: oklch(0.165 0.006 265);
-  --sidebar-border: oklch(0.908 0.004 265);
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #e6e6e6;
   --sidebar-ring: var(--focus-ring);
 
   --success: oklch(0.53 0.135 152);
@@ -94,17 +97,52 @@
   --vv-offset-top: 0px;
   --vv-bottom-inset: 0px;
   --vv-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --overlay: 0 0 0;
+  --tint: rgb(0 0 0 / 0.08);
+  --tint-hover: rgb(0 0 0 / 0.065);
+  --z-sticky: 30;
+  --z-overlay: 40;
+  --z-modal: 50;
+  --z-popover: 60;
+  --z-tooltip: 70;
+  --shadow-7: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color), 0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color), 0 12px 12px -6px var(--shadow-color), 0 24px 24px -12px var(--shadow-color), 0 48px 48px -24px var(--shadow-color);
+  --shadow-8: 0 0 0 1px var(--shadow-color), 0 1px 1px -0.5px var(--shadow-color), 0 3px 3px -1.5px var(--shadow-color), 0 6px 6px -3px var(--shadow-color), 0 12px 12px -6px var(--shadow-color), 0 24px 24px -12px var(--shadow-color), 0 48px 48px -24px var(--shadow-color), 0 96px 96px -48px var(--shadow-color);
+  --fs-display: 28px;
+  --lh-display: 34px;
+  --fs-display-compact: 24px;
+  --lh-display-compact: 30px;
+  --fs-title: 16px;
+  --lh-title: 22px;
+  --fs-title-compact: 15px;
+  --lh-title-compact: 20px;
+  --fs-subtitle: 14px;
+  --lh-subtitle: 20px;
+  --fs-subtitle-compact: 13px;
+  --lh-subtitle-compact: 18px;
+  --fs-body: 13px;
+  --lh-body: 20px;
+  --fs-body-compact: 12px;
+  --lh-body-compact: 18px;
+  --fs-caption: 12px;
+  --lh-caption: 16px;
+  --fs-caption-compact: 11px;
+  --lh-caption-compact: 14px;
+  --fs-micro: 11px;
+  --lh-micro: 14px;
+  --fs-micro-compact: 10px;
+  --lh-micro-compact: 12px;
+  --info: #6b6b6b;
 }
 
 .dark {
-  --surface-1: #16171b;
-  --surface-2: #121317;
-  --surface-3: #1e2026;
-  --surface-4: #252830;
-  --surface-5: #2d303a;
-  --surface-6: #353944;
-  --surface-7: #3d424f;
-  --surface-8: #464c5a;
+  --surface-1: #171717;
+  --surface-2: #121212;
+  --surface-3: #1f1f1f;
+  --surface-4: #262626;
+  --surface-5: #2d2d2d;
+  --surface-6: #343434;
+  --surface-7: #3b3b3b;
+  --surface-8: #424242;
   --dm-hi-base: rgba(255, 255, 255, 0.01);
   --dm-hi-mid: rgba(255, 255, 255, 0.02);
   --dm-hi-high: rgba(255, 255, 255, 0.04);
@@ -131,36 +169,37 @@
     0 12px 12px -6px var(--dm-drop), 0 24px 24px -12px var(--dm-drop);
   --hover: rgb(255 255 255 / 0.06);
   --active: rgb(255 255 255 / 0.1);
-  --selected: oklch(0.335 0.01 265);
+  --selected: rgb(255 255 255 / 0.09);
   --destructive-light: #450a0a;
-  --focus-ring: #6b97ff;
+  --focus-ring: oklch(0.556 0 0);
+  --fluid-accent: #ededed;
 
   --background: var(--surface-1);
-  --foreground: oklch(0.965 0.003 265);
+  --foreground: #ededed;
   --card: var(--surface-3);
-  --card-foreground: oklch(0.965 0.003 265);
+  --card-foreground: #ededed;
   --popover: var(--surface-4);
-  --popover-foreground: oklch(0.965 0.003 265);
-  --primary: oklch(0.935 0.004 265);
-  --primary-foreground: oklch(0.195 0.006 265);
-  --secondary: oklch(0.278 0.007 265);
-  --secondary-foreground: oklch(0.965 0.003 265);
-  --muted: oklch(0.278 0.007 265);
-  --muted-foreground: oklch(0.695 0.008 265);
-  --accent: oklch(0.278 0.007 265);
-  --accent-foreground: oklch(0.965 0.003 265);
+  --popover-foreground: #ededed;
+  --primary: #ededed;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #ededed;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #262626;
+  --accent-foreground: #ededed;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
+  --border: rgb(255 255 255 / 0.1);
+  --input: rgb(255 255 255 / 0.15);
   --ring: var(--focus-ring);
 
   --sidebar: var(--surface-2);
-  --sidebar-foreground: oklch(0.955 0.003 265);
-  --sidebar-primary: oklch(0.935 0.004 265);
-  --sidebar-primary-foreground: oklch(0.195 0.006 265);
+  --sidebar-foreground: #ededed;
+  --sidebar-primary: #ededed;
+  --sidebar-primary-foreground: #171717;
   --sidebar-accent: var(--hover);
-  --sidebar-accent-foreground: oklch(0.965 0.003 265);
-  --sidebar-border: oklch(1 0 0 / 9%);
+  --sidebar-accent-foreground: #ededed;
+  --sidebar-border: rgb(255 255 255 / 0.09);
   --sidebar-ring: var(--focus-ring);
 
   --success: oklch(0.75 0.125 152);
@@ -176,6 +215,13 @@
   --shadow-soft: var(--shadow-3);
   --scrollbar-thumb: color-mix(in oklch, var(--foreground) 20%, transparent);
   --scrollbar-thumb-hover: color-mix(in oklch, var(--foreground) 34%, transparent);
+  --overlay: 255 255 255;
+  --tint: rgb(255 255 255 / 0.25);
+  --tint-hover: rgb(255 255 255 / 0.2);
+  --dm-hi-peak: rgba(255,255,255,0.06);
+  --shadow-7: inset 0 1px 0 0 var(--dm-hi-peak), inset 0 0 0 1px var(--dm-ring-high), 0 0 0 1px rgba(0,0,0,0.20), 0 1px 1px -0.5px var(--dm-drop), 0 3px 3px -1.5px var(--dm-drop), 0 6px 6px -3px var(--dm-drop), 0 12px 12px -6px var(--dm-drop), 0 24px 24px -12px var(--dm-drop), 0 48px 48px -24px var(--dm-drop);
+  --shadow-8: inset 0 1px 0 0 var(--dm-hi-peak), inset 0 0 0 1px var(--dm-ring-high), 0 0 0 1px rgba(0,0,0,0.22), 0 1px 1px -0.5px var(--dm-drop), 0 3px 3px -1.5px var(--dm-drop), 0 6px 6px -3px var(--dm-drop), 0 12px 12px -6px var(--dm-drop), 0 24px 24px -12px var(--dm-drop), 0 48px 48px -24px var(--dm-drop), 0 96px 96px -48px var(--dm-drop);
+  --info: #a1a1a1;
 }
 
 @theme inline {
@@ -229,11 +275,13 @@
   --shadow-surface-4: var(--shadow-4);
   --shadow-surface-5: var(--shadow-5);
   --shadow-surface-6: var(--shadow-6);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 8px;
+  --radius-2xl: 8px;
+  --radius-3xl: 12px;
   --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --font-heading: "Inter", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
@@ -242,6 +290,122 @@
   --ease-spring: cubic-bezier(0.34, 1.15, 0.64, 1);
   --ease-fluid: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-overshoot: cubic-bezier(0.34, 1.42, 0.52, 1);
+  --color-destructive-light: var(--destructive-light);
+  --color-surface-7: var(--surface-7);
+  --color-surface-8: var(--surface-8);
+  --shadow-surface-7: var(--shadow-7);
+  --shadow-surface-8: var(--shadow-8);
+  --text-display: var(--fs-display);
+  --text-display--line-height: var(--lh-display);
+  --text-title: var(--fs-title);
+  --text-title--line-height: var(--lh-title);
+  --text-subtitle: var(--fs-subtitle);
+  --text-subtitle--line-height: var(--lh-subtitle);
+  --text-body: var(--fs-body);
+  --text-body--line-height: var(--lh-body);
+  --text-caption: var(--fs-caption);
+  --text-caption--line-height: var(--lh-caption);
+  --text-micro: var(--fs-micro);
+  --text-micro--line-height: var(--lh-micro);
+  --color-dm-drop: var(--dm-drop);
+  --color-dm-ring-high: var(--dm-ring-high);
+  --color-dm-ring-mid: var(--dm-ring-mid);
+  --color-dm-ring-base: var(--dm-ring-base);
+  --color-dm-hi-peak: var(--dm-hi-peak);
+  --color-dm-hi-high: var(--dm-hi-high);
+  --color-dm-hi-mid: var(--dm-hi-mid);
+  --color-dm-hi-base: var(--dm-hi-base);
+  --color-info: var(--info);
+  --lh-micro-compact: var(--lh-micro-compact);
+  --fs-micro-compact: var(--fs-micro-compact);
+  --lh-micro: var(--lh-micro);
+  --fs-micro: var(--fs-micro);
+  --lh-caption-compact: var(--lh-caption-compact);
+  --fs-caption-compact: var(--fs-caption-compact);
+  --lh-caption: var(--lh-caption);
+  --fs-caption: var(--fs-caption);
+  --lh-body-compact: var(--lh-body-compact);
+  --fs-body-compact: var(--fs-body-compact);
+  --lh-body: var(--lh-body);
+  --fs-body: var(--fs-body);
+  --lh-subtitle-compact: var(--lh-subtitle-compact);
+  --fs-subtitle-compact: var(--fs-subtitle-compact);
+  --lh-subtitle: var(--lh-subtitle);
+  --fs-subtitle: var(--fs-subtitle);
+  --lh-title-compact: var(--lh-title-compact);
+  --fs-title-compact: var(--fs-title-compact);
+  --lh-title: var(--lh-title);
+  --fs-title: var(--fs-title);
+  --lh-display-compact: var(--lh-display-compact);
+  --fs-display-compact: var(--fs-display-compact);
+  --lh-display: var(--lh-display);
+  --fs-display: var(--fs-display);
+  --shadow-8: var(--shadow-8);
+  --shadow-7: var(--shadow-7);
+  --shadow-6: var(--shadow-6);
+  --shadow-5: var(--shadow-5);
+  --shadow-4: var(--shadow-4);
+  --shadow-3: var(--shadow-3);
+  --shadow-2: var(--shadow-2);
+  --shadow-1: var(--shadow-1);
+  --color-shadow-color: var(--shadow-color);
+  --z-tooltip: var(--z-tooltip);
+  --z-popover: var(--z-popover);
+  --z-modal: var(--z-modal);
+  --z-overlay: var(--z-overlay);
+  --z-sticky: var(--z-sticky);
+  --color-tint-hover: var(--tint-hover);
+  --color-tint: var(--tint);
+  --focus-ring: var(--focus-ring);
+  --color-fluid-accent: var(--fluid-accent);
+  --overlay: var(--overlay);
+  @keyframes sf-reveal-start {
+  from {
+    --sf-start: 1;
+    }
+  0.01%, to {
+    --sf-start: 0;
+    }
+  }
+  @keyframes sf-reveal-end {
+  from {
+    --sf-end: 0;
+    }
+  to {
+    --sf-end: 1;
+    }
+  }
+  @keyframes sf-divider-start {
+  from {
+    opacity: 0;
+    }
+  0.01%, to {
+    opacity: 1;
+    }
+  }
+  @keyframes sf-divider-end {
+  from {
+    opacity: 1;
+    }
+  to {
+    opacity: 0;
+    }
+  }
+  @keyframes spinner-turn {
+  to {
+    transform: rotate(360deg);
+    }
+  }
+  @keyframes spinner-breathe {
+  0%, 100% {
+    stroke-dasharray: 0.01 49.99;
+    stroke-dashoffset: -25;
+    }
+  50% {
+    stroke-dasharray: 26 24;
+    stroke-dashoffset: -12;
+    }
+  }
 }
 
 @layer base {
@@ -285,7 +449,7 @@
   *::-webkit-scrollbar-thumb {
     min-height: 2rem;
     border: 3px solid transparent;
-    border-radius: calc(var(--radius) - 4px);
+    border-radius: 999px;
     background: var(--scrollbar-thumb);
     background-clip: content-box;
   }
@@ -304,6 +468,7 @@
 
   ::selection {
     background: color-mix(in oklch, var(--primary) 22%, transparent);
+    background-color: color-mix(in oklab, var(--fluid-accent, #6B97FF) 25%, transparent);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -316,11 +481,22 @@
       scroll-behavior: auto !important;
     }
   }
+  .dark ::selection {
+    background-color: color-mix(in oklab, var(--fluid-accent, #6B97FF) 40%, transparent);
+  }
+  :focus-visible {
+    outline: 1px solid var(--focus-ring, #6B97FF);
+    outline-offset: 2px;
+    border-radius: var(--shape-input-radius, 8px);
+  }
+  a:focus-visible {
+    border-radius: 2px;
+  }
 }
 
 @layer utilities {
   .settings-page {
-    @apply space-y-5;
+    @apply flex min-w-0 flex-col gap-8;
   }
 
   .page-shell {
@@ -341,58 +517,11 @@
     transition-timing-function: var(--ease-spring);
   }
 
-  .animate-in-page {
-    animation: page-enter 220ms var(--ease-fluid) backwards;
+  /* 占位在等待超过 300ms 后直接出现，不做淡入；短等待什么都不显示。 */
+  .wait-reveal {
+    animation: wait-reveal 0s linear 300ms both;
   }
 
-  .onboarding-step-enter {
-    animation-duration: 220ms;
-    animation-timing-function: var(--ease-out-soft);
-    animation-fill-mode: both;
-    will-change: transform, opacity;
-  }
-
-  .onboarding-step-enter-forward {
-    animation-name: onboarding-step-enter-forward;
-  }
-
-  .onboarding-step-enter-back {
-    animation-name: onboarding-step-enter-back;
-  }
-
-  .onboarding-choice-enter > * {
-    animation: onboarding-choice-enter 220ms var(--ease-out-soft) both;
-  }
-
-  .onboarding-choice-enter > *:nth-child(2) {
-    animation-delay: 35ms;
-  }
-
-  .stagger-children > * {
-    animation: page-enter var(--duration-normal) var(--ease-out-soft) both;
-  }
-
-  .stagger-children > *:nth-child(1) {
-    animation-delay: 0ms;
-  }
-  .stagger-children > *:nth-child(2) {
-    animation-delay: 30ms;
-  }
-  .stagger-children > *:nth-child(3) {
-    animation-delay: 60ms;
-  }
-  .stagger-children > *:nth-child(4) {
-    animation-delay: 90ms;
-  }
-  .stagger-children > *:nth-child(5) {
-    animation-delay: 120ms;
-  }
-  .stagger-children > *:nth-child(6) {
-    animation-delay: 150ms;
-  }
-  .stagger-children > *:nth-child(n + 7) {
-    animation-delay: 170ms;
-  }
 
   .surface-interactive {
     transition:
@@ -442,40 +571,7 @@
   }
 }
 
-@keyframes page-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes onboarding-step-enter-forward {
-  from {
-    opacity: 0;
-    transform: translate3d(10px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes onboarding-step-enter-back {
-  from {
-    opacity: 0;
-    transform: translate3d(-10px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes onboarding-choice-enter {
+@keyframes wait-reveal {
   from {
     opacity: 0;
   }
@@ -905,7 +1001,14 @@ body:has(.chat-shell) {
    把 markstream 默认灰蓝硬编码色映射到聊天页 token。
    ========================================================================== */
 
+/* 先在 .chat-md 上取应用 token：.markstream-react 里 --foreground / --muted / --border 等
+   被改写成 HSL 三段值（给 markstream 内部的 hsl(var(--x)) 用），不能直接当颜色。 */
 .chat-md {
+  --chat-md-fg: var(--foreground);
+  --chat-md-muted-fg: var(--muted-foreground);
+  --chat-md-muted: var(--muted);
+  --chat-md-border: var(--border);
+  --chat-md-bg: var(--background);
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -916,7 +1019,7 @@ body:has(.chat-shell) {
 .chat-md--chat {
   font-size: 15px;
   line-height: 1.75;
-  color: var(--foreground);
+  color: var(--chat-md-fg);
   letter-spacing: -0.011em;
 }
 
@@ -928,15 +1031,15 @@ body:has(.chat-shell) {
 .chat-md--muted {
   font-size: 13px;
   line-height: 1.65;
-  color: var(--muted-foreground);
+  color: var(--chat-md-muted-fg);
 }
 
 .chat-md .markstream-react {
-  --link-color: color-mix(in oklch, var(--foreground) 78%, var(--muted-foreground));
-  --blockquote-border-color: color-mix(in oklch, var(--border) 70%, var(--foreground));
-  --hr-border-color: var(--border);
-  --footnote-border: var(--border);
-  --table-border: var(--border);
+  --link-color: color-mix(in oklch, var(--chat-md-fg) 78%, var(--chat-md-muted-fg));
+  --blockquote-border-color: color-mix(in oklch, var(--chat-md-border) 70%, var(--chat-md-fg));
+  --hr-border-color: var(--chat-md-border);
+  --footnote-border: var(--chat-md-border);
+  --table-border: var(--chat-md-border);
   --ms-font-mono: var(--font-mono);
   --ms-radius: calc(var(--radius) + 2px);
   --border: 0 0% 88%;
@@ -962,22 +1065,23 @@ body:has(.chat-shell) {
   line-height: inherit;
 }
 
-.chat-md .markstream-react > .markdown-renderer > .node-slot:first-child .paragraph-node,
-.chat-md .markstream-react > .markdown-renderer > .node-content > .node-slot:first-child .paragraph-node {
+.chat-md > .markdown-renderer > .node-slot:first-child > .node-content > .paragraph-node {
   margin-top: 0;
 }
 
-.chat-md .markstream-react > .markdown-renderer > .node-slot:last-child .paragraph-node,
-.chat-md .markstream-react > .markdown-renderer > .node-content > .node-slot:last-child .paragraph-node {
+.chat-md > .markdown-renderer > .node-slot:last-child > .node-content > .paragraph-node {
   margin-bottom: 0;
 }
 
-/* 标题：聊天场景缩小档位，避免文档站级标题压过对话 */
+/* 标题：聊天场景缩小档位，避免文档站级标题压过对话；字重统一 font-medium */
+.chat-md .markstream-react .heading-node {
+  font-weight: 500;
+}
+
 .chat-md--chat .markstream-react .heading-1 {
   margin: 1.15em 0 0.45em;
   font-size: 1.28em;
   line-height: 1.3;
-  font-weight: 650;
   letter-spacing: -0.02em;
 }
 
@@ -985,7 +1089,6 @@ body:has(.chat-shell) {
   margin: 1.05em 0 0.4em;
   font-size: 1.12em;
   line-height: 1.35;
-  font-weight: 600;
   letter-spacing: -0.015em;
 }
 
@@ -993,7 +1096,6 @@ body:has(.chat-shell) {
   margin: 0.95em 0 0.35em;
   font-size: 1.02em;
   line-height: 1.4;
-  font-weight: 600;
 }
 
 .chat-md--chat .markstream-react .heading-4,
@@ -1001,26 +1103,22 @@ body:has(.chat-shell) {
 .chat-md--chat .markstream-react .heading-6 {
   margin: 0.85em 0 0.3em;
   font-size: 1em;
-  font-weight: 550;
 }
 
 .chat-md--compact .markstream-react .heading-1 {
   font-size: 1.12em;
   margin: 0.9em 0 0.35em;
-  font-weight: 600;
 }
 
 .chat-md--compact .markstream-react .heading-2 {
   font-size: 1.05em;
   margin: 0.85em 0 0.3em;
-  font-weight: 600;
 }
 
 .chat-md--compact .markstream-react .heading-3,
 .chat-md--compact .markstream-react .heading-4 {
   font-size: 1em;
   margin: 0.75em 0 0.25em;
-  font-weight: 550;
 }
 
 /* 列表 */
@@ -1036,22 +1134,22 @@ body:has(.chat-shell) {
 }
 
 .chat-md .markstream-react li::marker {
-  color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
+  color: color-mix(in oklch, var(--chat-md-muted-fg) 80%, transparent);
 }
 
 /* 行内代码 */
 .chat-md .markstream-react .inline-code {
   padding: 0.12em 0.4em;
   border-radius: 0.35em;
-  background: color-mix(in oklch, var(--muted) 88%, var(--foreground));
-  color: var(--foreground);
+  background: color-mix(in oklch, var(--chat-md-muted) 88%, var(--chat-md-fg));
+  color: var(--chat-md-fg);
   font-size: 0.88em;
   font-family: var(--font-mono);
-  border: 1px solid color-mix(in oklch, var(--border) 80%, transparent);
+  border: 1px solid color-mix(in oklch, var(--chat-md-border) 80%, transparent);
 }
 
 .dark .chat-md .markstream-react .inline-code {
-  background: color-mix(in oklch, var(--muted) 70%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 70%, transparent);
 }
 
 /* 引用 */
@@ -1059,24 +1157,38 @@ body:has(.chat-shell) {
   margin: 0.9em 0;
   padding: 0.15em 0 0.15em 0.95em;
   border-left-width: 3px;
-  border-left-color: color-mix(in oklch, var(--border) 40%, var(--foreground));
+  border-left-color: color-mix(in oklch, var(--chat-md-border) 40%, var(--chat-md-fg));
   font-style: normal;
   font-weight: 450;
-  color: var(--muted-foreground);
+  color: var(--chat-md-muted-fg);
 }
 
 /* 链接 */
 .chat-md .markstream-react .link-node {
   color: inherit;
   text-decoration: underline;
-  text-decoration-color: color-mix(in oklch, var(--foreground) 28%, transparent);
+  text-decoration-color: color-mix(in oklch, var(--chat-md-fg) 28%, transparent);
   text-underline-offset: 0.18em;
   text-decoration-thickness: 1px;
   transition: text-decoration-color 150ms var(--ease-fluid);
 }
 
 .chat-md .markstream-react .link-node:hover {
-  text-decoration-color: color-mix(in oklch, var(--foreground) 65%, transparent);
+  text-decoration-color: color-mix(in oklch, var(--chat-md-fg) 65%, transparent);
+}
+
+/* 生成中未闭合的链接：markstream 默认蓝字 + 脉冲下划线，这里保持正文样式、不加动效 */
+.chat-md .markstream-react .link-loading {
+  color: inherit;
+}
+
+.chat-md .markstream-react .link-loading-indicator {
+  display: none;
+}
+
+/* 任务列表 */
+.chat-md .markstream-react .checkbox-input {
+  accent-color: var(--chat-md-fg);
 }
 
 /* 折叠块：保留原生 details 交互，只补充更清晰的标题栏和展开状态 */
@@ -1084,9 +1196,9 @@ body:has(.chat-shell) {
   margin: 0.95em 0;
   overflow: hidden;
   border: 1px solid
-    color-mix(in oklch, hsl(var(--border)) 85%, hsl(var(--foreground)));
+    color-mix(in oklch, var(--chat-md-border) 85%, var(--chat-md-fg));
   border-radius: calc(var(--radius) + 2px);
-  background: color-mix(in oklch, hsl(var(--muted)) 24%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 24%, transparent);
 }
 
 .chat-md .markstream-react details > summary {
@@ -1097,8 +1209,8 @@ body:has(.chat-shell) {
   padding: 0.55rem 0.8rem;
   cursor: pointer;
   list-style: none;
-  color: hsl(var(--foreground));
-  font-weight: 550;
+  color: var(--chat-md-fg);
+  font-weight: 500;
   user-select: none;
   transition:
     background-color 150ms var(--ease-fluid),
@@ -1119,7 +1231,7 @@ body:has(.chat-shell) {
   flex: 0 0 auto;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
-  color: hsl(var(--muted-foreground));
+  color: var(--chat-md-muted-fg);
   content: "";
   transform: rotate(-45deg) translate(-0.08em, 0.08em);
   transition: transform 180ms var(--ease-overshoot);
@@ -1130,7 +1242,7 @@ body:has(.chat-shell) {
 }
 
 .chat-md .markstream-react details > summary:hover {
-  background: color-mix(in oklch, hsl(var(--muted)) 58%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 58%, transparent);
 }
 
 .chat-md .markstream-react details > summary:focus-visible {
@@ -1142,8 +1254,8 @@ body:has(.chat-shell) {
 
 .chat-md .markstream-react details[open] > summary {
   border-bottom: 1px solid
-    color-mix(in oklch, hsl(var(--border)) 85%, transparent);
-  background: color-mix(in oklch, hsl(var(--muted)) 42%, transparent);
+    color-mix(in oklch, var(--chat-md-border) 85%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 42%, transparent);
 }
 
 .chat-md .markstream-react details > summary + * {
@@ -1164,11 +1276,11 @@ body:has(.chat-shell) {
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scrollbar-color: color-mix(in oklch, hsl(var(--muted-foreground)) 45%, transparent) transparent;
+  scrollbar-color: color-mix(in oklch, var(--chat-md-muted-fg) 45%, transparent) transparent;
   scrollbar-width: thin;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid var(--chat-md-border);
   border-radius: calc(var(--radius) + 2px);
-  background: color-mix(in oklch, hsl(var(--muted)) 35%, hsl(var(--background)));
+  background: color-mix(in oklch, var(--chat-md-muted) 35%, var(--chat-md-bg));
   box-shadow: none;
 }
 
@@ -1185,8 +1297,8 @@ body:has(.chat-shell) {
 .chat-md .markstream-react .table-node th,
 .chat-md .markstream-react .table-node td {
   border: 0;
-  border-bottom: 1px solid hsl(var(--border));
-  border-right: 1px solid color-mix(in oklch, hsl(var(--border)) 80%, transparent);
+  border-bottom: 1px solid var(--chat-md-border);
+  border-right: 1px solid color-mix(in oklch, var(--chat-md-border) 80%, transparent);
   padding: 0.55em 0.85em;
   vertical-align: top;
   text-align: left;
@@ -1199,9 +1311,9 @@ body:has(.chat-shell) {
 }
 
 .chat-md .markstream-react .table-node thead th {
-  background: color-mix(in oklch, hsl(var(--muted)) 82%, hsl(var(--background)));
-  color: hsl(var(--foreground));
-  font-weight: 600;
+  background: color-mix(in oklch, var(--chat-md-muted) 82%, var(--chat-md-bg));
+  color: var(--chat-md-fg);
+  font-weight: 500;
   white-space: normal;
   word-break: normal;
 }
@@ -1211,11 +1323,11 @@ body:has(.chat-shell) {
 }
 
 .chat-md .markstream-react .table-node tbody tr:nth-child(even) td {
-  background: color-mix(in oklch, hsl(var(--muted)) 40%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 40%, transparent);
 }
 
 .chat-md .markstream-react .table-node tbody tr:hover td {
-  background: color-mix(in oklch, hsl(var(--muted)) 62%, transparent);
+  background: color-mix(in oklch, var(--chat-md-muted) 62%, transparent);
 }
 
 .chat-md .markstream-react .table-node td code,
@@ -1242,12 +1354,14 @@ body:has(.chat-shell) {
 .chat-md .markstream-react .hr-node,
 .chat-md .markstream-react .thematic-break {
   margin: 1.4em 0;
-  border-top-color: var(--border);
+  border-top-color: var(--chat-md-border);
 }
 
 /* 代码块：全宽描边卡片，无底色，角上复制
    边框画在 .chat-md-code 上，且不用 --border：
-   .markstream-react 把 --border 改写成 HSL 三段值，solid var(--border) 非法。 */
+   .markstream-react 把 --border 改写成 HSL 三段值，solid var(--chat-md-border) 非法。
+   字号、行高、上下内边距、最大高度由 chat-markdown.tsx 的 codeBlockOptions 同时交给
+   流式占位 pre 和 stream-diffs 高亮层；这里不要改这些，否则换层时高度会变。 */
 .chat-md-code {
   width: 100%;
   overflow: hidden;
@@ -1259,84 +1373,39 @@ body:has(.chat-shell) {
   border-color: oklch(1 0 0 / 22%);
 }
 
-.chat-md-code .code-block-container,
-.chat-md-code .code-block,
-.chat-md-code .code-block-node {
-  margin: 0;
-}
-
-.chat-md .markstream-react .code-block-container,
-.chat-md .markstream-react .code-block,
-.chat-md .markstream-react .code-block-node {
+/* 占位 pre 的文字色取 Shiki 主题前景色，换成高亮层时纯文本颜色不变 */
+.chat-md .markstream-react .chat-md-code .code-block-container {
+  --code-fg: #24292e;
   width: 100%;
   max-width: 100%;
-  overflow: hidden;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent !important;
   box-shadow: none;
   contain: none;
-  content-visibility: visible;
-  contain-intrinsic-size: auto;
 }
 
-.chat-md .markstream-react .code-block-header,
-.chat-md .markstream-react .code-block-footer,
-.chat-md .markstream-react .code-block-language,
-.chat-md .markstream-react .code-block-badge,
-.chat-md .markstream-react .code-block-actions {
-  display: none;
+.dark .chat-md .markstream-react .chat-md-code .code-block-container {
+  --code-fg: #adbac7;
 }
 
-.chat-md .markstream-react .code-block-content,
-.chat-md .markstream-react .code-fallback-plain,
-.chat-md .markstream-react .code-block-content .shiki,
-.chat-md .markstream-react .code-block-content pre {
-  margin: 0 !important;
-  background: transparent !important;
-  font-size: 0.8125rem;
-  line-height: 1.65;
-  font-family: var(--font-mono);
+.chat-md .markstream-react .chat-md-code .code-editor-container {
+  transition: none;
 }
 
-.chat-md .markstream-react .code-block-content {
-  max-height: min(56vh, 28rem);
-  overflow: auto;
-  padding: 0.875rem 1rem;
-}
-
-.chat-md .markstream-react .code-block-content .shiki,
-.chat-md .markstream-react .code-block-content .shiki code {
-  background: transparent !important;
-}
-
-.chat-md .markstream-react pre[data-markstream-pre="1"],
-.chat-md .markstream-react pre[class^="language-"],
-.chat-md .markstream-react pre[class*=" language-"] {
-  display: block;
-  width: 100%;
-  margin: 0.6em 0;
-  padding: 0.875rem 1rem;
-  overflow-x: auto;
-  border-radius: var(--radius);
-  border: 1px solid oklch(0.82 0 0);
-  background: transparent;
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  line-height: 1.65;
-  tab-size: 2;
-}
-
-.chat-md .markstream-react pre[data-markstream-pre="1"] code,
-.chat-md .markstream-react pre[class^="language-"] code,
-.chat-md .markstream-react pre[class*=" language-"] code {
+.chat-md .markstream-react .chat-md-code .code-fallback-plain {
   margin: 0;
+  background: transparent;
 }
 
-.dark .chat-md .markstream-react pre[data-markstream-pre="1"],
-.dark .chat-md .markstream-react pre[class^="language-"],
-.dark .chat-md .markstream-react pre[class*=" language-"] {
-  border-color: oklch(1 0 0 / 22%);
+/* 左右内边距与高亮层 [data-line] 的 16px 一致 */
+.chat-md .markstream-react .chat-md-code .code-fallback-plain > .markstream-pre__code {
+  display: block;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  padding-inline: 16px;
 }
 
 /* 数学公式：无背景、无边框 */
@@ -1344,12 +1413,8 @@ body:has(.chat-shell) {
   padding: 0 0.05em;
 }
 
-.chat-md .markstream-react .math-block-node {
-  margin: 0.75em 0;
-}
-
 .chat-md .markstream-react .math-block {
-  margin: 0;
+  margin: 0.75em 0;
   padding: 0.35em 0;
   overflow-x: auto;
   text-align: center;
@@ -1366,36 +1431,31 @@ body:has(.chat-shell) {
 
 .chat-md .markstream-react .katex {
   font-size: 1.06em;
-  color: var(--foreground);
-}
-
-.chat-md .markstream-react .math-fallback,
-.chat-md .markstream-react .math-fallback-inline {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  white-space: pre-wrap;
+  color: var(--chat-md-fg);
 }
 
 .chat-md--muted .markstream-react .katex {
-  color: var(--muted-foreground);
+  color: var(--chat-md-muted-fg);
 }
 
-/* 图片 */
+/* 图片：去掉 markstream 的加载淡入 */
 .chat-md .markstream-react .image-node__img {
   max-width: 100%;
+  opacity: 1;
+  transition: none;
   border-radius: calc(var(--radius) + 4px);
-  border: 1px solid var(--border);
+  border: 1px solid var(--chat-md-border);
 }
 
 /* muted 变体：思考过程等弱化文本 */
 .chat-md--muted .markstream-react .paragraph-node,
 .chat-md--muted .markstream-react .heading-node {
-  color: var(--muted-foreground);
+  color: var(--chat-md-muted-fg);
 }
 
 .chat-md--muted .markstream-react .inline-code {
-  background: color-mix(in oklch, var(--muted) 60%, transparent);
-  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--chat-md-muted) 60%, transparent);
+  color: var(--chat-md-muted-fg);
 }
 
 /* ==========================================================================
@@ -1460,7 +1520,6 @@ body:has(.chat-shell) {
   }
 }
 
-
 .chat-shell .bot-round {
   display: inline-flex;
   width: 44px;
@@ -1519,4 +1578,455 @@ body:has(.chat-shell) {
     width: 100%;
     opacity: 0.45;
   }
+}
+  html.transitioning *, html.transitioning *::before, html.transitioning *::after {
+    transition: border-radius 180ms ease-in-out, background-color 180ms ease-in-out, color 180ms ease-in-out, border-color 180ms ease-in-out, fill 180ms ease-in-out, stroke 180ms ease-in-out !important;
+}
+  @property --sf-start {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 1;
+}
+  @property --sf-end {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 1;
+}
+  .scroll-fade, .scroll-fade-x {
+    --scroll-fade-size: 48px;
+}
+
+@supports (timeline-scope: --sf) {
+  .scroll-divider {
+    position: relative;
+    timeline-scope: --sf-scroller;
+    --scroll-divider-size: 48px;
+  }
+  .scroll-divider .scroll-fade {
+    scroll-timeline-name: --sf-scroller;
+  }
+  .scroll-divider::before, .scroll-divider::after {
+    content: "";
+    position: absolute;
+    left: var(--scroll-divider-inset, 0px);
+    right: var(--scroll-divider-inset, 0px);
+    height: 1px;
+    background-color: var(--border);
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0;
+  }
+  .scroll-divider::before {
+    top: 0;
+    animation: sf-divider-start both linear;
+    animation-timeline: --sf-scroller;
+    animation-range: 0 calc(var(--scroll-divider-size) * 10000);
+  }
+  .scroll-divider:first-child::before {
+    content: none;
+  }
+  .scroll-divider::after {
+    bottom: 0;
+    animation: sf-divider-end both linear;
+    animation-timeline: --sf-scroller;
+    animation-range: calc(100% - var(--scroll-divider-size)) 100%;
+  }
+  .scroll-divider:last-child::after {
+    content: none;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .scroll-fade {
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
+    scroll-padding-block: var(--scroll-fade-size);
+    animation: sf-reveal-start both linear, sf-reveal-end both linear;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range-start: 0, calc(100% - var(--scroll-fade-size));
+    animation-range-end: calc(var(--scroll-fade-size) * 10000), 100%;
+  }
+  .scroll-fade-x {
+    mask-image: linear-gradient(to right, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
+    -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
+    scroll-padding-inline: var(--scroll-fade-size);
+    animation: sf-reveal-start both linear, sf-reveal-end both linear;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range-start: 0, calc(100% - var(--scroll-fade-size));
+    animation-range-end: calc(var(--scroll-fade-size) * 10000), 100%;
+  }
+}
+
+@media (pointer: fine) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--overlay) / 0.08) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: rgb(var(--overlay) / 0.08);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:vertical {
+    border-left-width: 1px;
+    border-right-width: 5px;
+  }
+  ::-webkit-scrollbar-thumb:horizontal {
+    border-top-width: 1px;
+    border-bottom-width: 5px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(var(--overlay) / 0.12);
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: rgb(var(--overlay) / 0.16);
+  }
+}
+
+@layer components {
+  :where(.typeset) {
+    --typeset-display: var(--fs-display, 28px);
+    --typeset-display-leading: var(--lh-display, 34px);
+    --typeset-title: var(--fs-title, 16px);
+    --typeset-title-leading: var(--lh-title, 22px);
+    --typeset-subtitle: var(--fs-subtitle, 14px);
+    --typeset-subtitle-leading: var(--lh-subtitle, 20px);
+    --typeset-body: var(--fs-body, 13px);
+    --typeset-body-leading: var(--lh-body, 20px);
+    --typeset-caption: var(--fs-caption, 12px);
+    --typeset-caption-leading: var(--lh-caption, 16px);
+    --typeset-space-block: 12px;
+    --typeset-space-heading: 8px;
+    --typeset-space-section: 24px;
+    --typeset-space-subsection: 20px;
+    --typeset-space-rule: 24px;
+    --typeset-space-item: 4px;
+    --typeset-check: 16px;
+    --typeset-check-radius: 5px;
+    --typeset-check-gap: 8px;
+    --typeset-check-press: 0.875;
+    --typeset-indent: 24px;
+    --typeset-sub-indent: 20px;
+    font-size: var(--typeset-body);
+    line-height: var(--typeset-body-leading);
+    color: var(--muted-foreground, color-mix(in oklab, currentColor 65%, transparent));
+    overflow-wrap: break-word;
+    white-space: normal;
+  }
+  :where(.typeset.typeset-compact) {
+    --typeset-display: var(--fs-display-compact, 24px);
+    --typeset-display-leading: var(--lh-display-compact, 30px);
+    --typeset-title: var(--fs-title-compact, 15px);
+    --typeset-title-leading: var(--lh-title-compact, 20px);
+    --typeset-subtitle: var(--fs-subtitle-compact, 13px);
+    --typeset-subtitle-leading: var(--lh-subtitle-compact, 18px);
+    --typeset-body: var(--fs-body-compact, 12px);
+    --typeset-body-leading: var(--lh-body-compact, 18px);
+    --typeset-caption: var(--fs-caption-compact, 11px);
+    --typeset-caption-leading: var(--lh-caption-compact, 14px);
+    --typeset-space-block: 8px;
+    --typeset-space-heading: 4px;
+    --typeset-space-section: 16px;
+    --typeset-space-subsection: 12px;
+    --typeset-space-rule: 16px;
+    --typeset-space-item: 4px;
+    --typeset-check: 14px;
+    --typeset-check-radius: 4px;
+    --typeset-check-gap: 4px;
+    --typeset-check-press: 0.8571;
+    --typeset-indent: 18px;
+    --typeset-sub-indent: 16px;
+  }
+  :where(.typeset p, .typeset ul, .typeset ol, .typeset pre, .typeset blockquote, .typeset figure, .typeset table, .typeset .typeset-scroll, .typeset .tableWrapper, .typeset img, .typeset video, .typeset h1, .typeset h2, .typeset h3, .typeset h4, .typeset h5, .typeset h6, .typeset li):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin: 0;
+  }
+  :where(.typeset p, .typeset li, .typeset h1, .typeset h2, .typeset h3, .typeset h4, .typeset h5, .typeset h6):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    text-wrap-style: auto;
+  }
+  :where(.typeset * + :is(p, ul, ol, pre, blockquote, figure, table, .typeset-scroll, .tableWrapper, img, video, .not-typeset)):not(:where(.typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-block);
+  }
+  :where(.typeset * + :is(h1, h2)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-section);
+  }
+  :where(.typeset * + :is(h3, h4, h5, h6)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-subsection);
+  }
+  :where(.typeset :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, pre, blockquote, figure, table, .typeset-scroll, .tableWrapper, img, video, .not-typeset, h1, h2, h3, h4, h5, h6, hr, div, section, aside, dl, details, nav, header, footer, form)):not(:where(.typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-heading);
+  }
+  :where(.typeset hr):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    border: 0;
+    border-top: 1px solid var(--border, color-mix(in oklab, currentColor 14%, transparent));
+    margin-top: var(--typeset-space-rule);
+  }
+  :where(.typeset hr + :is(p, ul, ol, pre, blockquote, figure, table, .typeset-scroll, .tableWrapper, img, video, .not-typeset, h1, h2, h3, h4, h5, h6, hr, div, section, aside, dl, details, nav, header, footer, form)):not(:where(.typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-rule);
+  }
+  :where(.typeset h1, .typeset h2, .typeset h3, .typeset h4, .typeset h5, .typeset h6):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    color: var(--foreground, currentColor);
+    font-variation-settings: 'wght' 550, 'opsz' 18;
+  }
+  :where(.typeset h1):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: var(--typeset-display);
+    line-height: var(--typeset-display-leading);
+    font-variation-settings: 'wght' 700, 'opsz' 25;
+  }
+  :where(.typeset h2):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: var(--typeset-title);
+    line-height: var(--typeset-title-leading);
+  }
+  :where(.typeset h3, .typeset h4, .typeset h5, .typeset h6):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: var(--typeset-subtitle);
+    line-height: var(--typeset-subtitle-leading);
+  }
+  :where(.typeset strong, .typeset b):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-variation-settings: 'wght' 550, 'opsz' 18;
+  }
+  :where(.typeset a):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    color: var(--foreground, currentColor);
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
+    text-underline-offset: 0.2em;
+    transition: text-decoration-color 80ms ease-out;
+  }
+  :where(.typeset a:hover):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    text-decoration-color: currentColor;
+  }
+  :where(.typeset ul, .typeset ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: calc(var(--typeset-indent) - 4px);
+  }
+  :where(.typeset li ul, .typeset li ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: calc(var(--typeset-sub-indent) - 4px);
+  }
+  :where(.typeset li):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: 4px;
+  }
+  :where(.typeset ul):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: disc;
+  }
+  :where(.typeset ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: decimal;
+  }
+  :where(.typeset ol ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: lower-alpha;
+  }
+  :where(.typeset ol ol ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: lower-roman;
+  }
+  :where(.typeset ol ol ol ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: decimal;
+  }
+  :where(.typeset ol ol ol ol ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: lower-alpha;
+  }
+  :where(.typeset ol ol ol ol ol ol):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: lower-roman;
+  }
+  :where(.typeset ul ul):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: circle;
+  }
+  :where(.typeset li):not(:where(.typeset .not-typeset, .typeset .not-typeset *))::marker {
+    color: var(--muted-foreground, color-mix(in oklab, currentColor 65%, transparent));
+  }
+  :where(.typeset li + li, .typeset li > ul, .typeset li > ol, .typeset li > p + p, .typeset li > div > ul, .typeset li > div > ol, .typeset li > div > p + p):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-item);
+  }
+  :where(.typeset .contains-task-list, .typeset ul[data-type="taskList"]):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    list-style-type: none;
+    padding-left: 0;
+  }
+  :where(.typeset .contains-task-list > li, .typeset ul[data-type="taskList"] > li):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: 0;
+  }
+  :where(.typeset .contains-task-list .contains-task-list):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: var(--typeset-sub-indent);
+  }
+  :where(.typeset ul[data-type="taskList"] > li > div > ul[data-type="taskList"]):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin-left: calc(var(--typeset-sub-indent) - var(--typeset-indent));
+  }
+  :where(.typeset .task-list-item > :is(ul, ol):not(.contains-task-list)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: calc(var(--typeset-indent) + var(--typeset-sub-indent) - 4px);
+  }
+  :where(.typeset input[type=checkbox]):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    appearance: none;
+    position: relative;
+    margin: 0;
+    width: var(--typeset-check);
+    height: var(--typeset-check);
+    border: 1.5px solid var(--border, color-mix(in oklab, currentColor 14%, transparent));
+    border-radius: var(--typeset-check-radius);
+    background: none;
+    cursor: pointer;
+    transition: border-color 80ms ease-out, scale 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  :where(.typeset input[type=checkbox]:not(:disabled):hover):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    border-color: color-mix(in oklab, var(--foreground, currentColor) 40%, transparent);
+  }
+  :where(.typeset input[type=checkbox]:not(:disabled):active):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    scale: var(--typeset-check-press);
+    transition-duration: 80ms, 80ms;
+  }
+  :where(.typeset input[type=checkbox]:checked):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    border-color: transparent;
+  }
+  :where(.typeset input[type=checkbox]:checked:not(:disabled):hover):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    border-color: color-mix(in oklab, var(--foreground, currentColor) 40%, transparent);
+  }
+  :where(.typeset input[type=checkbox]:disabled):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    cursor: default;
+  }
+  :where(.typeset input[type=checkbox]:checked):not(:where(.typeset .not-typeset, .typeset .not-typeset *))::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--foreground, currentColor);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12L10 16L18 8'/%3E%3C/svg%3E") center / calc(var(--typeset-check) + 2px) no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12L10 16L18 8'/%3E%3C/svg%3E") center / calc(var(--typeset-check) + 2px) no-repeat;
+    transition: scale 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  :where(.typeset input[type=checkbox]:checked:not(:disabled):active):not(:where(.typeset .not-typeset, .typeset .not-typeset *))::before {
+    scale: calc(1 / var(--typeset-check-press));
+    transition-duration: 80ms;
+  }
+  :where(.typeset .task-list-item input[type=checkbox]):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    vertical-align: -0.25em;
+    margin-right: calc(var(--typeset-check-gap) - 4px);
+  }
+  :where(.typeset ul[data-type="taskList"] > li):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    display: flex;
+    gap: var(--typeset-check-gap);
+    align-items: flex-start;
+  }
+  :where(.typeset ul[data-type="taskList"] > li > label):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: var(--typeset-body-leading);
+    user-select: none;
+  }
+  :where(.typeset ul[data-type="taskList"] > li > div):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  :where(.typeset ul[data-type="taskList"] > li[data-checked="true"] > div > :not(ul, ol)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    color: var(--muted-foreground, color-mix(in oklab, currentColor 65%, transparent));
+    text-decoration-line: line-through;
+    transition: color 80ms ease-out, background-size 80ms ease-out;
+  }
+  :where(.typeset ul[data-type="taskList"] > li > div > p:first-child):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    display: inline;
+    background-image: linear-gradient(currentColor, currentColor);
+    background-repeat: no-repeat;
+    background-position: 0 0.641em;
+    background-size: 0% max(1px, 0.0684em);
+  }
+  :where(.typeset ul[data-type="taskList"] > li[data-checked="true"] > div > p:first-child):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    text-decoration-line: none;
+    background-size: 100% max(1px, 0.0684em);
+  }
+  :where(.typeset blockquote):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: 1em;
+    border-left: 2px solid var(--border, color-mix(in oklab, currentColor 14%, transparent));
+    color: var(--muted-foreground, color-mix(in oklab, currentColor 65%, transparent));
+  }
+  :where(.typeset code):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    color: var(--foreground, currentColor);
+    font-size: var(--typeset-caption);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  :where(.typeset :not(pre) > code):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    background-color: color-mix(in oklab, currentColor 7%, transparent);
+    border-radius: 4px;
+    padding: 0.1em 0.3em;
+  }
+  :where(.typeset pre):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: var(--typeset-caption);
+    line-height: var(--typeset-caption-leading);
+    background-color: color-mix(in oklab, currentColor 7%, transparent);
+    border-radius: 8px;
+    padding: 0.75em 1em;
+    overflow-x: auto;
+  }
+  :where(.typeset pre code):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: 1em;
+    background: none;
+    padding: 0;
+  }
+  :where(.typeset kbd):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-family: inherit;
+    font-size: var(--typeset-caption);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+    border: 1px solid var(--border, color-mix(in oklab, currentColor 14%, transparent));
+    box-shadow: 0 1px 0 var(--border, color-mix(in oklab, currentColor 14%, transparent));
+  }
+  :where(.typeset :is(h1, h2, h3, h4, h5, h6) :is(code, kbd)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    font-size: round(nearest, 0.875em, 1px);
+  }
+  :where(.typeset table):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  :where(.typeset th, .typeset td):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.5em 0.75em;
+    border-bottom: 1px solid var(--border, color-mix(in oklab, currentColor 14%, transparent));
+  }
+  :where(.typeset th:first-child, .typeset td:first-child):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    padding-left: 0;
+  }
+  :where(.typeset th):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    color: var(--foreground, currentColor);
+    font-variation-settings: 'wght' 550, 'opsz' 18;
+  }
+  :where(.typeset .typeset-scroll, .typeset .tableWrapper):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    overflow-x: auto;
+  }
+  :where(.typeset .typeset-scroll > table, .typeset .tableWrapper > table):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    min-width: max-content;
+  }
+  :where(.typeset img, .typeset video):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+  }
+  :where(.typeset figcaption):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    margin-top: var(--typeset-space-heading);
+    font-size: var(--typeset-caption);
+    line-height: var(--typeset-caption-leading);
+    color: var(--muted-foreground, color-mix(in oklab, currentColor 65%, transparent));
+  }
+
+@media (forced-colors: active) {
+  :where(.typeset input[type=checkbox]):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    appearance: auto;
+    }
+  :where(.typeset input[type=checkbox]:checked):not(:where(.typeset .not-typeset, .typeset .not-typeset *))::before {
+    display: none;
+    }
+  }
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.typeset ul[data-type="taskList"] > li > div > :not(ul, ol)):not(:where(.typeset .not-typeset, .typeset .not-typeset *)) {
+    transition-property: color;
+    }
+  }
+}
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
 }

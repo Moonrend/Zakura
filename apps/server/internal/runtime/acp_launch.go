@@ -335,16 +335,20 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	return env, nil
 }
 
-func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, exec *resolvedExecution, sid, profileID, image, workingDir string, env map[string]string) (string, error) {
+func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, exec *resolvedExecution, sid, profileID, image, workingDir string, env map[string]string, subpaths ...string) (string, error) {
 	identity, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, sid, profileID, h.store.id()})
 	digest := sha256.Sum256(identity)
 	name := "zakura-acp-" + hex.EncodeToString(digest[:16])
 	var created acpSidecarContainer
-	err := h.createWorkspaceSidecar(ctx, runner, exec, map[string]any{
+	params := map[string]any{
 		"name": name, "image": image, "stdinOpen": true, "restart": "no",
 		"workingDir": workingDir, "env": env,
 		"labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.tenant": exec.computer.TenantID, "zakura.space": exec.spaceID, "zakura.computer": exec.computer.ID, "zakura.session": sid},
-	}, &created)
+	}
+	if len(subpaths) > 0 {
+		params["workspaceSubpaths"] = subpaths
+	}
+	err := h.createWorkspaceSidecar(ctx, runner, exec, params, &created)
 	if err != nil {
 		return "", err
 	}

@@ -18,7 +18,7 @@ export function BrandMark({
         className={cn("size-7 shrink-0 rounded-[20%]", iconClassName)}
       />
       {showName ? (
-        <span className="truncate text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
+        <span className="truncate text-sm font-medium group-data-[collapsible=icon]:hidden">
           Zakura
         </span>
       ) : null}

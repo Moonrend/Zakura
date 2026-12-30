@@ -24,7 +24,7 @@ export function describeUserAgent(ua: string | null | undefined): {
         : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
           ? "Safari"
           : "";
-  const label = [browser, os].filter(Boolean).join(" · ") || "浏览器";
+  const label = browser && os ? `${browser}（${os}）` : browser || os || "浏览器";
   return { label, os, browser };
 }
 

@@ -5,6 +5,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Check, Pencil, Pipette, RotateCcw, X } from "lucide-react";
 import { AgentCharacter } from "@/components/chat/agent-character";
 import { BotAvatar } from "@/components/chat/bot-avatar";
+import { Button } from "@/components/ui/button";
 import {
   BOT_COLOR_PRESETS,
   BOT_SHAPE_PRESETS,
@@ -60,7 +61,7 @@ export function BotAppearancePicker({
         type="button"
         aria-label="编辑头像"
         title="编辑头像"
-        className="group relative grid size-20 cursor-pointer place-items-center rounded-full"
+        className="group relative grid size-20 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         {avatarUrl ? (
           <BotAvatar name={name} url={avatarUrl} className="size-18" />
@@ -76,37 +77,35 @@ export function BotAppearancePicker({
             svgClassName="size-20"
           />
         )}
-        <span className="absolute right-0 bottom-0 grid size-6 place-items-center rounded-full border bg-popover text-foreground group-hover:bg-foreground group-hover:text-popover">
+        <span className="absolute right-0 bottom-0 grid size-6 place-items-center rounded-full border border-border bg-card text-muted-foreground group-hover:text-foreground">
           <Pencil className="size-3.5" />
         </span>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner side="bottom" sideOffset={8} collisionPadding={12} className="z-50">
+        <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="z-[var(--z-popover,60)]">
           <Popover.Popup
             aria-label="头像外观"
             finalFocus={trigger}
-            className={cn(
-              styles.editor,
-              "max-h-(--available-height) w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[6px] border bg-popover p-4 text-sm outline-none",
-            )}
+            className="max-h-(--available-height) w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-body text-popover-foreground shadow-surface-5 outline-none"
           >
-            <div className="-mt-2 -mr-2 flex items-center justify-between">
+            <div className="flex min-h-7 items-center justify-between gap-2">
               {avatarUrl ? (
-                <button
-                  type="button"
-                  className={styles.action}
-                  onClick={() => change({ avatarUrl: null })}
-                >
+                <Button variant="ghost" size="compact" onClick={() => change({ avatarUrl: null })}>
                   移除图片，使用角色
-                </button>
+                </Button>
               ) : (
-                <span id={`${id}-shape-label`} className={styles.caption}>
+                <span id={`${id}-shape-label`} className="text-caption text-muted-foreground">
                   形状
                 </span>
               )}
-              <Popover.Close aria-label="取消编辑头像" className={styles.action}>
-                <X className="size-4" />
-              </Popover.Close>
+              <Popover.Close
+                aria-label="取消编辑头像"
+                render={
+                  <Button variant="ghost" size="icon-compact">
+                    <X />
+                  </Button>
+                }
+              />
             </div>
             {!avatarUrl && (
               <>
@@ -116,7 +115,7 @@ export function BotAppearancePicker({
                       <label
                         key={option.id}
                         title={option.label}
-                        className={cn(styles.choice, "h-12", shape === option.id && "bg-muted")}
+                        className={cn(styles.choice, "h-12", shape === option.id && "bg-selected")}
                       >
                         <input
                           type="radio"
@@ -141,8 +140,8 @@ export function BotAppearancePicker({
                     ))}
                   </div>
                 </fieldset>
-                <fieldset className="mt-4 border-b pb-3">
-                  <legend className={styles.caption}>颜色</legend>
+                <fieldset className="mt-3 border-b border-border pb-3">
+                  <legend className="text-caption text-muted-foreground">颜色</legend>
                   <div className="mt-1 grid grid-cols-7">
                     {colors.map((option) => {
                       const auto = option.id === "auto";
@@ -196,18 +195,18 @@ export function BotAppearancePicker({
                     </label>
                   </div>
                 </fieldset>
-                <div className="mt-3 flex items-center justify-between">
-                  <button
-                    type="button"
-                    className={styles.action}
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    leadingIcon={RotateCcw}
                     disabled={!avatarColor && shape === "blob"}
                     onClick={() => change({ avatarColor: null, avatarShape: null })}
                   >
-                    <RotateCcw className="size-3.5" />
                     恢复默认
-                  </button>
+                  </Button>
                   <Popover.Close
-                    className={styles.primary}
+                    render={<Button size="compact" />}
                     onClick={() => {
                       if (draft) onSave(draft);
                     }}
