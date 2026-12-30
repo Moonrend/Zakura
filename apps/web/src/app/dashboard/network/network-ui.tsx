@@ -4,11 +4,14 @@ import { PageHeader, PageShell, SettingsLoadError } from "@/components/settings-
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { safeConnectionText as networkMessage } from "@/lib/connection-text";
 import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { PageLoading } from "@/components/ui/progress-linear";
 
+/** May change mesh, exposure and port policy: the 管理网络 permission. */
 export function useNetworkAdmin() {
   const me = useMe();
-  return me.role === "owner" || me.role === "admin" || me.isPlatformAdmin === true;
+  const { can } = usePermissions();
+  return can("network.manage") || me.isPlatformAdmin === true;
 }
 
 export function NetworkPage({ title, description, actions, children }: {

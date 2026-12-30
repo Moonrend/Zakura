@@ -7,6 +7,7 @@ import { formatAbsolute, formatRelative } from "@/lib/format";
 import { fetchTenantUsage } from "@/lib/user-usage";
 import type { UserUsageTenantRowDto } from "@zakura/shared";
 import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
 import { PageHeader, PageShell, SettingsLoadError, tableGroupClass } from "@/components/settings-shell";
 import { PageLoading } from "@/components/ui/progress-linear";
@@ -19,7 +20,8 @@ export default function TenantUsagePage() {
   const me = useMe();
   const router = useRouter();
   const saas = me.edition === "saas" || me.multiTenant === true;
-  const isAdmin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
+  const { can } = usePermissions();
+  const isAdmin = can("usage.view") || me.isPlatformAdmin === true;
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [rows, setRows] = useState<UserUsageTenantRowDto[] | null>(null);

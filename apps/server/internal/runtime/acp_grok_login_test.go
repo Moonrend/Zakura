@@ -164,7 +164,7 @@ func TestACPGrokLoginWriterLifetime(t *testing.T) {
 			m, agent, _ := acpAuthHarness(t, fake)
 			h := m.h
 			h.acp = m
-			actor := httpx.Principal{TenantID: "tenant", UserID: "user"}
+			actor := httpx.Principal{TenantID: "tenant", UserID: "user", Role: "owner"}
 			ctx, cancel := context.WithTimeout(httpx.WithPrincipal(context.Background(), actor), 8*time.Second)
 			defer cancel()
 			if err := h.saveSpaceACP(ctx, "tenant", agent.SpaceID, map[string]any{"agents": map[string]any{"grok": map[string]any{

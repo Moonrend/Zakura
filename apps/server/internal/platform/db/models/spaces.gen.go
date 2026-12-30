@@ -8,20 +8,23 @@ const TableNameSpace = "spaces"
 
 // Space mapped from table <spaces>
 type Space struct {
-	ID              *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
-	TenantID        string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
-	Name            string  `gorm:"column:name;type:TEXT;not null" json:"name"`
-	Slug            string  `gorm:"column:slug;type:TEXT;not null" json:"slug"`
-	Description     *string `gorm:"column:description;type:TEXT" json:"description"`
-	EnableComputer  bool    `gorm:"column:enable_computer;type:INTEGER;not null" json:"enable_computer"`
-	WorkspaceImage  *string `gorm:"column:workspace_image;type:TEXT" json:"workspace_image"`
-	RuntimeNodeID   *string `gorm:"column:runtime_node_id;type:TEXT" json:"runtime_node_id"`
-	WorkspaceKind   string  `gorm:"column:workspace_kind;type:TEXT;not null;default:'local'" json:"workspace_kind"`
-	WorkspaceStatus string  `gorm:"column:workspace_status;type:TEXT;not null;default:'ready'" json:"workspace_status"`
-	ConfigJSON      string  `gorm:"column:config_json;type:TEXT;not null;default:'{}'" json:"config_json"`
-	LastError       *string `gorm:"column:last_error;type:TEXT" json:"last_error"`
-	CreatedAt       string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
-	UpdatedAt       string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	ID                         *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
+	TenantID                   string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
+	Name                       string  `gorm:"column:name;type:TEXT;not null" json:"name"`
+	Slug                       string  `gorm:"column:slug;type:TEXT;not null" json:"slug"`
+	Description                *string `gorm:"column:description;type:TEXT" json:"description"`
+	EnableComputer             bool    `gorm:"column:enable_computer;type:INTEGER;not null" json:"enable_computer"`
+	WorkspaceImage             *string `gorm:"column:workspace_image;type:TEXT" json:"workspace_image"`
+	RuntimeNodeID              *string `gorm:"column:runtime_node_id;type:TEXT" json:"runtime_node_id"`
+	WorkspaceKind              string  `gorm:"column:workspace_kind;type:TEXT;not null;default:'local'" json:"workspace_kind"`
+	WorkspaceStatus            string  `gorm:"column:workspace_status;type:TEXT;not null;default:'ready'" json:"workspace_status"`
+	ConfigJSON                 string  `gorm:"column:config_json;type:TEXT;not null;default:'{}'" json:"config_json"`
+	LastError                  *string `gorm:"column:last_error;type:TEXT" json:"last_error"`
+	CreatedAt                  string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
+	UpdatedAt                  string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	DeletionPending            bool    `gorm:"column:deletion_pending;type:BOOLEAN;not null;default:FALSE" json:"deletion_pending"`
+	CurrentWorkspaceInstanceID *string `gorm:"column:current_workspace_instance_id;type:TEXT" json:"current_workspace_instance_id"`
+	WorkspaceGeneration        int64   `gorm:"column:workspace_generation;type:BIGINT;not null" json:"workspace_generation"`
 }
 
 // TableName Space's table name

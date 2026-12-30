@@ -15,12 +15,15 @@ export function AcpPrepareNotice({
   settingsHref,
   busy,
   onRetry,
+  canManage = false,
 }: {
   failure: AcpStartFailure;
   /** The ACP Agent's detail page (login, settings); null when the Space is unknown. */
   settingsHref: string | null;
   busy: boolean;
   onRetry: () => void;
+  /** May manage devices (the device link is for managers only). */
+  canManage?: boolean;
 }) {
   const action = failure.action;
   return (
@@ -35,6 +38,10 @@ export function AcpPrepareNotice({
       ) : (action === "login" || action === "settings") && settingsHref ? (
         <Button size="compact" variant="ghost" render={<Link href={settingsHref} />}>
           {ACP_START_ACTION_LABELS[action]}
+        </Button>
+      ) : action === "devices" && canManage ? (
+        <Button size="compact" variant="ghost" render={<Link href="/dashboard/runners" />}>
+          {ACP_START_ACTION_LABELS.devices}
         </Button>
       ) : action === "prepare_image" ? (
         <Button size="compact" variant="ghost" onClick={() => notifyAcpStartFailed()}>

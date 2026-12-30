@@ -17,6 +17,8 @@ export type MeInfo = {
   edition?: "oss" | "saas" | string;
   /** SaaS：是否授权使用本机 Local Runner；自托管恒为 true */
   canUseLocalRunner?: boolean;
+  /** Team permissions from /api/me; read them through usePermissions(). */
+  permissions?: Record<string, boolean>;
 };
 
 const MeContext = createContext<MeInfo | null>(null);

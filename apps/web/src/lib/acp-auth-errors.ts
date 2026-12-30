@@ -4,7 +4,8 @@
  * cases with `code`; older servers only send the English message, so the
  * message is matched as a fallback.
  */
-export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "server_region" | "other";
+export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "server_region"
+  | "manage_required" | "personal_login_missing" | "space_login_exists" | "other";
 
 export type AcpAuthFailure = { kind: AcpAuthFailureKind; message: string; retryable: boolean };
 
@@ -30,6 +31,22 @@ function errorParts(error: unknown): { status?: number; code?: string; message: 
 export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
   const { status, code, message, name } = errorParts(error);
   const lower = message.toLowerCase();
+  // Subscription logins belong to the Space; only its managers change them.
+  if (code === "permission_denied") {
+    return { kind: "manage_required", retryable: false, message };
+  }
+  if (code === "acp_login_manage_required") {
+    return { kind: "manage_required", retryable: false, message: "需要「管理 Agent」权限才能登录或退出这个 Agent。" };
+  }
+  if (code === "acp_busy") {
+    return { kind: "busy", retryable: true, message: "Agent 正在运行或登录中，请稍后再试。" };
+  }
+  if (code === "acp_personal_login_missing") {
+    return { kind: "personal_login_missing", retryable: false, message: "没有可以迁移的个人登录。" };
+  }
+  if (code === "acp_space_login_exists") {
+    return { kind: "space_login_exists", retryable: false, message: "这个空间已经有登录。确认替换后再迁移你的个人登录。" };
+  }
   if (code === "codex_server_region_unsupported") {
     return { kind: "server_region", retryable: false, message: "OpenAI 不支持服务器所在地区的设备登录，请在运行节点上登录。" };
   }

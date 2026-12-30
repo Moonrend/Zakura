@@ -47,6 +47,48 @@ export type AcpAgentMeta = {
   description?: string;
 };
 
+/**
+ * Subscription logins (ChatGPT for Codex, a Claude account, …) belong to the
+ * Space: one login per Space and agent, shared by every member.
+ */
+export type AcpAccountStatus = {
+  state: "authenticated" | "unauthenticated" | "unknown";
+  accountLabel?: string;
+  /** Whether the caller may log in, log out or adopt a login. */
+  canManage: boolean;
+  /** The caller has a personal login that can be moved to the Space. */
+  personalLoginAvailable: boolean;
+};
+
+function acpAccountPath(spaceId: string, profileId: string) {
+  return `${acpSettingsPath({ spaceId })}/agents/${encodeURIComponent(profileId)}/account`;
+}
+
+export async function fetchAcpAccountStatus(spaceId: string, profileId: string, signal?: AbortSignal): Promise<AcpAccountStatus> {
+  const raw = await api<Partial<AcpAccountStatus>>(acpAccountPath(spaceId, profileId), { cacheTtlMs: false, timeoutMs: 15_000, signal });
+  const state = raw.state === "authenticated" || raw.state === "unauthenticated" ? raw.state : "unknown";
+  return {
+    state,
+    accountLabel: typeof raw.accountLabel === "string" && raw.accountLabel.trim() ? raw.accountLabel.trim() : undefined,
+    canManage: raw.canManage === true,
+    personalLoginAvailable: raw.personalLoginAvailable === true,
+  };
+}
+
+/** Signs the Space out of this agent's subscription; everyone loses access until a manager signs in again. */
+export async function logoutAcpAccount(spaceId: string, profileId: string) {
+  return api<{ ok: boolean; state: "unauthenticated" }>(`${acpAccountPath(spaceId, profileId)}/logout`, { method: "POST", timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS });
+}
+
+/** Moves the caller's personal login to the Space. `replace` overwrites an existing Space login. */
+export async function adoptMyAcpLogin(spaceId: string, profileId: string, replace = false) {
+  return api<{ ok: boolean; state: "authenticated" }>(`${acpAccountPath(spaceId, profileId)}/adopt-mine`, {
+    method: "POST",
+    json: replace ? { replace: true } : {},
+    timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS,
+  });
+}
+
 export async function fetchAcpAgentMeta(spaceId: string): Promise<Record<string, AcpAgentMeta>> {
   const result = await api<{ agents: Record<string, AcpAgentMeta> | null }>(
     `${acpSettingsPath({ spaceId })}/agent-meta`,
@@ -127,6 +169,8 @@ export async function prepareAcpDraft(agentId: string, profileId: string, projec
   return api<{
     session: import("./cloud-agent").CloudSession;
     runtime: AcpRuntimeStatus;
+    /** The Space's standby was adopted: runtime is its ready snapshot. */
+    adopted?: boolean;
   }>(`/api/agents/${agentId}/acp/draft`, {
     timeoutMs: 30000,
     method: "POST",
@@ -390,4 +434,38 @@ export async function fetchAcpAdapterStatus(
     `${acpSettingsPath(agentId)}/adapters${opts?.refresh ? "?refresh=1" : ""}`,
   );
   return res.adapters;
+}
+
+/** The Space's preloaded ACP default (one per Space; any member's draft adopts it). */
+export type AcpStandby = {
+  /** Absent with state "none" (the default is Zakura, or there is none to keep warm). */
+  profileId?: string;
+  state: "none" | "ready" | "starting" | "unavailable";
+  /** Start error code when unavailable (acp-start-errors). */
+  reason?: string;
+  authStatus?: unknown;
+  /** Whether this user may sign the Space's account in or out, when the server says. */
+  canManage?: boolean;
+  models?: unknown;
+  reasoning?: unknown;
+  speed?: unknown;
+  modes?: unknown;
+};
+
+/**
+ * Asks the server to keep the Space's default ACP Agent warm for a new
+ * conversation (POST …/acp/standby, cheap and idempotent). Returns null when
+ * the server has no standby endpoint yet (404).
+ */
+export async function acpStandby(agentId: string, project?: string | null): Promise<AcpStandby | null> {
+  try {
+    return await api<AcpStandby>(`/api/agents/${encodeURIComponent(agentId)}/acp/standby`, {
+      method: "POST",
+      timeoutMs: 10000,
+      json: project ? { project } : {},
+    });
+  } catch (err) {
+    if ((err as { status?: unknown } | null)?.status === 404) return null;
+    throw err;
+  }
 }

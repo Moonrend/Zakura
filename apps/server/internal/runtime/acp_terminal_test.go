@@ -17,6 +17,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -104,7 +105,7 @@ func acpLoginRig(t *testing.T) (*handler, *appdeps.Dependencies, Space, *acpLogi
 }
 
 func acpLoginPrincipal() httpx.Principal {
-	return httpx.Principal{TenantID: "tenant", UserID: "api-key", APIKey: true, APIKeyID: "key-tenant"}
+	return httpx.Principal{TenantID: "tenant", UserID: "api-key", APIKey: true, APIKeyID: "key-tenant", APIKeyScopes: `["*"]`, Permissions: perm.All}
 }
 
 func TestACPLoginTicketSingleUseAndPayload(t *testing.T) {
@@ -293,7 +294,7 @@ func TestACPLoginBridgeTTYMountsInputResizeClose(t *testing.T) {
 		case "docker.create":
 			seenCreate = true
 			labels := p["labels"].(map[string]any)
-			if p["restart"] != "no" || len(labels) != 6 || labels["zakura.purpose"] != "acp-login" || labels["zakura.adapter"] != "codex" || labels["zakura.space"] != s.ID {
+			if p["restart"] != "no" || len(labels) != 7 || labels[acpInstanceLabel] != acpProcessInstance || labels["zakura.purpose"] != "acp-login" || labels["zakura.adapter"] != "codex" || labels["zakura.space"] != s.ID {
 				t.Fatalf("container payload=%#v", p)
 			}
 			volumes := p["volumes"].([]any)

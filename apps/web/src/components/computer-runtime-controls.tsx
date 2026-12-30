@@ -1,5 +1,6 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
 import { useRef, useState } from "react";
 import { Terminal } from "lucide-react";
 import { api } from "@/lib/api";
@@ -43,6 +44,7 @@ function remainingLabel(deadline: string): string {
 // Mounted with the full space/computer key. Never transfer an operation or
 // incarnation to another card; mutations are only triggered by explicit clicks.
 export function ComputerRuntimeControls({ base, name, provider = "server" }: { base: string; name: string; provider?: string }) {
+  const canManage = usePermissions().can("computers.manage");
   const [runtime, setRuntime] = useState<Runtime | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -114,9 +116,9 @@ export function ComputerRuntimeControls({ base, name, provider = "server" }: { b
     <span className="flex flex-wrap items-center gap-2">
       {!runtime ? <Button size="compact" variant="secondary" loading={busy} onClick={() => void act("reserve")}>查看运行环境</Button> : <>
         <Button size="compact" variant="ghost" disabled={busy} onClick={() => void act("refresh")}>刷新状态</Button>
-        {runtime.state === "pending_approval" && !uncertain && <Button size="compact" variant="secondary" disabled={busy} onClick={() => setConfirm(true)}>创建运行环境</Button>}
-        {["unknown", "creating"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy} onClick={() => void act("reconcile")}>核实创建结果</Button>}
-        {["expired", "destroyed", "failed"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy} onClick={() => void act("replace")}>重新创建</Button>}
+        {runtime.state === "pending_approval" && !uncertain && <Button size="compact" variant="secondary" disabled={busy || !canManage} onClick={() => setConfirm(true)}>创建运行环境</Button>}
+        {["unknown", "creating"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy || !canManage} onClick={() => void act("reconcile")}>核实创建结果</Button>}
+        {["expired", "destroyed", "failed"].includes(runtime.state) && <Button size="compact" variant="secondary" disabled={busy || !canManage} onClick={() => void act("replace")}>重新创建</Button>}
         {terminal && <Button size="compact" variant="secondary" leadingIcon={Terminal} onClick={() => setTerminalOpen(true)}>打开终端</Button>}
       </>}
     </span>

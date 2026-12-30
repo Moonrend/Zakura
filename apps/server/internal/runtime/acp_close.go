@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
 	"github.com/go-chi/chi/v5"
 )
@@ -139,6 +140,7 @@ func (h *handler) closeACPIfIdle(ctx context.Context, p httpx.Principal, agent, 
 	if expected != nil { // Idle cleanup may never initiate privileged recovery.
 		claimant.Role = ""
 		claimant.IsPlatformAdmin = false
+		claimant.Permissions = 0
 	}
 	lease, authToken, quarantined, err := h.claimACPClose(ctx, claimant, rt)
 	if err != nil {
@@ -193,7 +195,7 @@ func (h *handler) claimACPClose(ctx context.Context, p httpx.Principal, rt *acpL
 		}
 		lease.release()
 	}
-	if (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) || p.APIKey && !APIKeyScopeAllows(p, "computers:manage") || httpx.AuthorizeResource(ctx, h.deps, p, rt.spaceID, "") != nil {
+	if !p.Can(perm.AgentsManage) || p.APIKey && !APIKeyScopeAllows(p, "computers:manage") || httpx.AuthorizeResource(ctx, h.deps, p, rt.spaceID, "") != nil {
 		return nil, "", false, claimErr
 	}
 	state, err := h.loadACPAuthRecovery(ctx, tenant, rt.spaceID, rt.profileID)

@@ -154,9 +154,9 @@ func (s *Service) startNext(ctx context.Context, tenant, agent, session string) 
 		}
 		m := items[0]
 		if o.BotMode {
-			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: o.UserID})
+			ctx = httpx.WithPrincipal(ctx, actorWithPermissions(ctx, s.store.deps, httpx.Principal{TenantID: tenant, UserID: o.UserID}))
 		} else if _, ok := httpx.PrincipalFrom(ctx); !ok && m.UserID != "" {
-			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: m.UserID})
+			ctx = httpx.WithPrincipal(ctx, actorWithPermissions(ctx, s.store.deps, httpx.Principal{TenantID: tenant, UserID: m.UserID}))
 		}
 		// Peek only. Admission consumes the matching item in the run transaction.
 		_, _, err = s.startLocked(ctx, TurnRequest{Tenant: tenant, Agent: agent, Session: session, Content: m.Content, Context: m.Context, Attachments: m.Attachments, Options: m.Options, MessageID: m.ID, UserID: m.UserID, UserName: m.UserName, internalBot: true, fromBotQueue: true})
@@ -178,7 +178,7 @@ func (s *Service) startNext(ctx context.Context, tenant, agent, session string) 
 		}
 	} else if m.UserID != "" {
 		if _, hasActor := httpx.PrincipalFrom(ctx); !hasActor {
-			ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: m.UserID})
+			ctx = httpx.WithPrincipal(ctx, actorWithPermissions(ctx, s.store.deps, httpx.Principal{TenantID: tenant, UserID: m.UserID}))
 		}
 	}
 	_, _, err = s.startLocked(ctx, TurnRequest{Tenant: tenant, Agent: agent, Session: session, Content: m.Content, Context: m.Context, Attachments: m.Attachments, Options: m.Options, MessageID: m.ID, UserID: m.UserID, UserName: m.UserName})

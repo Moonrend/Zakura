@@ -12,6 +12,7 @@ import (
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
 )
 
@@ -81,7 +82,7 @@ func TestWorkspaceDiskProjectsFollowDiskAndFenceOldIntents(t *testing.T) {
 		}
 	})
 	old := attachTestWorkspace(t, h, space.ID, "project-old-disk", "project-old-instance")
-	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant"})
+	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()})
 	base := "/spaces/" + space.ID + "/projects"
 	code, result := workspaceTestRequest(t, router, "POST", base, `{"name":"demo","withWorkspace":true}`)
 	if code != 200 || result["project"].(map[string]any)["hasWorkspace"] != true {

@@ -14,12 +14,15 @@ import { PageHeader, PageShell, SettingsLoadError, SettingsRow, SettingsSection 
 import { Button } from "@/components/ui/button";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Tooltip } from "@/components/ui/tooltip";
+import { MemberPermissionsSection } from "@/components/permissions/member-permissions";
+import { usePermissions } from "@/hooks/use-permissions";
 
 const back = { href: "/dashboard/settings/team", label: "成员" };
 
 export default function PersonPage() {
   const params = useParams<{ id: string }>();
   const me = useMe();
+  const { isTeamAdmin } = usePermissions();
   const [person, setPerson] = useState<Person | null | undefined>(undefined);
 
   const [error, setError] = useState("");
@@ -125,6 +128,8 @@ export default function PersonPage() {
           </SettingsRow>
         ) : null}
       </SettingsSection>
+
+      {isTeamAdmin ? <MemberPermissionsSection userId={person.id} /> : null}
     </PageShell>
   );
 }

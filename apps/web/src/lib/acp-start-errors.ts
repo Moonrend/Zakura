@@ -1,3 +1,4 @@
+import { permissionDeniedText } from "./permissions";
 // What a failed ACP Agent start means to the user: preparing a conversation
 // with an ACP runtime (POST /api/agents/{id}/acp/draft) and background starts
 // (acp.runtime.updated in state "error"). The server sends a stable `code`
@@ -12,7 +13,9 @@ export type AcpStartAction =
   /** Prepare the runtime image (workspace image upgrade dialog). */
   | "prepare_image"
   /** Open the ACP Agent's settings (re-enable, check its configuration). */
-  | "settings";
+  | "settings"
+  /** Open the devices page (a runtime device is offline). */
+  | "devices";
 
 export type AcpStartFailure = {
   /** known: the server answered; unknown_outcome: we don't know whether a draft was created. */
@@ -36,6 +39,7 @@ const KNOWN: Record<string, { message: string; action: AcpStartAction | null }> 
   acp_profile_invalid: { message: "此 Agent 的配置不完整，请在空间设置中检查登录方式和必填项", action: "settings" },
   acp_busy: { message: "Agent 正在登录或运行中，请稍后再试", action: "retry" },
   acp_project_unavailable: { message: "这个项目的目录不可用，请检查目录后重试", action: "retry" },
+  acp_login_manage_required: { message: "需要「管理 Agent」权限才能登录或退出这个 Agent", action: null },
   acp_disabled: { message: "这个 Agent 已在空间里停用", action: "settings" },
   acp_image_not_ready: { message: "Agent 的运行镜像还没准备好", action: "prepare_image" },
   acp_login_required: { message: "需要先登录这个 Agent", action: "login" },
@@ -49,7 +53,34 @@ export const ACP_START_ACTION_LABELS: Record<AcpStartAction, string> = {
   login: "去登录",
   prepare_image: "准备镜像…",
   settings: "Agent 设置",
+  devices: "查看设备",
 };
+
+/**
+ * What a standby that couldn't start the Space default means for a new
+ * conversation: a failure line, the login notice, a quiet fall back to Zakura,
+ * or nothing (capacity: the first input cold-starts the Agent).
+ */
+export function describeStandbyReason(reason: string | undefined):
+  | { kind: "failure"; failure: AcpStartFailure }
+  | { kind: "login" }
+  | { kind: "fallback" }
+  | { kind: "none" } {
+  switch (reason) {
+    case "login_required":
+      return { kind: "login" };
+    case "profile_unavailable":
+      return { kind: "fallback" };
+    case "capacity":
+      return { kind: "none" };
+    case "node_offline":
+      return { kind: "failure", failure: { kind: "known", code: "node_offline", message: "运行设备离线", action: "devices" } };
+    case "image_not_ready":
+      return { kind: "failure", failure: { kind: "known", code: "acp_image_not_ready", message: "Agent 的运行镜像还没准备好", action: "prepare_image" } };
+    default:
+      return { kind: "failure", failure: { kind: "known", code: reason ?? "start_failed", message: "Agent 启动失败", action: "retry" } };
+  }
+}
 
 /** The ACP Agent's detail page, where login and its settings live. */
 export function acpAgentSettingsHref(spaceId: string, profileId: string): string {
@@ -95,6 +126,8 @@ export function classifyAcpDraftError(error: unknown): AcpStartFailure {
       unreachable: network || gateway,
     };
   }
+  const denied = permissionDeniedText(body);
+  if (denied) return { kind: "known", code, message: denied, action: null };
   if (code) return { kind: "known", ...describeAcpStartCode(code, serverText) };
   return {
     kind: "known",

@@ -22,6 +22,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	internalruntime "github.com/Moonrend/Zakura/apps/server/internal/runtime"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -92,29 +93,29 @@ func registerRoutesWithClient(r chi.Router, deps *appdeps.Dependencies, client *
 func (h *handler) routes(r chi.Router) {
 	r.Get("/api/connectors", h.listConnectors)
 	r.Get("/api/connectors/profiles", h.listProfiles)
-	r.Put("/api/connectors/profiles/{profileKey}", h.putProfile)
-	r.Delete("/api/connectors/profiles/{profileKey}", h.deleteProfile)
+	r.Put("/api/connectors/profiles/{profileKey}", gated(perm.PluginsManage, h.putProfile))
+	r.Delete("/api/connectors/profiles/{profileKey}", gated(perm.PluginsManage, h.deleteProfile))
 	r.Get("/api/connectors/shared-oauth", h.sharedOAuth)
-	r.Post("/api/connectors/{ref}/oauth/start", h.oauthStart)
-	r.Post("/api/connectors/{ref}/install", h.install)
-	r.Delete("/api/connectors/{ref}/installations/{agentId}", h.uninstall)
+	r.Post("/api/connectors/{ref}/oauth/start", gated(perm.PluginsManage, h.oauthStart))
+	r.Post("/api/connectors/{ref}/install", gated(perm.PluginsManage, h.install))
+	r.Delete("/api/connectors/{ref}/installations/{agentId}", gated(perm.PluginsManage, h.uninstall))
 	r.Get("/api/agents/{id}/connectors", h.listAgentConnectors)
-	r.Put("/api/connectors/{id}/credentials", h.updateCredentials)
-	r.Put("/api/connectors/{ref}/settings", h.putSettings)
+	r.Put("/api/connectors/{id}/credentials", gated(perm.PluginsManage, h.updateCredentials))
+	r.Put("/api/connectors/{ref}/settings", gated(perm.PluginsManage, h.putSettings))
 	r.Post("/api/connectors/{ref}/send", h.send)
 	r.Get("/api/connections", h.listConnections)
 	r.Get("/api/connections/search", h.searchConnections)
 	r.Get("/api/connections/sources", h.connectionSources)
 	r.Get("/api/connections/packages", h.listPackages)
 	r.Get("/api/connections/packages/{id}", h.getPackage)
-	r.Post("/api/connections/packages/{id}/install", h.installPackage)
-	r.Post("/api/connections/{id}/bind", h.bindConnection)
-	r.Delete("/api/connections/{id}", h.deleteConnection)
-	r.Post("/api/connections/{id}/start", h.startConnection)
-	r.Post("/api/connections/{id}/stop", h.stopConnection)
-	r.Post("/api/connections/install", h.installConnection)
-	r.Post("/api/connections/sources", h.createConnectionSource)
-	r.Delete("/api/connections/sources/{id}", h.deleteConnectionSource)
+	r.Post("/api/connections/packages/{id}/install", gated(perm.PluginsManage, h.installPackage))
+	r.Post("/api/connections/{id}/bind", gated(perm.PluginsManage, h.bindConnection))
+	r.Delete("/api/connections/{id}", gated(perm.PluginsManage, h.deleteConnection))
+	r.Post("/api/connections/{id}/start", gated(perm.PluginsManage, h.startConnection))
+	r.Post("/api/connections/{id}/stop", gated(perm.PluginsManage, h.stopConnection))
+	r.Post("/api/connections/install", gated(perm.PluginsManage, h.installConnection))
+	r.Post("/api/connections/sources", gated(perm.PluginsManage, h.createConnectionSource))
+	r.Delete("/api/connections/sources/{id}", gated(perm.PluginsManage, h.deleteConnectionSource))
 	r.Get("/api/providers", h.listProviderCatalog)
 	h.registerChannels(r)
 }
@@ -383,8 +384,12 @@ func (h *handler) listProfiles(w http.ResponseWriter, r *http.Request) {
 }
 func requireTenantIntegrationAdmin(w http.ResponseWriter, r *http.Request) bool {
 	p := principal(r)
-	if p.APIKey || p.OAuth || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin") {
+	if p.APIKey || p.OAuth {
 		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return false
+	}
+	if !p.Can(perm.PluginsManage) {
+		httpx.PermissionDenied(w, perm.PluginsManage)
 		return false
 	}
 	return true

@@ -24,6 +24,8 @@ import { SearchField } from "@/components/ui/search-field";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useFuzzySearch } from "@/hooks/use-fuzzy-search";
+import { usePermissions } from "@/hooks/use-permissions";
+import { errorText, permissionNeededText } from "@/lib/permissions";
 
 type KeyRow = {
   id: string;
@@ -38,12 +40,12 @@ type KeyRow = {
 const tableBox =
   tableGroupClass;
 
-function errMessage(err: unknown) {
-  return err instanceof Error ? err.message : String(err);
-}
+const errMessage = errorText;
 
 export default function KeysPage() {
   const { confirm } = useConfirmDialog();
+  const { can, isTeamAdmin } = usePermissions();
+  const canManage = can("apikeys.manage");
   const [rows, setRows] = useState<KeyRow[]>([]);
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -129,8 +131,14 @@ export default function KeysPage() {
     <PageShell>
       <PageHeader
         title="API 密钥"
-        description="脚本和客户端用它访问团队的 API。"
-        actions={createButton}
+        description={
+          !canManage
+            ? permissionNeededText("apikeys.manage")
+            : isTeamAdmin
+              ? "团队所有成员的 API 密钥。脚本和客户端用它访问团队的 API。"
+              : "你的 API 密钥。脚本和客户端用它以你的身份访问团队的 API。"
+        }
+        actions={canManage ? createButton : null}
       />
 
       {loading ? (
@@ -140,12 +148,14 @@ export default function KeysPage() {
       ) : !rows.length ? (
         <div className="rounded-xl border border-border bg-card">
           <EmptyState
-            title="还没有 API 密钥"
-            description="创建一个密钥，在脚本或命令行里用它调用团队的 API。"
+            title={isTeamAdmin ? "团队还没有 API 密钥" : "你还没有 API 密钥"}
+            description={canManage ? "创建一个密钥，在脚本或命令行里用它调用团队的 API。" : undefined}
             action={
-              <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => setOpen(true)}>
-                创建密钥
-              </Button>
+              canManage ? (
+                <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => setOpen(true)}>
+                  创建密钥
+                </Button>
+              ) : undefined
             }
           />
         </div>
@@ -184,19 +194,21 @@ export default function KeysPage() {
                     </TableCell>
                     <TableCell className="tabular-nums">{new Date(r.createdAt).toLocaleString()}</TableCell>
                     <TableCell>
-                      <TableActions>
-                        <Tooltip content="撤销">
-                          <Button
-                            size="icon-compact"
-                            variant="ghost"
-                            loading={deletingId === r.id}
-                            aria-label={`撤销 ${r.name}`}
-                            onClick={() => void revokeKey(r)}
-                          >
-                            <Trash2 />
-                          </Button>
-                        </Tooltip>
-                      </TableActions>
+                      {canManage ? (
+                        <TableActions>
+                          <Tooltip content="撤销">
+                            <Button
+                              size="icon-compact"
+                              variant="ghost"
+                              loading={deletingId === r.id}
+                              aria-label={`撤销 ${r.name}`}
+                              onClick={() => void revokeKey(r)}
+                            >
+                              <Trash2 />
+                            </Button>
+                          </Tooltip>
+                        </TableActions>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))}

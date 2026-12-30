@@ -21,6 +21,8 @@ type ToolCallLog struct {
 	IsError       bool    `gorm:"column:is_error;type:INTEGER;not null" json:"is_error"`
 	DurationMs    int32   `gorm:"column:duration_ms;type:INTEGER;not null" json:"duration_ms"`
 	CreatedAt     string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
+	SpaceID       *string `gorm:"column:space_id;type:TEXT" json:"space_id"`
+	ActorUserID   *string `gorm:"column:actor_user_id;type:TEXT" json:"actor_user_id"`
 }
 
 // TableName ToolCallLog's table name

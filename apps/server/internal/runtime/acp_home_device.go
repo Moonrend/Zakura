@@ -56,7 +56,7 @@ func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget
 	if _, err = h.validateACPDeviceTarget(ctx, *a); err != nil {
 		return err
 	}
-	if err = h.validateACPLoginPrincipal(ctx, b.actor, b.tenant, b.space); err != nil {
+	if err = h.validateACPLoginPrincipal(ctx, b.principal, b.tenant, b.space); err != nil {
 		return errACPAuthLockLost
 	}
 	if err = b.verify(ctx); err != nil {
@@ -84,6 +84,10 @@ func (h *handler) saveACPDeviceLogin(ctx context.Context, target acpDeviceTarget
 		a.Status = "succeeded"
 		a.Version++
 		a.UserCode, a.VerificationURI, a.EncryptedPayload = "", "", ""
+		if h.acp != nil {
+			// Standbys that could not start during the login start now.
+			go h.acp.standbys().loginChanged(a.TenantID, a.SpaceID, a.ProfileID)
+		}
 	}
 	return err
 }

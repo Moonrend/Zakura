@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -73,8 +74,8 @@ func (h *handler) spaceGatewayConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for key, value := range patch {
-			if strings.TrimSuffix(key, "RouteId") == "evaluationModel" && !spaceAdminAllowed(p) {
-				httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
+			if strings.TrimSuffix(key, "RouteId") == "evaluationModel" && !interactiveCan(p, perm.ApprovalsManage) {
+				httpx.PermissionDenied(w, perm.ApprovalsManage)
 				return
 			}
 			if _, ok := spaceModelFields[strings.TrimSuffix(key, "RouteId")]; ok {

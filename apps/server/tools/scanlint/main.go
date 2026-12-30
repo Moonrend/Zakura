@@ -26,6 +26,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -182,7 +183,15 @@ func missingColumns(argType types.Type) []string {
 		if field.Anonymous() || !field.Exported() {
 			continue
 		}
-		if hasColumnTag(strct.Tag(i)) {
+		gormTag := reflect.StructTag(strct.Tag(i)).Get("gorm")
+		// A named field tagged gorm:"embedded" maps the inner struct's tags.
+		if hasDirective(gormTag, "embedded") {
+			for _, inner := range missingColumns(field.Type()) {
+				missing = append(missing, field.Name()+"."+inner)
+			}
+			continue
+		}
+		if hasColumnTag(gormTag) {
 			continue
 		}
 		missing = append(missing, field.Name())
@@ -190,24 +199,29 @@ func missingColumns(argType types.Type) []string {
 	return missing
 }
 
-// hasColumnTag reports whether the struct tag excludes the field from GORM
+// hasColumnTag reports whether a gorm tag value excludes the field from GORM
 // mapping (gorm:"-") or pins a column name. A bare gorm tag without column is
 // still a violation under NoLowerCase (the column would be the field name).
-func hasColumnTag(tag string) bool {
-	for _, part := range strings.Split(tag, ";") {
-		part = strings.TrimSpace(part)
-		if !strings.HasPrefix(part, `gorm:"`) {
-			continue
+// The value comes from reflect.StructTag.Get, so the order of keys in the
+// struct tag (json:"..." gorm:"...") does not matter.
+func hasColumnTag(gormTag string) bool {
+	for _, directive := range strings.Split(gormTag, ";") {
+		directive = strings.TrimSpace(directive)
+		switch directive {
+		case "-", "-:all", "->-":
+			return true
 		}
-		for _, directive := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(part, `gorm:"`), `"`), ";") {
-			directive = strings.TrimSpace(directive)
-			switch directive {
-			case "-", "-:all", "->-":
-				return true
-			}
-			if directive == "column" || strings.HasPrefix(directive, "column:") || strings.HasPrefix(directive, "column=") {
-				return true
-			}
+		if directive == "column" || strings.HasPrefix(directive, "column:") || strings.HasPrefix(directive, "column=") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDirective(gormTag, name string) bool {
+	for _, directive := range strings.Split(gormTag, ";") {
+		if strings.TrimSpace(directive) == name {
+			return true
 		}
 	}
 	return false

@@ -34,6 +34,7 @@ type User struct {
 	LastLoginAt       *string `gorm:"column:last_login_at;type:TEXT" json:"last_login_at"`
 	CreatedAt         string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
 	UpdatedAt         string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	TotpLastStep      int64   `gorm:"column:totp_last_step;type:BIGINT;not null" json:"totp_last_step"`
 }
 
 // TableName User's table name

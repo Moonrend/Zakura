@@ -196,16 +196,19 @@ func TestMCPCallerSpaceBots(t *testing.T) {
 	if !self {
 		t.Fatalf("calling Agent not marked as self: %s", raw)
 	}
-	if _, err := x.call(t, "space_bots", map[string]any{"action": "create", "name": "Helper"}); err == nil || !strings.Contains(err.Error(), "administrator") {
-		t.Fatalf("member created a bot: %v", err)
-	}
-	if _, err := x.h.deps.DB.Exec(`UPDATE tenant_memberships SET role='admin' WHERE user_id='acp-user'`); err != nil {
+	// Bot management follows the caller's agents.manage permission.
+	if _, err := x.h.deps.DB.Exec(`UPDATE tenant_memberships SET permission_overrides_json='{"agents.manage":"deny"}' WHERE user_id='acp-user'`); err != nil {
 		t.Fatal(err)
 	}
-	x.p.Role = "admin"
+	if _, err := x.call(t, "space_bots", map[string]any{"action": "create", "name": "Helper"}); err == nil || !strings.Contains(err.Error(), "管理 Agent") {
+		t.Fatalf("member without agents.manage created a bot: %v", err)
+	}
+	if _, err := x.h.deps.DB.Exec(`UPDATE tenant_memberships SET permission_overrides_json='{}' WHERE user_id='acp-user'`); err != nil {
+		t.Fatal(err)
+	}
 	raw, err = x.call(t, "space_bots", map[string]any{"action": "create", "name": "Helper"})
 	if err != nil || !strings.Contains(string(raw), "Helper") {
-		t.Fatalf("admin create: %s %v", raw, err)
+		t.Fatalf("member with the default agents.manage create: %s %v", raw, err)
 	}
 }
 

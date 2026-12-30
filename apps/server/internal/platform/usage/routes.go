@@ -13,6 +13,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -47,8 +48,12 @@ func (s *store) myUsage(w http.ResponseWriter, r *http.Request) {
 
 func (s *store) tenantUsage(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
-	if p.APIKey || p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin {
+	if p.APIKey {
 		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return
+	}
+	if !p.Can(perm.UsageView) {
+		httpx.PermissionDenied(w, perm.UsageView)
 		return
 	}
 	days := usageDays(r)
@@ -106,8 +111,8 @@ func (s *store) userUsage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		tenantID = &p.TenantID
 		if p.UserID != userID {
-			if p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin {
-				httpx.Error(w, http.StatusForbidden, "Forbidden")
+			if !p.Can(perm.UsageView) {
+				httpx.PermissionDenied(w, perm.UsageView)
 				return
 			}
 			var count int64

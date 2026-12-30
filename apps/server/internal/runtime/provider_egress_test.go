@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 )
 
 func TestPublicProviderURLRejectsPrivateDestinations(t *testing.T) {
@@ -147,12 +148,12 @@ func TestMCPProbeHeaderAllowlist(t *testing.T) {
 
 func TestProviderAdministrationBoundary(t *testing.T) {
 	for _, principal := range []httpx.Principal{{Role: "owner"}, {Role: "admin"}, {IsPlatformAdmin: true}} {
-		if !providerAdminAllowed(principal) {
+		if !interactiveCan(principal, perm.ModelsManage) {
 			t.Fatalf("administrator rejected: %#v", principal)
 		}
 	}
 	for _, principal := range []httpx.Principal{{Role: "member"}, {Role: "owner", APIKey: true}, {APIKey: true, APIKeyScopes: `["*"]`}} {
-		if providerAdminAllowed(principal) {
+		if interactiveCan(principal, perm.ModelsManage) {
 			t.Fatalf("ordinary principal accepted: %#v", principal)
 		}
 	}

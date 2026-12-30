@@ -81,7 +81,7 @@ func (p *acpWarmPool) candidate(ctx context.Context, remote *remoteWorkspace, ex
 	}
 	// Fingerprints never leave process memory. No secret-bearing environment
 	// or user/session ID is persisted in Docker labels or the sleeper's config.
-	b, err := json.Marshal([]any{actor.UserID, actor.SessionID, actor.Role, actor.IsPlatformAdmin,
+	b, err := json.Marshal([]any{actor.UserID, actor.SessionID, actor.Role, actor.IsPlatformAdmin, actor.Permissions,
 		remote.workspace, setup, env, files, space.Config, agent.Config,
 		sess.Project, sess.Model, sess.ModelRouteID, sess.Reasoning,
 		strings.HasPrefix(sess.ID, acpTaskPrefix), disabledToolsFromContext(ctx)})
@@ -239,7 +239,7 @@ func (p *acpWarmPool) acquire(ctx context.Context, h *handler, exec *resolvedExe
 	s.name = "zakura-acp-" + hex.EncodeToString(seed[:16])
 	var c acpSidecarContainer
 	mark(true)
-	params := map[string]any{"name": s.name, "image": k.image, "acpShell": true, "restart": "no", "workingDir": "/workspace", "labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.acp-shell": "v1", "zakura.tenant": k.tenant, "zakura.space": k.space, "zakura.computer": k.computer}}
+	params := map[string]any{"name": s.name, "image": k.image, "acpShell": true, "restart": "no", "workingDir": "/workspace", "labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.acp-shell": "v1", "zakura.tenant": k.tenant, "zakura.space": k.space, "zakura.computer": k.computer, acpInstanceLabel: acpProcessInstance}}
 	if len(s.subpaths) > 0 {
 		params["workspaceSubpaths"] = s.subpaths
 	}
@@ -286,7 +286,7 @@ func (p *acpWarmPool) park(ctx context.Context, s *acpShell) bool {
 // Reaping live processes is independent of parking empty Codex containers.
 // One-shot task processes already have a mandatory teardown on task completion.
 func (rt *acpLiveRuntime) touchIdle() {
-	if rt.retiring.Load() || rt.isClosed() {
+	if rt.retiring.Load() || rt.isClosed() || rt.standby.Load() {
 		return
 	}
 	if rt.retired.Load() {

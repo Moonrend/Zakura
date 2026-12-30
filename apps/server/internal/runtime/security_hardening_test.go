@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -174,7 +175,8 @@ func TestC08WebSSRFProtectionAndAdminGating(t *testing.T) {
 	space, _ := h.store.CreateSpace(ctx, "tenant-a", Space{Name: "S"})
 	agent, _ := h.store.CreateAgent(ctx, "tenant-a", Agent{Name: "A", SpaceID: space.ID})
 
-	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member"}
+	// A member an admin denied plugins.manage (web search and fetch settings).
+	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member", Permissions: perm.Effective("member", false, "", `{"plugins.manage":"deny"}`)}
 	if w := serveAs(r, member, http.MethodPut, "/api/capabilities/web-fetch", map[string]any{"allowPrivateHosts": true}); w.Code != http.StatusForbidden {
 		t.Fatalf("member putWebFetch got %d want 403", w.Code)
 	}
@@ -275,8 +277,8 @@ func TestH02ResourceBoundOAuthScopeEnforcement(t *testing.T) {
 		t.Fatalf("agent-bound OAuth listAgents leaked: %#v", agents)
 	}
 	// OAuth tokens (even unbound) cannot perform provider admin actions.
-	if providerAdminAllowed(unboundOAuth) {
-		t.Fatal("OAuth token should not pass providerAdminAllowed")
+	if interactiveCan(unboundOAuth, perm.ModelsManage) {
+		t.Fatal("OAuth token should not pass provider administration")
 	}
 }
 
@@ -474,7 +476,7 @@ func TestH05ToolApprovalBypassesBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member"}
+	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member", Permissions: perm.CatalogDefaults()}
 	owner := httpx.Principal{TenantID: "tenant-a", UserID: "u-owner", Role: "owner"}
 	apiKey := httpx.Principal{TenantID: "tenant-a", UserID: "api-key", Role: "api_key", APIKey: true, APIKeyScopes: `["*"]`}
 	boundOAuth := httpx.Principal{TenantID: "tenant-a", UserID: "u-owner", Role: "owner", OAuth: true, OAuthScope: "api", SpaceID: space.ID}
@@ -541,11 +543,15 @@ func TestH07RBACAndH08WorkspaceImage(t *testing.T) {
 	ctx := context.Background()
 	space, _ := h.store.CreateSpace(ctx, "tenant-a", Space{Name: "S"})
 
-	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member"}
+	member := httpx.Principal{TenantID: "tenant-a", UserID: "u1", Role: "member", Permissions: perm.CatalogDefaults()}
 	apiKey := httpx.Principal{TenantID: "tenant-a", UserID: "api-key", Role: "api_key", APIKey: true, APIKeyScopes: `["*"]`}
 	padmin := httpx.Principal{TenantID: "tenant-a", UserID: "pa", Role: "owner", IsPlatformAdmin: true}
 
-	for _, actor := range []httpx.Principal{member, apiKey} {
+	// A member without these permissions (denied by an admin) and a key whose
+	// creator holds none cannot reach provider administration.
+	restricted := member
+	restricted.Permissions = 0
+	for _, actor := range []httpx.Principal{restricted, apiKey} {
 		for _, tc := range []struct {
 			method, path string
 			body         any

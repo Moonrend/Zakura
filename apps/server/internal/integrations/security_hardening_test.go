@@ -27,6 +27,10 @@ func TestIntegrationsRBACOnProfilesAndEmailConnectors(t *testing.T) {
 	d, apiKey, _ := setup(t)
 	ownerTok := tenantRoleSession(t, d, "ta", "owner", "owner", false)
 	memberTok := tenantRoleSession(t, d, "ta", "member", "member", false)
+	// Members manage plugins by default; this one was denied plugins.manage.
+	if _, err := d.DB.Exec(`UPDATE tenant_memberships SET permission_overrides_json='{"plugins.manage":"deny"}' WHERE user_id='user-ta-member'`); err != nil {
+		t.Fatal(err)
+	}
 
 	r := chi.NewRouter()
 	RegisterRoutes(r, d)

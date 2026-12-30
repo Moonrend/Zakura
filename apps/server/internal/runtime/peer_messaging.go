@@ -501,7 +501,7 @@ func (h *handler) deliverPeerBotMessage(ctx context.Context, tenant, sourceID, s
 	}
 	startCtx := ctx
 	if _, ok := httpx.PrincipalFrom(ctx); !ok && meta.OriginUserID != "" {
-		startCtx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: meta.OriginUserID})
+		startCtx = httpx.WithPrincipal(ctx, actorWithPermissions(ctx, h.deps, httpx.Principal{TenantID: tenant, UserID: meta.OriginUserID}))
 	}
 	h.service.startNext(startCtx, tenant, target.ID, targetSession)
 	_, targetRunID, err := readPeerMessage(db, targetSession, "agent_message", messageID)
@@ -645,7 +645,7 @@ func (s *Service) settlePeerRunEnd(ctx context.Context, tenant, agentID, session
 		return
 	}
 	if meta.OriginUserID != "" {
-		ctx = httpx.WithPrincipal(ctx, httpx.Principal{TenantID: tenant, UserID: meta.OriginUserID})
+		ctx = httpx.WithPrincipal(ctx, actorWithPermissions(ctx, s.store.deps, httpx.Principal{TenantID: tenant, UserID: meta.OriginUserID}))
 	}
 	scope, err := s.store.peerScopeFor(ctx, tenant, sess, origin)
 	if err != nil {

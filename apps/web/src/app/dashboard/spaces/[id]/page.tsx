@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -54,6 +56,10 @@ function SpaceDetailPageContent() {
   const searchParams = useSearchParams();
   const urlAgentId = searchParams.get("agent");
   const { confirm } = useConfirmDialog();
+  const { can } = usePermissions();
+  const canAgents = can("agents.manage");
+  const canEdit = can("spaces.manage");
+  const canDelete = can("spaces.delete");
 
   const [space, setSpace] = useState<SpaceItem | null>(null);
   const [agents, setAgents] = useState<AgentListItem[]>([]);
@@ -225,9 +231,11 @@ function SpaceDetailPageContent() {
         title={space.name}
         description={space.description || undefined}
         actions={
-          <Button leadingIcon={Plus} onClick={openCreate}>
-            添加 Bot
-          </Button>
+          canAgents ? (
+            <Button leadingIcon={Plus} onClick={openCreate}>
+              添加 Bot
+            </Button>
+          ) : null
         }
       />
 
@@ -240,8 +248,8 @@ function SpaceDetailPageContent() {
             {agents.length === 0 ? (
               <EmptyState
                 title="还没有 Bot"
-                description="添加一个 Bot，就能在聊天里使用这个空间的工作区和插件。"
-                action={<Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>添加 Bot</Button>}
+                description={canAgents ? "添加一个 Bot，就能在聊天里使用这个空间的工作区和插件。" : permissionNeededText("agents.manage")}
+                action={canAgents ? <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>添加 Bot</Button> : undefined}
               />
             ) : filtered.length === 0 ? (
               <EmptyState title="没有匹配的 Bot" />
@@ -263,13 +271,14 @@ function SpaceDetailPageContent() {
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title="基本信息">
+      <SettingsSection title="基本信息" description={canEdit ? undefined : permissionNeededText("spaces.manage")}>
         <form onSubmit={(event) => void saveSettings(event)} className="flex flex-col">
           <div className="flex flex-col gap-4">
             <Field>
               <FieldLabel htmlFor="space-edit-name">名称</FieldLabel>
               <Input
                 id="space-edit-name"
+                disabled={!canEdit}
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
               />
@@ -278,6 +287,7 @@ function SpaceDetailPageContent() {
               <FieldLabel htmlFor="space-edit-desc">描述</FieldLabel>
               <Textarea
                 id="space-edit-desc"
+                disabled={!canEdit}
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
                 rows={2}
@@ -286,7 +296,7 @@ function SpaceDetailPageContent() {
           </div>
           {saveError ? <p role="alert" className="mt-3 text-caption text-destructive">{saveError}</p> : null}
           <SettingsFooter className="mt-4">
-            <Button type="submit" variant="secondary" loading={busy && profileDirty} disabled={!profileDirty}>
+            <Button type="submit" variant="secondary" loading={busy && profileDirty} disabled={!profileDirty || !canEdit}>
               保存
             </Button>
           </SettingsFooter>
@@ -300,11 +310,11 @@ function SpaceDetailPageContent() {
             deleteError ? (
               <span role="alert" className="text-destructive">{deleteError}</span>
             ) : (
-              "永久删除空间内的所有 Bot 和数据。"
+              canDelete ? "永久删除空间内的所有 Bot 和数据。" : permissionNeededText("spaces.delete")
             )
           }
         >
-          <Button variant="destructive" size="compact" disabled={busy} onClick={() => void removeSpace()}>
+          <Button variant="destructive" size="compact" disabled={busy || !canDelete} onClick={() => void removeSpace()}>
             删除空间
           </Button>
         </SettingsRow>

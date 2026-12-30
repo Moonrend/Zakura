@@ -343,10 +343,13 @@ func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, 
 	params := map[string]any{
 		"name": name, "image": image, "stdinOpen": true, "restart": "no",
 		"workingDir": workingDir, "env": env,
-		"labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.tenant": exec.computer.TenantID, "zakura.space": exec.spaceID, "zakura.computer": exec.computer.ID, "zakura.session": sid},
+		"labels": map[string]string{"zakura.purpose": "acp-adapter", "zakura.tenant": exec.computer.TenantID, "zakura.space": exec.spaceID, "zakura.computer": exec.computer.ID, "zakura.session": sid, acpInstanceLabel: acpProcessInstance},
 	}
 	if len(subpaths) > 0 {
 		params["workspaceSubpaths"] = subpaths
+	}
+	if ctx.Value(acpStandbyStartKey{}) != nil {
+		params["labels"].(map[string]string)[acpStandbyLabel] = "v1" // for the orphan sweep
 	}
 	err := h.createWorkspaceSidecar(ctx, runner, exec, params, &created)
 	if err != nil {

@@ -231,6 +231,28 @@ ALTER TABLE acp_device_auth_attempts ADD COLUMN isolated_save INTEGER NOT NULL D
  );
 -- statement-breakpoint
 DELETE FROM store_catalog_entries WHERE kind = 'mcp_tools_cache';`, ""},
+	// Tenant permissions (internal/platform/perm): member defaults live on the
+	// tenant and per-member overrides on the membership, so the session lookup
+	// that already joins both loads them with no extra query. Statements are
+	// built in Apply so a re-run skips columns that already exist.
+	{53, "tenant_permissions", "", ""},
+	// Agent permission group: team Agent defaults, per-Agent overrides, and the
+	// Agent whose group an API key acts in (kept when an Agent key mints a key).
+	{54, "agent_permissions", "", ""},
+}
+
+// columnMigrations add TEXT columns whose statements are built in Apply, so a
+// re-run skips columns that already exist.
+var columnMigrations = map[string][]columnSpec{
+	"tenant_permissions": {
+		{"tenants", "member_permissions_json", "TEXT NOT NULL DEFAULT '{}'", "TEXT NOT NULL DEFAULT '{}'"},
+		{"tenant_memberships", "permission_overrides_json", "TEXT NOT NULL DEFAULT '{}'", "TEXT NOT NULL DEFAULT '{}'"},
+	},
+	"agent_permissions": {
+		{"tenants", "agent_permissions_json", "TEXT NOT NULL DEFAULT '{}'", "TEXT NOT NULL DEFAULT '{}'"},
+		{"agents", "permission_overrides_json", "TEXT NOT NULL DEFAULT '{}'", "TEXT NOT NULL DEFAULT '{}'"},
+		{"api_keys", "permission_agent_id", "TEXT", "TEXT"},
+	},
 }
 
 func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) string) error {
@@ -274,6 +296,23 @@ func Apply(ctx context.Context, db *sql.DB, dialect string, rebind func(string) 
 			if hasBinding {
 				m.sql = strings.Replace(m.sql, "/* legacy component bindings */", `AND NOT EXISTS (SELECT 1 FROM component_instances c WHERE c.runtime_node_id=n.id)`, 1)
 			}
+		}
+		if columns, ok := columnMigrations[m.name]; ok {
+			var statements []string
+			for _, column := range columns {
+				exists, err := columnExists(ctx, db, dialect, rebind, column.table, column.name)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					definition := column.sqlite
+					if dialect == "postgres" {
+						definition = column.postgres
+					}
+					statements = append(statements, "ALTER TABLE "+column.table+" ADD COLUMN "+column.name+" "+definition+";")
+				}
+			}
+			m.sql, m.postgres = strings.Join(statements, "\n-- statement-breakpoint\n"), ""
 		}
 		if m.name == "totp_replay_guard" {
 			exists, err := columnExists(ctx, db, dialect, rebind, "users", "totp_last_step")

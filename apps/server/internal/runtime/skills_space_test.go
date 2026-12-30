@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -57,7 +58,7 @@ func seedSkillCache(t *testing.T, h *handler, packages []skillCachedPackage) {
 }
 func TestSkillsSpaceFrontendContractsWithoutAgent(t *testing.T) {
 	h, s := skillTestHandler(t)
-	p := httpx.Principal{TenantID: "tenant"}
+	p := httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()}
 	files := []skillFile{{Path: "SKILL.md", Content: "---\nname: review\ndescription: Check changes\n---\nReview body", Encoding: "utf8"}, {Path: "assets/icon.bin", Content: base64.StdEncoding.EncodeToString([]byte{0, 255, 128}), Encoding: "base64"}}
 	seedSkillCache(t, h, []skillCachedPackage{{Name: "review", Title: "Review", Description: "Check changes", Version: "rev1", Files: files}, {Name: "testing", Title: "Testing", Version: "rev1", Files: []skillFile{{Path: "SKILL.md", Content: "# Testing"}}}})
 	prefix := "/spaces/" + s.ID + "/skills"
@@ -239,7 +240,7 @@ func TestSkillsWorkspaceRegistration(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: local-review\ndescription: Local review\n---\nReview"), 0640)
 	_ = os.WriteFile(filepath.Join(root, "assets", "binary"), []byte{0, 255}, 0640)
-	p := httpx.Principal{TenantID: "tenant"}
+	p := httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()}
 	code, out := skillRequest(t, h, p, "POST", "/spaces/"+s.ID+"/skills/register", map[string]any{"workspacePath": "/skills/local-review"})
 	if code != 201 {
 		t.Fatalf("register %d %#v", code, out)
@@ -328,7 +329,7 @@ func TestSkillsPartialInstallReportsCompletedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("user-owned"), 0640)
-	code, out := skillRequest(t, h, httpx.Principal{TenantID: "tenant"}, "POST", "/spaces/"+s.ID+"/skills/install", map[string]any{"source": "anthropics/skills", "names": []string{"first", "second"}})
+	code, out := skillRequest(t, h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()}, "POST", "/spaces/"+s.ID+"/skills/install", map[string]any{"source": "anthropics/skills", "names": []string{"first", "second"}})
 	if code != 409 || out["partial"] != true {
 		t.Fatalf("partial failure %d %#v", code, out)
 	}

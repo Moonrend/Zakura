@@ -42,6 +42,8 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import {
   type AgentSchedule,
   type WhenPresetId,
@@ -88,6 +90,13 @@ export function AutomationPanel({
   layout?: "rail" | "page";
 }) {
   const { confirm } = useConfirmDialog();
+  const canManage = usePermissions().can("automations.manage");
+  /** The server refuses these without 管理自动化; say so before asking it. */
+  function allowed() {
+    if (canManage) return true;
+    toast.error(permissionNeededText("automations.manage"));
+    return false;
+  }
   const [schedules, setSchedules] = useState<AgentSchedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -139,6 +148,7 @@ export function AutomationPanel({
   }, [schedules]);
 
   function openCreate() {
+    if (!allowed()) return;
     setCreateGoal("");
     setCreateBypassApproval(false);
     setCreateProject(projects[0] ?? "");
@@ -160,6 +170,7 @@ export function AutomationPanel({
   }
 
   function openEdit(s: AgentSchedule) {
+    if (!allowed()) return;
     const { preset, custom } = whenPresetFromPattern(s.pattern);
     setEditing(s);
     setForm({
@@ -210,6 +221,7 @@ export function AutomationPanel({
   }
 
   async function toggleSchedule(s: AgentSchedule, enabled: boolean) {
+    if (!allowed()) return;
     if (!agentId) return;
     try {
       await updateSchedule(agentId, s.id, { enabled });
@@ -220,6 +232,7 @@ export function AutomationPanel({
   }
 
   async function removeSchedule(s: AgentSchedule) {
+    if (!allowed()) return;
     if (!agentId) return;
     if (
       !(await confirm({
@@ -239,6 +252,7 @@ export function AutomationPanel({
   }
 
   async function runSchedule(s: AgentSchedule) {
+    if (!allowed()) return;
     if (!agentId) return;
     setBusyId(s.id);
     try {
@@ -287,9 +301,11 @@ export function AutomationPanel({
                 到点或事件触发时自动跑，你不在线也会执行。
               </p>
             </div>
-            <Button size="compact" variant="ghost" leadingIcon={Plus} onClick={openCreate}>
-              新建
-            </Button>
+            {canManage ? (
+              <Button size="compact" variant="ghost" leadingIcon={Plus} onClick={openCreate}>
+                新建
+              </Button>
+            ) : null}
           </div>
           {schedules.length === 0 ? (
             <button
@@ -353,14 +369,16 @@ export function AutomationPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-2">
         <div className="mb-1 flex items-center justify-between gap-2 px-1">
           <h3 className="text-xs font-medium text-muted-foreground">Routine</h3>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-0.5 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Plus className="size-3" />
-            新建
-          </button>
+          {canManage ? (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-0.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <Plus className="size-3" />
+              新建
+            </button>
+          ) : null}
         </div>
 
         {schedules.length === 0 ? (
@@ -604,9 +622,16 @@ export function AutomationPanel({
 }
 
 function ApprovalBypassSwitch({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  // Skipping approval is part of 管理工具审批: shown to everyone, changed only with it.
+  const allowed = usePermissions().can("approvals.manage");
   return <div className="flex items-start justify-between gap-4 py-2">
-    <div className="space-y-1"><p className="text-sm">绕过始终审批</p><p className="text-xs text-muted-foreground">仅此任务运行时自动继续。显式拒绝、人工审批规则和 AI 审批仍然生效。</p></div>
-    <Switch className="mt-0.5 shrink-0 p-0 [&>span:last-child]:sr-only" label="绕过始终审批" checked={checked} onToggle={() => onChange(!checked)} />
+    <div className="space-y-1">
+      <p className="text-sm">绕过始终审批</p>
+      <p className="text-xs text-muted-foreground">
+        {allowed ? "仅此任务运行时自动继续。显式拒绝、人工审批规则和 AI 审批仍然生效。" : permissionNeededText("approvals.manage")}
+      </p>
+    </div>
+    <Switch className="mt-0.5 shrink-0 p-0 [&>span:last-child]:sr-only" label="绕过始终审批" checked={checked} disabled={!allowed} onToggle={() => onChange(!checked)} />
   </div>;
 }
 

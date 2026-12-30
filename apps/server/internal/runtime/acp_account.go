@@ -25,7 +25,7 @@ func (h *handler) accountConfig(ctx context.Context, s Space, raw map[string]any
 	response := acpConfigResponse(raw)
 	profiles := response["profiles"].([]acpPublicProfile)
 	parsed := parseACPConfig(raw)
-	actor := acpHomeActor(ctx, Session{})
+	actor := acpSpaceHomeActor(s.ID) // the Space's account, for every viewer
 	byScope := map[string]int{}
 	var runner *runnerSession
 	var exec *resolvedExecution

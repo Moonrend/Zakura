@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Plus, X } from "lucide-react";
@@ -78,6 +80,8 @@ export default function SpaceApprovalsPage() {
   );
 
   const { status, error, saveNow } = useAutoSave(persist);
+  // Members without 管理工具审批 still see the rules, read-only.
+  const canManage = usePermissions().can("approvals.manage");
 
   useEffect(() => {
     let alive = true;
@@ -120,7 +124,7 @@ export default function SpaceApprovalsPage() {
   const header = (
     <PageHeader
       title="审批"
-      description="Bot 调用工具前是否需要确认。"
+      description={canManage ? "Bot 调用工具前是否需要确认。" : `Bot 调用工具前是否需要确认。${permissionNeededText("approvals.manage")}`}
       actions={<SettingsSaveIndicator status={status} error={error} />}
     />
   );
@@ -162,6 +166,7 @@ export default function SpaceApprovalsPage() {
       <SpaceSettingsSection aria-label="执行策略">
         <SettingsRow label="执行策略" description="AI 智能审批会先让模型判断，只把拿不准的调用交给你。">
           <Select
+            disabled={!canManage}
             value={config.policy}
             onValueChange={(value) => {
               if (
@@ -192,6 +197,7 @@ export default function SpaceApprovalsPage() {
             {evalItems.length > 0 ? (
               <ModelRouteSelector
                 ariaLabel="选择审批模型"
+                disabled={!canManage}
                 items={[{ value: "__inherit__", label: spaceModel ? `Space 默认（${spaceModel}）` : "跟随 Space（人工确认）" }, ...evalItems]}
                 value={selectedRouteId || (!legacyLlm && !gate?.routeAlias ? "__inherit__" : undefined)}
                 placeholder={
@@ -225,6 +231,7 @@ export default function SpaceApprovalsPage() {
               <Button
                 variant="secondary"
                 size="compact"
+                disabled={!canManage}
                 render={<Link href="/dashboard/models/upstreams?provider=typesafe" />}
               >
                 添加评估模型
@@ -236,6 +243,7 @@ export default function SpaceApprovalsPage() {
         {config.policy === "ai" ? (
           <SettingsRow label="审查范围" description="只审查有风险的调用更快，全部审查更稳妥。">
             <Select
+              disabled={!canManage}
               value={config.scope}
               onValueChange={(value) => {
                 if (value === "risky" || value === "all") {
@@ -264,6 +272,7 @@ export default function SpaceApprovalsPage() {
               label="自动放行已知只读工具"
               className={switchLabelHidden}
               checked={config.autoAllowReadOnly !== false}
+              disabled={!canManage}
               onToggle={() => update({ autoAllowReadOnly: config.autoAllowReadOnly === false })}
             />
           </SettingsRow>
@@ -278,6 +287,7 @@ export default function SpaceApprovalsPage() {
         inlinePlaceholder="例如 Bash(git push*) 或 mcp__github__*"
         placeholder={"fs_read\nBash(git push*)\nmcp__github__*"}
         onSave={(dangerousTools) => update({ dangerousTools })}
+        disabled={!canManage}
       />
 
       <MatcherEditor
@@ -288,6 +298,7 @@ export default function SpaceApprovalsPage() {
         inlinePlaceholder="例如 mcp__docs__search"
         placeholder={"mcp__docs__search\nmcp__docs__get_page"}
         onSave={(safeTools) => update({ safeTools })}
+        disabled={!canManage}
       />
     </PageShell>
   );
@@ -300,6 +311,7 @@ function MatcherEditor({
   inlinePlaceholder,
   placeholder,
   onSave,
+  disabled = false,
 }: {
   label: string;
   description: string;
@@ -307,6 +319,7 @@ function MatcherEditor({
   inlinePlaceholder: string;
   placeholder: string;
   onSave: (value: string[]) => void;
+  disabled?: boolean;
 }) {
   const [draft, setDraft] = useState(value.join("\n"));
   const [inlineRule, setInlineRule] = useState("");
@@ -336,6 +349,7 @@ function MatcherEditor({
             size="compact"
             variant="secondary"
             aria-label={`批量编辑${label}`}
+            disabled={disabled}
             onClick={() => {
               setDraft(value.join("\n"));
               setEditing(true);
@@ -349,7 +363,7 @@ function MatcherEditor({
           <div key={matcher} className="flex items-center justify-between gap-2">
             <code className="min-w-0 font-mono text-caption whitespace-pre-wrap">{matcher}</code>
             <Tooltip content="移除">
-              <Button size="icon-compact" variant="ghost" aria-label={`移除 ${matcher}`} onClick={() => removeSingleRule(matcher)}>
+              <Button size="icon-compact" variant="ghost" aria-label={`移除 ${matcher}`} disabled={disabled} onClick={() => removeSingleRule(matcher)}>
                 <X />
               </Button>
             </Tooltip>
@@ -362,13 +376,14 @@ function MatcherEditor({
             value={inlineRule}
             onChange={(event) => setInlineRule(event.target.value)}
             placeholder={inlinePlaceholder}
+            disabled={disabled}
             className="min-w-0 flex-1 font-mono"
           />
           <Button
             type="submit"
             variant="secondary"
             leadingIcon={Plus}
-            disabled={!inlineRule.trim()}
+            disabled={disabled || !inlineRule.trim()}
           >
             添加
           </Button>

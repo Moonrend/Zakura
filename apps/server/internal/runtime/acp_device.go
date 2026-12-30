@@ -73,7 +73,7 @@ type acpDevicePublic struct {
 // Keep the durable write/CAS phases private. Losing track of a login is not
 // the same as an unconfirmed credential write, even though both stop polling.
 func (a acpDeviceAttempt) public() acpDevicePublic {
-	out := acpDevicePublic{AttemptID: a.ID, ExpiresAt: a.ExpiresAt, Error: a.Error}
+	out := acpDevicePublic{AttemptID: a.ID, ExpiresAt: a.ExpiresAt}
 	switch a.Status {
 	case "starting", "pending", "polling", "persisting":
 		out.Status, out.Interval = acpLoginPending, a.IntervalSeconds
@@ -87,16 +87,20 @@ func (a acpDeviceAttempt) public() acpDevicePublic {
 	case "succeeded":
 		out.Status = acpLoginSuccess
 	case "cancelled":
-		out.Status, out.Code = acpLoginError, "auth_cancelled"
+		out.Status, out.Code, out.Error = acpLoginError, "auth_cancelled", "已取消登录。"
 	case "failed":
-		out.Status, out.Code = acpLoginError, acpAuthCodeFailed
+		// The stored message is for operators; the client gets fixed text.
+		out.Status, out.Code, out.Error = acpLoginError, acpAuthCodeFailed, "登录没有完成，请重新登录。"
+		if acpUserText(a.Error) {
+			out.Error = a.Error // already a fixed, user-facing text (e.g. a HOME conflict)
+		}
 		if a.Error == errCodexServerRegion.Error() {
-			out.Code = codexServerRegionCode
+			out.Code, out.Error = codexServerRegionCode, acpTextRegion
 		}
 	case "expired":
-		out.Status, out.Code = acpLoginUnknown, acpAuthCodeTimeout
+		out.Status, out.Code, out.Error = acpLoginUnknown, acpAuthCodeTimeout, "登录码已过期，请重新登录。"
 	case "unknown":
-		out.Status, out.Code = acpLoginUnknown, acpAuthCodeUnknown
+		out.Status, out.Code, out.Error = acpLoginUnknown, acpAuthCodeUnknown, acpTextAuthUnknown
 	default:
 		out.Status = acpLoginUnknown
 	}
@@ -585,25 +589,13 @@ func (h *handler) codexDeviceRequest(r *http.Request) (Space, string, string, er
 	return space, chi.URLParam(r, "profileId"), p.UserID, nil
 }
 func (h *handler) codexDeviceError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errCodexServerRegion) {
-		httpx.JSON(w, http.StatusConflict, map[string]string{"code": codexServerRegionCode, "error": errCodexServerRegion.Error()})
-		return
-	}
 	if errors.Is(err, ErrNotFound) {
 		httpx.Error(w, 404, "Not found")
 		return
 	}
-	// All messages originating from upstream are replaced before reaching here.
-	if errors.Is(err, errACPDeviceConflict) {
-		httpx.Error(w, 409, errACPDeviceConflict.Error())
-		return
-	}
-	sanitized := errors.New("Codex device authentication operation failed")
-	if errors.Is(err, errACPManagedConflict) || errors.Is(err, errACPHomeRead) || errors.Is(err, errACPPrivateCreateRequired) || errors.Is(err, errACPOAuthEnvConflict) || errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthLockLost) || errors.Is(err, errACPRuntimeBusy) || acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
-		writeACPAuthError(w, err, sanitized.Error())
-		return
-	}
-	httpx.Error(w, 400, sanitized.Error())
+	// Coded, with fixed Chinese text: upstream and internal messages never
+	// reach the client.
+	writeACPAuthError(w, err, "Codex device login")
 }
 func (h *handler) currentACPDeviceAttempt(ctx context.Context, principal, tenant, space, profile string) (*acpDevicePublic, error) {
 	if principal == "" {
@@ -694,6 +686,9 @@ func (h *handler) codexDeviceCurrent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
@@ -713,6 +708,9 @@ func (h *handler) codexDeviceStart(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"device": attempt})
 }
 func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
@@ -741,6 +739,9 @@ func (h *handler) codexDevicePoll(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"device": attempt})
 }
 func (h *handler) codexDeviceCancel(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	space, profile, user, err := h.codexDeviceRequest(r)
 	if err != nil {
@@ -781,4 +782,15 @@ func (h *handler) codexDeviceCancel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.JSON(w, 200, map[string]any{"cancelled": stored.Status == "cancelled", "device": stored.public()})
+}
+
+// acpUserText reports whether a stored message is one of the fixed Chinese
+// texts rather than an internal or upstream English error.
+func acpUserText(message string) bool {
+	for _, r := range message {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
 }

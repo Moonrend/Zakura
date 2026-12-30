@@ -260,6 +260,30 @@ exec "$DOCKER" "$@"
 		}
 	}
 	t.Log("cold", time.Since(start), rt.snapshot()["state"], "containers", len(list()))
+	// ZAKURA_ACP_TEST_STANDBY=1: a new conversation adopting the Space standby.
+	if os.Getenv("ZAKURA_ACP_TEST_STANDBY") == "1" {
+		if err := h.saveSpaceACP(ctx, "tenant", a.SpaceID, map[string]any{"defaultRuntime": "codex", "agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {
+			t.Fatal(err)
+		}
+		pool := h.acp.standbys()
+		key := acpStandbyKey{tenant: "tenant", space: a.SpaceID, profile: "codex", actor: acpSpaceHomeActor(a.SpaceID), project: project}
+		for round := 0; round < 3; round++ {
+			for deadline := time.Now().Add(60 * time.Second); !pool.hasLive(key); time.Sleep(20 * time.Millisecond) {
+				pool.ensure(ctx, "tenant", a.SpaceID, project)
+				if time.Now().After(deadline) {
+					t.Fatal("standby not ready")
+				}
+			}
+			start = time.Now()
+			adopted := ensure(newSession())
+			if adopted == nil || !adopted.adopted.Load() {
+				t.Fatal("not adopted")
+			}
+			t.Log("standby ready", time.Since(start), adopted.snapshot()["state"])
+			_ = adopted.close(nil)
+		}
+		return
+	}
 	start = time.Now()
 	for i := 0; i < 10; i++ {
 		if ensure(sid) != rt {

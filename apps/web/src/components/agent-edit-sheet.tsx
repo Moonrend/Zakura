@@ -1,5 +1,7 @@
 "use client";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { AgentKeyPermissions } from "@/components/permissions/agent-key-permissions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Maximize2, MessageSquare, Minimize2, Puzzle } from "lucide-react";
@@ -438,6 +440,17 @@ function AgentEditor({
                     </SettingsRow>
                   ) : null}
                 </div>
+
+                <Accordion type="single" collapsible className="-mx-3">
+                  <AccordionItem value="key-permissions" highlight="trigger">
+                    <AccordionTrigger>API 密钥权限</AccordionTrigger>
+                    <AccordionContent>
+                      <div className="pt-2 text-foreground">
+                        <AgentKeyPermissions agentId={agentId} />
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
               </div>
 
               <div className={cn("flex min-h-0 flex-col gap-2", expanded ? "flex-1" : "mt-6")}>

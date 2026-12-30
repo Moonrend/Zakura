@@ -145,3 +145,41 @@ func TestMigration0051AddsTOTPLastStepIdempotently(t *testing.T) {
 		t.Fatalf("existing row totp_last_step=%d err=%v, want 0", step, err)
 	}
 }
+
+func TestMigrations0053And0054PermissionColumnsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	conn, err := platformdb.Open(ctx, "file:"+filepath.Join(t.TempDir(), "perms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.DB.Close()
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("initial Apply: %v", err)
+	}
+	for _, q := range []string{
+		`INSERT INTO tenants(id,slug,name,created_at,updated_at) VALUES('t1','t1','T','2026-01-01','2026-01-01')`,
+		`INSERT INTO users(id,email,created_at,updated_at) VALUES('u1','u1@example.com','2026-01-01','2026-01-01')`,
+		`INSERT INTO tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES('m1','t1','u1','member','active','2026-01-01','2026-01-01')`,
+		`INSERT INTO spaces(id,tenant_id,name,slug,created_at,updated_at) VALUES('s1','t1','S','s1','2026-01-01','2026-01-01')`,
+		`INSERT INTO agents(id,tenant_id,space_id,name,slug,description,config_json,created_at,updated_at) VALUES('a1','t1','s1','A','a1','','{}','2026-01-01','2026-01-01')`,
+		`DELETE FROM schema_migrations WHERE version IN (53, 54)`,
+	} {
+		if _, err := conn.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrations.Apply(ctx, conn.DB, conn.Dialect, conn.Rebind); err != nil {
+		t.Fatalf("re-Apply 0053 with the columns present: %v", err)
+	}
+	var defaults, overrides string
+	if err := conn.DB.QueryRowContext(ctx, `SELECT t.member_permissions_json,m.permission_overrides_json FROM tenants t JOIN tenant_memberships m ON m.tenant_id=t.id WHERE m.id='m1'`).Scan(&defaults, &overrides); err != nil || defaults != "{}" || overrides != "{}" {
+		t.Fatalf("existing rows: defaults=%q overrides=%q err=%v", defaults, overrides, err)
+	}
+	var agentDefaults, agentOverrides string
+	if err := conn.DB.QueryRowContext(ctx, `SELECT t.agent_permissions_json,a.permission_overrides_json FROM tenants t JOIN agents a ON a.tenant_id=t.id WHERE a.id='a1'`).Scan(&agentDefaults, &agentOverrides); err != nil || agentDefaults != "{}" || agentOverrides != "{}" {
+		t.Fatalf("0054 existing rows: %q %q %v", agentDefaults, agentOverrides, err)
+	}
+	if _, err := conn.DB.ExecContext(ctx, `SELECT permission_agent_id FROM api_keys`); err != nil {
+		t.Fatalf("api_keys.permission_agent_id missing: %v", err)
+	}
+}

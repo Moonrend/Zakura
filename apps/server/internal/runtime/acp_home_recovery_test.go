@@ -53,8 +53,9 @@ func TestACPHomeRecoverySeparation(t *testing.T) {
 	r := newDeviceTestRig(t)
 	r.complete(t, r.start(t))
 	first := r.home(t, "user:user", nil)
-	if first.candidate || !r.home(t, "user:other", nil).candidate || !r.home(t, "key:user", nil).candidate {
-		t.Fatal("principal scope")
+	// One login per Space and profile: every member and key uses it.
+	if first.candidate || r.home(t, "user:other", nil).candidate || r.home(t, "key:user", nil).candidate || r.home(t, "user:other", nil).fs.home != first.fs.home {
+		t.Fatal("Space scope")
 	}
 	for _, change := range []func(*acpDeviceTarget){func(a *acpDeviceTarget) { a.exec.nodeID = "other" }, func(a *acpDeviceTarget) { a.setup.ID = "grok" }, func(a *acpDeviceTarget) { a.setup.SetupMode = "api_key" }, func(a *acpDeviceTarget) { a.setup.ModelProvider = "zakura" }} {
 		if b := r.home(t, "user:user", change); !b.candidate || b.record.ScopeHash == first.record.ScopeHash {

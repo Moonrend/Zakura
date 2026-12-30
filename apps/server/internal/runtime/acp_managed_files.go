@@ -82,7 +82,7 @@ func (f acpManagedFS) params(target string) map[string]any {
 }
 
 var errACPManagedConflict = errors.New("ACP HOME conflict. 已保留原登录，请重试登录。")
-var errACPOAuthEnvConflict = errors.New("ACP native OAuth conflicts with an explicit API-key/provider environment override; remove the override in profile settings")
+var errACPOAuthEnvConflict = errors.New("原生 OAuth 登录与 Agent 设置里的 API Key 或 Provider 环境变量冲突，请删除这些覆盖后重试。")
 
 // Only known local conflicts may cross the terminal boundary. Runner errors can
 // include commands or credentials and must retain the generic startup message.

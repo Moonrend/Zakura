@@ -23,6 +23,13 @@
 //   - api_keys.scopes and oauth_clients.response_types_json lose their
 //     default:'[...]' tag because embedded double quotes make the struct tag
 //     invalid.
+//   - computers.idle_seconds / max_lifetime_seconds keep only the numeric
+//     default; the generator copies the column's CHECK(...) into the tag.
+//   - agent_channel_bindings.agent_id stays string although the column is
+//     nullable (Space-level bindings store NULL, which GORM reads as "").
+//   - users.email_version stays int64.
+//   - Merge only real differences into the existing files; a full overwrite
+//     reverts every correction above.
 //   - gofmt -w internal/platform/db/models afterwards.
 //
 // Post-generation checklist (naming strategy is NoLowerCase, so GORM does NOT

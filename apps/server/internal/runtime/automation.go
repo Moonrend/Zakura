@@ -15,6 +15,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -60,19 +61,19 @@ type AutomationRun struct {
 
 func (h *handler) registerAutomation(r chi.Router) {
 	r.Get("/agents/{id}/routines", h.listSchedules)
-	r.Post("/agents/{id}/routines", h.createSchedule)
+	r.Post("/agents/{id}/routines", gated(perm.AutomationsManage, h.createSchedule))
 	r.Get("/agents/{id}/routines/{sid}", h.getScheduleHTTP)
-	r.Patch("/agents/{id}/routines/{sid}", h.patchSchedule)
-	r.Delete("/agents/{id}/routines/{sid}", h.deleteSchedule)
-	r.Post("/agents/{id}/routines/{sid}/run", h.runSchedule)
+	r.Patch("/agents/{id}/routines/{sid}", gated(perm.AutomationsManage, h.patchSchedule))
+	r.Delete("/agents/{id}/routines/{sid}", gated(perm.AutomationsManage, h.deleteSchedule))
+	r.Post("/agents/{id}/routines/{sid}/run", gated(perm.AutomationsManage, h.runSchedule))
 	r.Get("/agents/{id}/routines/{sid}/runs", h.listAutomationRuns)
 	r.Get("/agents/{id}/automation/runs", h.listAutomationRuns)
 	r.Get("/agents/{id}/automation/runs/{rid}", h.getAutomationRun)
-	r.Post("/agents/{id}/automation/runs/{rid}/cancel", h.cancelAutomationRun)
+	r.Post("/agents/{id}/automation/runs/{rid}/cancel", gated(perm.AutomationsManage, h.cancelAutomationRun))
 	r.Get("/agents/{id}/heartbeat", h.getHeartbeat)
-	r.Patch("/agents/{id}/heartbeat", h.patchHeartbeat)
-	r.Post("/agents/{id}/heartbeat/run", h.runHeartbeat)
-	r.Get("/agents/{id}/routines/{sid}/webhook-secret", h.getWebhookSecret)
+	r.Patch("/agents/{id}/heartbeat", gated(perm.AutomationsManage, h.patchHeartbeat))
+	r.Post("/agents/{id}/heartbeat/run", gated(perm.AutomationsManage, h.runHeartbeat))
+	r.Get("/agents/{id}/routines/{sid}/webhook-secret", gated(perm.AutomationsManage, h.getWebhookSecret))
 }
 
 func scheduleFromModel(m models.AgentSchedule) (Schedule, string) {
@@ -224,8 +225,8 @@ func (h *handler) createSchedule(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid JSON")
 		return
 	}
-	if b.BypassToolApproval && !spaceAdminAllowed(p) {
-		httpx.Error(w, http.StatusForbidden, "bypassToolApproval requires an owner or administrator")
+	if b.BypassToolApproval && !interactiveCan(p, perm.ApprovalsManage) {
+		httpx.PermissionDenied(w, perm.ApprovalsManage)
 		return
 	}
 	in := Schedule{Name: b.Name, Description: b.Description, TriggerKind: b.TriggerKind, Pattern: b.Pattern, Listener: b.Listener, Prompt: b.Prompt, Project: b.Project, MaxRuns: b.MaxRuns, Timezone: b.Timezone, Enabled: true, BypassToolApproval: b.BypassToolApproval}
@@ -320,8 +321,8 @@ func (h *handler) patchSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v, ok := m["bypassToolApproval"]; ok {
-		if on, isBool := v.(bool); isBool && on && !spaceAdminAllowed(p) {
-			httpx.Error(w, http.StatusForbidden, "bypassToolApproval requires an owner or administrator")
+		if on, isBool := v.(bool); isBool && on && !interactiveCan(p, perm.ApprovalsManage) {
+			httpx.PermissionDenied(w, perm.ApprovalsManage)
 			return
 		}
 	}

@@ -87,6 +87,8 @@ import { EditableSessionTitle } from "./editable-session-title";
 import { OpenConversationContext } from "./chat-navigation";
 import { AcpPrepareNotice } from "./acp-prepare-notice";
 import { AcpStatusLines } from "./acp-status-lines";
+import { useMeOptional } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { useAcpDraftOptions } from "./use-acp-draft-options";
 import { useConversationComputer } from "./use-conversation-computer";
 import {
@@ -106,6 +108,7 @@ import {
   acpAgentSettingsHref,
   classifyAcpDraftError,
   describeAcpRuntimeFailure,
+  describeStandbyReason,
   isAcpStartFailure,
   newAcpDraftRequestId,
   ACP_RETRY_LATER_CODES,
@@ -243,6 +246,7 @@ import {
   latestMeasuredPromptTokens,
   buildContextWindowInfo,
   acpComposerBar,
+  newConversationRuntime,
   mergeAcpRuntime,
   shouldReportAcpStartupError,
   isLikelyAcpImageUpgradeError,
@@ -255,7 +259,10 @@ import {
 
 const SIDEBAR_RECENT_PROJECTS = 3;
 
+/** A default changed elsewhere is picked up on focus after this long. */
+const ACP_CONFIG_STALE_MS = 60_000;
 const ACP_LOGIN_REQUIRED: AcpStartFailure = { kind: "known", code: "acp_login_required", message: "需要先登录这个 Agent", action: "login" };
+const ACP_LOGIN_BY_MANAGER: AcpStartFailure = { kind: "known", code: "acp_login_required", message: "需要有「管理 Agent」权限的成员先登录这个 Agent", action: null };
 const noop = () => {};
 
 export function ChatApp() {
@@ -448,6 +455,12 @@ export function ChatApp() {
   /** 实时事件流断开（正在自动重连）；收到任何事件即恢复 */
   const [realtimeOffline, setRealtimeOffline] = useState(false);
   const defaultRuntimeRef = useRef(ZAKURA_RUNTIME_ID);
+  /** The Space default executor is disabled or gone: a new conversation fell back to Zakura. */
+  const [defaultFallback, setDefaultFallback] = useState(false);
+  /** The user chose this draft's executor in the picker: a late config must not override it. */
+  const userPickedRuntimeRef = useRef(false);
+  /** When the ACP config (default executor, enabled profiles) was last read, and the read in flight. */
+  const acpConfigRef = useRef<{ agentId: string; at: number; promise: Promise<void> } | null>(null);
   const [acpRuntime, setAcpRuntime] = useState<ChatAcpRuntimeView | null>(null);
   const [acpAuthPending, setAcpAuthPending] = useState(false);
   const [acpAuthDetail, setAcpAuthDetail] = useState<string | null>(null);
@@ -1290,7 +1303,6 @@ export function ChatApp() {
   // ACP conversations run on the main computer and in their project's directory.
   const isAcpConversation = !botTab && (activeSession?.kind === "acp" || draftRuntimeId !== ZAKURA_RUNTIME_ID);
   // The directory can't change mid-turn or while the Agent starts (the server answers acp_busy).
-  const acpNeedsLogin = isAcpConversation && acpRuntime?.authStatus?.state === "unauthenticated";
   // Model / reasoning / speed / mode show as soon as an ACP executor is picked:
   // from the runtime once it's ready, before that from the draft options.
   const acpReady = Boolean(sessionId) && (acpRuntime?.state === "idle" || acpRuntime?.state === "active");
@@ -1300,6 +1312,26 @@ export function ChatApp() {
     project: sessionProject ?? null,
     enabled: isAcpConversation && !acpReady && (!sessionId || isNewSession),
   });
+  // Sign-in state: the runtime's once it runs, before that the Space standby's.
+  const acpAuthStatus = acpRuntime?.authStatus ?? (acpReady ? undefined : acpDraftOptions?.standby?.authStatus);
+  const standbyOutcome = isAcpConversation && !sessionId && acpDraftOptions?.standby?.state === "unavailable"
+    ? describeStandbyReason(acpDraftOptions.standby.reason)
+    : null;
+  const acpNeedsLogin = isAcpConversation && (acpAuthStatus?.state === "unauthenticated" || standbyOutcome?.kind === "login");
+  // Subscription logins belong to the Space: only members who may manage Agents sign in.
+  const meInfo = useMeOptional();
+  const { can: canPermission } = usePermissions();
+  const canManageAcpLogin = acpDraftOptions?.standby?.canManage
+    ?? (Boolean(meInfo?.isPlatformAdmin) || canPermission("agents.manage"));
+  // The standby couldn't start the default Agent: say so before anything is sent.
+  const standbyFailure: AcpStartFailure | null = standbyOutcome?.kind === "failure" ? standbyOutcome.failure : null;
+  // The default profile is gone or disabled: this new conversation uses Zakura, said quietly.
+  const standbyFallback = standbyOutcome?.kind === "fallback" && !userPickedRuntimeRef.current;
+  useEffect(() => {
+    if (!standbyFallback) return;
+    setDefaultFallback(true);
+    setDraftRuntimeId(ZAKURA_RUNTIME_ID);
+  }, [standbyFallback]);
   /** Picks made before the runtime was ready, applied once it is (per executor). */
   const [acpPicks, setAcpPicks] = useState<{ profileId: string; model?: string; reasoning?: string; speed?: string | boolean; mode?: string } | null>(null);
   const picks = acpPicks && acpPicks.profileId === draftRuntimeId ? acpPicks : null;
@@ -1318,7 +1350,18 @@ export function ChatApp() {
         : speed,
     };
   }, [acpRuntime?.models, acpRuntime?.reasoning, acpRuntime?.modes, acpRuntime?.speed, acpReady, acpDraftOptions, picks]);
-  const acpPicksDeferred = isAcpConversation && !acpReady;
+  // Only a new conversation defers picks; an existing one whose Agent is
+  // closed applies them through the runtime as before.
+  const acpPicksDeferred = isAcpConversation && !acpReady && (!sessionId || isNewSession);
+  // A new ACP conversation prepares its draft when the user starts typing (once).
+  const draftHasText = input.trim().length > 0;
+  useEffect(() => {
+    if (!draftHasText || sessionIdRef.current || !isAcpConversation || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
+    if (acpPrepareFailure || acpNeedsLogin) return;
+    void ensureAcpDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per typing start
+  }, [draftHasText, draftRuntimeId, isAcpConversation]);
+
   // Once the runtime is ready, apply what was picked before (initial options
   // on setup aren't supported yet), then show the Agent's answer.
   useEffect(() => {
@@ -2350,6 +2393,39 @@ export function ChatApp() {
     };
   }, [authed, botTab, activeBotGroup?.id, loadSession]);
 
+  /**
+   * Reads the Agent's ACP config: the enabled executors and the Space default
+   * for new conversations. A fresh draft the user hasn't picked for takes the
+   * default; a disabled or deleted default falls back to Zakura.
+   */
+  const loadAcpConfig = useCallback((aid: string, isCancelled: () => boolean = () => false) => {
+    const promise = fetchAcpConfig(aid)
+      .then((res) => {
+        if (isCancelled() || acpAuthAgentRef.current !== aid) return;
+        const extras = Object.values(res.config.agents)
+          .filter((a) => a.enabled)
+          .map((a) => ({
+            id: a.id,
+            label: a.displayName || res.profiles.find((p) => p.id === a.id)?.displayName || a.id,
+          }));
+        setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }, ...extras]);
+        const next = newConversationRuntime(res.config.defaultRuntime, extras.map((e) => e.id), ZAKURA_RUNTIME_ID);
+        defaultRuntimeRef.current = next.runtimeId;
+        setDefaultFallback(next.fallback);
+        if (!sessionIdRef.current && !acpPreparingProfileIdRef.current && !userPickedRuntimeRef.current) {
+          setDraftRuntimeId(next.runtimeId);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled()) setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
+      })
+      .finally(() => {
+        if (acpConfigRef.current?.promise === promise) acpConfigRef.current = { agentId: aid, at: Date.now(), promise };
+      });
+    acpConfigRef.current = { agentId: aid, at: Date.now(), promise };
+    return promise;
+  }, []);
+
   // —— 切换 Agent：加载会话/配置/模型 ——
   useEffect(() => {
     if (!agentId || !authed) return;
@@ -2430,40 +2506,38 @@ export function ChatApp() {
       });
       setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
       defaultRuntimeRef.current = ZAKURA_RUNTIME_ID;
+      userPickedRuntimeRef.current = false;
       if (!gatewaySpaceId(agentId)) {
         void refreshProjects();
         void fetchComposerCapabilities(agentId).then(cap => {
           if (!cancelled) setComposerCap(cap);
         }).catch(() => {});
-        void fetchAcpConfig(agentId)
-          .then((res) => {
-            if (cancelled) return;
-            const extras = Object.values(res.config.agents)
-              .filter((a) => a.enabled)
-              .map((a) => ({
-                id: a.id,
-                label:
-                  a.displayName ||
-                  res.profiles.find((p) => p.id === a.id)?.displayName ||
-                  a.id,
-              }));
-            setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }, ...extras]);
-            const def = res.config.defaultRuntime || ZAKURA_RUNTIME_ID;
-            defaultRuntimeRef.current = extras.some((e) => e.id === def) || def === ZAKURA_RUNTIME_ID
-              ? def
-              : ZAKURA_RUNTIME_ID;
-            if (!sessionIdRef.current && !acpPreparingProfileIdRef.current && liveRef.current.runtimeId === ZAKURA_RUNTIME_ID) setDraftRuntimeId(defaultRuntimeRef.current);
-          })
-          .catch(() => {
-            if (!cancelled) setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }]);
-          });
+        void loadAcpConfig(agentId, () => cancelled);
       }
     }
     return () => {
       cancelled = true;
       listRevision.current++;
     };
-  }, [agentId, authed, agentReloadTick, loadSession, resetConversationEvents, invalidateSelection, refreshSessions, refreshProjects, refreshConfig, scheduleList]);
+  }, [agentId, authed, agentReloadTick, loadSession, resetConversationEvents, invalidateSelection, refreshSessions, refreshProjects, refreshConfig, scheduleList, loadAcpConfig]);
+
+  // A default changed in settings reaches an open chat without a reload: on
+  // focus or visibility, read the config again only when the last read is stale.
+  useEffect(() => {
+    if (!agentId || botTab || gatewaySpaceId(agentId)) return;
+    const refresh = () => {
+      if (document.hidden) return;
+      const last = acpConfigRef.current;
+      if (last && last.agentId === agentId && Date.now() - last.at < ACP_CONFIG_STALE_MS) return;
+      void loadAcpConfig(agentId);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [agentId, botTab, loadAcpConfig]);
 
   useEffect(() => {
     if (!authed) return;
@@ -2504,16 +2578,29 @@ export function ChatApp() {
     void (async () => {
       setSending(true);
       try {
-        const created = await createCloudSession(agentId);
+        // The prompt starts a conversation like any other: with the Space default executor.
+        const config = acpConfigRef.current;
+        if (config?.agentId === agentId) await config.promise;
         if (selection !== pendingSessionRequestRef.current) return;
-        setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-        setSessionId(created.id);
-        setSessionAgentId(agentId);
-        sessionIdRef.current = created.id;
-        draftKeyRef.current = created.id;
-        seqRef.current = 0;
-        resetConversationEvents();
-        await sendCloudMessage(agentId, created.id, prompt, null);
+        let sid: string;
+        const def = defaultRuntimeRef.current;
+        if (def !== ZAKURA_RUNTIME_ID && !userPickedRuntimeRef.current) {
+          const prepared = await prepareAcpRuntimeDraft(agentId, def, selection, null, undefined, true);
+          if (!prepared || selection !== pendingSessionRequestRef.current) return;
+          sid = prepared;
+        } else {
+          const created = await createCloudSession(agentId);
+          if (selection !== pendingSessionRequestRef.current) return;
+          setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+          setSessionId(created.id);
+          setSessionAgentId(agentId);
+          sessionIdRef.current = created.id;
+          seqRef.current = 0;
+          resetConversationEvents();
+          sid = created.id;
+        }
+        draftKeyRef.current = sid;
+        await sendCloudMessage(agentId, sid, prompt, null);
         if (selection !== pendingSessionRequestRef.current) return;
         feedRef.current?.confirm(0);
         scheduleList();
@@ -2527,6 +2614,7 @@ export function ChatApp() {
         if (selection === pendingSessionRequestRef.current) setSending(false);
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- prepareAcpRuntimeDraft reads refs; runs once per prompt
   }, [agentId, agentReady, authed, scheduleList, resetConversationEvents, bindValueChange]);
 
   useEffect(() => {
@@ -2958,6 +3046,8 @@ export function ChatApp() {
   // and the back/forward buttons open what the URL names. One stable callback.
   const openConversationRef = useRef(openConversation);
   openConversationRef.current = openConversation;
+  const newConversationRef = useRef(() => handleNewSession());
+  newConversationRef.current = () => handleNewSession();
   const openConversationFromLink = useCallback((targetAgentId: string, targetSessionId: string) => {
     window.history.pushState({}, "", chatSessionHref(targetAgentId, targetSessionId));
     void openConversationRef.current(targetAgentId, targetSessionId, null);
@@ -2967,7 +3057,12 @@ export function ChatApp() {
       const params = new URLSearchParams(window.location.search);
       const targetAgent = params.get("agent");
       const targetSession = params.get("session");
-      if (!targetAgent || !targetSession || targetSession === sessionIdRef.current) return;
+      if (!targetSession) {
+        // Back to a URL without a conversation: a new one, with the Space default.
+        if (sessionIdRef.current && (!targetAgent || targetAgent === acpAuthAgentRef.current)) newConversationRef.current();
+        return;
+      }
+      if (!targetAgent || targetSession === sessionIdRef.current) return;
       void openConversationRef.current(targetAgent, targetSession, null);
     };
     window.addEventListener("popstate", onPopState);
@@ -3001,6 +3096,9 @@ export function ChatApp() {
     setQueue([]);
     setEditingTarget(null);
     setAcpRuntime(null);
+    // Every way into a new conversation lands here: the Space default executor.
+    userPickedRuntimeRef.current = false;
+    setAcpPrepareFailure(null);
     setDraftRuntimeId(defaultRuntimeRef.current);
     setDraftProject(project);
     clearAttachments();
@@ -3131,10 +3229,14 @@ export function ChatApp() {
     discard: string | null,
     /** The attempt's id; a retry of the same attempt passes the same one. */
     requestId: string = newAcpDraftRequestId(),
-  ) {
+    /** Prepared because the user started typing: keep the composer ready (no busy state). */
+    quiet = false,
+  ): Promise<string | null> {
     const stale = () => selection !== pendingSessionRequestRef.current;
-    setPreparingDraft(true);
-    setAcpPreparingProfileId(profileId);
+    if (!quiet) {
+      setPreparingDraft(true);
+      setAcpPreparingProfileId(profileId);
+    }
     setAcpPrepareFailure(null);
     const startedAt = Date.now();
     const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -3143,13 +3245,13 @@ export function ChatApp() {
     try {
       if (discard) {
         await discardUnusedAcpDraft(aid, discard);
-        if (stale()) return;
+        if (stale()) return null;
         draftKeyRef.current = "__new__";
         setSessionId(null);
         setSessionAgentId(null);
         sessionIdRef.current = null;
       }
-      let prepared: { session: CloudSession; runtime: AcpRuntimeStatus | null } | null = null;
+      let prepared: { session: CloudSession; runtime: AcpRuntimeStatus | null; adopted?: boolean } | null = null;
       try {
         prepared = await request();
       } catch (err) {
@@ -3160,7 +3262,7 @@ export function ChatApp() {
         // Unknown outcome (timeout, reset, server restarting) or a busy Agent:
         // wait a moment and resend the same request once.
         await wait(busy ? ACP_RETRY_LATER_MS : 1500);
-        if (stale()) return;
+        if (stale()) return null;
         try {
           prepared = await request();
         } catch (again) {
@@ -3172,7 +3274,7 @@ export function ChatApp() {
           if (!prepared) throw failure;
         }
       }
-      if (stale()) return;
+      if (stale()) return null;
       const created = prepared.session;
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
       setSessionId(created.id);
@@ -3186,18 +3288,40 @@ export function ChatApp() {
       seqRef.current = 0;
       queueSeqRef.current = 0;
       setQueue([]);
-      if (prepared.runtime?.state !== "starting") setAcpPreparingProfileId(null);
+      // An adopted standby is already ready: never show "starting" for it.
+      if (prepared.adopted || prepared.runtime?.state !== "starting") setAcpPreparingProfileId(null);
+      return created.id;
     } catch (raw) {
-      if (stale()) return;
+      if (stale()) return null;
       const failure = isAcpStartFailure(raw) ? raw : classifyAcpDraftError(raw);
       // Keep the user's choice selected; nothing can be sent until it's prepared.
       setAcpRuntime(null);
       setAcpPreparingProfileId(null);
       setAcpPrepareFailure({ agentId: aid, profileId, failure, requestId });
       scheduleList();
+      return null;
     } finally {
-      if (!stale()) setPreparingDraft(false);
+      if (!stale() && !quiet) setPreparingDraft(false);
     }
+  }
+
+  /**
+   * The draft session of a new ACP conversation, prepared once: when the user
+   * starts typing or sends (the server adopts the Space's standby, so it's
+   * fast). Entering the page creates nothing.
+   */
+  const acpDraftPromiseRef = useRef<{ key: string; promise: Promise<string | null> } | null>(null);
+  function ensureAcpDraft(): Promise<string | null> {
+    if (sessionIdRef.current) return Promise.resolve(sessionIdRef.current);
+    if (!agentId || draftRuntimeId === ZAKURA_RUNTIME_ID) return Promise.resolve(null);
+    const key = `${agentId}\u0000${draftRuntimeId}\u0000${pendingSessionRequestRef.current}`;
+    if (acpDraftPromiseRef.current?.key === key) return acpDraftPromiseRef.current.promise;
+    const promise = prepareAcpRuntimeDraft(agentId, draftRuntimeId, pendingSessionRequestRef.current, null, undefined, true);
+    acpDraftPromiseRef.current = { key, promise };
+    void promise.finally(() => {
+      if (acpDraftPromiseRef.current?.promise === promise) acpDraftPromiseRef.current = null;
+    });
+    return promise;
   }
 
   /** Unused ACP drafts for this Agent and profile created since a request started, newest first. */
@@ -3293,14 +3417,9 @@ export function ChatApp() {
       if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
-          invalidateSelection();
-          setSessionId(null);
+          // Nothing left: a new conversation with the Space default.
           sessionIdRef.current = null;
-          setSessionAgentId(null);
-          setQueue([]);
-          setAcpRuntime(null);
-          resetConversationEvents();
-          seqRef.current = 0;
+          handleNewSession(activeProject);
         }
       }
     } catch (err) {
@@ -3319,14 +3438,9 @@ export function ChatApp() {
       if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
         else {
-          invalidateSelection();
-          setSessionId(null);
+          // Nothing left: a new conversation with the Space default.
           sessionIdRef.current = null;
-          setSessionAgentId(null);
-          setQueue([]);
-          setAcpRuntime(null);
-          resetConversationEvents();
-          seqRef.current = 0;
+          handleNewSession(activeProject);
         }
       }
     } catch (err) {
@@ -3869,6 +3983,14 @@ export function ChatApp() {
         sid = await forkToWritableSession(sid);
         selection = pendingSessionRequestRef.current;
         before = seqRef.current;
+      }
+      if (!sid && draftRuntimeId !== ZAKURA_RUNTIME_ID) {
+        // An ACP conversation sends through its prepared draft (typing usually started it).
+        const prepared = await ensureAcpDraft();
+        if (!current()) throw new Error("对话已切换，消息未发送");
+        if (!prepared) throw new Error("Agent 还没准备好，消息未发送");
+        sid = prepared;
+        before = 0;
       }
       if (!sid) {
         const acpProfile =
@@ -5188,11 +5310,21 @@ export function ChatApp() {
             runtimeNotice={!activePrepareFailure && acpNeedsLogin ? (
               // The Agent reported it isn't signed in: say so before anything is typed or sent.
               <AcpPrepareNotice
-                failure={ACP_LOGIN_REQUIRED}
+                failure={canManageAcpLogin ? ACP_LOGIN_REQUIRED : ACP_LOGIN_BY_MANAGER}
                 settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
                 busy={false}
                 onRetry={noop}
               />
+            ) : !activePrepareFailure && standbyFailure ? (
+              <AcpPrepareNotice
+                failure={standbyFailure}
+                settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
+                busy={preparingDraft}
+                onRetry={() => void ensureAcpDraft()}
+                canManage={canManageAcpLogin}
+              />
+            ) : !activePrepareFailure && defaultFallback && !sessionId && draftRuntimeId === ZAKURA_RUNTIME_ID ? (
+              <span className="text-caption text-muted-foreground">默认执行方已不可用，已改用 Zakura</span>
             ) : activePrepareFailure ? (
               <AcpPrepareNotice
                 failure={activePrepareFailure.failure}
@@ -5234,6 +5366,7 @@ export function ChatApp() {
                   return;
                 }
                 const selection = pendingSessionRequestRef.current;
+                userPickedRuntimeRef.current = true;
                 setAcpPrepareFailure(null);
                 const previousSessionId = sessionIdRef.current;
                 const previousUnused =

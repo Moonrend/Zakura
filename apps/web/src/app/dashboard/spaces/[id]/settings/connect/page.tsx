@@ -7,7 +7,6 @@ import {
   PageHeader,
   PageShell,
   SettingsLoadError,
-  SettingsSection,
 } from "@/components/settings-shell";
 import { SpaceAccessPanel } from "@/components/space-access-panel";
 import { useSpaceSettings } from "@/components/space-settings-layout";
@@ -96,24 +95,19 @@ function SpaceConnectPageContent() {
         <PageLoading rows={4} />
       ) : (
         <>
-          <SettingsSection
-            id="platforms"
-            title="消息平台"
-            description="在 Telegram、Slack 等平台上和空间里的 Bot 对话。"
-            plain
-          >
-            <div className="flex flex-col gap-3">
-              {membersError?.spaceId === spaceId ? (
+          <div id="platforms" className="scroll-mt-20">
+            <AgentPlatformsPanel
+              spaceId={spaceId}
+              memberAgents={members.spaceId === spaceId ? members.agents : []}
+              title="消息平台"
+              description="在 Telegram、Slack 等平台上和空间里的 Bot 对话。同一个平台可以添加多个机器人。"
+              notice={membersError?.spaceId === spaceId ? (
                 <p role="status" className="text-caption text-muted-foreground">
                   {membersError.message}
                 </p>
-              ) : null}
-              <AgentPlatformsPanel
-                spaceId={spaceId}
-                memberAgents={members.spaceId === spaceId ? members.agents : []}
-              />
-            </div>
-          </SettingsSection>
+              ) : undefined}
+            />
+          </div>
           <SpaceAccessPanel key={space.id} space={space} />
         </>
       )}

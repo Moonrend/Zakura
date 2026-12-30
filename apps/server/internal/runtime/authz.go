@@ -52,18 +52,4 @@ func gatewayPrincipalAllowed(p httpx.Principal) bool {
 	return p.APIKey && p.SpaceID != "" && apiKeyScopeAllows(p, "gateway", "gateway:models", "gateway:chat", "gateway:image", "gateway:video", "gateway:embedding", "gateway:rerank")
 }
 
-func providerAdminAllowed(p httpx.Principal) bool {
-	return !p.APIKey && !p.OAuth && (p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin")
-}
 
-func spaceAdminAllowed(p httpx.Principal) bool {
-	return !p.APIKey && !p.IsResourceBound() && (p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin")
-}
-
-func requireProviderAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if providerAdminAllowed(principal(r)) {
-		return true
-	}
-	httpx.Error(w, http.StatusForbidden, "Provider administration requires an owner or administrator")
-	return false
-}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -37,7 +38,7 @@ func (h *handler) registerNetwork(r chi.Router) {
 	r.Get("/settings/network/mesh", h.networkMesh)
 	r.Get("/settings/network/headscale", h.getPlatformHeadscale)
 	r.Put("/settings/network/headscale", h.putPlatformHeadscale)
-	r.Post("/settings/network/mesh/sync", h.syncMesh)
+	r.Post("/settings/network/mesh/sync", gated(perm.NetworkManage, h.syncMesh))
 	r.Post("/settings/network/mesh/disconnect", h.disconnectMesh)
 	r.Post("/settings/network/mesh/platform/enable", h.enablePlatformMesh)
 	r.Post("/settings/network/mesh/auth-key", h.saveMeshAuthKey)
@@ -72,8 +73,12 @@ func (h *handler) getNetworkSecurity(w http.ResponseWriter, r *http.Request) {
 }
 func requireTenantNetworkAdmin(w http.ResponseWriter, r *http.Request) bool {
 	p := principal(r)
-	if p.APIKey || p.IsResourceBound() || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin") {
+	if p.APIKey || p.IsResourceBound() {
 		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return false
+	}
+	if !p.Can(perm.NetworkManage) {
+		httpx.PermissionDenied(w, perm.NetworkManage)
 		return false
 	}
 	return true

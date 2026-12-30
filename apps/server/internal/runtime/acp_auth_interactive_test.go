@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -41,7 +42,7 @@ func TestACPProtocolAuthenticateSurvivesClientDisconnect(t *testing.T) {
 		return true
 	}
 	w := httptest.NewRecorder()
-	r := acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID}, agent.ID, session.ID, `{"methodId":"login"}`)
+	r := acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID, APIKeyScopes: `["*"]`, Permissions: perm.All}, agent.ID, session.ID, `{"methodId":"login"}`)
 	h.acpAuthenticate(w, r.WithContext(mergeCancel(r.Context(), reqCtx)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("client disconnect turned authenticate into %d %s", w.Code, w.Body.String())
@@ -68,7 +69,7 @@ func TestACPProtocolAuthenticateBusyHasStableCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	h.acpAuthenticate(w, acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID}, agent.ID, session.ID, `{"methodId":"login"}`))
+	h.acpAuthenticate(w, acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID, APIKeyScopes: `["*"]`, Permissions: perm.All}, agent.ID, session.ID, `{"methodId":"login"}`))
 	var body map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	if w.Code != http.StatusConflict || body["code"] != acpAuthCodeBusy {
@@ -83,7 +84,12 @@ func TestClassifyACPAuthError(t *testing.T) {
 		code   string
 	}{
 		{errACPAuthBusy, http.StatusConflict, acpAuthCodeBusy},
-		{fmt.Errorf("%w: reconcile profile authentication", errACPAuthBusy), http.StatusConflict, acpAuthCodeBusy},
+		{errACPAuthReconcileRequired, http.StatusConflict, acpAuthCodeReconcile},
+		{errACPProfileQuarantined, http.StatusConflict, acpAuthCodeCleanupPending},
+		{errors.Join(errACPCleanupUnconfirmed, errors.New("secret detail")), http.StatusConflict, acpAuthCodeCleanupPending},
+		{errACPTurnRunning, http.StatusConflict, acpAuthCodeTurnRunning},
+		{errACPCredentialBusy, http.StatusConflict, acpAuthCodeBusy},
+		{errCodexServerRegion, http.StatusConflict, codexServerRegionCode},
 		{errors.New("runtime node agent is offline"), http.StatusServiceUnavailable, acpAuthCodeNodeOffline},
 		{fmt.Errorf("resolve: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, acpAuthCodeTimeout},
 		{errors.New("secret internal detail"), http.StatusConflict, acpAuthCodeUnavailable},
@@ -93,13 +99,15 @@ func TestClassifyACPAuthError(t *testing.T) {
 		if status != c.status || code != c.code {
 			t.Fatalf("%v => %d %s", c.err, status, code)
 		}
-		if c.code == acpAuthCodeUnavailable && message != "fallback" {
-			t.Fatalf("internal error leaked: %q", message)
+		if !acpUserText(message) || strings.Contains(message, "secret") || strings.Contains(message, "fallback") {
+			t.Fatalf("not a fixed Chinese text: %q", message)
 		}
 	}
-	_, _, message := classifyACPAuthError(fmt.Errorf("%w: reconcile profile authentication", errACPAuthBusy), "")
-	if !strings.Contains(message, "reconcile") {
-		t.Fatalf("reconcile detail dropped: %q", message)
+	if _, _, message := classifyACPAuthError(errACPTurnRunning, ""); message != "Agent 正在运行，结束后再登录。" {
+		t.Fatal(message)
+	}
+	if _, _, message := classifyACPAuthError(errACPProfileQuarantined, ""); message != "正在清理上一次的 Agent 进程，请稍后重试。" {
+		t.Fatal(message)
 	}
 }
 

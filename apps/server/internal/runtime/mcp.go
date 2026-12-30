@@ -25,6 +25,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/localpki"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -158,16 +159,16 @@ func (h *handler) registerMCP(r chi.Router) {
 	h.registerSpaceMCP(r)
 	r.Get("/mcp/instances", h.listTenantMCPInstances)
 	r.Get("/agents/{agentId}/mcp", h.listAgentMCP)
-	r.Patch("/agents/{agentId}/mcp/{instanceId}", h.patchAgentMCP)
+	r.Patch("/agents/{agentId}/mcp/{instanceId}", gated(perm.PluginsManage, h.patchAgentMCP))
 	r.Get("/mcp/tools", h.listMCPTools)
 	r.Get("/instances/{id}/tools", h.listInstanceTools)
 	r.Get("/mcp/policies", h.listMCPPolicies)
-	r.Post("/mcp/policies", h.createMCPPolicy)
-	r.Put("/mcp/policies/{id}", h.updateMCPPolicy)
-	r.Delete("/mcp/policies/{id}", h.deleteMCPPolicy)
+	r.Post("/mcp/policies", gated(perm.PluginsManage, h.createMCPPolicy))
+	r.Put("/mcp/policies/{id}", gated(perm.PluginsManage, h.updateMCPPolicy))
+	r.Delete("/mcp/policies/{id}", gated(perm.PluginsManage, h.deleteMCPPolicy))
 	r.Post("/mcp/probe", h.probeMCP)
-	r.Post("/mcp/import", h.importMCP)
-	r.Post("/mcp/import-stdio", h.importMCP)
+	r.Post("/mcp/import", gated(perm.PluginsManage, h.importMCP))
+	r.Post("/mcp/import-stdio", gated(perm.PluginsManage, h.importMCP))
 	r.Post("/mcp/call", h.mcpCall)
 	r.Post("/mcp/resources/read", h.mcpResource)
 	r.Post("/mcp/prompts/get", h.mcpPrompt)
@@ -175,23 +176,23 @@ func (h *handler) registerMCP(r chi.Router) {
 	r.Post("/agents/{id}/sessions/{sid}/mcp/elicitations", h.resolveMCPElicitationHTTP)
 	h.registerMCPApps(r)
 	r.Get("/mcp/store/sources", h.listMCPSources)
-	r.Post("/mcp/store/sources", h.createMCPSource)
-	r.Delete("/mcp/store/sources/{id}", h.deleteMCPSource)
+	r.Post("/mcp/store/sources", gated(perm.PluginsManage, h.createMCPSource))
+	r.Delete("/mcp/store/sources/{id}", gated(perm.PluginsManage, h.deleteMCPSource))
 	r.Get("/mcp/store/search", h.searchMCPStore)
 	r.Get("/mcp/store/servers/{name}", h.getMCPStoreEntry)
-	r.Post("/mcp/store/install", h.installMCPStoreEntry)
+	r.Post("/mcp/store/install", gated(perm.PluginsManage, h.installMCPStoreEntry))
 	r.Get("/mcp/oauth-redirect-uri", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]any{"redirectUri": strings.TrimRight(h.deps.PublicURL, "/") + "/api/mcp/upstream-oauth/callback"})
 	})
 	r.Get("/mcp/policies/bootstrap", h.bootstrapMCPPolicies)
-	r.Post("/mcp/import-vscode", h.importVSCodeMCP)
+	r.Post("/mcp/import-vscode", gated(perm.PluginsManage, h.importVSCodeMCP))
 	r.Post("/mcp/parse-vscode", h.parseVSCodeMCP)
-	r.Post("/mcp/store/sync", h.syncMCPStore)
-	r.Post("/mcp/upstream-oauth/start", h.mcpOAuthStart)
-	r.Post("/mcp/upstream-oauth/authorize", h.mcpOAuthStart)
-	r.Post("/mcp/upstream-oauth/verify", h.mcpOAuthVerify)
+	r.Post("/mcp/store/sync", gated(perm.PluginsManage, h.syncMCPStore))
+	r.Post("/mcp/upstream-oauth/start", gated(perm.PluginsManage, h.mcpOAuthStart))
+	r.Post("/mcp/upstream-oauth/authorize", gated(perm.PluginsManage, h.mcpOAuthStart))
+	r.Post("/mcp/upstream-oauth/verify", gated(perm.PluginsManage, h.mcpOAuthVerify))
 	r.Get("/mcp/google/provision-guide", h.googleProvisionGuide)
-	r.Post("/mcp/google/provision", h.googleProvision)
+	r.Post("/mcp/google/provision", gated(perm.PluginsManage, h.googleProvision))
 	r.Get("/integrations/packages", h.integrationPackages)
 	r.Get("/integrations/packages/{slug}", h.integrationPackage)
 }
@@ -775,7 +776,7 @@ func (h *handler) deleteMCPPolicy(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true})
 }
 func (h *handler) probeMCP(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	var b struct {
@@ -1028,8 +1029,8 @@ func (h *handler) installMCP(ctx context.Context, p httpx.Principal, body stdioI
 		}
 		body.OCIPlatformApproved = approved
 	}
-	if body.Command != "" && body.Image != "" && (p.APIKey || p.IsResourceBound() || (!p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin")) {
-		return nil, errors.New("custom stdio images require an administrator")
+	if body.Command != "" && body.Image != "" && !interactiveCan(p, perm.PluginsManage) {
+		return nil, errors.New(httpx.PermissionDeniedMessage("管理插件"))
 	}
 	agents := append([]string{}, body.AgentIDs...)
 	if body.AgentID != nil {

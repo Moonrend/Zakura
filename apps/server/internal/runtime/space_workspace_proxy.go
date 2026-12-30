@@ -101,10 +101,14 @@ func (h *handler) workspaceTicketPrincipal(ctx context.Context, identity, tenant
 	if key, ok := strings.CutPrefix(identity, "key:"); ok {
 		p.APIKey, p.APIKeyID = true, key
 		err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT COALESCE(space_id,''),COALESCE(agent_id,''),scopes FROM api_keys WHERE id=? AND tenant_id=?`), key, tenant).Scan(&p.SpaceID, &p.AgentID, &p.APIKeyScopes)
+		p.Permissions = httpx.APIKeyPermissions(ctx, h.deps, tenant, key)
 		return p, err
 	}
 	p.UserID = strings.TrimPrefix(identity, "user:")
 	err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT u.is_platform_admin,m.role FROM users u JOIN tenant_memberships m ON m.user_id=u.id WHERE u.id=? AND m.tenant_id=? AND u.status='active' AND m.status='active'`), p.UserID, tenant).Scan(&p.IsPlatformAdmin, &p.Role)
+	if err == nil {
+		p = httpx.WithLoadedPermissions(ctx, h.deps, p)
+	}
 	return p, err
 }
 

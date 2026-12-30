@@ -109,13 +109,17 @@ export function InstalledPluginRow({
 }
 
 /** A catalog entry: the row opens its install dialog; 安装 beside it does the same until it is installed. */
-export function MarketplacePluginRow({ title, category, homepage, iconUrl, description, installed, onClick }: {
+export function MarketplacePluginRow({ title, category, homepage, iconUrl, description, installed, meta, actionLabel = "安装", onClick }: {
   title: string;
   category: PluginCategory;
   homepage?: string;
   iconUrl?: string;
   description?: string;
+  /** One-of-a-kind plugins: shows 已安装 and drops the action. */
   installed?: boolean;
+  /** Plugins that can be added several times: status text beside an action that stays. */
+  meta?: string;
+  actionLabel?: string;
   onClick: () => void;
 }) {
   return (
@@ -123,12 +127,12 @@ export function MarketplacePluginRow({ title, category, homepage, iconUrl, descr
       leading={<PluginIcon title={title} category={category} homepage={homepage} iconUrl={iconUrl} />}
       title={title}
       description={description}
-      meta={installed ? "已安装" : undefined}
+      meta={installed ? "已安装" : meta}
       aria-haspopup="dialog"
       onClick={onClick}
       actions={installed ? undefined : (
-        <Button variant="secondary" size="compact" aria-label={`安装 ${title}`} onClick={onClick}>
-          安装
+        <Button variant="secondary" size="compact" aria-label={`${actionLabel} ${title}`} onClick={onClick}>
+          {actionLabel}
         </Button>
       )}
     />

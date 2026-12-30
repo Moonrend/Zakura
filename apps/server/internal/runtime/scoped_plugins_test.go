@@ -16,6 +16,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -122,7 +123,7 @@ func TestScopedSkillsTenantGlobalAndSpaceIsolation(t *testing.T) {
 		t.Fatalf("expected 403 from resourceScopeMiddleware for Space-bound API key tenant install, got %d", code)
 	}
 	directHandler := &handler{deps: d, store: NewStore(d)}
-	if code, _ := skillRequest(t, directHandler, httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: spaceA}, http.MethodPost, "/skills/install", map[string]any{"scope": "tenant", "source": "builtin:find-skills"}); code != http.StatusNotFound {
+	if code, _ := skillRequest(t, directHandler, httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: spaceA, Permissions: perm.All}, http.MethodPost, "/skills/install", map[string]any{"scope": "tenant", "source": "builtin:find-skills"}); code != http.StatusNotFound {
 		t.Fatalf("expected 404 from installSkill defense-in-depth for Space-bound API key, got %d", code)
 	}
 

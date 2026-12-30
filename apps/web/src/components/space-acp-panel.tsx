@@ -70,6 +70,10 @@ import {
   type AcpAdapterStatus,
   type AcpDeviceAttempt,
   fetchAcpAgentMeta,
+  fetchAcpAccountStatus,
+  logoutAcpAccount,
+  adoptMyAcpLogin,
+  type AcpAccountStatus,
   type AcpAgentChangeRecord,
   type AcpAgentMeta,
 } from "@/lib/acp";
@@ -161,6 +165,11 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const [authRecoveryVersion, setAuthRecoveryVersion] = useState(0);
   const [agentMeta, setAgentMeta] = useState<Record<string, AcpAgentMeta>>({});
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
+  // Space subscription logins, one status read per agent unless an action refreshes it.
+  const [accounts, setAccounts] = useState<Record<string, AcpAccountStatus>>({});
+  const [accountErrors, setAccountErrors] = useState<Record<string, string>>({});
+  const [accountBusy, setAccountBusy] = useState<Record<string, "logout" | "adopt">>({});
+  const requestedAccountsRef = useRef(new Set<string>());
   const nameDirtyRef = useRef(false);
   /** Edits held only in local state (names, secrets being typed) that no save has picked up yet. */
   const localDirtyRef = useRef(false);
@@ -392,8 +401,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     if (!profile || !setup || !setup.enabled) return;
     const adapter = acpAdapterId(guideId);
     if (profile.managed && !imageReady(adapter)) return;
+    const account = accounts[guideId];
+    if (usesSpaceAccount(setup) && !account) return;
     setGuideId(null);
     if (setup.modelProvider !== "native" || setup.setupMode === "api_key") return;
+    // Only a manager signs the Space in, and only when it isn't already.
+    if (account && (!account.canManage || account.state === "authenticated")) return;
     if (adapter === "codex") {
       if (setup.setupMode === "oauth") setDeviceLoginId(guideId);
       return;
@@ -403,7 +416,65 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     }
     // openTerminal and imageReady read the latest state through this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config, guideId, profiles, selectedId, adapterStatuses, installJobs]);
+  }, [config, guideId, profiles, selectedId, adapterStatuses, installJobs, accounts]);
+
+  const refreshAccount = useCallback(async (profileId: string) => {
+    requestedAccountsRef.current.add(profileId);
+    try {
+      const next = await fetchAcpAccountStatus(id, profileId);
+      setAccounts((current) => ({ ...current, [profileId]: next }));
+    } catch {
+      // The server still enforces who may sign in; an unreadable status keeps
+      // the controls so a manager is never locked out by a failed read.
+      setAccounts((current) => ({ ...current, [profileId]: { state: "unknown", canManage: true, personalLoginAvailable: false } }));
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (!config) return;
+    for (const setup of Object.values(config.agents)) {
+      if (usesSpaceAccount(setup) && !requestedAccountsRef.current.has(setup.id)) void refreshAccount(setup.id);
+    }
+  }, [config, refreshAccount]);
+
+  async function runAccountAction(profileId: string, kind: "logout" | "adopt", action: () => Promise<unknown>) {
+    setAccountBusy((current) => ({ ...current, [profileId]: kind }));
+    setAccountErrors((current) => ({ ...current, [profileId]: "" }));
+    try {
+      await action();
+    } catch (err) {
+      setAccountErrors((current) => ({ ...current, [profileId]: describeAcpAuthError(err) }));
+    } finally {
+      await refreshAccount(profileId);
+      setAccountBusy((current) => {
+        const next = { ...current };
+        delete next[profileId];
+        return next;
+      });
+    }
+  }
+
+  async function logoutSpaceAccount(profileId: string, name: string) {
+    const ok = await confirm({
+      title: `退出 ${name}？`,
+      description: "退出后，空间里所有人都要等管理员重新登录才能使用这个 Agent。",
+      confirmLabel: "退出",
+      destructive: true,
+    });
+    if (ok) await runAccountAction(profileId, "logout", () => logoutAcpAccount(id, profileId));
+  }
+
+  async function adoptMine(profileId: string, replace: boolean) {
+    if (replace) {
+      const ok = await confirm({
+        title: "改用你已登录的账号？",
+        description: "空间里所有成员都会改用你的账号使用这个 Agent，当前的空间账号会被替换。",
+        confirmLabel: "改用",
+      });
+      if (!ok) return;
+    }
+    await runAccountAction(profileId, "adopt", () => adoptMyAcpLogin(id, profileId, replace));
+  }
 
   // Name the Agents behind 「由 Agent 创建」 marks. Only fetched when there are any.
   useEffect(() => {
@@ -643,8 +714,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         ticketPath={terminalProfileId ? `/api/spaces/${encodeURIComponent(id)}/acp/agents/${encodeURIComponent(terminalProfileId)}/terminal-ticket` : undefined}
         request={terminalProfileId ? { profileId: terminalProfileId, profileName: terminalProfile } : undefined}
         open={terminalOpen}
-        onExit={code => { if (code === 0) { setTerminalOpen(false); toast.success("登录配置已保存"); void load({ keepLocal: true }); } }}
+        onExit={code => { if (code === 0) { setTerminalOpen(false); toast.success("登录配置已保存"); void load({ keepLocal: true }); if (terminalProfileId) void refreshAccount(terminalProfileId); } }}
         onOpenChange={setTerminalOpen}
+        describeError={describeAcpAuthError}
       />
     </>
   );
@@ -732,55 +804,94 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     } else if (method === "api_key") {
       signInRows = primaryFields.length ? primaryFields.map((field) => fieldRow(field)) : null;
     } else if (method === "oauth") {
-      if (adapter === "codex") {
-        signInRows = (
-          <SettingsRow label="账号" description={signInText(sentence(flowStep) ?? "用设备码在 OpenAI 授权页登录。")}>
-            <Button variant="secondary" size="compact" aria-haspopup="dialog" disabled={awaitingImage} onClick={() => setDeviceLoginId(setup.id)}>
-              登录
-            </Button>
-          </SettingsRow>
-        );
-      } else if (adapter === "claude-code") {
-        signInRows = (
-          <SettingsRow
-            label="账号"
-            description={token ? "正在使用高级设置中填写的订阅令牌。" : signInText("在终端中授权 Claude 账号。")}
-          >
-            {token ? null : terminalButton("登录")}
-          </SettingsRow>
-        );
-      } else if (terminalCommand) {
-        signInRows = (
-          <SettingsRow
-            label="账号"
-            description={signInText(
-              <>
+      const account = accounts[setup.id];
+      const canManage = account?.canManage ?? false;
+      const busy = accountBusy[setup.id];
+      const error = accountErrors[setup.id];
+      const startLogin = () => (adapter === "codex" ? setDeviceLoginId(setup.id) : openTerminal(profile));
+      const loginHint: ReactNode = adapter === "codex"
+        ? sentence(flowStep) ?? "用设备码在 OpenAI 授权页登录。"
+        : adapter === "claude-code"
+          ? "在终端中授权 Claude 账号。"
+          : terminalCommand
+            ? <>
                 {sentence(flowStep) ?? <>在终端运行 <code className="font-mono">{terminalCommand}</code> 完成授权。</>}
                 {adapter === "pi" || adapter === "gemini-cli" ? "授权后输入 /quit 退出，登录才会保存。" : null}
-              </>,
-            )}
-          >
-            {terminalButton("登录")}
-          </SettingsRow>
-        );
-      } else {
-        signInRows = (
-          <SettingsRow label="账号" description={signInText("在终端中按代理的提示完成登录。")}>
-            {terminalButton("打开终端")}
-          </SettingsRow>
+              </>
+            : "在终端中按代理的提示完成登录。";
+      const loginButton = adapter === "codex"
+        ? (
+            <Button variant="secondary" size="compact" aria-haspopup="dialog" disabled={awaitingImage || Boolean(busy)} onClick={startLogin}>
+              登录
+            </Button>
+          )
+        : terminalButton(terminalCommand || adapter === "claude-code" ? "登录" : "打开终端");
+      const label = account?.state === "authenticated"
+        ? `空间账号：${account.accountLabel ?? "已登录"}`
+        : account?.state === "unauthenticated" ? "未登录" : "空间账号";
+      let description: ReactNode;
+      if (adapter === "claude-code" && token) description = "正在使用高级设置中填写的订阅令牌，所有成员共用。";
+      else if (!account) description = "正在检查登录状态…";
+      else if (!canManage) description = "由有「管理 Agent」权限的成员登录，所有成员共用。";
+      else if (account.state === "authenticated") description = "所有成员共用这个账号。";
+      else if (account.state === "unknown") description = signInText(<>暂时无法确认登录状态。{loginHint}</>);
+      else description = signInText(loginHint);
+      let controls: ReactNode = null;
+      if (account && canManage && !(adapter === "claude-code" && token)) {
+        controls = account.state === "authenticated" ? (
+          <>
+            <Button variant="secondary" size="compact" loading={busy === "logout"} disabled={Boolean(busy)} onClick={() => void logoutSpaceAccount(setup.id, name)}>
+              退出
+            </Button>
+            <RowMenu
+              name={name}
+              items={[
+                { label: "重新登录", onSelect: startLogin },
+                ...(account.personalLoginAvailable ? [{ label: "改用我已登录的账号", onSelect: () => void adoptMine(setup.id, true) }] : []),
+              ]}
+            />
+          </>
+        ) : (
+          <>
+            {account.personalLoginAvailable && account.state === "unauthenticated" ? (
+              <Button variant="ghost" size="compact" loading={busy === "adopt"} disabled={Boolean(busy)} onClick={() => void adoptMine(setup.id, false)}>
+                使用我已登录的账号
+              </Button>
+            ) : null}
+            {loginButton}
+          </>
         );
       }
+      signInRows = (
+        <SettingsRow
+          label={label}
+          description={
+            <>
+              {description}
+              {error ? <span role="alert" className="mt-0.5 block text-destructive">{error}</span> : null}
+            </>
+          }
+        >
+          {controls}
+        </SettingsRow>
+      );
     } else if (method === "self") {
+      const canManage = accounts[setup.id]?.canManage ?? false;
       signInRows = (
         <SettingsRow
           label="终端配置"
-          description={signInText(
-            terminalCommand
-              ? <>凭据保存在工作区卷中，配置一次即可。终端会运行 <code className="font-mono">{terminalCommand}</code>。</>
-              : "凭据保存在工作区卷中，配置一次即可。",
-          )}
+          description={
+            <>
+              {signInText(
+                terminalCommand
+                  ? <>凭据保存在工作区卷中，配置一次即可。终端会运行 <code className="font-mono">{terminalCommand}</code>。</>
+                  : "凭据保存在工作区卷中，配置一次即可。",
+              )}
+              <span className="mt-0.5 block">终端里的配置由所有成员共用，需要「管理 Agent」权限才能打开配置终端。</span>
+            </>
+          }
         >
-          {terminalButton("打开终端")}
+          {canManage ? terminalButton("打开终端") : null}
         </SettingsRow>
       );
     }
@@ -982,7 +1093,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             key={`${id}:${setup.id}:${authRecoveryVersion}`}
             profileId={setup.id}
             agentId={{ spaceId: id }}
-            onLoginSaved={() => void load({ keepLocal: true })}
+            onLoginSaved={() => { void load({ keepLocal: true }); void refreshAccount(setup.id); }}
             dialog={{
               open: deviceLoginId === setup.id,
               onOpenChange: (open) => setDeviceLoginId(open ? setup.id : null),
@@ -1048,6 +1159,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
               const meta = image?.busy || image?.failed
                 ? <span className={image.failed ? "text-destructive" : "tabular-nums"}>{image.text}</span>
                 : needsConfig ? "需要配置"
+                : setup.enabled && usesSpaceAccount(setup) && accounts[setup.id]?.state === "unauthenticated" ? "未登录"
                 : image ? image.text
                 : defaultRuntime === setup.id ? "默认"
                 : null;
@@ -1132,6 +1244,11 @@ function agentChangeLine(meta: AcpAgentMeta | undefined, names: Record<string, s
   if (meta?.updatedBy) return describe(meta.updatedBy, "修改");
   if (meta?.createdBy) return describe(meta.createdBy, "创建");
   return null;
+}
+
+/** Subscription logins and terminal configuration are the Space's: one home per Space and agent. */
+function usesSpaceAccount(setup: AcpAgentSetup): boolean {
+  return (setup.setupMode === "oauth" || setup.setupMode === "self") && setup.modelProvider !== "zakura";
 }
 
 function sentence(text: string | undefined): string | undefined {

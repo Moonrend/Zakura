@@ -26,6 +26,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/agent/install"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -489,7 +490,7 @@ var errRuntimeNodeUpdateForbidden = errors.New("platform admin required")
 var errRuntimeNodeInstallForbidden = errors.New("node installation permission required")
 
 func (h *handler) authorizeRuntimeNodeInstall(ctx context.Context, actor httpx.Principal, nodeID string) error {
-	if actor.APIKey || actor.OAuth || actor.SpaceID != "" || actor.AgentID != "" || !actor.IsPlatformAdmin && actor.Role != "owner" && actor.Role != "admin" {
+	if actor.APIKey || actor.OAuth || actor.SpaceID != "" || actor.AgentID != "" || !actor.Can(perm.DevicesManage) {
 		return errRuntimeNodeInstallForbidden
 	}
 	var node struct {
@@ -936,8 +937,7 @@ func (h *handler) runtimeNodeAllocate(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) deleteWorkspaceResidual(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if p.APIKey || p.OAuth || p.IsResourceBound() || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
-		httpx.Error(w, http.StatusForbidden, "workspace management permission required")
+	if !requireInteractivePermission(w, r, perm.DevicesManage) {
 		return
 	}
 	nodeID := chi.URLParam(r, "nodeId")

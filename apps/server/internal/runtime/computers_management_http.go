@@ -10,13 +10,14 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
 // canManageComputers is the management rule without the HTTP response, so
 // clients can be told in advance whether starting or configuring is allowed.
 func canManageComputers(p httpx.Principal, space string) bool {
-	return computerScopeAllowed(p, space, "") && (p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin) && (!p.APIKey || APIKeyScopeAllows(p, "computers:manage"))
+	return computerScopeAllowed(p, space, "") && p.Can(perm.ComputersManage) && (!p.APIKey || APIKeyScopeAllows(p, "computers:manage"))
 }
 
 // Configuration is deliberately narrower than execution. Agent-bound credentials
@@ -25,7 +26,11 @@ func (h *handler) manageComputerScope(w http.ResponseWriter, r *http.Request) bo
 	p := principal(r)
 	space := chi.URLParam(r, "id")
 	if !canManageComputers(p, space) {
-		httpx.Error(w, 403, "computer management permission required")
+		if computerScopeAllowed(p, space, "") && (!p.APIKey || APIKeyScopeAllows(p, "computers:manage")) {
+			httpx.PermissionDenied(w, perm.ComputersManage)
+		} else {
+			httpx.Error(w, 403, "computer management permission required")
+		}
 		return false
 	}
 	if _, err := h.store.GetSpace(r.Context(), p.TenantID, space); err != nil {

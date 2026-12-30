@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 )
 
 func TestAgentProjectContextFixedSpaceAndRequestedSkills(t *testing.T) {
 	t.Setenv("ZAKURA_WORKSPACE_ROOT", t.TempDir())
 	h, agentID := newWebHandler(t)
 	agent, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
-	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant"})
+	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()})
 	if code, value := workspaceTestRequest(t, router, "POST", "/spaces/"+agent.SpaceID+"/projects", `{"name":"demo","withWorkspace":true,"instructions":"conversation rules"}`); code != 200 {
 		t.Fatalf("%d %#v", code, value)
 	}

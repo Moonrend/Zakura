@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 )
 
 func TestACPRPCErrorIncludesRedactedDataDetails(t *testing.T) {
@@ -101,13 +102,13 @@ func TestACPAuthOutcomeRetryAfterReopenFailureOrConfirmedStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "session could not reopen"
+			want := "会话没能重新打开"
 			if phase == "lost-reply" {
 				live.containerID = "fake-container"
-				want = "interrupted"
+				want = `"code":"auth_interrupted"`
 			}
 			w := httptest.NewRecorder()
-			actor := httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID}
+			actor := httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID, APIKeyScopes: `["*"]`, Permissions: perm.All}
 			m.h.acpAuthenticate(w, acpInfrastructureRequest(actor, agent.ID, sess.ID, `{"methodId":"login"}`))
 			if !fake.has("authenticate") || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "outcome unknown") {
 				t.Fatalf("unexpected authentication result: %d %s", w.Code, w.Body.String())

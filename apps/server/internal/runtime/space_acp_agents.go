@@ -16,6 +16,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -381,9 +382,13 @@ func (h *handler) authorizeACPAgentChange(ctx context.Context, c acpAgentsCaller
 	if httpx.AuthorizeResource(ctx, h.deps, a, c.space, "") != nil {
 		return deny
 	}
-	var ok int
-	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=? AND m.user_id=? AND m.status='active' AND u.status='active'`), c.tenant, a.UserID).Scan(&ok); err != nil {
+	// The conversation's user must hold agents.manage now, as over HTTP.
+	_, set, err := httpx.LoadPermissions(ctx, h.deps, c.tenant, a.UserID)
+	if err != nil {
 		return deny
+	}
+	if !set.Has(perm.AgentsManage) {
+		return toolCoded(codeACPAgentForbidden, httpx.PermissionDeniedMessage("管理 Agent"))
 	}
 	return nil
 }

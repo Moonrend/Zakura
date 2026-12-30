@@ -27,8 +27,10 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/emailtmpl"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/emailverify"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/scrypt"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -175,6 +177,7 @@ func (h *routes) connect(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"publicBaseUrl": h.d.PublicURL, "spaceMcpPattern": h.d.PublicURL + "/mcp", "agentMcpPattern": h.d.PublicURL + "/mcp", "authorizationServer": map[string]any{"issuer": h.d.PublicURL, "authorization_endpoint": h.d.PublicURL + "/oauth/authorize", "token_endpoint": h.d.PublicURL + "/token", "registration_endpoint": h.d.PublicURL + "/oauth/register"}, "spaces": spaces, "authMethods": []map[string]string{{"id": "oauth21", "name": "OAuth 2.1 + PKCE"}, {"id": "api_key", "name": "API Key"}}})
 }
 
+// canManageAPIKeys needs apikeys.manage; a key also needs the * scope.
 func (h *routes) canManageAPIKeys(p httpx.Principal, creating bool) bool {
 	if p.OAuth {
 		return false
@@ -186,9 +189,50 @@ func (h *routes) canManageAPIKeys(p httpx.Principal, creating bool) bool {
 		if creating && p.IsResourceBound() {
 			return false
 		}
-		return true
 	}
-	return p.IsPlatformAdmin || p.Role == "owner" || p.Role == "admin"
+	return p.Can(perm.APIKeysManage)
+}
+
+// apiKeyOwner is the user whose keys the caller manages: the signed-in user,
+// or for an API key its creator. Owners, admins and platform admins manage
+// every key in the team (all=true).
+func (h *routes) apiKeyOwner(r *http.Request, p httpx.Principal) (owner string, all bool, err error) {
+	owner = p.UserID
+	if p.APIKey {
+		var creator sql.NullString
+		if err = h.d.DB.QueryRowContext(r.Context(), h.q(`SELECT user_id FROM api_keys WHERE id=? AND tenant_id=?`), p.APIKeyID, p.TenantID).Scan(&creator); err != nil {
+			return "", false, err
+		}
+		owner = creator.String
+		if owner == "" {
+			return "", false, nil
+		}
+		var role string
+		var admin bool
+		if err = h.d.DB.QueryRowContext(r.Context(), h.q(`SELECT m.role,u.is_platform_admin FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=? AND m.user_id=?`), p.TenantID, owner).Scan(&role, &admin); err != nil {
+			return "", false, err
+		}
+		return owner, perm.AllRoles(role, admin), nil
+	}
+	return owner, perm.AllRoles(p.Role, p.IsPlatformAdmin), nil
+}
+
+func ownedKeys(query *gorm.DB, owner string, all bool) *gorm.DB {
+	if all {
+		return query
+	}
+	if owner == "" {
+		return query.Where("user_id IS NULL")
+	}
+	return query.Where("user_id=?", owner)
+}
+
+func denyAPIKeys(w http.ResponseWriter, p httpx.Principal) {
+	if p.Can(perm.APIKeysManage) || p.OAuth {
+		httpx.Error(w, http.StatusForbidden, "Admin only")
+		return
+	}
+	httpx.PermissionDenied(w, perm.APIKeysManage)
 }
 
 func apiKeyHasWildcard(raw string) bool {
@@ -207,11 +251,16 @@ func apiKeyHasWildcard(raw string) bool {
 func (h *routes) listKeys(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
 	if !h.canManageAPIKeys(p, false) {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+		denyAPIKeys(w, p)
+		return
+	}
+	owner, all, err := h.apiKeyOwner(r, p)
+	if err != nil {
+		httpx.Error(w, 500, "query failed")
 		return
 	}
 	var rows []models.APIKey
-	query := h.d.Gorm.WithContext(r.Context()).Where("tenant_id=? AND revoked_at IS NULL", p.TenantID)
+	query := ownedKeys(h.d.Gorm.WithContext(r.Context()).Where("tenant_id=? AND revoked_at IS NULL", p.TenantID), owner, all)
 	if p.APIKey && p.SpaceID != "" {
 		query = query.Where("space_id=?", p.SpaceID)
 	}
@@ -254,7 +303,7 @@ func (h *routes) createKeyFor(w http.ResponseWriter, r *http.Request, agentID, s
 		return
 	}
 	if !h.canManageAPIKeys(p, true) {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+		denyAPIKeys(w, p)
 		return
 	}
 	var b struct {
@@ -314,10 +363,14 @@ func (h *routes) createKeyFor(w http.ResponseWriter, r *http.Request, agentID, s
 	prefix := raw[:12]
 	id := h.d.NewID()
 	scopes, _ := json.Marshal(b.Scopes)
+	// A key made by a key belongs to the same person, so it can never hold
+	// more than its creator.
 	var userID *string
-	if !p.APIKey {
-		uid := p.UserID
-		userID = &uid
+	if owner, _, err := h.apiKeyOwner(r, p); err != nil {
+		httpx.Error(w, 500, "create failed")
+		return
+	} else if owner != "" {
+		userID = &owner
 	}
 	err := h.d.Gorm.WithContext(r.Context()).Create(&models.APIKey{ID: &id, TenantID: p.TenantID, UserID: userID, AgentID: strPtr(agentID), SpaceID: strPtr(spaceID), Name: b.Name, KeyPrefix: prefix, KeyHash: hex.EncodeToString(sum[:]), Scopes: string(scopes), ExpiresAt: strPtr(b.ExpiresAt), CreatedAt: h.now()}).Error
 	if err != nil {
@@ -329,10 +382,15 @@ func (h *routes) createKeyFor(w http.ResponseWriter, r *http.Request, agentID, s
 func (h *routes) deleteKey(w http.ResponseWriter, r *http.Request) {
 	p, _ := httpx.PrincipalFrom(r.Context())
 	if !h.canManageAPIKeys(p, false) {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+		denyAPIKeys(w, p)
 		return
 	}
-	query := h.d.Gorm.WithContext(r.Context()).Model(&models.APIKey{}).Where("id=? AND tenant_id=? AND revoked_at IS NULL", chi.URLParam(r, "id"), p.TenantID)
+	owner, all, err := h.apiKeyOwner(r, p)
+	if err != nil {
+		httpx.Error(w, 500, "revoke failed")
+		return
+	}
+	query := ownedKeys(h.d.Gorm.WithContext(r.Context()).Model(&models.APIKey{}).Where("id=? AND tenant_id=? AND revoked_at IS NULL", chi.URLParam(r, "id"), p.TenantID), owner, all)
 	if p.APIKey && p.SpaceID != "" {
 		query = query.Where("space_id=?", p.SpaceID)
 	}

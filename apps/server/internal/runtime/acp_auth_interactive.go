@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -50,12 +51,38 @@ func (h *handler) acquireInteractiveACPAuthLock(ctx context.Context, tenant, spa
 }
 
 // Stable machine-readable reasons the web client maps to user-facing text.
+// Every login, logout and device response carries one with Chinese text.
 const (
-	acpAuthCodeBusy        = "auth_busy"
-	acpAuthCodeNodeOffline = "node_offline"
-	acpAuthCodeTimeout     = "auth_timeout"
-	acpAuthCodeUnknown     = "auth_outcome_unknown"
-	acpAuthCodeUnavailable = "auth_unavailable"
+	acpAuthCodeBusy           = "auth_busy"
+	acpAuthCodeNodeOffline    = "node_offline"
+	acpAuthCodeTimeout        = "auth_timeout"
+	acpAuthCodeUnknown        = "auth_outcome_unknown"
+	acpAuthCodeUnavailable    = "auth_unavailable"
+	acpAuthCodeTurnRunning    = "acp_turn_running"
+	acpAuthCodeCleanupPending = "acp_cleanup_pending"
+	acpAuthCodeReconcile      = "auth_reconcile_required"
+	acpAuthCodeHomeConflict   = "auth_home_conflict"
+	acpAuthCodeDeviceRequired = "acp_device_login_required"
+	acpAuthCodeInterrupted    = "auth_interrupted"
+)
+
+var errACPDeviceLoginRequired = errors.New("Codex container authentication requires device code login")
+
+// User-facing texts for the codes above.
+const (
+	acpTextTurnRunningLogin  = "Agent 正在运行，结束后再登录。"
+	acpTextTurnRunningLogout = "Agent 正在运行，结束后再退出登录。"
+	acpTextCleanupPending    = "正在清理上一次的 Agent 进程，请稍后重试。"
+	acpTextAuthBusy          = "另一个登录或启动正在进行，请稍后重试。"
+	acpTextReconcile         = "上一次登录的结果还没有确认，请在 Agent 设置中处理后再登录。"
+	acpTextHomeConflict      = "登录目录状态有冲突，请重试；仍然失败请联系管理员。"
+	acpTextNodeOffline       = "运行节点离线，请确认 Runner 在线后重试。"
+	acpTextAuthTimeout       = "登录超时，请重试。"
+	acpTextAuthUnavailable   = "暂时无法完成，请稍后重试。"
+	acpTextRegion            = "OpenAI 不支持从这台服务器所在的地区进行设备登录。"
+	acpTextAuthUnknown       = "上一次登录的结果未知，请在 Agent 设置中处理后再登录。"
+	acpTextDeviceRequired    = "这个 Agent 需要用设备码登录，请在 Agent 设置中登录。"
+	acpTextInterrupted       = "登录被中断，请重新连接后检查账号再重试。"
 )
 
 func acpAuthNodeOffline(err error) bool {
@@ -67,25 +94,53 @@ func acpAuthNodeOffline(err error) bool {
 		strings.Contains(message, "Space infrastructure is not available")
 }
 
-// classifyACPAuthError never echoes arbitrary internal errors; callers pass a
-// fallback message for anything that is not a known, user-actionable reason.
+// classifyACPAuthError never echoes internal errors: each known reason has a
+// code and a fixed Chinese text with one action; anything else is logged and
+// answered with auth_unavailable. fallback only names the operation in logs.
 func classifyACPAuthError(err error, fallback string) (int, string, string) {
 	switch {
+	case errors.Is(err, errCodexServerRegion):
+		return http.StatusConflict, codexServerRegionCode, acpTextRegion
+	case errors.Is(err, errACPDeviceLoginRequired):
+		return http.StatusConflict, acpAuthCodeDeviceRequired, acpTextDeviceRequired
+	case errors.Is(err, errACPTurnRunning):
+		return http.StatusConflict, acpAuthCodeTurnRunning, acpTextTurnRunningLogin
+	case errors.Is(err, errACPCleanupUnconfirmed):
+		return http.StatusConflict, acpAuthCodeCleanupPending, acpTextCleanupPending
 	case errors.Is(err, errACPManagedConflict), errors.Is(err, errACPHomeRead), errors.Is(err, errACPOAuthEnvConflict), errors.Is(err, errACPPrivateCreateRequired):
-		return http.StatusConflict, "auth_home_conflict", acpLoginStartMessage(err, fallback)
-	case errors.Is(err, errACPAuthBusy):
-		// Keep wrapped detail (e.g. "reconcile profile authentication") so the
-		// client can tell "wait and retry" from "an administrator must reconcile".
-		return http.StatusConflict, acpAuthCodeBusy, err.Error()
-	case errors.Is(err, errACPAuthLockLost), errors.Is(err, errACPRuntimeBusy):
-		return http.StatusConflict, acpAuthCodeBusy, err.Error()
+		// The fixed conflict texts name the file and the action.
+		return http.StatusConflict, acpAuthCodeHomeConflict, acpLoginStartMessage(err, acpTextHomeConflict)
+	case errors.Is(err, errACPAuthReconcileRequired):
+		return http.StatusConflict, acpAuthCodeReconcile, acpTextReconcile
+	case errors.Is(err, errACPAuthBusy), errors.Is(err, errACPAuthLockLost), errors.Is(err, errACPRuntimeBusy), errors.Is(err, errACPDeviceConflict):
+		return http.StatusConflict, acpAuthCodeBusy, acpTextAuthBusy
 	case acpAuthNodeOffline(err):
-		return http.StatusServiceUnavailable, acpAuthCodeNodeOffline, "runtime node agent is offline"
+		return http.StatusServiceUnavailable, acpAuthCodeNodeOffline, acpTextNodeOffline
 	case errors.Is(err, context.DeadlineExceeded):
-		return http.StatusGatewayTimeout, acpAuthCodeTimeout, "authentication timed out"
+		return http.StatusGatewayTimeout, acpAuthCodeTimeout, acpTextAuthTimeout
 	default:
-		return http.StatusConflict, acpAuthCodeUnavailable, fallback
+		if err != nil {
+			slog.Warn("ACP authentication failed", "operation", fallback, "error", acpRedactSecrets(err.Error()))
+		}
+		return http.StatusConflict, acpAuthCodeUnavailable, acpTextAuthUnavailable
 	}
+}
+
+// writeACPLogoutError is writeACPAuthError with the logout wording.
+func writeACPLogoutError(w http.ResponseWriter, err error) {
+	status, code, message := classifyACPAuthError(err, "logout")
+	if code == acpAuthCodeTurnRunning {
+		message = acpTextTurnRunningLogout
+	}
+	httpx.JSON(w, status, map[string]any{"error": message, "code": code})
+}
+
+// acpAuthErrorFrame is the terminal-websocket form of writeACPAuthError. The
+// code goes in errorCode: "code" is the exit code of an exit frame.
+func acpAuthErrorFrame(err error, operation string) []byte {
+	_, code, message := classifyACPAuthError(err, operation)
+	raw, _ := json.Marshal(map[string]any{"type": "error", "message": message, "errorCode": code})
+	return raw
 }
 
 func writeACPAuthError(w http.ResponseWriter, err error, fallback string) {

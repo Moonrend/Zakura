@@ -12,7 +12,7 @@ import (
 )
 
 func acpLoginLabels(t acpLoginTicket, name string) map[string]string {
-	return map[string]string{"zakura.purpose": "acp-login", "zakura.tenant": t.Tenant, "zakura.space": t.Space, "zakura.computer": t.Computer, "zakura.adapter": t.Profile, "zakura.login": name}
+	return map[string]string{"zakura.purpose": "acp-login", "zakura.tenant": t.Tenant, "zakura.space": t.Space, "zakura.computer": t.Computer, "zakura.adapter": t.Profile, "zakura.login": name, acpInstanceLabel: acpProcessInstance}
 }
 
 func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, name string, pending *bool) (string, error) {
@@ -69,7 +69,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = h.releaseACPAuthLock(release, ticket.Tenant, ticket.Space, ticket.Profile, ticket.Nonce)
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP credentials are busy or cleanup is unconfirmed"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
 	defer unblock()
@@ -79,7 +79,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 	command := acpLoginCommand(ticket.Profile)
 	defer func() {
 		if remoteStarted && (h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown) {
-			_ = bridge.write(0x1, []byte(`{"type":"error","message":"未能确认登录容器已停止，原登录未切换。请检查 Runner 连接和认证状态。"}`))
+			_ = bridge.write(0x1, acpAuthErrorFrame(errACPCleanupUnconfirmed, "terminal login"))
 			return
 		}
 		var code *int
@@ -124,7 +124,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 		Mode string `json:"mode"`
 	}
 	if err = h.executionRemote(target.runner, target.exec).call(ctx, "docker.exec.start", map[string]any{"id": container, "command": command, "workingDir": "/workspace", "tty": true, "cols": 80, "rows": 24}, &started); err != nil || started.ID == "" {
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"interactive TTY unavailable"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
 	defer func() {
@@ -140,7 +140,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 				_ = bridge.conn.Close()
 			}
 		case "error":
-			_ = bridge.write(0x1, []byte(`{"type":"error","message":"terminal connection lost"}`))
+			_ = bridge.write(0x1, acpAuthErrorFrame(errors.New("runtime node agent is offline"), "terminal login"))
 			_ = bridge.conn.Close()
 		case "exit":
 			code := acpTerminalExitCode(data)
@@ -269,7 +269,7 @@ func acpLoginCommand(profile string) []string {
 
 func (h *handler) confirmTerminalHome(ctx context.Context, target *acpLoginTarget) error {
 	t, b := target.ticket, target.binding
-	if b == nil || !b.native || t.Principal != b.actor {
+	if b == nil || !b.native || t.Principal != b.principal {
 		return errACPManagedConflict
 	}
 	actor, err := h.workspaceTicketActor(ctx, t)

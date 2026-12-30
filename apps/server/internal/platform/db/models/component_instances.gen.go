@@ -20,6 +20,9 @@ type ComponentInstance struct {
 	LastError     *string `gorm:"column:last_error;type:TEXT" json:"last_error"`
 	CreatedAt     string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
 	UpdatedAt     string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	InstallScope  string  `gorm:"column:install_scope;type:TEXT;not null;default:'space'" json:"install_scope"`
+	OwnerSpaceID  *string `gorm:"column:owner_space_id;type:TEXT" json:"owner_space_id"`
+	OwnerAgentID  *string `gorm:"column:owner_agent_id;type:TEXT" json:"owner_agent_id"`
 }
 
 // TableName ComponentInstance's table name

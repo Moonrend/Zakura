@@ -17,6 +17,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/agent/transport"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -114,6 +115,10 @@ func (h *handler) mutateSpaceACP(ctx context.Context, tenant, space string, lega
 		result = next
 		return nil
 	})
+	if err == nil && h.acp != nil {
+		// A new default is preloaded, an old one stopped, a changed one recycled.
+		go h.acp.standbys().spaceChanged(tenant, space)
+	}
 	return result, err
 }
 
@@ -452,17 +457,17 @@ func (h *handler) requestACPProfile(r *http.Request) (Space, map[string]any, err
 
 func (h *handler) registerSpaceACP(r chi.Router) {
 	r.Get("/spaces/{spaceId}/acp/config", h.getACPConfig)
-	r.Put("/spaces/{spaceId}/acp/config", h.putACPConfig)
-	r.Put("/spaces/{spaceId}/acp/agents/{profileId}", h.putACPProfile)
-	r.Delete("/spaces/{spaceId}/acp/agents/{profileId}", h.deleteACPProfile)
-	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/probe", h.probeACPProfile)
-	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/install", h.installACPProfile)
+	r.Put("/spaces/{spaceId}/acp/config", gated(perm.AgentsManage, h.putACPConfig))
+	r.Put("/spaces/{spaceId}/acp/agents/{profileId}", gated(perm.AgentsManage, h.putACPProfile))
+	r.Delete("/spaces/{spaceId}/acp/agents/{profileId}", gated(perm.AgentsManage, h.deleteACPProfile))
+	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/probe", gated(perm.AgentsManage, h.probeACPProfile))
+	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/install", gated(perm.AgentsManage, h.installACPProfile))
 	r.Get("/spaces/{spaceId}/acp/installs", h.acpInstalls)
 	r.Get("/spaces/{spaceId}/acp/adapters", h.acpAdapters)
-	r.Post("/spaces/{spaceId}/acp/adapters/{registryId}/install", h.installACPAdapter)
-	r.Post("/spaces/{spaceId}/acp/adapters/{registryId}/adopt", h.adoptACPAdapter)
-	r.Delete("/spaces/{spaceId}/acp/adapters/{registryId}", h.deleteACPAdapter)
-	r.Post("/spaces/{spaceId}/acp/adapters/gc", h.gcACPAdapters)
+	r.Post("/spaces/{spaceId}/acp/adapters/{registryId}/install", gated(perm.AgentsManage, h.installACPAdapter))
+	r.Post("/spaces/{spaceId}/acp/adapters/{registryId}/adopt", gated(perm.AgentsManage, h.adoptACPAdapter))
+	r.Delete("/spaces/{spaceId}/acp/adapters/{registryId}", gated(perm.AgentsManage, h.deleteACPAdapter))
+	r.Post("/spaces/{spaceId}/acp/adapters/gc", gated(perm.AgentsManage, h.gcACPAdapters))
 	r.Get("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device", h.codexDeviceCurrent)
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device/start", h.codexDeviceStart)
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/oauth/device/poll", h.codexDevicePoll)

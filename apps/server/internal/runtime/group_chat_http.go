@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -257,8 +258,11 @@ func (h *handler) loadGroupReactionsForEvents(ctx context.Context, tenant, group
 func (h *handler) patchBotGroupHTTP(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	actor := principal(r)
-	if actor.APIKey || actor.AgentID != "" || (actor.Role != "owner" && actor.Role != "admin") {
+	if actor.APIKey || actor.AgentID != "" {
 		httpx.Error(w, http.StatusForbidden, "administrator required")
+		return
+	}
+	if !requirePermission(w, r, perm.AgentsManage) {
 		return
 	}
 	group, err := h.authorizeBotGroup(r.Context(), actor, chi.URLParam(r, "groupId"))
@@ -370,8 +374,11 @@ func (h *handler) patchBotGroupHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteBotGroupHTTP(w http.ResponseWriter, r *http.Request) {
 	zakuraNoStore(w)
 	actor := principal(r)
-	if actor.APIKey || actor.AgentID != "" || (actor.Role != "owner" && actor.Role != "admin") {
+	if actor.APIKey || actor.AgentID != "" {
 		httpx.Error(w, http.StatusForbidden, "administrator required")
+		return
+	}
+	if !requirePermission(w, r, perm.AgentsManage) {
 		return
 	}
 	group, err := h.authorizeBotGroup(r.Context(), actor, chi.URLParam(r, "groupId"))

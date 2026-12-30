@@ -27,6 +27,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"golang.org/x/crypto/scrypt"
 )
 
@@ -1355,9 +1356,13 @@ func scimMemberValues(raw any) []string {
 }
 
 func (s *Service) listAudit(w http.ResponseWriter, r *http.Request) {
-	p, ok := adminPrincipal(r)
-	if !ok {
+	p, ok := httpx.PrincipalFrom(r.Context())
+	if !ok || p.APIKey || p.OAuth {
 		httpx.Error(w, 403, "Admin only")
+		return
+	}
+	if !p.Can(perm.AuditView) {
+		httpx.PermissionDenied(w, perm.AuditView)
 		return
 	}
 	limit := boundedInt(r.URL.Query().Get("limit"), 50, 1, 5000)

@@ -17,6 +17,7 @@ import {
   type NetworkSecurityPolicyDto,
 } from "@/lib/network";
 import { NetworkPage, networkMessage, providerNames, useNetworkAdmin, useNetworkData } from "../network-ui";
+import { permissionNeededText } from "@/lib/permissions";
 
 const permissions = [
   ["exposureEnabled", "启用端口转发", "允许把工作区里的端口转发出去。"],
@@ -148,7 +149,7 @@ export default function NetworkSecurityPage() {
 
   return (
     <NetworkPage title="安全策略"
-      description={canManage ? "控制团队可以如何把端口暴露出去。" : "仅管理员可修改安全策略。"}
+      description={canManage ? "控制团队可以如何把端口暴露出去。" : permissionNeededText("network.manage")}
       actions={<SettingsSaveIndicator status={status} error={saveError} />}>
       {feedback}
       {policy && (

@@ -326,6 +326,9 @@ func (h *handler) consumeACPTerminalAuth(ctx context.Context, token, agent, sid 
 }
 
 func (h *handler) acpTerminalAuthTicket(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	p := principal(r)

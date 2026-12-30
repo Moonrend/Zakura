@@ -154,7 +154,7 @@ func (s *Service) wakeACPTasks(ctx context.Context, session string) {
 		return
 	}
 	for _, t := range pending {
-		actor := httpx.Principal{TenantID: t.TenantID, UserID: t.UserID, SessionID: t.ActorSessionID}
+		actor := actorWithPermissions(ctx, s.store.deps, httpx.Principal{TenantID: t.TenantID, UserID: t.UserID, SessionID: t.ActorSessionID})
 		userCtx := httpx.WithPrincipal(ctx, actor)
 		parent, err := s.store.GetSession(userCtx, t.TenantID, t.AgentID, t.ParentID)
 		if err != nil || parent.ActiveRunID != nil {

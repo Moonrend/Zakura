@@ -29,6 +29,9 @@ test("the draft endpoint's own codes and the raw errorDetail", () => {
   const mount = classifyAcpDraftError(new ApiError("x", 409, { code: "acp_project_unavailable" }));
   assert.equal(mount.message, "这个项目的目录不可用，请检查目录后重试");
   assert.equal(mount.action, "retry");
+  const manage = classifyAcpDraftError(new ApiError("x", 403, { code: "acp_login_manage_required" }));
+  assert.equal(manage.message, "需要「管理 Agent」权限才能登录或退出这个 Agent");
+  assert.equal(manage.action, null);
   assert.equal(describeAcpRuntimeFailure({ code: "acp_login_required", error: "需要登录", errorDetail: "401 from adapter" }).detail, "401 from adapter");
 });
 
@@ -70,4 +73,17 @@ test("background start failures map codes and hide unknown text in the detail", 
 
 test("the login action opens the ACP Agent's detail page", () => {
   assert.equal(acpAgentSettingsHref("sp 1", "codex"), "/dashboard/spaces/sp%201/settings/agents?agent=codex");
+});
+
+test("standby reasons map to one outcome each", async () => {
+  const { describeStandbyReason } = await import("./acp-start-errors");
+  assert.deepEqual(describeStandbyReason("login_required"), { kind: "login" });
+  assert.deepEqual(describeStandbyReason("profile_unavailable"), { kind: "fallback" });
+  assert.deepEqual(describeStandbyReason("capacity"), { kind: "none" });
+  const offline = describeStandbyReason("node_offline");
+  assert.ok(offline.kind === "failure" && offline.failure.message === "运行设备离线" && offline.failure.action === "devices");
+  const image = describeStandbyReason("image_not_ready");
+  assert.ok(image.kind === "failure" && image.failure.action === "prepare_image");
+  const failed = describeStandbyReason("start_failed");
+  assert.ok(failed.kind === "failure" && failed.failure.action === "retry");
 });

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -254,8 +255,8 @@ func (h *handler) spaceApprovalConfig(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	if r.Method == http.MethodPut && !spaceAdminAllowed(p) {
-		httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
+	if r.Method == http.MethodPut && !interactiveCan(p, perm.ApprovalsManage) {
+		httpx.PermissionDenied(w, perm.ApprovalsManage)
 		return
 	}
 	space, err := h.store.GetSpace(r.Context(), p.TenantID, id)

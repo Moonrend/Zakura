@@ -13,7 +13,7 @@ test("dashboard navigation keeps detail routes with their parent, without leakin
     ["people/person", "team"], ["settings/teams", "teams"], ["settings/usage/person", "usage"],
     ["keys", "keys"], ["settings/oauth-clients", "oauth"], ["settings/identity", "identity"],
     ["settings/account", "account"], ["settings/security", "security"], ["settings/audit", "audit"],
-    ["settings/team", "team"],
+    ["settings/team", "team"], ["settings/permissions", "permissions"],
   ]) {
     assert.equal(activeSettingsLink(`/dashboard/${route}`, { ...member, role: "admin" })?.id, tab);
   }
@@ -34,6 +34,18 @@ test("settings distinguish team management, platform audit access and personal u
   assert.ok(platform.some((tab) => tab.id === "audit"));
   assert.ok(!platform.some((tab) => tab.id === "identity"));
   assert.ok(!tabs({ ...member, multiTenant: false }).some((tab) => tab.id === "usage"));
+});
+
+test("member permissions, not the role, decide audit and usage; identity stays admin-only", () => {
+  const tabs = (options: Parameters<typeof settingsNav>[0]) => settingsNav(options).flatMap((group) => group.items);
+  const granted = { ...member, can: (key: string) => key === "audit.view" || key === "usage.view" };
+  assert.ok(tabs(granted).some((tab) => tab.id === "audit"));
+  assert.equal(tabs(granted).find((tab) => tab.id === "usage")?.label, "成员用量");
+  assert.ok(!tabs(granted).some((tab) => tab.id === "identity"));
+  assert.ok(tabs(member).some((tab) => tab.id === "permissions"));
+  const deniedAdmin = { ...member, role: "admin", can: () => false };
+  assert.ok(tabs(deniedAdmin).some((tab) => tab.id === "identity"));
+  assert.equal(activeSettingsLink("/dashboard/settings/permissions", member)?.id, "permissions");
 });
 
 test("settings preserve the heading, action, form association and editable text without empty descriptions", () => {

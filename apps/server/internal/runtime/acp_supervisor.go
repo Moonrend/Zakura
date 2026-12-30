@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 )
 
 // A session has one startup (starting) and one published generation (runtimes).
@@ -16,6 +17,14 @@ import (
 // Only close sets retiring, revokes callbacks and closes done. Calling close a
 // second time joins the same cleanup, including its error, before replacement.
 var errACPCredentialBusy = fmt.Errorf("%w: credentials are in use, retry when the profile is idle", errACPRuntimeBusy)
+
+// errACPTurnRunning is the only refusal caused by work: a member's turn (or a
+// form, terminal or tool call of one) is still running on the profile.
+var errACPTurnRunning = fmt.Errorf("%w: a turn is running", errACPCredentialBusy)
+
+// How long a credential change waits for standbys, unused drafts and
+// conversations that are still starting to stop (a variable for tests).
+var acpDrainStopWait = 30 * time.Second
 
 // Installed at initialization by the configuration provider. The input is the
 // resolved launch profile. No raw credential goes into runtime snapshots.
@@ -222,31 +231,70 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 	if m == nil || len(keys) == 0 {
 		return func() {}, nil
 	}
-	m.mu.Lock()
-	for key := range keys {
-		if m.drains[key] || m.stopped {
-			m.mu.Unlock()
-			return nil, errACPCredentialBusy
+	// Standbys hold no work: stop them (waiting for a confirmed exit) before
+	// credentials change and bring them back once the change is done. No
+	// standby starts in between.
+	pool := m.standbys()
+	pool.pause(keys)
+	stopCtx, stopCancel := context.WithTimeout(ctx, acpDrainStopWait)
+	defer stopCancel()
+	restart, err := pool.stopProfiles(stopCtx, keys)
+	restarted := false
+	defer func() {
+		if !restarted { // refused: nothing changes
+			pool.resume(keys)
+			if len(restart) > 0 {
+				go pool.restart(restart)
+			}
 		}
+	}()
+	if err != nil {
+		m.reconcileCleanupLater(keys)
+		if errors.Is(err, errACPCleanupUnconfirmed) {
+			return nil, err
+		}
+		return nil, errors.Join(errACPCleanupUnconfirmed, err)
 	}
 	// Resolving the initial profile can itself repair its stored launch
 	// settings. Only that exact pre-launch caller may pass its own start.
 	resolving, _ := ctx.Value(acpStartupKey{}).(*acpRuntimeStart)
-	for _, flight := range m.starting {
-		if flight != resolving && keys[acpProfileKey{flight.tenantID, flight.spaceID, flight.profileID}] {
-			m.mu.Unlock()
+	for {
+		m.mu.Lock()
+		for key := range keys {
+			if m.drains[key] || m.stopped {
+				m.mu.Unlock()
+				return nil, errACPCredentialBusy
+			}
+		}
+		// A conversation that is still starting becomes an idle draft (closed
+		// below) or fails: wait for it instead of refusing.
+		var wait chan struct{}
+		for _, flight := range m.starting {
+			if flight != resolving && keys[acpProfileKey{flight.tenantID, flight.spaceID, flight.profileID}] {
+				wait = flight.done
+				break
+			}
+		}
+		if wait == nil {
+			break // m.mu stays held
+		}
+		m.mu.Unlock()
+		select {
+		case <-wait:
+		case <-stopCtx.Done():
 			return nil, errACPCredentialBusy
 		}
 	}
 	var held, closing []*acpLiveRuntime
-	refuse := func() (func(), error) {
+	refuseWith := func(reason error) (func(), error) {
 		for _, rt := range held {
 			rt.mu.Unlock()
 			rt.authMu.Unlock()
 		}
 		m.mu.Unlock()
-		return nil, errACPCredentialBusy
+		return nil, reason
 	}
+	refuse := func() (func(), error) { return refuseWith(errACPCredentialBusy) }
 	for _, rt := range m.runtimes {
 		if rt == keep || !keys[rt.profileKey()] {
 			continue
@@ -266,7 +314,8 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 			continue
 		}
 		if !rt.authMu.TryLock() {
-			return refuse()
+			// An operation (a turn, or another login step) holds it.
+			return refuseWith(errACPTurnRunning)
 		}
 		if !rt.mu.TryLock() {
 			rt.authMu.Unlock()
@@ -274,7 +323,7 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 		}
 		held = append(held, rt)
 		if !rt.quietLocked() {
-			return refuse()
+			return refuseWith(errACPTurnRunning)
 		}
 	}
 	// Check the kept process last while every sibling is reserved. The
@@ -285,7 +334,11 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 			return refuse()
 		}
 		if keep.leases != 1 || !keep.noWorkLocked() || keep.retired.Load() || keep.retiring.Load() || keep.isClosed() {
+			busy := !keep.noWorkLocked()
 			keep.mu.Unlock()
+			if busy {
+				return refuseWith(errACPTurnRunning)
+			}
 			return refuse()
 		}
 	}
@@ -302,12 +355,17 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 		rt.authMu.Unlock()
 	}
 	m.mu.Unlock()
+	restarted = true
 	release := sync.OnceFunc(func() {
 		m.mu.Lock()
 		for key := range keys {
 			delete(m.drains, key)
 		}
 		m.mu.Unlock()
+		pool.resume(keys)
+		if len(restart) > 0 {
+			go pool.restart(restart)
+		}
 	})
 	// Close in parallel outside m.mu. If the caller times out the block stays
 	// up until all cleanups finish. Never write after an unconfirmed close.
@@ -333,6 +391,12 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 	}
 	if cleanup != nil || ctx.Err() != nil {
 		release()
+		if cleanup != nil {
+			m.reconcileCleanupLater(keys)
+			if !errors.Is(cleanup, errACPCleanupUnconfirmed) {
+				cleanup = errors.Join(errACPCleanupUnconfirmed, cleanup)
+			}
+		}
 		return nil, errors.Join(cleanup, ctx.Err())
 	}
 	return release, nil

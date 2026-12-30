@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -45,7 +46,7 @@ func TestSpaceWorkspaceZeroAgentsAndLegacyAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant"})
+	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()})
 	base := "/spaces/" + space.ID
 	if code, value := workspaceTestRequest(t, router, "POST", base+"/fs/write", `{"path":"a.txt","content":"space"}`); code != 200 {
 		t.Fatalf("write %d %#v", code, value)
@@ -128,7 +129,7 @@ func TestProjectCloneWithoutExecutingServerIsHonest(t *testing.T) {
 	t.Setenv("ZAKURA_WORKSPACE_ROOT", root)
 	h, agentID := newWebHandler(t)
 	agent, _ := h.store.GetAgent(context.Background(), "tenant", agentID)
-	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant"})
+	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()})
 	code, value := workspaceTestRequest(t, router, "POST", "/spaces/"+agent.SpaceID+"/projects", `{"name":"clone","gitUrl":"https://example.invalid/repo.git"}`)
 	if code != 502 || !strings.Contains(value["error"].(string), "executing Space server") {
 		t.Fatalf("clone %d %#v", code, value)
@@ -147,7 +148,7 @@ func TestProjectRenameDeleteReferencesAndIntentRecovery(t *testing.T) {
 	h, agentID := newWebHandler(t)
 	ctx := context.Background()
 	agent, _ := h.store.GetAgent(ctx, "tenant", agentID)
-	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant"})
+	router := workspaceTestRouter(h, httpx.Principal{TenantID: "tenant", Permissions: perm.CatalogDefaults()})
 	base := "/spaces/" + agent.SpaceID + "/projects"
 	code, value := workspaceTestRequest(t, router, "POST", base, `{"name":"old","withWorkspace":true}`)
 	if code != 200 {

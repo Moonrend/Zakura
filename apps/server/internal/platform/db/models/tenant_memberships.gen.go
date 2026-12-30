@@ -8,13 +8,14 @@ const TableNameTenantMembership = "tenant_memberships"
 
 // TenantMembership mapped from table <tenant_memberships>
 type TenantMembership struct {
-	ID        *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
-	TenantID  string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
-	UserID    string  `gorm:"column:user_id;type:TEXT;not null" json:"user_id"`
-	Role      string  `gorm:"column:role;type:TEXT;not null" json:"role"`
-	Status    string  `gorm:"column:status;type:TEXT;not null;default:'active'" json:"status"`
-	CreatedAt string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
-	UpdatedAt string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	ID                      *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
+	TenantID                string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
+	UserID                  string  `gorm:"column:user_id;type:TEXT;not null" json:"user_id"`
+	Role                    string  `gorm:"column:role;type:TEXT;not null" json:"role"`
+	Status                  string  `gorm:"column:status;type:TEXT;not null;default:'active'" json:"status"`
+	CreatedAt               string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
+	UpdatedAt               string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	PermissionOverridesJSON string  `gorm:"column:permission_overrides_json;type:TEXT;not null;default:'{}'" json:"permission_overrides_json"`
 }
 
 // TableName TenantMembership's table name

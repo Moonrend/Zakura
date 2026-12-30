@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -23,7 +24,7 @@ func validModelCapability(capability string) bool {
 }
 
 func (h *handler) patchUpstream(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	m, e := decodeMap(r)
@@ -188,7 +189,7 @@ func (h *handler) getModelRoute(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, x)
 }
 func (h *handler) patchModelRoute(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	m, e := decodeMap(r)
@@ -280,7 +281,7 @@ func (h *handler) loadModelRouteForTenant(ctx context.Context, tenant, id string
 }
 
 func (h *handler) setDefaultModelRoute(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	httpx.Error(w, http.StatusGone, "Model defaults are now per Space. Use PUT /api/spaces/{id}/gateway/config")

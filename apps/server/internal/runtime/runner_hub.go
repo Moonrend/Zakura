@@ -32,7 +32,15 @@ type runnerHub struct {
 	mu          sync.RWMutex
 	sessions    map[string]*runnerSession
 	seq         atomic.Uint64
-	admissionMu sync.Mutex // serialize claims without blocking lookups during SQL
+	admissionMu sync.Mutex             // serialize claims without blocking lookups during SQL
+	installed   []func(*runnerSession) // guarded by mu; run after a connection is installed
+}
+
+// onInstalled registers a callback for every newly installed connection.
+func (h *runnerHub) onInstalled(fn func(*runnerSession)) {
+	h.mu.Lock()
+	h.installed = append(h.installed, fn)
+	h.mu.Unlock()
 }
 
 type runnerFrame struct {
@@ -224,9 +232,13 @@ func (h *runnerHub) install(session *runnerSession) {
 	h.mu.Lock()
 	previous := h.sessions[session.nodeID]
 	h.sessions[session.nodeID] = session
+	hooks := append([]func(*runnerSession){}, h.installed...)
 	h.mu.Unlock()
 	if previous != nil {
 		previous.close(errors.New("runner connection replaced"))
+	}
+	for _, fn := range hooks {
+		go fn(session)
 	}
 }
 

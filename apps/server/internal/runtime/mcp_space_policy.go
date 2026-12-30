@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 )
 
 func mcpURLOrigin(raw string) (scheme, host, port string, ok bool) {
@@ -208,8 +209,8 @@ func (h *handler) patchMCPConfig(ctx context.Context, tenant, id string, patch j
 		}
 		curImage, _ := current["bridgeImage"].(string)
 		if strings.TrimSpace(newImage) != "" && strings.TrimSpace(newImage) != strings.TrimSpace(curImage) {
-			if actor.APIKey || actor.IsResourceBound() || (!actor.IsPlatformAdmin && actor.Role != "owner" && actor.Role != "admin") {
-				return "", "", errors.New("custom stdio images require an administrator")
+			if !interactiveCan(actor, perm.PluginsManage) {
+				return "", "", errors.New(httpx.PermissionDeniedMessage("管理插件"))
 			}
 		}
 	}

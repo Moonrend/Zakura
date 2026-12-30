@@ -93,6 +93,7 @@ func (rt *acpLiveRuntime) currentACPActor(ctx context.Context, source httpx.Prin
 		if err := httpx.AuthorizeResource(ctx, h.deps, current, rt.spaceID, rt.agentID); err != nil {
 			return httpx.Principal{}, invalid
 		}
+		current.Permissions = httpx.APIKeyPermissions(ctx, h.deps, rt.tenantID, source.APIKeyID)
 		source = current
 		source.UserID = owner
 	} else {
@@ -113,6 +114,14 @@ func (rt *acpLiveRuntime) currentACPActor(ctx context.Context, source httpx.Prin
 		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT m.role,u.email,u.is_platform_admin FROM tenant_memberships m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE m.tenant_id=? AND m.user_id=? AND m.status='active' AND u.status='active' AND t.status='active'`), rt.tenantID, source.UserID).Scan(&source.Role, &source.Email, &source.IsPlatformAdmin); err != nil {
 			return httpx.Principal{}, invalid
 		}
+		if !source.APIKey {
+			// ACP MCP callers act with the user's current permissions.
+			_, set, err := httpx.LoadPermissions(ctx, h.deps, rt.tenantID, source.UserID)
+			if err != nil {
+				return httpx.Principal{}, invalid
+			}
+			source.Permissions = set
+		}
 	}
 	a, err := h.store.GetAgent(ctx, rt.tenantID, rt.agentID)
 	if err != nil || a.SpaceID != rt.spaceID {
@@ -128,13 +137,13 @@ func sameACPMCPActor(a, b httpx.Principal) bool {
 // Cache and in-flight reuse must not lend the original actor's tools to another
 // caller. Missing background identity can only revalidate this grant's source.
 func (rt *acpLiveRuntime) validateMCPCaller(ctx context.Context) error {
-	if b := rt.homeBinding; b != nil && b.actor != acpHomeActor(ctx, Session{ID: rt.sid}) {
+	if b := rt.homeBinding; b != nil && b.actor != acpSpaceHomeActor(rt.spaceID) {
 		return errors.New("ACP login owner changed, reconnect the runtime")
 	}
 	// A shell lease is actor-bound even for an adapter without MCP tools.
 	if rt.shell != nil {
 		caller, ok := httpx.PrincipalFrom(ctx)
-		if !ok || rt.mcpActor == nil || !sameACPMCPActor(caller, *rt.mcpActor) || caller.Role != rt.mcpActor.Role || caller.IsPlatformAdmin != rt.mcpActor.IsPlatformAdmin {
+		if !ok || rt.mcpActor == nil || !sameACPMCPActor(caller, *rt.mcpActor) || caller.Role != rt.mcpActor.Role || caller.IsPlatformAdmin != rt.mcpActor.IsPlatformAdmin || caller.Permissions != rt.mcpActor.Permissions {
 			return errors.New("ACP login changed, reconnect the runtime")
 		}
 	}

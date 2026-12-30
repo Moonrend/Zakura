@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -64,8 +65,8 @@ func (h *handler) registerSpaceWorkspace(r chi.Router) {
 	}{
 		{"GET", "/fs", h.fsInfo}, {"GET", "/fs/list", h.fsList}, {"GET", "/fs/read", h.fsRead}, {"GET", "/fs/download", h.fsDownload},
 		{"POST", "/fs/write", h.fsWrite}, {"POST", "/fs/upload", h.fsUpload}, {"POST", "/fs/mkdir", h.fsMkdir}, {"POST", "/fs/delete", h.fsDelete}, {"POST", "/fs/rename", h.fsRename}, {"POST", "/fs/archive", h.fsArchive}, {"POST", "/fs/extract", h.fsExtract},
-		{"GET", "/projects", h.listProjects}, {"POST", "/projects", h.createProject}, {"PATCH", "/projects/{slug}", h.patchProject}, {"DELETE", "/projects/{slug}", h.deleteProject},
-		{"GET", "/projects/{slug}/config", h.getProjectConfig}, {"PUT", "/projects/{slug}/instructions", h.putProjectInstructions}, {"PUT", "/projects/{slug}/hooks", h.putProjectHooks}, {"POST", "/projects/{slug}/skills", h.putProjectSkill}, {"PUT", "/projects/{slug}/skills/{name}", h.putProjectSkill}, {"DELETE", "/projects/{slug}/skills/{name}", h.deleteProjectSkill}, {"GET", "/projects/{slug}/skills/{name}/file", h.getProjectSkillFile},
+		{"GET", "/projects", h.listProjects}, {"POST", "/projects", gated(perm.SpacesManage, h.createProject)}, {"PATCH", "/projects/{slug}", gated(perm.SpacesManage, h.patchProject)}, {"DELETE", "/projects/{slug}", gated(perm.SpacesManage, h.deleteProject)},
+		{"GET", "/projects/{slug}/config", h.getProjectConfig}, {"PUT", "/projects/{slug}/instructions", gated(perm.SpacesManage, h.putProjectInstructions)}, {"PUT", "/projects/{slug}/hooks", gated(perm.SpacesManage, h.putProjectHooks)}, {"POST", "/projects/{slug}/skills", gated(perm.SpacesManage, h.putProjectSkill)}, {"PUT", "/projects/{slug}/skills/{name}", gated(perm.SpacesManage, h.putProjectSkill)}, {"DELETE", "/projects/{slug}/skills/{name}", gated(perm.SpacesManage, h.deleteProjectSkill)}, {"GET", "/projects/{slug}/skills/{name}/file", h.getProjectSkillFile},
 	} {
 		r.Method(route.method, "/spaces/{id}"+route.path, h.spaceWorkspaceRoute(route.handler))
 	}

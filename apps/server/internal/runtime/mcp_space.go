@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -184,7 +185,7 @@ func (policies mcpPolicies) operationAllowed(inst mcpInstance, method, name stri
 
 func (h *handler) registerSpaceMCP(r chi.Router) {
 	r.Get("/spaces/{spaceId}/mcp", h.listSpaceMCP)
-	r.Patch("/spaces/{spaceId}/mcp/{instanceId}", h.patchSpaceMCP)
+	r.Patch("/spaces/{spaceId}/mcp/{instanceId}", gated(perm.PluginsManage, h.patchSpaceMCP))
 	r.Get("/spaces/{spaceId}/mcp/inventory", h.spaceMCPInventory)
 	r.Get("/spaces/{spaceId}/mcp/capabilities", h.spaceMCPCapabilities)
 }

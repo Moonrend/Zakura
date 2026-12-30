@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -214,7 +215,7 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 					return false
 				}
 				w := httptest.NewRecorder()
-				r := acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID}, agent.ID, session.ID, `{"methodId":"login"}`)
+				r := acpInfrastructureRequest(httpx.Principal{TenantID: "tenant", APIKey: true, SpaceID: agent.SpaceID, APIKeyScopes: `["*"]`, Permissions: perm.All}, agent.ID, session.ID, `{"methodId":"login"}`)
 				if operation == "authenticate" {
 					h.acpAuthenticate(w, r)
 				} else {
@@ -238,7 +239,7 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 					return
 				}
 				if outcome == "unknown" {
-					if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "outcome unknown") {
+					if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"auth_outcome_unknown"`) {
 						t.Fatalf("unknown RPC faked success: %d %s", w.Code, w.Body.String())
 					}
 					assertACPInfrastructureClaims(t, h, agent.SpaceID, true)

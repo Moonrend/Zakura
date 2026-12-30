@@ -201,7 +201,7 @@ export function RunnerInstall({ node, initial, mesh }: {
       const failure = err instanceof ApiError ? err : null;
       const code = failure?.body.code;
       if (failure?.status === 403 || failure?.status === 404) {
-        const message = code === "runner_install_disabled" ? "此设备已禁用或凭据已撤销，请联系管理员。" :
+        const message = code === "permission_denied" ? failure.message : code === "runner_install_disabled" ? "此设备已禁用或凭据已撤销，请联系管理员。" :
           code === "runner_install_managed" ? "请通过原 Compose 部署重新连接此设备。" : "设备不存在或无权管理此设备。";
         setState({ kind: "error", message, retry: false });
       } else {

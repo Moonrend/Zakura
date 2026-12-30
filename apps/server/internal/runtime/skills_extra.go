@@ -24,6 +24,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/Moonrend/Zakura/apps/server/internal/runtime/builtins"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/scrypt"
@@ -907,7 +908,7 @@ func (h *handler) listSkillTokens(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"tokens": out, "canManagePlatform": p.IsPlatformAdmin})
 }
 func (h *handler) putSkillToken(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	p := principal(r)
@@ -953,7 +954,7 @@ func (h *handler) putSkillToken(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"token": map[string]any{"scope": scopeLabel, "provider": provider, "hint": hint, "label": nullString(b.Label), "lastUsedAt": nil, "updatedAt": now}})
 }
 func (h *handler) deleteSkillToken(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	p := principal(r)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -313,7 +314,7 @@ func (h *handler) modelsForUpstream(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"models": list})
 }
 func (h *handler) createUpstreamModel(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var x UpstreamModel
@@ -368,7 +369,7 @@ func (h *handler) createUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, x)
 }
 func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	m, e := decodeMap(r)
@@ -466,7 +467,7 @@ func (h *handler) patchUpstreamModel(w http.ResponseWriter, r *http.Request) {
 	statusErr(w, ErrNotFound)
 }
 func (h *handler) deleteUpstreamModel(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	tenant := principal(r).TenantID
@@ -496,7 +497,7 @@ func decodeIDs(r *http.Request) ([]string, error) {
 	return b.IDs, e
 }
 func (h *handler) batchDeleteUpstreamModels(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var body struct {
@@ -557,7 +558,7 @@ func (h *handler) batchDeleteUpstreamModels(w http.ResponseWriter, r *http.Reque
 	httpx.JSON(w, 200, map[string]any{"deleted": n})
 }
 func (h *handler) batchDeleteUpstreams(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	ids, e := decodeIDs(r)
@@ -587,7 +588,7 @@ func (h *handler) batchDeleteUpstreams(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"deleted": n})
 }
 func (h *handler) syncUpstreamModels(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var body struct {
@@ -735,7 +736,7 @@ func (h *handler) matchModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"models": out})
 }
 func (h *handler) refreshModelCatalog(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	result, err := h.refreshCatalogMetadata(r.Context(), principal(r).TenantID)
@@ -754,7 +755,7 @@ func (h *handler) refreshModelCatalog(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, result)
 }
 func (h *handler) importModelCatalog(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var b struct {

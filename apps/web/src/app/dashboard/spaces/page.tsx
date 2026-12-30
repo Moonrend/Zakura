@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -26,6 +28,7 @@ import { createSpace, fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { WorkspaceStatus } from "./workspace-status";
 
 export default function SpacesListPage() {
+  const canCreate = usePermissions().can("spaces.manage");
   const router = useRouter();
   const [list, setList] = useState<SpaceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -86,9 +89,11 @@ export default function SpacesListPage() {
       <PageHeader
         title="空间"
         actions={
-          <Button leadingIcon={Plus} onClick={openCreate}>
-            新建空间
-          </Button>
+          canCreate ? (
+            <Button leadingIcon={Plus} onClick={openCreate}>
+              新建空间
+            </Button>
+          ) : null
         }
       />
 
@@ -100,8 +105,8 @@ export default function SpacesListPage() {
         <ListGroup>
           <EmptyState
             title="还没有空间"
-            description="空间把 Bot、工作区和插件放在一起。"
-            action={<Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>新建空间</Button>}
+            description={canCreate ? "空间把 Bot、工作区和插件放在一起。" : permissionNeededText("spaces.manage")}
+            action={canCreate ? <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={openCreate}>新建空间</Button> : undefined}
           />
         </ListGroup>
       ) : (

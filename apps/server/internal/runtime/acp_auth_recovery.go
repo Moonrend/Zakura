@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -164,12 +165,16 @@ func (h *handler) claimACPAuthRecovery(ctx context.Context, tenant, space, profi
 func (h *handler) acpAuthRecoveryScope(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	p := principal(r)
 	space, profile := chi.URLParam(r, "spaceId"), chi.URLParam(r, "profileId")
-	if (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) || (p.APIKey && !APIKeyScopeAllows(p, "computers:manage")) {
+	if p.APIKey && !APIKeyScopeAllows(p, "computers:manage") {
 		httpx.Error(w, 403, "profile recovery management permission required")
 		return "", "", false
 	}
 	if !acpProfileIDPattern.MatchString(profile) || httpx.AuthorizeResource(r.Context(), h.deps, p, space, "") != nil {
 		httpx.Error(w, 404, "resource not found")
+		return "", "", false
+	}
+	if !p.Can(perm.AgentsManage) {
+		httpx.PermissionDenied(w, perm.AgentsManage)
 		return "", "", false
 	}
 	w.Header().Set("Cache-Control", "no-store")

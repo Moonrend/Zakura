@@ -6,6 +6,8 @@ import { Download } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiUrl, getSession } from "@/lib/api";
 import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import {
   PageHeader,
   PageShell,
@@ -53,7 +55,10 @@ function actorLabel(row: Item, currentUser?: string) {
 
 export default function AuditSettingsPage() {
   const me = useMe();
-  const admin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
+  const { can, isTeamAdmin } = usePermissions();
+  const admin = can("audit.view") || me.isPlatformAdmin === true;
+  // Changing how long events are kept is team policy, not viewing.
+  const canSetRetention = isTeamAdmin || me.isPlatformAdmin === true;
   const [items, setItems] = useState<Item[]>([]);
   const [action, setAction] = useState("");
   const [retentionDays, setRetentionDays] = useState<number | null>(null);
@@ -136,7 +141,7 @@ export default function AuditSettingsPage() {
   if (!admin) {
     return (
       <PageShell>
-        <PageHeader title="审计日志" description="仅管理员可查看。" />
+        <PageHeader title="审计日志" description={permissionNeededText("audit.view")} />
       </PageShell>
     );
   }
@@ -159,7 +164,7 @@ export default function AuditSettingsPage() {
         }
       />
 
-      {retentionDays !== null ? (
+      {retentionDays !== null && canSetRetention ? (
         <SettingsSection title="保留期限">
           <SettingsRow
             label="保留天数"

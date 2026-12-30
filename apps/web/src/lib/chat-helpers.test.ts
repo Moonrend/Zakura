@@ -456,3 +456,12 @@ test("displaySessionTitle shows default and legacy ACP titles as 新对话", () 
   assert.equal(displaySessionTitle(" Fix login bug "), "Fix login bug");
   assert.equal(displaySessionTitle("ACP setup notes"), "ACP setup notes");
 });
+
+test("a new conversation starts with the Space default, or Zakura when it's gone", async () => {
+  const { newConversationRuntime } = await import("../components/chat/chat-helpers");
+  assert.deepEqual(newConversationRuntime("codex", ["codex", "claude"], "zakura"), { runtimeId: "codex", fallback: false });
+  assert.deepEqual(newConversationRuntime(undefined, ["codex"], "zakura"), { runtimeId: "zakura", fallback: false });
+  assert.deepEqual(newConversationRuntime("zakura", [], "zakura"), { runtimeId: "zakura", fallback: false });
+  // Disabled or deleted default: Zakura, said once.
+  assert.deepEqual(newConversationRuntime("old-agent", ["codex"], "zakura"), { runtimeId: "zakura", fallback: true });
+});

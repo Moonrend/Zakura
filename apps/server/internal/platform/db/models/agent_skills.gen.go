@@ -8,18 +8,22 @@ const TableNameAgentSkill = "agent_skills"
 
 // AgentSkill mapped from table <agent_skills>
 type AgentSkill struct {
-	ID        *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
-	TenantID  string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
-	AgentID   string  `gorm:"column:agent_id;type:TEXT;not null" json:"agent_id"`
-	SkillID   string  `gorm:"column:skill_id;type:TEXT;not null" json:"skill_id"`
-	Name      string  `gorm:"column:name;type:TEXT;not null" json:"name"`
-	Enabled   bool    `gorm:"column:enabled;type:INTEGER;not null;default:1" json:"enabled"`
-	Path      string  `gorm:"column:path;type:TEXT;not null" json:"path"`
-	Version   *string `gorm:"column:version;type:TEXT" json:"version"`
-	Status    string  `gorm:"column:status;type:TEXT;not null;default:'installed'" json:"status"`
-	Error     *string `gorm:"column:error;type:TEXT" json:"error"`
-	CreatedAt string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
-	UpdatedAt string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	ID         *string `gorm:"column:id;type:TEXT;primaryKey" json:"id"`
+	TenantID   string  `gorm:"column:tenant_id;type:TEXT;not null" json:"tenant_id"`
+	SpaceID    string  `gorm:"column:space_id;type:TEXT;not null" json:"space_id"`
+	AgentID    string  `gorm:"column:agent_id;type:TEXT;not null" json:"agent_id"`
+	SkillID    string  `gorm:"column:skill_id;type:TEXT;not null" json:"skill_id"`
+	Name       string  `gorm:"column:name;type:TEXT;not null" json:"name"`
+	Enabled    bool    `gorm:"column:enabled;type:BOOLEAN;not null;default:TRUE" json:"enabled"`
+	Path       string  `gorm:"column:path;type:TEXT;not null" json:"path"`
+	AutoUpdate bool    `gorm:"column:auto_update;type:BOOLEAN;not null;default:TRUE" json:"auto_update"`
+	Version    *string `gorm:"column:version;type:TEXT" json:"version"`
+	Revision   string  `gorm:"column:revision;type:TEXT;not null" json:"revision"`
+	FilesJSON  string  `gorm:"column:files_json;type:TEXT;not null;default:'[]'" json:"files_json"`
+	Status     string  `gorm:"column:status;type:TEXT;not null;default:'installed'" json:"status"`
+	Error      *string `gorm:"column:error;type:TEXT" json:"error"`
+	CreatedAt  string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
+	UpdatedAt  string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
 }
 
 // TableName AgentSkill's table name

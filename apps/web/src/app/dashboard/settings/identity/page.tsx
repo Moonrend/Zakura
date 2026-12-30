@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import {
   EmptyState,
   PageHeader,
@@ -101,10 +101,10 @@ function draftOf(sso: Sso): SsoDraft {
 
 
 export default function IdentitySettingsPage() {
-  const me = useMe();
   const { confirm } = useConfirmDialog();
   const save = useSaveStatus();
-  const admin = me.role === "owner" || me.role === "admin";
+  // Login and security policy stay with owners and admins.
+  const admin = usePermissions().isTeamAdmin;
   const [domains, setDomains] = useState<Domain[]>([]);
   const [sso, setSso] = useState<Sso | null>(null);
   const ssoRef = useRef<Sso | null>(null);

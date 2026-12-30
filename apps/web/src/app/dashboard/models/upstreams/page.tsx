@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -150,6 +152,7 @@ export default function ModelUpstreamsPage() {
 }
 
 function ModelUpstreamsPageInner() {
+  const canManage = usePermissions().can("models.manage");
   const me = useMe();
   const isSaaS = isSaaSEdition(me);
   const router = useRouter();
@@ -652,14 +655,14 @@ function ModelUpstreamsPageInner() {
           <div className="flex flex-col gap-2">
             {formError ? <p role="alert" className="text-body text-destructive wrap-anywhere">{formError}</p> : null}
             <SettingsFooter>
-              <Button disabled={!dirty || !name.trim()} loading={busy} onClick={() => void save()}>保存</Button>
+              <Button disabled={!dirty || !name.trim() || !canManage} loading={busy} onClick={() => void save()}>保存</Button>
             </SettingsFooter>
           </div>
         </SettingsSection>
 
         <SettingsSection title="删除供应商" description="这个供应商下的所有模型也会删除。">
-          <SettingsRow label="删除供应商" description="此操作不可恢复。">
-            <Button variant="destructive" onClick={() => void removeOneUpstream(current)}>删除供应商</Button>
+          <SettingsRow label="删除供应商" description={canManage ? "此操作不可恢复。" : permissionNeededText("models.manage")}>
+            <Button variant="destructive" disabled={!canManage} onClick={() => void removeOneUpstream(current)}>删除供应商</Button>
           </SettingsRow>
         </SettingsSection>
       </PageShell>
@@ -675,8 +678,8 @@ function ModelUpstreamsPageInner() {
     <PageShell width="narrow">
       <PageHeader
         title="上游供应商"
-        description="连接模型供应商，再从中导入要使用的模型。"
-        actions={<Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button>}
+        description={canManage ? "连接模型供应商，再从中导入要使用的模型。" : permissionNeededText("models.manage")}
+        actions={canManage ? <Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button> : null}
       />
 
       {loadError ? (
@@ -703,7 +706,7 @@ function ModelUpstreamsPageInner() {
                     label={`${u.name} 的更多操作`}
                     items={[
                       { label: testing.has(u.id) ? "正在测试…" : "测试连接", disabled: testing.has(u.id), onSelect: () => void health(u) },
-                      { label: "删除", destructive: true, onSelect: () => void removeOneUpstream(u) },
+                      ...(canManage ? [{ label: "删除", destructive: true, onSelect: () => void removeOneUpstream(u) }] : []),
                     ]}
                   />
                 }
@@ -716,7 +719,7 @@ function ModelUpstreamsPageInner() {
           <EmptyState
             title="还没有供应商"
             description="连接 OpenAI、Anthropic 等供应商，或使用订阅账号登录。"
-            action={<Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button>}
+            action={canManage ? <Button leadingIcon={Plus} onClick={openCreate}>添加供应商</Button> : undefined}
           />
         </ListGroup>
       ) : null}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -42,7 +43,7 @@ func (h *handler) registerZakuraBotApp(r chi.Router) {
 	r.Get("/zakurabot/agents/{id}/desktop/frame", h.zakuraBotDesktopFrame)
 	r.Post("/zakurabot/agents/{id}/exec", h.zakuraBotExec)
 	r.Get("/zakurabot/agents/{id}/review-policy", h.botReviewPolicy)
-	r.Put("/zakurabot/agents/{id}/review-policy", h.botReviewPolicy)
+	r.Put("/zakurabot/agents/{id}/review-policy", gated(perm.AgentsManage, h.botReviewPolicy))
 	r.Get("/zakurabot/agents/{id}/reviews", h.botReviews)
 	r.Post("/zakurabot/agents/{id}/reviews/{reviewId}", h.answerBotReview)
 	r.Get("/zakurabot/agents/{id}/interactions", h.zakuraBotInteractions)
@@ -180,7 +181,7 @@ func (h *handler) zakuraBotBots(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"bots":      agents,
 		"groups":    groups,
-		"canManage": !actor.APIKey && !actor.IsResourceBound() && (actor.Role == "admin" || actor.Role == "owner"),
+		"canManage": !actor.APIKey && !actor.IsResourceBound() && actor.Can(perm.AgentsManage),
 	})
 }
 

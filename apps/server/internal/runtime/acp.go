@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -30,18 +31,19 @@ func (h *handler) registerACP(r chi.Router) {
 	r.Post("/spaces/{spaceId}/acp/agents/{profileId}/terminal-ticket", h.acpTerminalTicket)
 	r.Get("/acp/registry", h.acpRegistry)
 	r.Get("/agents/{id}/acp/adapters", h.acpAdapters)
-	r.Post("/agents/{id}/acp/adapters/{registryId}/install", h.installACPAdapter)
-	r.Delete("/agents/{id}/acp/adapters/{registryId}", h.deleteACPAdapter)
-	r.Post("/agents/{id}/acp/adapters/gc", h.gcACPAdapters)
-	r.Post("/agents/{id}/acp/adapters/{registryId}/adopt", h.adoptACPAdapter)
+	r.Post("/agents/{id}/acp/adapters/{registryId}/install", gated(perm.AgentsManage, h.installACPAdapter))
+	r.Delete("/agents/{id}/acp/adapters/{registryId}", gated(perm.AgentsManage, h.deleteACPAdapter))
+	r.Post("/agents/{id}/acp/adapters/gc", gated(perm.AgentsManage, h.gcACPAdapters))
+	r.Post("/agents/{id}/acp/adapters/{registryId}/adopt", gated(perm.AgentsManage, h.adoptACPAdapter))
 	r.Get("/agents/{id}/acp/config", h.getACPConfig)
-	r.Put("/agents/{id}/acp/config", h.putACPConfig)
-	r.Put("/agents/{id}/acp/agents/{profileId}", h.putACPProfile)
-	r.Delete("/agents/{id}/acp/agents/{profileId}", h.deleteACPProfile)
-	r.Post("/agents/{id}/acp/agents/{profileId}/probe", h.probeACPProfile)
-	r.Post("/agents/{id}/acp/agents/{profileId}/install", h.installACPProfile)
+	r.Put("/agents/{id}/acp/config", gated(perm.AgentsManage, h.putACPConfig))
+	r.Put("/agents/{id}/acp/agents/{profileId}", gated(perm.AgentsManage, h.putACPProfile))
+	r.Delete("/agents/{id}/acp/agents/{profileId}", gated(perm.AgentsManage, h.deleteACPProfile))
+	r.Post("/agents/{id}/acp/agents/{profileId}/probe", gated(perm.AgentsManage, h.probeACPProfile))
+	r.Post("/agents/{id}/acp/agents/{profileId}/install", gated(perm.AgentsManage, h.installACPProfile))
 	r.Get("/agents/{id}/acp/installs", h.acpInstalls)
 	r.Post("/agents/{id}/acp/draft", h.acpDraft)
+	r.Post("/agents/{id}/acp/standby", h.postACPStandby)
 	r.Get("/agents/{id}/acp/options", h.getACPOptions)
 	r.Get("/agents/{id}/sessions/{sid}/acp-runtime", h.getACPRuntime)
 	r.Post("/agents/{id}/sessions/{sid}/acp-runtime/reconnect", h.reconnectACPRuntime)
@@ -766,6 +768,24 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
+	// A live standby makes the conversation ready in about one session/new:
+	// adopt it within the request and answer with the ready runtime.
+	if h.acp != nil {
+		if agent, err := h.store.GetAgent(r.Context(), p.TenantID, sess.AgentID); err == nil {
+			slot := acpStandbyKey{tenant: p.TenantID, space: agent.SpaceID, profile: b.ProfileID, actor: acpSpaceHomeActor(agent.SpaceID), project: acpSessionProject(sess)}
+			if h.acp.standbys().hasLive(slot) {
+				ctx, cancel := context.WithTimeout(httpx.WithPrincipal(context.WithoutCancel(r.Context()), p), 20*time.Second)
+				live, err := h.acp.ensure(ctx, p.TenantID, sess.AgentID, sess.ID)
+				cancel()
+				if err == nil && live != nil {
+					state := live.snapshot()
+					state["adopted"] = live.adopted.Load()
+					httpx.JSON(w, http.StatusCreated, map[string]any{"session": sess, "runtime": state, "adopted": live.adopted.Load()})
+					return
+				}
+			}
+		}
+	}
 	runtime := map[string]any{"runtimeId": "", "sessionId": sess.ID, "profileId": b.ProfileID, "state": "starting"}
 	go func() {
 		ctx, cancel := context.WithTimeout(httpx.WithPrincipal(h.deps.RunContext(), p), computerImagePullTimeout)
@@ -778,7 +798,7 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	httpx.JSON(w, http.StatusCreated, map[string]any{"session": sess, "runtime": runtime})
+	httpx.JSON(w, http.StatusCreated, map[string]any{"session": sess, "runtime": runtime, "adopted": false})
 }
 func (h *handler) getACPRuntime(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
@@ -874,6 +894,9 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"ok": true, "event": ev})
 }
 func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	p := principal(r)
 	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
 	if p.IsAgentBound() {
@@ -910,7 +933,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 	live, err := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if err != nil {
 		if acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
-			writeACPAuthError(w, err, "ACP runtime is unavailable")
+			writeACPAuthError(w, err, "authenticate")
 			return
 		}
 		statusErr(w, err)
@@ -920,7 +943,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		var reused bool
 		live, reused, err = h.protocolLoginTarget(ctx, live, body.MethodID)
 		if err != nil {
-			writeACPAuthError(w, err, "ACP login unavailable")
+			writeACPAuthError(w, err, "authenticate")
 			return
 		}
 		if reused {
@@ -931,13 +954,13 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 	ctx = live.workspaceContext(ctx)
 	lease, err := h.acquireSpaceInfrastructure(ctx, p.TenantID, live.spaceID)
 	if err != nil {
-		writeACPAuthError(w, err, err.Error())
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	defer lease.release()
 	exec, err := resolveACPHost(ctx, h, p.TenantID, agent, sid)
 	if err != nil || exec.spaceID != live.spaceID || exec.computer.ID != live.computerID || exec.nodeID != live.runner.nodeID {
-		httpx.Error(w, http.StatusConflict, "ACP authentication target changed")
+		writeACPAuthError(w, errACPAuthLockLost, "authenticate")
 		return
 	}
 	if err = httpx.AuthorizeResource(ctx, h.deps, p, exec.spaceID, ""); err != nil {
@@ -945,17 +968,17 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if acpAdapterID(live.profileID) == "codex" && live.adapterImage != "" {
-		httpx.Error(w, http.StatusConflict, "Codex container authentication requires device code login")
+		writeACPAuthError(w, errACPDeviceLoginRequired, "authenticate")
 		return
 	}
 	token := h.store.id()
 	if err = h.acquireInteractiveACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
-		writeACPAuthError(w, err, "profile authentication is unavailable")
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	if err = lease.bindSharedProfile(ctx, live.profileID); err != nil {
 		_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token)
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	releaseOnReturn := true
@@ -967,16 +990,16 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if err := live.checkAuthMethod(body.MethodID); err != nil {
-		httpx.Error(w, http.StatusConflict, "unsupported ACP authentication method or active session")
+		writeACPAuthError(w, errors.New("unsupported ACP authentication method or active session"), "authenticate")
 		return
 	}
 	if err = lease.check(ctx); err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	if err = live.authenticate(ctx, body.MethodID); err != nil {
 		if errors.Is(err, errACPManagedConflict) || errors.Is(err, errACPHomeRead) || errors.Is(err, errACPRuntimeBusy) {
-			writeACPAuthError(w, err, err.Error())
+			writeACPAuthError(w, err, "authenticate")
 			return
 		}
 		releaseOnReturn = false // explicit release or quarantine below
@@ -987,7 +1010,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		_ = live.close(errors.New("ACP authentication outcome unknown"))
 		err = errors.New(acpErrorText(err.Error()))
 		_ = lease.uncertain(err)
-		httpx.JSON(w, http.StatusConflict, map[string]any{"error": "ACP authentication outcome unknown; reconcile profile authentication: " + err.Error(), "code": acpAuthCodeUnknown})
+		httpx.JSON(w, http.StatusConflict, map[string]any{"error": acpTextAuthUnknown, "code": acpAuthCodeUnknown})
 		return
 	}
 	if err = h.publishProtocolHome(ctx, live, token); err != nil {
@@ -996,18 +1019,21 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 			releaseOnReturn = false
 			_ = lease.uncertain(errACPCleanupUnconfirmed)
 		}
-		writeACPAuthError(w, err, "ACP login could not be verified. Retry login.")
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	releaseOnReturn = false
 	if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token); err != nil {
 		_ = lease.uncertain(err)
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	httpx.JSON(w, http.StatusOK, live.snapshot())
 }
 func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	p := principal(r)
 	agent, sid := chi.URLParam(r, "id"), chi.URLParam(r, "sid")
 	if p.IsAgentBound() {
@@ -1028,13 +1054,13 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 	ctx = live.workspaceContext(ctx)
 	lease, err := h.acquireSpaceInfrastructure(ctx, p.TenantID, live.spaceID)
 	if err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPLogoutError(w, err)
 		return
 	}
 	defer lease.release()
 	exec, err := resolveACPHost(ctx, h, p.TenantID, agent, sid)
 	if err != nil || exec.spaceID != live.spaceID || exec.computer.ID != live.computerID || exec.nodeID != live.runner.nodeID {
-		httpx.Error(w, http.StatusConflict, "ACP logout target changed")
+		writeACPLogoutError(w, errACPAuthLockLost)
 		return
 	}
 	if err = httpx.AuthorizeResource(ctx, h.deps, p, exec.spaceID, ""); err != nil {
@@ -1043,12 +1069,12 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	token := h.store.id()
 	if err = h.acquireACPTransientAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, time.Minute, exec); err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPLogoutError(w, err)
 		return
 	}
 	if err = lease.bindSharedProfile(ctx, live.profileID); err != nil {
 		_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token)
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPLogoutError(w, err)
 		return
 	}
 	releaseOnReturn := true
@@ -1063,16 +1089,16 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 	supported, active := live.state["logoutSupported"] == true, live.currentRunID != ""
 	live.mu.Unlock()
 	if !supported || active {
-		httpx.Error(w, http.StatusConflict, "ACP logout unsupported or session active")
+		writeACPLogoutError(w, errors.New("ACP logout unsupported or session active"))
 		return
 	}
 	if err = lease.check(ctx); err != nil {
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPLogoutError(w, err)
 		return
 	}
 	if err = live.logout(ctx); err != nil {
 		if errors.Is(err, errACPRuntimeBusy) {
-			httpx.Error(w, http.StatusConflict, err.Error())
+			writeACPLogoutError(w, err)
 			return
 		}
 		releaseOnReturn = false // explicit release or quarantine below
@@ -1082,13 +1108,13 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 		_ = live.close(errors.New("ACP logout outcome unknown"))
 		err = errors.New(acpErrorText(err.Error()))
 		_ = lease.uncertain(err)
-		httpx.Error(w, http.StatusConflict, "ACP logout outcome unknown; reconcile profile authentication: "+err.Error())
+		httpx.JSON(w, http.StatusConflict, map[string]any{"error": acpTextAuthUnknown, "code": acpAuthCodeUnknown})
 		return
 	}
 	releaseOnReturn = false
 	if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token); err != nil {
 		_ = lease.uncertain(err)
-		httpx.Error(w, http.StatusConflict, err.Error())
+		writeACPLogoutError(w, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, live.snapshot())

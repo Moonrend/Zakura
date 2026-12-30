@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useMeOptional } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import type { AcpConfinedReason, ChatAcpRuntimeView } from "./chat-helpers";
 
 const CONFINED_TEXT: Record<AcpConfinedReason, string> = {
@@ -18,9 +19,10 @@ const CONFINED_TEXT: Record<AcpConfinedReason, string> = {
  */
 export function AcpStatusLines({ runtime, project }: { runtime: ChatAcpRuntimeView | null; project: string | null }) {
   const me = useMeOptional();
+  const { can } = usePermissions();
   if (!runtime) return null;
   const reason = project && runtime.confined === false ? runtime.confinedReason : undefined;
-  const canManageDevices = Boolean(me && (me.isPlatformAdmin || me.role === "owner" || me.role === "admin"));
+  const canManageDevices = Boolean(me?.isPlatformAdmin) || can("devices.manage");
   const accounts = runtime.authStatus?.state === "authenticated" ? runtime.authStatus.accounts : [];
   const active = accounts.find((a) => a.active) ?? accounts[0];
   const others = accounts.filter((a) => a !== active).map((a) => a.label);
@@ -40,8 +42,8 @@ export function AcpStatusLines({ runtime, project }: { runtime: ChatAcpRuntimeVi
         <p role="status" title={runtime.mcpWarning} className="truncate">{runtime.mcpWarning}</p>
       ) : null}
       {active ? (
-        <p className="truncate" title={others.length ? `其他账号：${others.join("、")}` : undefined}>
-          已登录 {active.label}
+        <p className="truncate" title={others.length ? `空间的其他账号：${others.join("、")}` : undefined}>
+          空间账号：{active.label}
         </p>
       ) : null}
     </div>

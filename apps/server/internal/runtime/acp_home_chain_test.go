@@ -89,7 +89,7 @@ func TestACPHomeDeviceGrantToFirstReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.launchVerified.Load() || rt.homeBinding.candidate || rt.homeBinding.actor != "user:user" {
+	if !r.launchVerified.Load() || rt.homeBinding.candidate || rt.homeBinding.actor != acpSpaceHomeActor(r.space.ID) || rt.homeBinding.principal != "user:user" {
 		t.Fatal("wrong login selected")
 	}
 	other := httpx.WithPrincipal(ctx, httpx.Principal{TenantID: "tenant", UserID: "other", Role: "owner"})

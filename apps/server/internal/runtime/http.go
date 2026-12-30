@@ -26,6 +26,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -144,24 +145,24 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 
 func (h *handler) registerCore(r chi.Router) {
 	r.Get("/spaces", h.listSpaces)
-	r.Post("/spaces", h.createSpace)
+	r.Post("/spaces", gated(perm.SpacesManage, h.createSpace))
 	r.Get("/spaces/{id}", h.getSpace)
-	r.Patch("/spaces/{id}", h.patchSpace)
+	r.Patch("/spaces/{id}", gated(perm.SpacesManage, h.patchSpace))
 	r.Delete("/spaces/{id}", h.deleteSpace)
 	r.Get("/spaces/{id}/gateway/sessions", h.gatewaySessionRoute(h.listSessions))
 	r.Get("/spaces/{id}/gateway/sessions/{sid}", h.gatewaySessionRoute(h.getSession))
 	r.Patch("/spaces/{id}/gateway/sessions/{sid}", h.gatewaySessionRoute(h.patchSession))
 	r.Delete("/spaces/{id}/gateway/sessions/{sid}", h.gatewaySessionRoute(h.deleteSession))
 	r.Get("/spaces/{id}/gateway/config", h.spaceGatewayConfig)
-	r.Put("/spaces/{id}/gateway/config", h.spaceGatewayConfig)
+	r.Put("/spaces/{id}/gateway/config", gated(perm.SpacesManage, h.spaceGatewayConfig))
 	r.Get("/spaces/{id}/approvals", h.spaceApprovalConfig)
 	r.Put("/spaces/{id}/approvals", h.spaceApprovalConfig)
 	r.Get("/agents", h.listAgents)
-	r.Post("/agents", h.createAgent)
+	r.Post("/agents", gated(perm.AgentsManage, h.createAgent))
 	r.Get("/agents/{id}", h.getAgent)
-	r.Patch("/agents/{id}", h.patchAgent)
-	r.Delete("/agents/{id}", h.deleteAgent)
-	r.Post("/agents/{id}/duplicate", h.duplicateAgent)
+	r.Patch("/agents/{id}", gated(perm.AgentsManage, h.patchAgent))
+	r.Delete("/agents/{id}", gated(perm.AgentsManage, h.deleteAgent))
+	r.Post("/agents/{id}/duplicate", gated(perm.AgentsManage, h.duplicateAgent))
 	r.Get("/cloud/search", h.searchSessions)
 	r.Get("/agents/{id}/cloud/sessions", h.listSessions)
 	r.Get("/agents/{id}/gateway/sessions", h.listSessions)
@@ -182,7 +183,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Delete("/agents/{id}/cloud/sessions/{sid}/queue/{messageId}", h.deleteQueue)
 	r.Post("/agents/{id}/cloud/sessions/{sid}/queue/{messageId}/interrupt", h.interruptQueue)
 	r.Get("/agents/{id}/cloud/config", h.cloudConfig)
-	r.Put("/agents/{id}/cloud/config", h.updateCloudConfig)
+	r.Put("/agents/{id}/cloud/config", gated(perm.AgentsManage, h.updateCloudConfig))
 	r.Get("/agents/{id}/cloud/composer", h.composer)
 	r.Get("/agents/{id}/memory", h.memoryOverview)
 	r.Get("/agents/{id}/memory/items", h.listMemory)
@@ -190,7 +191,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Post("/agents/{id}/memory/items", h.createMemory)
 	r.Patch("/agents/{id}/memory/items/{memId}", h.patchMemory)
 	r.Delete("/agents/{id}/memory/items/{memId}", h.deleteMemory)
-	r.Delete("/agents/{id}/memory", h.clearMemory)
+	r.Delete("/agents/{id}/memory", gated(perm.AgentsManage, h.clearMemory))
 	r.Get("/agents/{id}/memory/graph", h.memoryGraph)
 	r.Post("/agents/{id}/memory/edges", h.createMemoryEdge)
 	r.Delete("/agents/{id}/memory/edges/{edgeId}", h.deleteMemoryEdge)
@@ -202,7 +203,7 @@ func (h *handler) registerCore(r chi.Router) {
 	r.Get("/model-upstreams/{id}", h.getUpstream)
 	r.Patch("/model-upstreams/{id}", h.patchUpstream)
 	r.Delete("/model-upstreams/{id}", h.deleteUpstream)
-	r.Post("/model-upstreams/{id}/health", h.healthUpstream)
+	r.Post("/model-upstreams/{id}/health", gated(perm.ModelsManage, h.healthUpstream))
 	r.Get("/model-upstreams/{id}/models", h.modelsForUpstream)
 	r.Post("/model-upstreams/{id}/sync-models", h.syncUpstreamModels)
 	r.Post("/model-upstreams/batch-delete", h.batchDeleteUpstreams)
@@ -234,6 +235,7 @@ func (h *handler) registerCore(r chi.Router) {
 	h.registerACP(r)
 	h.registerSpaceACPAgentMeta(r)
 	h.registerACPLogin(r)
+	h.registerACPSpaceAccount(r)
 	h.registerNetwork(r)
 	h.registerPlatformServices(r)
 	h.registerMisc(r)
@@ -363,11 +365,21 @@ func (h *handler) createAgentAPIKey(ctx context.Context, p httpx.Principal, a Ag
 	}
 	id := h.store.id()
 	name := "agent:" + a.Slug
-	var user any = p.UserID
+	var user, group any = p.UserID, nil
+	scopes := `["*"]`
 	if p.APIKey {
-		user = nil
+		// A key minted by a key gets no wider scopes than its parent, and one
+		// minted by an Agent key stays in that Agent's permission group.
+		user, scopes = nil, p.APIKeyScopes
+		var parent models.APIKey
+		if err := h.deps.Gorm.WithContext(ctx).Select("agent_id,permission_agent_id").Where("id = ? AND tenant_id = ?", p.APIKeyID, p.TenantID).Take(&parent).Error; err != nil {
+			return nil, err
+		}
+		if parentGroup := firstNonEmpty(ptrStrValue(parent.PermissionAgentID), ptrStrValue(parent.AgentID)); parentGroup != "" {
+			group = parentGroup
+		}
 	}
-	e := h.deps.Gorm.WithContext(ctx).Table("api_keys").Create(map[string]any{"id": id, "tenant_id": p.TenantID, "user_id": user, "agent_id": a.ID, "space_id": a.SpaceID, "name": name, "key_prefix": prefix, "key_hash": hex.EncodeToString(sum[:]), "scopes": `["*"]`, "expires_at": nil, "last_used_at": nil, "revoked_at": nil, "created_at": runtimeTimeString(h.store.now())}).Error
+	e := h.deps.Gorm.WithContext(ctx).Table("api_keys").Create(map[string]any{"id": id, "tenant_id": p.TenantID, "user_id": user, "agent_id": a.ID, "space_id": a.SpaceID, "permission_agent_id": group, "name": name, "key_prefix": prefix, "key_hash": hex.EncodeToString(sum[:]), "scopes": scopes, "expires_at": nil, "last_used_at": nil, "revoked_at": nil, "created_at": runtimeTimeString(h.store.now())}).Error
 	if e != nil {
 		return nil, e
 	}
@@ -462,8 +474,8 @@ func (h *handler) patchSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		existing := configMap(current.Config)
-		if !reflect.DeepEqual(existing["approvals"], incoming["approvals"]) && !spaceAdminAllowed(actor) {
-			httpx.Error(w, http.StatusForbidden, "Space approval configuration requires an owner or administrator")
+		if !reflect.DeepEqual(existing["approvals"], incoming["approvals"]) && !interactiveCan(actor, perm.ApprovalsManage) {
+			httpx.PermissionDenied(w, perm.ApprovalsManage)
 			return
 		}
 	}
@@ -481,7 +493,7 @@ func (h *handler) patchSpace(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, h.spaceDTO(r.Context(), actor.TenantID, x))
 }
 func (h *handler) deleteSpace(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.SpacesDelete) {
 		return
 	}
 	p := principal(r)
@@ -837,7 +849,8 @@ func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, e)
 		return
 	}
-	if h.acp != nil {
+	// An unused draft's adapter goes back to the standby pool.
+	if h.acp != nil && !h.acp.reclaimDraft(p.TenantID, sid) {
 		h.acp.cancelDeletedSession(p.TenantID, sid)
 	}
 	httpx.JSON(w, 200, map[string]any{"ok": true})
@@ -1151,7 +1164,7 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		ID         string `gorm:"column:id"`
 		Name       string `gorm:"column:name"`
 		Ref        string `gorm:"column:component_ref"`
-		AgentOwned bool
+		AgentOwned bool   `gorm:"-"` // set after the scan, not a column
 	}
 	var spaceMCPInstances []mcpSummary
 	if e := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT i.id AS id,i.name AS name,i.component_ref AS component_ref FROM component_instances i JOIN agent_bindings b ON b.instance_id=i.id WHERE b.tenant_id=? AND b.space_id=? AND b.agent_id IS NULL AND (i.agent_id IS NULL OR i.agent_id='') AND (i.owner_agent_id IS NULL OR i.owner_agent_id='') AND i.component_type='mcp' AND i.status IN ('ready','running') ORDER BY i.name`, p.TenantID, agent.SpaceID).Scan(&spaceMCPInstances).Error; e != nil {
@@ -1334,7 +1347,7 @@ func (h *handler) listUpstreams(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"upstreams": x})
 }
 func (h *handler) createUpstream(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var in Upstream
@@ -1358,7 +1371,7 @@ func (h *handler) getUpstream(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, redactUpstream(x))
 }
 func (h *handler) deleteUpstream(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	e := h.store.DeleteUpstream(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
@@ -1399,7 +1412,7 @@ func (h *handler) listModelRoutes(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, map[string]any{"routes": routes, "capabilities": []string{"chat", "embedding", "rerank", "image", "video", "evaluation"}})
 }
 func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	var in ModelRoute
@@ -1416,7 +1429,7 @@ func (h *handler) createModelRoute(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 201, x)
 }
 func (h *handler) deleteModelRoute(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	e := h.store.DeleteRoute(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))

@@ -58,6 +58,7 @@ export default function DashboardLayout({
           role: res.role,
           edition: res.edition,
           canUseLocalRunner: res.canUseLocalRunner !== false,
+          permissions: res.permissions,
         };
         setMe(info);
         const completed = res.tenant.onboardingCompleted !== false;

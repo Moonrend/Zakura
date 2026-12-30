@@ -308,6 +308,10 @@ func TestACPSupervisorRetireDuringSharedStart(t *testing.T) {
 	}}
 	m, a, s := acpAuthHarness(t, fake)
 	defer release()
+	// A start that does not finish within the drain's wait is reported busy.
+	wait := acpDrainStopWait
+	acpDrainStopWait = 200 * time.Millisecond
+	t.Cleanup(func() { acpDrainStopWait = wait })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)

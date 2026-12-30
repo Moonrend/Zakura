@@ -14,6 +14,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -491,8 +492,7 @@ func (h *handler) createWorkspaceMigration(w http.ResponseWriter, r *http.Reques
 }
 func (h *handler) createInstanceMigration(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if p.APIKey || p.OAuth || p.IsResourceBound() || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
-		httpx.Error(w, http.StatusForbidden, "migration permission required")
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	instanceID := chi.URLParam(r, "id")

@@ -1,10 +1,14 @@
 // Who sees which settings and server pages. The sidebar renders these; the
 // rules live here so they can be tested without a DOM.
 
+import { hasPermission, isTeamAdminRole, type PermissionKey } from "@/lib/permissions";
+
 export type NavViewer = {
   multiTenant: boolean;
   isPlatformAdmin: boolean;
   role?: string;
+  /** The viewer's team permissions (usePermissions().can). Omitted, role defaults apply. */
+  can?: (key: PermissionKey) => boolean;
 };
 
 export type NavLink = {
@@ -32,26 +36,29 @@ export function navLinkActive(link: NavLink, pathname: string, exact = false) {
   return (link.also ?? []).some((prefix) => under(pathname, prefix));
 }
 
-export function settingsNav({ multiTenant, isPlatformAdmin, role }: NavViewer): NavGroup[] {
-  const managesTeam = role === "owner" || role === "admin";
+export function settingsNav({ multiTenant, isPlatformAdmin, role, can }: NavViewer): NavGroup[] {
+  const managesTeam = isTeamAdminRole(role);
+  const allowed = (key: PermissionKey) => (can ? can(key) : hasPermission(null, key, { role }));
   const team: NavLink[] = [
     { id: "team", href: "/dashboard/settings/team", label: "成员", also: ["/dashboard/people"] },
+    { id: "permissions", href: "/dashboard/settings/permissions", label: "权限" },
   ];
   if (multiTenant) team.push({ id: "teams", href: "/dashboard/settings/teams", label: "我的团队" });
+  // Login and security policy stay with owners and admins.
   if (managesTeam) team.push({ id: "identity", href: "/dashboard/settings/identity", label: "身份认证" });
   team.push(
     { id: "keys", href: "/dashboard/keys", label: "API 密钥" },
     { id: "oauth", href: "/dashboard/settings/oauth-clients", label: "OAuth 客户端" },
     { id: "analytics", href: "/dashboard/tool-calls", label: "调用分析" },
   );
-  if (managesTeam || isPlatformAdmin) {
+  if (allowed("audit.view") || isPlatformAdmin) {
     team.push({ id: "audit", href: "/dashboard/settings/audit", label: "审计日志" });
   }
   if (multiTenant) {
     team.push({
       id: "usage",
       href: "/dashboard/settings/usage",
-      label: managesTeam || isPlatformAdmin ? "成员用量" : "我的用量",
+      label: allowed("usage.view") || isPlatformAdmin ? "成员用量" : "我的用量",
     });
   }
   return [

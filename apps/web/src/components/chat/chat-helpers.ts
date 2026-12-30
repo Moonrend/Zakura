@@ -768,3 +768,19 @@ export function isLikelyAcpImageUpgradeError(
     text,
   );
 }
+
+/**
+ * The executor a new conversation starts with: the Space default when it's
+ * Zakura or an enabled ACP profile; otherwise Zakura, with fallback=true so
+ * the composer can say the default isn't available.
+ */
+export function newConversationRuntime(
+  defaultRuntime: string | null | undefined,
+  enabledProfiles: readonly string[],
+  zakuraId: string,
+): { runtimeId: string; fallback: boolean } {
+  const def = defaultRuntime?.trim() || zakuraId;
+  if (def === zakuraId) return { runtimeId: zakuraId, fallback: false };
+  if (enabledProfiles.includes(def)) return { runtimeId: def, fallback: false };
+  return { runtimeId: zakuraId, fallback: true };
+}

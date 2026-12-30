@@ -5,6 +5,7 @@ import { personName, type Person } from "@/lib/people";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { UserUsagePanel } from "@/components/usage/user-usage-panel";
 import { PageHeader, PageShell } from "@/components/settings-shell";
 
@@ -15,7 +16,8 @@ export default function TenantUserUsagePage() {
   const router = useRouter();
   const saas = me.edition === "saas" || me.multiTenant === true;
 
-  const admin = me.role === "owner" || me.role === "admin" || me.isPlatformAdmin;
+  const { can } = usePermissions();
+  const admin = can("usage.view") || me.isPlatformAdmin === true;
   useEffect(() => {
     if (!saas) router.replace("/dashboard/settings/team");
     else if (!admin) router.replace("/dashboard/settings/usage");

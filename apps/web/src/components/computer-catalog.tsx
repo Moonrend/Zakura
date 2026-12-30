@@ -1,5 +1,6 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Clock, Cloud, Container, Monitor, MoreHorizontal, Plus, Terminal, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -72,6 +73,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Computer | null>(null);
   const base = `/api/spaces/${encodeURIComponent(spaceId)}/computers`;
+  const canManage = usePermissions().can("computers.manage");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -90,7 +92,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   }, [load]);
 
   const attached = items.filter((c) => c.role !== "server" && c.provider !== "server");
-  const add = (
+  const add = canManage && (
     <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => { setEditing(null); setOpen(true); }}>
       添加电脑
     </Button>
@@ -156,6 +158,7 @@ function ComputerRow({
   onEdit: () => void;
 }) {
   const { confirm } = useConfirmDialog();
+  const canManage = usePermissions().can("computers.manage");
   const [removing, setRemoving] = useState(false);
   const note = c.provider === "temporary" || c.provider === "e2b"
     ? `按对话隔离，空闲 ${Math.round(c.idleSeconds / 60)} 分钟回收，最长 ${Math.round(c.maxLifetimeSeconds / 60)} 分钟；到期文件不保留。`
@@ -195,6 +198,7 @@ function ComputerRow({
           provider={c.provider}
         />
       ) : null}
+      {canManage ? (
       <DropdownMenu size="compact">
         <DropdownTrigger
           disabled={removing}
@@ -209,6 +213,7 @@ function ComputerRow({
           <MenuItem index={1} label="移除" destructive onSelect={() => void remove()} />
         </DropdownContent>
       </DropdownMenu>
+      ) : null}
     </SettingsRow>
   );
 }

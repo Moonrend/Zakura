@@ -20,6 +20,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -118,15 +119,15 @@ func (h *handler) registerWorkspace(r chi.Router) {
 	r.Post("/agents/{id}/fs/share", h.createFileShare)
 	r.Delete("/agents/{id}/fs/shares/{shareId}", h.legacyWorkspaceRoute(h.revokeFileShare))
 	r.Get("/agents/{id}/projects", h.listProjects)
-	r.Post("/agents/{id}/projects", h.legacyWorkspaceRoute(h.createProject))
-	r.Patch("/agents/{id}/projects/{slug}", h.legacyWorkspaceRoute(h.patchProject))
-	r.Delete("/agents/{id}/projects/{slug}", h.legacyWorkspaceRoute(h.deleteProject))
+	r.Post("/agents/{id}/projects", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.createProject)))
+	r.Patch("/agents/{id}/projects/{slug}", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.patchProject)))
+	r.Delete("/agents/{id}/projects/{slug}", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.deleteProject)))
 	r.Get("/agents/{id}/projects/{slug}/config", h.getProjectConfig)
-	r.Put("/agents/{id}/projects/{slug}/instructions", h.legacyWorkspaceRoute(h.putProjectInstructions))
-	r.Put("/agents/{id}/projects/{slug}/hooks", h.legacyWorkspaceRoute(h.putProjectHooks))
-	r.Post("/agents/{id}/projects/{slug}/skills", h.legacyWorkspaceRoute(h.putProjectSkill))
-	r.Put("/agents/{id}/projects/{slug}/skills/{name}", h.legacyWorkspaceRoute(h.putProjectSkill))
-	r.Delete("/agents/{id}/projects/{slug}/skills/{name}", h.legacyWorkspaceRoute(h.deleteProjectSkill))
+	r.Put("/agents/{id}/projects/{slug}/instructions", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.putProjectInstructions)))
+	r.Put("/agents/{id}/projects/{slug}/hooks", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.putProjectHooks)))
+	r.Post("/agents/{id}/projects/{slug}/skills", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.putProjectSkill)))
+	r.Put("/agents/{id}/projects/{slug}/skills/{name}", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.putProjectSkill)))
+	r.Delete("/agents/{id}/projects/{slug}/skills/{name}", h.legacyWorkspaceRoute(gated(perm.SpacesManage, h.deleteProjectSkill)))
 	r.Get("/agents/{id}/projects/{slug}/skills/{name}/file", h.getProjectSkillFile)
 	r.Get("/agents/{id}/desktop", h.agentDesktop)
 	r.Post("/agents/{id}/desktop-ticket", h.desktopTicket)
@@ -134,10 +135,10 @@ func (h *handler) registerWorkspace(r chi.Router) {
 	r.Get("/spaces/{id}/graph", h.spaceGraph)
 	r.Get("/agents/{id}/migrations", h.listWorkspaceMigrations)
 	r.Get("/spaces/{id}/migrations", h.spaceWorkspaceRoute(h.listWorkspaceMigrations))
-	r.Post("/spaces/{id}/migrations", h.spaceWorkspaceScope(h.createWorkspaceMigration))
+	r.Post("/spaces/{id}/migrations", h.spaceWorkspaceScope(gated(perm.ComputersManage, h.createWorkspaceMigration)))
 	r.Get("/spaces/{id}/migrations/{jobId}", h.spaceWorkspaceRoute(h.getWorkspaceMigration))
 	r.Get("/spaces/{id}/migrations/{jobId}/events", h.spaceWorkspaceRoute(h.workspaceMigrationEvents))
-	r.Post("/agents/{id}/migrations", h.createWorkspaceMigration)
+	r.Post("/agents/{id}/migrations", gated(perm.ComputersManage, h.createWorkspaceMigration))
 	r.Post("/instances/{id}/migrations", h.createInstanceMigration)
 	r.Get("/migrations/{jobId}", h.getWorkspaceMigration)
 	r.Get("/migrations/{jobId}/events", h.workspaceMigrationEvents)
@@ -920,8 +921,11 @@ func (h *handler) getRuntimeNode(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+	if p.APIKey || p.OAuth {
 		httpx.Error(w, http.StatusForbidden, "node management permission required")
+		return
+	}
+	if !requirePermission(w, r, perm.DevicesManage) {
 		return
 	}
 	var b struct {
@@ -1023,8 +1027,11 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) patchRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if p.APIKey || p.OAuth || (p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin) {
+	if p.APIKey || p.OAuth {
 		httpx.Error(w, http.StatusForbidden, "node management permission required")
+		return
+	}
+	if !requirePermission(w, r, perm.DevicesManage) {
 		return
 	}
 	m, e := decodeMap(r)

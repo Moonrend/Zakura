@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -170,6 +172,7 @@ export default function ModelRoutesPage() {
 }
 
 function ModelRoutesPageInner() {
+  const canManage = usePermissions().can("models.manage");
   const { confirm } = useConfirmDialog();
   const searchParams = useSearchParams();
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
@@ -432,8 +435,8 @@ function ModelRoutesPageInner() {
     <PageShell width="narrow">
       <PageHeader
         title="模型路由"
-        description="把供应商提供的模型按能力登记，请求按权重分配到这些模型。"
-        actions={upstreams.length > 0 ? (
+        description={canManage ? "把供应商提供的模型按能力登记，请求按权重分配到这些模型。" : permissionNeededText("models.manage")}
+        actions={upstreams.length > 0 && canManage ? (
           <>
             {groups.length > 0 ? (
               <Button variant="secondary" loading={refreshingMeta} onClick={() => void refreshMeta()}>
@@ -464,7 +467,7 @@ function ModelRoutesPageInner() {
           <EmptyState
             title="还没有供应商"
             description="添加模型前，先连接一个模型供应商。"
-            action={<Button render={<Link href="/dashboard/models/upstreams" />}>添加供应商</Button>}
+            action={canManage ? <Button render={<Link href="/dashboard/models/upstreams" />}>添加供应商</Button> : undefined}
           />
         </ListGroup>
       ) : groups.length === 0 ? (
@@ -472,7 +475,7 @@ function ModelRoutesPageInner() {
           <EmptyState
             title="还没有模型"
             description="从供应商导入模型，或手动添加一个。"
-            action={<Button leadingIcon={Plus} onClick={openAdd}>添加模型</Button>}
+            action={canManage ? <Button leadingIcon={Plus} onClick={openAdd}>添加模型</Button> : undefined}
           />
         </ListGroup>
       ) : (
@@ -511,9 +514,9 @@ function ModelRoutesPageInner() {
                     title={d.modelName}
                     description={d.nativeModel !== d.modelName ? `${d.providerName}，${d.nativeModel}` : d.providerName}
                     meta={d.weight !== 100 ? `权重 ${d.weight}` : undefined}
-                    aria-haspopup="dialog"
-                    onClick={() => openEdit(d)}
-                    actions={
+                    aria-haspopup={canManage ? "dialog" : undefined}
+                    onClick={canManage ? () => openEdit(d) : undefined}
+                    actions={canManage ? (
                       <RowMenu
                         label={`${d.modelName} 的更多操作`}
                         items={[
@@ -521,7 +524,7 @@ function ModelRoutesPageInner() {
                           { label: "删除", destructive: true, onSelect: () => void remove(d) },
                         ]}
                       />
-                    }
+                    ) : undefined}
                   />
                 ))}
               </ListGroup>

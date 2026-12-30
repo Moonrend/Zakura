@@ -71,22 +71,21 @@ func acpAuthStep(err error) string {
 // Only a structured adapter answer can supply user-visible detail. Admission,
 // transport and snapshot errors may contain internal runner or database data.
 func writeACPAuthFailed(w http.ResponseWriter, operation string, err error) {
-	message := "ACP " + operation + " could not finish. Reconnect to check the account and retry."
+	message := "登录没有完成，请重新连接后检查账号再重试。"
 	switch acpAuthStep(err) {
-	case "authenticate", "logout":
-		message = "ACP " + operation + " failed; retry or choose another sign-in method."
+	case "authenticate":
+		message = "登录失败，请重试或换一种登录方式。"
+	case "logout":
+		message = "退出登录失败，请重试。"
 	case "session/new":
-		message = "ACP sign-in answered, but the session could not reopen. Reconnect to check the account."
+		message = "登录已完成，但会话没能重新打开。请重新连接后检查账号。"
 	}
+	out := map[string]any{"error": message, "code": acpAuthCodeFailed, "retryable": true}
 	var rpc *acpRPCError
 	if errors.As(err, &rpc) {
-		message += " " + rpc.Error()
+		out["detail"] = rpc.Error() // the adapter's own answer
 	}
-	httpx.JSON(w, http.StatusConflict, map[string]any{
-		"error":     message,
-		"code":      acpAuthCodeFailed,
-		"retryable": true,
-	})
+	httpx.JSON(w, http.StatusConflict, out)
 }
 
 // logACPAuthFailure records what hk1 previously dropped: profile, method,
@@ -239,8 +238,10 @@ func (h *handler) finishACPAuthFailure(ctx context.Context, w http.ResponseWrite
 		slog.Warn("ACP authentication lock release failed", "profile", live.profileID, "space", exec.spaceID, "error", acpErrorText(releaseErr.Error()))
 		return false
 	}
-	if lost || errors.Is(err, errACPAuthLockLost) {
-		writeACPAuthError(w, err, "ACP "+operation+" interrupted; reconnect to check the account before retrying")
+	if errors.Is(err, errACPAuthLockLost) {
+		writeACPAuthError(w, err, operation)
+	} else if lost {
+		httpx.JSON(w, http.StatusConflict, map[string]any{"error": acpTextInterrupted, "code": acpAuthCodeInterrupted, "retryable": true})
 	} else {
 		writeACPAuthFailed(w, operation, err)
 	}

@@ -1,6 +1,7 @@
 "use client";
 
 import { discardLegacyAgentErrors } from "./agent-response";
+import { PERMISSION_DENIED_EVENT, permissionDeniedText } from "./permissions";
 import { apiBase, httpEndpoint } from "./transport.mjs";
 
 declare global {
@@ -171,8 +172,12 @@ async function executeRequest<T>(path: string, init?: ApiInit): Promise<T> {
         });
       });
     }
+    const denied = permissionDeniedText(data);
+    if (denied && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(PERMISSION_DENIED_EVENT));
+    }
     throw new ApiError(
-      typeof data.error === "string" ? data.error : `HTTP ${res.status}`,
+      denied ?? (typeof data.error === "string" ? data.error : `HTTP ${res.status}`),
       res.status,
       data,
     );

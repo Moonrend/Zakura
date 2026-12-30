@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { safeConnectionText } from "@/lib/connection-text";
 
 import {
@@ -23,6 +25,7 @@ import {
   type UnifiedMcpConfig,
 } from "@/lib/mcp-config";
 import { subscribePlatformEvents } from "@/lib/platform-events";
+import { channelCountsByPlatform } from "@/lib/remote-channels";
 import {
   CATEGORY_ALLOWED_SCOPES,
   coerceScopeForCategory,
@@ -232,6 +235,7 @@ export function PluginsStudio({
   const searchParams = useSearchParams();
   const { confirm } = useConfirmDialog();
   const me = useMeOptional();
+  const canManagePlugins = usePermissions().can("plugins.manage");
   const tenantName = me?.tenant?.name?.trim() || "团队全局";
 
   const initialFallbackSpace = fixedSpaceId || fallbackSpaceId;
@@ -1207,19 +1211,13 @@ export function PluginsStudio({
     return new Set(list.map((s) => s.name.toLowerCase()));
   }, [scope.kind, globalSkills, spaceSkills, agentSkills]);
 
-  const boundChannelPlatforms = useMemo(() => {
-    const set = new Set<string>();
-    const list =
-      scope.kind === "space"
-        ? spaceChannels
-        : scope.kind === "agent"
-          ? agentChannels
-          : [];
-    for (const b of list) {
-      set.add(b.platform.toLowerCase());
-    }
-    return set;
-  }, [scope.kind, spaceChannels, agentChannels]);
+  const channelCounts = useMemo(
+    () =>
+      channelCountsByPlatform(
+        scope.kind === "space" ? spaceChannels : scope.kind === "agent" ? agentChannels : [],
+      ),
+    [scope.kind, spaceChannels, agentChannels],
+  );
 
   /* ── Unified "All" Marketplace Items (Strictly Filtered by Scope!) ── */
   const unifiedCuratedMcps = useMemo(() => {
@@ -1292,8 +1290,9 @@ export function PluginsStudio({
 
   const categoryIndex = Math.max(0, VISIBLE_CATEGORIES.findIndex((c) => c.id === category));
   const showSearch = category === "all" || category === "skills" || category === "mcp";
-  const pageDescription =
-    scope.kind === "tenant"
+  const pageDescription = !canManagePlugins
+    ? permissionNeededText("plugins.manage")
+    : scope.kind === "tenant"
       ? activeCategoryMeta.tenantSubtitle
       : scope.kind === "space"
         ? activeCategoryMeta.spaceSubtitle
@@ -1368,12 +1367,16 @@ export function PluginsStudio({
                 )}
               </DropdownContent>
             </DropdownMenu>
-            <Tooltip content="插件源设置">
-              <Button variant="ghost" size="icon" aria-label="插件源设置" onClick={() => setSettingsOpen(true)}>
-                <Settings2 />
-              </Button>
-            </Tooltip>
-            <Button leadingIcon={Plus} onClick={() => setCustomAddOpen(true)}>添加插件</Button>
+            {canManagePlugins ? (
+              <>
+                <Tooltip content="插件源设置">
+                  <Button variant="ghost" size="icon" aria-label="插件源设置" onClick={() => setSettingsOpen(true)}>
+                    <Settings2 />
+                  </Button>
+                </Tooltip>
+                <Button leadingIcon={Plus} onClick={() => setCustomAddOpen(true)}>添加插件</Button>
+              </>
+            ) : null}
           </>
         }
       />
@@ -1489,7 +1492,8 @@ export function PluginsStudio({
                       category="connectors"
                       title={plat.name}
                       description={plat.description}
-                      installed={boundChannelPlatforms.has(plat.id.toLowerCase())}
+                      meta={channelCounts.get(plat.id.toLowerCase()) ? `已添加 ${channelCounts.get(plat.id.toLowerCase())} 个` : undefined}
+                      actionLabel="添加"
                       onClick={() => {
                         setPendingChannelTarget({ platform: plat.id });
                         selectCategory("connectors");

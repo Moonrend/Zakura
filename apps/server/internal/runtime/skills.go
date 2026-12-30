@@ -10,6 +10,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -25,23 +26,23 @@ func (h *handler) registerSkills(r chi.Router) {
 	h.registerSpaceSkills(r)
 	r.Get("/skills/stores", h.skillStores)
 	r.Get("/skills/repos", h.listSkillRepos)
-	r.Post("/skills/repos/{owner}/{repo}/sync", h.syncSkillRepo)
-	r.Post("/skills/repos/*", h.syncSkillRepoBySlug)
+	r.Post("/skills/repos/{owner}/{repo}/sync", gated(perm.PluginsManage, h.syncSkillRepo))
+	r.Post("/skills/repos/*", gated(perm.PluginsManage, h.syncSkillRepoBySlug))
 	r.Get("/skills/cache", h.skillCacheStatus)
 	r.Get("/skills/auto-update", h.skillAutoUpdateStatus)
-	r.Post("/skills/check-updates", h.checkSkillUpdates)
+	r.Post("/skills/check-updates", gated(perm.PluginsManage, h.checkSkillUpdates))
 	r.Get("/skills/tokens", h.listSkillTokens)
 	r.Put("/skills/tokens/{provider}", h.putSkillToken)
 	r.Delete("/skills/tokens/{provider}", h.deleteSkillToken)
 	r.Post("/skills/resolve", h.resolveSkill)
 	r.Get("/skills", h.listSkills)
-	r.Post("/skills/install", h.installSkill)
+	r.Post("/skills/install", gated(perm.PluginsManage, h.installSkill))
 	r.Get("/skills/search", h.searchSkillStore)
 	r.Get("/skills/{id}", h.getSkill)
-	r.Patch("/skills/{id}", h.patchSkill)
-	r.Post("/skills/{id}/update", h.updateSkill)
-	r.Delete("/skills/{id}", h.deleteSkill)
-	r.Patch("/skills/{id}/auto-update", h.patchSkillAutoUpdate)
+	r.Patch("/skills/{id}", gated(perm.PluginsManage, h.patchSkill))
+	r.Post("/skills/{id}/update", gated(perm.PluginsManage, h.updateSkill))
+	r.Delete("/skills/{id}", gated(perm.PluginsManage, h.deleteSkill))
+	r.Patch("/skills/{id}/auto-update", gated(perm.PluginsManage, h.patchSkillAutoUpdate))
 	r.Get("/memory-providers/meta", h.memoryProviderMeta)
 	r.Get("/memory-providers", h.listMemoryProviders)
 	r.Post("/memory-providers", h.createMemoryProvider)
@@ -436,8 +437,8 @@ func (h *handler) createMemoryProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+	if !p.Can(perm.PluginsManage) {
+		httpx.PermissionDenied(w, perm.PluginsManage)
 		return
 	}
 	if b.Slug == "" {
@@ -503,8 +504,8 @@ func (h *handler) getMemoryProvider(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) patchMemoryProvider(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+	if !p.Can(perm.PluginsManage) {
+		httpx.PermissionDenied(w, perm.PluginsManage)
 		return
 	}
 	m, e := decodeMap(r)
@@ -574,8 +575,8 @@ func (h *handler) patchMemoryProvider(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) deleteMemoryProvider(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+	if !p.Can(perm.PluginsManage) {
+		httpx.PermissionDenied(w, perm.PluginsManage)
 		return
 	}
 	var bound int64
@@ -605,8 +606,8 @@ func (h *handler) deleteMemoryProvider(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) healthMemoryProvider(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
-	if !p.IsPlatformAdmin && p.Role != "owner" && p.Role != "admin" {
-		httpx.Error(w, http.StatusForbidden, "Admin only")
+	if !p.Can(perm.PluginsManage) {
+		httpx.PermissionDenied(w, perm.PluginsManage)
 		return
 	}
 	var row struct {

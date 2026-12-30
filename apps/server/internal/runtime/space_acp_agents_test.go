@@ -43,6 +43,7 @@ func newACPAgentsHarness(t *testing.T) acpAgentsHarness {
 	}
 	user := acpMCPUser(t, h)
 	user.Role = "member"
+	user = httpx.WithLoadedPermissions(ctx, h.deps, user)
 	sess, err := h.store.CreateSession(ctx, "tenant", user.UserID, agent.ID, Session{Kind: "chat"})
 	if err != nil {
 		t.Fatal(err)

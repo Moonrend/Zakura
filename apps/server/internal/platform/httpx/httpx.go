@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/appdeps"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -35,6 +36,129 @@ type Principal struct {
 	OAuth           bool      `json:"-"`
 	OAuthScope      string    `json:"-"`
 	OAuthExpiresAt  time.Time `json:"-"`
+	// Permissions is loaded with the membership role: for API keys from the
+	// creating user, for OAuth from the signing user. Principals built in code
+	// without LoadPermissions have none.
+	Permissions perm.Set `json:"-"`
+}
+
+// Can reports whether the principal holds a tenant permission (perm package).
+// Owners, admins and platform admins hold every permission; API keys hold
+// what their creator holds (Permissions), never the key's own role.
+func (p Principal) Can(key string) bool {
+	if !p.APIKey && perm.AllRoles(p.Role, p.IsPlatformAdmin) {
+		return perm.Known(key)
+	}
+	return p.Permissions.Has(key)
+}
+
+// PermissionDenied writes the 403 answer for a missing tenant permission.
+func PermissionDenied(w http.ResponseWriter, key string) {
+	label := key
+	if d, ok := perm.Lookup(key); ok {
+		label = d.Label
+	}
+	JSON(w, http.StatusForbidden, map[string]any{"code": "permission_denied", "permission": key, "error": PermissionDeniedMessage(label)})
+}
+
+// PermissionDeniedMessage is the user-facing text for a missing permission.
+func PermissionDeniedMessage(label string) string {
+	return "你没有「" + label + "」权限，请联系管理员。"
+}
+
+// RequirePermission is the route-level form of Principal.Can.
+func RequirePermission(key string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := PrincipalFrom(r.Context())
+			if !ok {
+				Error(w, 401, "unauthorized")
+				return
+			}
+			if !p.Can(key) {
+				PermissionDenied(w, key)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// LoadPermissions returns a user's role and effective permissions in a tenant.
+// Inactive users, memberships or tenants get no permissions.
+func LoadPermissions(ctx context.Context, deps *appdeps.Dependencies, tenantID, userID string) (string, perm.Set, error) {
+	var role, defaults, overrides string
+	var admin bool
+	err := deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT m.role,u.is_platform_admin,t.member_permissions_json,m.permission_overrides_json
+		FROM tenant_memberships m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id
+		WHERE m.tenant_id=? AND m.user_id=? AND m.status='active' AND u.status='active' AND t.status='active'`), tenantID, userID).Scan(&role, &admin, &defaults, &overrides)
+	if err != nil {
+		return "", 0, err
+	}
+	return role, perm.Effective(role, admin, defaults, overrides), nil
+}
+
+// WithLoadedPermissions fills Permissions for a principal built in code (tool
+// runs, background delivery) from its acting user. Without a user it has none.
+func WithLoadedPermissions(ctx context.Context, deps *appdeps.Dependencies, p Principal) Principal {
+	p.Permissions = 0
+	if p.UserID == "" || p.TenantID == "" {
+		return p
+	}
+	if _, set, err := LoadPermissions(ctx, deps, p.TenantID, p.UserID); err == nil {
+		p.Permissions = set
+	}
+	return p
+}
+
+// APIKeyPermissions loads what an API key may do now (apiKeyGrant). Scopes
+// are checked separately.
+func APIKeyPermissions(ctx context.Context, deps *appdeps.Dependencies, tenantID, keyID string) perm.Set {
+	var g apiKeyGrant
+	err := deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT `+apiKeyGrantColumns+` `+apiKeyGrantJoins+` WHERE k.id=? AND k.tenant_id=?`), keyID, tenantID).Scan(g.dest()...)
+	if err != nil {
+		return 0
+	}
+	return g.permissions()
+}
+
+// An API key acts in one of two permission groups. A key bound to an Agent
+// (or minted by one: permission_agent_id) acts in that Agent's group: the
+// team's Agent defaults plus the Agent's overrides, never its creator's.
+// Any other key holds what its creator holds now; keys without a recorded
+// creator act with the member defaults, keys of a removed or suspended
+// creator hold nothing.
+const apiKeyGrantColumns = `COALESCE(k.user_id,''),COALESCE(NULLIF(k.permission_agent_id,''),NULLIF(k.agent_id,''),''),t.member_permissions_json,t.agent_permissions_json,m.role,m.status,m.permission_overrides_json,u.status,u.is_platform_admin,ag.id,ag.permission_overrides_json`
+
+const apiKeyGrantJoins = `FROM api_keys k JOIN tenants t ON t.id=k.tenant_id
+	LEFT JOIN tenant_memberships m ON m.tenant_id=k.tenant_id AND m.user_id=k.user_id
+	LEFT JOIN users u ON u.id=k.user_id
+	LEFT JOIN agents ag ON ag.tenant_id=k.tenant_id AND ag.id=COALESCE(NULLIF(k.permission_agent_id,''),NULLIF(k.agent_id,''))`
+
+type apiKeyGrant struct {
+	creator, group, memberDefaults, agentDefaults                   string
+	role, membershipStatus, overrides, userStatus, agent, agentRule sql.NullString
+	admin                                                           sql.NullBool
+}
+
+func (g *apiKeyGrant) dest() []any {
+	return []any{&g.creator, &g.group, &g.memberDefaults, &g.agentDefaults, &g.role, &g.membershipStatus, &g.overrides, &g.userStatus, &g.admin, &g.agent, &g.agentRule}
+}
+
+func (g apiKeyGrant) permissions() perm.Set {
+	if g.group != "" {
+		if !g.agent.Valid {
+			return 0
+		}
+		return perm.EffectiveAgent(g.agentDefaults, g.agentRule.String)
+	}
+	if g.creator == "" {
+		return perm.MemberDefaults(g.memberDefaults)
+	}
+	if g.membershipStatus.String != "active" || g.userStatus.String != "active" {
+		return 0
+	}
+	return perm.Effective(g.role.String, g.admin.Bool, g.memberDefaults, g.overrides.String)
 }
 
 func (p Principal) IsResourceBound() bool {
@@ -198,10 +322,14 @@ func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (
 	if strings.HasPrefix(raw, "zak_") || strings.HasPrefix(raw, "zk_") {
 		h := sha256.Sum256([]byte(raw))
 		p := Principal{UserID: "api-key", Role: "api_key", APIKey: true}
-		err := deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT k.id,k.tenant_id,k.name,COALESCE(k.agent_id,''),k.scopes,COALESCE(k.space_id,'') FROM api_keys k JOIN tenants t ON t.id=k.tenant_id WHERE k.key_hash=? AND k.revoked_at IS NULL AND t.status='active' AND (k.expires_at IS NULL OR k.expires_at>?)`), hex.EncodeToString(h[:]), deps.Clock().UTC().Format(time.RFC3339Nano)).Scan(&p.APIKeyID, &p.TenantID, &p.Email, &p.AgentID, &p.APIKeyScopes, &p.SpaceID)
+		var g apiKeyGrant
+		err := deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT k.id,k.tenant_id,k.name,COALESCE(k.agent_id,''),k.scopes,COALESCE(k.space_id,''),`+apiKeyGrantColumns+`
+			`+apiKeyGrantJoins+`
+			WHERE k.key_hash=? AND k.revoked_at IS NULL AND t.status='active' AND (k.expires_at IS NULL OR k.expires_at>?)`), hex.EncodeToString(h[:]), deps.Clock().UTC().Format(time.RFC3339Nano)).Scan(append([]any{&p.APIKeyID, &p.TenantID, &p.Email, &p.AgentID, &p.APIKeyScopes, &p.SpaceID}, g.dest()...)...)
 		if err != nil {
 			return Principal{}, err
 		}
+		p.Permissions = g.permissions()
 		_, _ = deps.DB.ExecContext(ctx, deps.Rebind(`UPDATE api_keys SET last_used_at=? WHERE id=?`), deps.Clock().UTC().Format(time.RFC3339Nano), p.APIKeyID)
 		return p, nil
 	}
@@ -229,14 +357,14 @@ func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (
 		return Principal{}, errors.New("missing claims")
 	}
 	h := sha256.Sum256([]byte(raw))
-	var dbUser, dbTenant, userStatus, tenantStatus, membershipStatus, dbRole, dbEmail string
+	var dbUser, dbTenant, userStatus, tenantStatus, membershipStatus, dbRole, dbEmail, defaults, overrides string
 	var dbAdmin bool
-	err = deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT s.user_id,s.tenant_id,u.status,t.status,m.status,m.role,u.email,u.is_platform_admin
+	err = deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT s.user_id,s.tenant_id,u.status,t.status,m.status,m.role,u.email,u.is_platform_admin,t.member_permissions_json,m.permission_overrides_json
 		FROM user_sessions s
 		JOIN users u ON u.id=s.user_id
 		JOIN tenants t ON t.id=s.tenant_id
 		JOIN tenant_memberships m ON m.tenant_id=s.tenant_id AND m.user_id=s.user_id
-		WHERE s.id=? AND (s.token_hash=? OR s.token_hash IS NULL) AND s.revoked_at IS NULL AND s.expires_at>?`), p.SessionID, hex.EncodeToString(h[:]), deps.Clock().UTC().Format(time.RFC3339Nano)).Scan(&dbUser, &dbTenant, &userStatus, &tenantStatus, &membershipStatus, &dbRole, &dbEmail, &dbAdmin)
+		WHERE s.id=? AND (s.token_hash=? OR s.token_hash IS NULL) AND s.revoked_at IS NULL AND s.expires_at>?`), p.SessionID, hex.EncodeToString(h[:]), deps.Clock().UTC().Format(time.RFC3339Nano)).Scan(&dbUser, &dbTenant, &userStatus, &tenantStatus, &membershipStatus, &dbRole, &dbEmail, &dbAdmin, &defaults, &overrides)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Principal{}, errors.New("revoked session")
@@ -249,6 +377,7 @@ func authenticate(ctx context.Context, deps *appdeps.Dependencies, raw string) (
 	p.IsPlatformAdmin = dbAdmin
 	p.Role = dbRole
 	p.Email = dbEmail
+	p.Permissions = perm.Effective(dbRole, dbAdmin, defaults, overrides)
 	return p, nil
 }
 
@@ -308,13 +437,14 @@ func AuthenticateOAuthAccess(ctx context.Context, deps *appdeps.Dependencies, ra
 		}
 	}
 	p.SpaceID, p.AgentID = binding.SpaceID, binding.AgentID
-	var userStatus, tenantStatus, membershipStatus string
-	err = deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT u.email,u.is_platform_admin,u.status,t.status,m.role,m.status
+	var userStatus, tenantStatus, membershipStatus, defaults, overrides string
+	err = deps.DB.QueryRowContext(ctx, deps.Rebind(`SELECT u.email,u.is_platform_admin,u.status,t.status,m.role,m.status,t.member_permissions_json,m.permission_overrides_json
 		FROM users u JOIN tenant_memberships m ON m.user_id=u.id AND m.tenant_id=? JOIN tenants t ON t.id=m.tenant_id WHERE u.id=?`), p.TenantID, p.UserID).
-		Scan(&p.Email, &p.IsPlatformAdmin, &userStatus, &tenantStatus, &p.Role, &membershipStatus)
+		Scan(&p.Email, &p.IsPlatformAdmin, &userStatus, &tenantStatus, &p.Role, &membershipStatus, &defaults, &overrides)
 	if err != nil || userStatus != "active" || tenantStatus != "active" || membershipStatus != "active" {
 		return Principal{}, errors.New("inactive OAuth principal")
 	}
+	p.Permissions = perm.Effective(p.Role, p.IsPlatformAdmin, defaults, overrides)
 	return p, nil
 }
 

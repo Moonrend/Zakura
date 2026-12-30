@@ -12,6 +12,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"gorm.io/gorm"
 )
 
@@ -119,10 +120,12 @@ func (h *handler) runSpaceBots(ctx context.Context, tenant, id, session string, 
 		if err != nil {
 			return nil, err
 		}
-		var allowed int
-		err = h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM tenant_memberships WHERE tenant_id=? AND user_id=? AND status='active' AND role IN ('admin','owner')`), tenant, actor.UserID).Scan(&allowed)
+		_, set, err := httpx.LoadPermissions(ctx, h.deps, tenant, actor.UserID)
 		if err != nil || actor.AgentID != "" {
 			return nil, errors.New("bot management requires a Space administrator")
+		}
+		if !set.Has(perm.AgentsManage) {
+			return nil, errors.New(httpx.PermissionDeniedMessage("管理 Agent"))
 		}
 		name := strings.TrimSpace(input.Name)
 		if name == "" || len([]rune(name)) > 100 {
@@ -186,8 +189,11 @@ func (h *handler) createSpaceBot(ctx context.Context, tenant, space, name, instr
 
 func (h *handler) createBotGroup(w http.ResponseWriter, r *http.Request) {
 	actor := principal(r)
-	if actor.APIKey || actor.AgentID != "" || (actor.Role != "owner" && actor.Role != "admin") {
+	if actor.APIKey || actor.AgentID != "" {
 		httpx.Error(w, 403, "administrator required")
+		return
+	}
+	if !requirePermission(w, r, perm.AgentsManage) {
 		return
 	}
 	var input struct {

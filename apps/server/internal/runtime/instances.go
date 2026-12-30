@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -35,21 +36,21 @@ type Instance struct {
 
 func (h *handler) registerInstances(r chi.Router) {
 	r.Get("/instances", h.listInstances)
-	r.Post("/instances", h.createInstance)
+	r.Post("/instances", gated(perm.PluginsManage, h.createInstance))
 	r.Get("/instances/{id}", h.getInstanceHTTP)
-	r.Patch("/instances/{id}", h.patchInstance)
-	r.Delete("/instances/{id}", h.deleteInstance)
-	r.Post("/instances/{id}/start", h.startInstance)
-	r.Post("/instances/{id}/stop", h.stopInstance)
-	r.Post("/instances/{id}/rebuild", h.rebuildInstance)
+	r.Patch("/instances/{id}", gated(perm.PluginsManage, h.patchInstance))
+	r.Delete("/instances/{id}", gated(perm.PluginsManage, h.deleteInstance))
+	r.Post("/instances/{id}/start", gated(perm.PluginsManage, h.startInstance))
+	r.Post("/instances/{id}/stop", gated(perm.PluginsManage, h.stopInstance))
+	r.Post("/instances/{id}/rebuild", gated(perm.PluginsManage, h.rebuildInstance))
 	r.Get("/instances/{id}/runtime", h.instanceRuntime)
 	r.Get("/instances/reconcile", h.reconcileInstances)
-	r.Post("/instances/reconcile", h.reconcileInstances)
+	r.Post("/instances/reconcile", gated(perm.PluginsManage, h.reconcileInstances))
 	r.Get("/spaces/{id}/bindings", h.listSpaceBindings)
-	r.Post("/spaces/{id}/bindings", h.createSpaceBinding)
-	r.Delete("/spaces/{id}/bindings/{instanceId}", h.deleteSpaceBinding)
+	r.Post("/spaces/{id}/bindings", gated(perm.PluginsManage, h.createSpaceBinding))
+	r.Delete("/spaces/{id}/bindings/{instanceId}", gated(perm.PluginsManage, h.deleteSpaceBinding))
 	r.Get("/spaces/{id}/providers", h.spaceProviders)
-	r.Put("/spaces/{id}/providers", h.putSpaceProviders)
+	r.Put("/spaces/{id}/providers", gated(perm.PluginsManage, h.putSpaceProviders))
 	r.Post("/agents/{id}/start", h.startAgent)
 	r.Post("/agents/{id}/stop", h.stopAgent)
 	r.Get("/agents/{id}/progress", h.agentProgress)
@@ -101,7 +102,7 @@ func canManageRuntimeLifecycle(p httpx.Principal) bool {
 	if p.APIKey || p.IsResourceBound() {
 		return false
 	}
-	return p.Role == "owner" || p.Role == "admin" || p.IsPlatformAdmin
+	return p.Can(perm.ComputersManage)
 }
 
 func (h *handler) mcpCredentialStatus(inst mcpInstance) map[string]any {
@@ -1256,7 +1257,11 @@ func (h *handler) putSpaceProviders(w http.ResponseWriter, r *http.Request) {
 func (h *handler) startAgent(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	if !canManageRuntimeLifecycle(p) {
-		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		if p.APIKey || p.IsResourceBound() {
+			httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		} else {
+			httpx.PermissionDenied(w, perm.ComputersManage)
+		}
 		return
 	}
 	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
@@ -1290,7 +1295,11 @@ func (h *handler) failWorkspaceStart(ctx context.Context, tenant, spaceID string
 func (h *handler) stopAgent(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	if !canManageRuntimeLifecycle(p) {
-		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		if p.APIKey || p.IsResourceBound() {
+			httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		} else {
+			httpx.PermissionDenied(w, perm.ComputersManage)
+		}
 		return
 	}
 	agent, err := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
@@ -1557,7 +1566,11 @@ func (h *handler) allocateContainer(w http.ResponseWriter, r *http.Request) {
 func (h *handler) stopContainer(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	if !canManageRuntimeLifecycle(p) {
-		httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		if p.APIKey || p.IsResourceBound() {
+			httpx.Error(w, http.StatusForbidden, "computer management permission required")
+		} else {
+			httpx.PermissionDenied(w, perm.ComputersManage)
+		}
 		return
 	}
 	var row struct {

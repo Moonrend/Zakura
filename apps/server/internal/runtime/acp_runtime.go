@@ -37,6 +37,9 @@ type acpRuntimeManager struct {
 	drains      map[acpProfileKey]bool
 	stopped     bool
 	mcpGrants   map[string]*acpMCPGrant
+	standby     *acpStandbyPool
+	startedMs   int64           // process start: older uncertain intents belong to earlier instances
+	reconciling map[string]bool // tenant\x00space -> a background cleanup reconcile runs
 }
 
 type acpRuntimeStart struct {
@@ -153,6 +156,9 @@ type acpLiveRuntime struct {
 	urlElicitations              map[string]string         // elicitationId -> request id of a URL card
 	subagents                    map[string]*acpSubagent   // announced child sessions
 	projectSwitching             atomic.Bool               // detached by a project switch; ensure waits for close
+	standby                      atomic.Bool               // preloaded for the Space default, not bound to a conversation
+	adopted                      atomic.Bool               // a conversation adopted this runtime from the standby pool
+	prompted                     atomic.Bool               // at least one prompt was sent (a draft is never prompted)
 	pendingSwitch                *acpProjectSwitch         // first prompt carries the transcript excerpt
 	agentMessageID               string                    // last ContentChunk messageId of the agent's reply
 	plans                        map[string]bool           // identified plans shown by acp_plan (plan_update)
@@ -178,6 +184,13 @@ type acpLiveRuntime struct {
 
 func newACPRuntimeManager(h *handler) *acpRuntimeManager {
 	m := &acpRuntimeManager{h: h, warm: newACPWarmPool(), runtimes: map[string]*acpLiveRuntime{}, starting: map[string]*acpRuntimeStart{}}
+	if h.store != nil {
+		m.startedMs = h.store.now().UnixMilli()
+	}
+	if h.hub != nil {
+		// Sweep orphaned standbys and preload the Spaces of each connected node.
+		h.hub.onInstalled(func(s *runnerSession) { m.standbys().runnerConnected(s) })
+	}
 	go func() {
 		<-h.deps.RunContext().Done()
 		m.closeAll()
@@ -194,7 +207,11 @@ func (m *acpRuntimeManager) closeAll() {
 		items = append(items, rt)
 	}
 	m.runtimes = map[string]*acpLiveRuntime{}
+	pool := m.standby
 	m.mu.Unlock()
+	if pool != nil {
+		pool.closeAll()
+	}
 	m.warm.drain("")
 	for _, rt := range items {
 		rt.close(errors.New("server shutting down"))
@@ -373,7 +390,11 @@ func (m *acpRuntimeManager) ensure(ctx context.Context, tenantID, agentID, sid s
 			_, _ = m.finishStart(key, inFlight, nil, err)
 			return
 		}
-		rt, err := m.startTracked(startCtx, tenantID, agentID, sid, origin.ProfileID, origin.ACPSessionID, sess, profile, inFlight)
+		// A preloaded standby for this profile and mount skips process start.
+		rt, err := m.adoptStandby(startCtx, tenantID, agentID, sid, origin.ProfileID, origin.ACPSessionID, sess, profile)
+		if rt == nil && err == nil {
+			rt, err = m.startTracked(startCtx, tenantID, agentID, sid, origin.ProfileID, origin.ACPSessionID, sess, profile, inFlight)
+		}
 		if err != nil && rt != nil {
 			// Final lease release can fail after initialization. Never cache that
 			// adapter as ready while its startup is quarantined.
@@ -650,7 +671,12 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	defer lease.release()
 	ctx = context.WithValue(ctx, workspaceRequestTargetKey{}, lease.Space)
-	exec, acpErr := resolveACPHost(ctx, m.h, tenantID, agentID, sid)
+	standbyStart := ctx.Value(acpStandbyStartKey{}) != nil
+	hostSession := sid
+	if standbyStart {
+		hostSession = "" // no conversation row yet
+	}
+	exec, acpErr := resolveACPHost(ctx, m.h, tenantID, agentID, hostSession)
 	if acpErr != nil {
 		return nil, acpErr
 	}
@@ -693,8 +719,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		if err != nil {
 			return nil, err
 		}
-		if err := m.h.pinACPSessionWorkspace(ctx, lease, agentID, sid, exec); err != nil {
-			return nil, err
+		// A standby has no conversation yet; adoption pins it.
+		if !standbyStart {
+			if err := m.h.pinACPSessionWorkspace(ctx, lease, agentID, sid, exec); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Overlap only read-only probes. Pulls and all other effects require both claims.
@@ -806,7 +835,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		} else if project != "" {
 			unconfined = acpUnconfinedRunner
 		}
-		if eligibility.enabled && image == acpAdapterImage("codex", "") {
+		if eligibility.enabled && image == acpAdapterImage("codex", "") && !standbyStart {
 			shell = m.warm.candidate(ctx, remote, exec, lease.Space, agent, sess, setup, imageID, workingDir, env, eligibility.files, subpaths...)
 		}
 		startMethod, writeMethod, closeMethod = "docker.attach", "docker.exec.write", "docker.exec.close"
@@ -1013,6 +1042,15 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.mu.Unlock()
 	// Lets the composer show "needs login" before the first prompt.
 	rt.refreshAuthStatus(initCtx)
+	if standbyStart {
+		// Ready for session/new: adoption binds the conversation, MCP grant,
+		// actor and system prompt (see adoptStandby).
+		rt.standby.Store(true)
+		rt.mu.Lock()
+		rt.state["state"] = "standby"
+		rt.mu.Unlock()
+		return rt, nil
+	}
 	if err := rt.openSession(initCtx); err != nil {
 		if !acpAuthRequired(err) {
 			setRemoteEffect(rt.close(err) != nil)
@@ -1305,6 +1343,11 @@ func (rt *acpLiveRuntime) logout(ctx context.Context) error {
 	rt.revokeMCPGrant()
 	if err := rt.call(ctx, "logout", map[string]any{}, nil); err != nil {
 		return &acpAuthStepError{Step: "logout", Err: err}
+	}
+	// The login belongs to the Space: clear it for every member. This process
+	// keeps its directory (the CLI just cleared it) for an immediate re-login.
+	if err := rt.manager.h.clearSpaceACPLogin(ctx, rt.homeBinding, false); err != nil {
+		return err
 	}
 	rt.mu.Lock()
 	rt.acpSessionID = ""
@@ -1902,6 +1945,9 @@ func (rt *acpLiveRuntime) snapshot() map[string]any {
 }
 
 func (rt *acpLiveRuntime) persistSnapshot(ctx context.Context) error {
+	if rt.standby.Load() {
+		return nil // no conversation to write to yet
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	rt.snapshotMu.Lock()
@@ -2246,6 +2292,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	}
 	sessionID := rt.acpSessionID
 	rt.currentRunID = runID
+	rt.prompted.Store(true)
 	rt.turnDone = ctx.Done()
 	rt.firstUpdate = acpPhase(ctx, "prompt.first_update")
 	rt.assistant.Reset()
@@ -2372,6 +2419,8 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	return err
 }
 
+const acpContainerRemoveTimeout = 20 * time.Second
+
 func (rt *acpLiveRuntime) close(reason error) error {
 	rt.closeOne.Do(func() {
 		rt.retiring.Store(true)
@@ -2439,9 +2488,13 @@ func (rt *acpLiveRuntime) close(reason error) error {
 		}
 		if rt.containerID != "" {
 			parked := allowWarm && rt.shell != nil && rt.closeErr == nil && rt.manager.warm.park(ctx, rt.shell)
-			if !parked && cleanupWorkspaceContainer(ctx, rt.runner, rt.remote, rt.containerID) != nil {
+			// The runner removes one workspace container at a time (about 1.3 s
+			// each with docker stop); parallel closes queue behind each other.
+			removeCtx, removeCancel := context.WithTimeout(cleanupCtx, acpContainerRemoveTimeout)
+			if !parked && cleanupWorkspaceContainer(removeCtx, rt.runner, rt.remote, rt.containerID) != nil {
 				rt.closeErr = errACPCleanupUnconfirmed
 			}
+			removeCancel()
 		}
 		if rt.closeErr != nil {
 			rt.mu.Lock()

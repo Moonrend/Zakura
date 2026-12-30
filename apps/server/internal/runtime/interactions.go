@@ -247,7 +247,12 @@ func (s *Store) ExpireInteractions(ctx context.Context) (int64, error) {
 	if a.Error != nil {
 		return 0, a.Error
 	}
-	var approvals []struct{ ID, TenantID, AgentID, SessionID string }
+	var approvals []struct {
+		ID        string `gorm:"column:id"`
+		TenantID  string `gorm:"column:tenant_id"`
+		AgentID   string `gorm:"column:agent_id"`
+		SessionID string `gorm:"column:session_id"`
+	}
 	if err := s.deps.Gorm.WithContext(ctx).Table("agent_tool_approvals").Select("id,tenant_id,agent_id,session_id").Where("status='pending' AND expires_at IS NOT NULL AND expires_at<=?", runtimeTimeString(now)).Find(&approvals).Error; err != nil {
 		return 0, err
 	}

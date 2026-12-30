@@ -1,5 +1,7 @@
 "use client";
 
+import { usePermissions } from "@/hooks/use-permissions";
+import { permissionNeededText } from "@/lib/permissions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -34,6 +36,7 @@ const phaseText: Record<string, string> = { queued: "准备迁移", preflight: "
 const activeMigration = (migration: Migration | null) => !!migration && !["completed", "succeeded", "failed", "cancelled"].includes(migration.status);
 
 export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string; onChanged?: () => Promise<void> }) {
+  const canManage = usePermissions().can("computers.manage");
   const base = `/api/spaces/${encodeURIComponent(spaceId)}`;
   const [loading, setLoading] = useState(false);
   const [reload, setReload] = useState(0);
@@ -169,7 +172,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
     <SettingsSection
       id="workspace"
       title="主工作区"
-      description="未指定电脑的对话都在这里运行，默认文件系统、ACP 与技能也在这里。"
+      description={canManage ? "未指定电脑的对话都在这里运行，默认文件系统、ACP 与技能也在这里。" : `未指定电脑的对话都在这里运行。${permissionNeededText("computers.manage")}`}
       action={state ? <Button variant="ghost" size="compact" disabled={busy || loading} onClick={() => void load().catch(err => setError(String(err)))}>刷新</Button> : null}
     >
       {!state ? (
@@ -189,13 +192,13 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
         <>
           <SettingsRow label={statusLabel} description={nodeIssue ? `${nodeName}，${nodeIssue}` : nodeName}>
             {!state.workspaceInstance ? (
-              <Button variant="ghost" size="compact" disabled={busy || pending || loading} onClick={() => { setError(""); setMigrating(true); }}>迁移节点</Button>
+              <Button variant="ghost" size="compact" disabled={busy || pending || loading || !canManage} onClick={() => { setError(""); setMigrating(true); }}>迁移节点</Button>
             ) : null}
             <Button
               variant="secondary"
               size="compact"
               loading={busy && !deletion && !migrating}
-              disabled={pending || loading}
+              disabled={pending || loading || !canManage}
               onClick={() => void action(running ? "stop" : "start")}
             >
               {running ? "停止" : state.space.workspaceStatus === "error" ? "重试" : "启动"}
@@ -293,7 +296,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
             {!online.length ? (
               <Button variant="secondary" render={<Link href="/dashboard/runners" />}>连接节点</Button>
             ) : (
-              <Button loading={busy} disabled={!canCreate || pending} onClick={() => void action("create")}>创建工作区</Button>
+              <Button loading={busy} disabled={!canCreate || pending || !canManage} onClick={() => void action("create")}>创建工作区</Button>
             )}
           </div>
         </>
@@ -304,7 +307,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
           <Button
             variant="destructive"
             size="compact"
-            disabled={busy || loading || activeMigration(migration)}
+            disabled={busy || loading || activeMigration(migration) || !canManage}
             onClick={() => {
               setDeleteDisk(false); setError("");
               setDeletion({ instanceId: deletionTarget, requestId: crypto.randomUUID(), legacy: Boolean(state?.legacyDeletionTarget), base });

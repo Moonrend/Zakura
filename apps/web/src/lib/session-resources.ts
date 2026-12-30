@@ -1,3 +1,5 @@
+import { permissionDeniedText } from "@/lib/permissions";
+
 // What a conversation's computer and model problems mean to the user, kept
 // apart from React so the mapping can be tested. The server sends stable codes
 // (see apps/server/internal/computers/errors.go and
@@ -94,6 +96,9 @@ export function apiErrorRuntime<T>(error: unknown): T | null {
  * caller's fallback sentence, never the server's English text.
  */
 export function computerErrorMessage(error: unknown, fallback: string): string {
+  // Permission refusals carry a sentence written for the user; show it.
+  const denied = permissionDeniedText((error as ErrorWithBody | null)?.body as Record<string, unknown> | undefined);
+  if (denied) return denied;
   const code = apiErrorCode(error);
   if (code in computerMessages) return computerMessages[code as ComputerErrorCode];
   const status = (error as ErrorWithBody | null)?.status;

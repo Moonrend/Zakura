@@ -16,6 +16,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -85,20 +86,20 @@ func (h *handler) registerSpaceSkills(r chi.Router) {
 	r.Get("/spaces/{spaceId}/skills/repos", h.listSkillRepos)
 	r.Get("/spaces/{spaceId}/skills/search", h.searchSkillStore)
 	r.Post("/spaces/{spaceId}/skills/resolve", h.resolveSkill)
-	r.Post("/spaces/{spaceId}/skills/install", h.installSkill)
-	r.Post("/spaces/{spaceId}/skills/register", h.registerSpaceSkill)
+	r.Post("/spaces/{spaceId}/skills/install", gated(perm.PluginsManage, h.installSkill))
+	r.Post("/spaces/{spaceId}/skills/register", gated(perm.PluginsManage, h.registerSpaceSkill))
 	r.Get("/spaces/{spaceId}/skills/{skillId}", h.getSpaceSkill)
-	r.Patch("/spaces/{spaceId}/skills/{skillId}", h.patchSpaceSkill)
-	r.Post("/spaces/{spaceId}/skills/{skillId}/update", h.updateSpaceSkill)
-	r.Patch("/spaces/{spaceId}/skills/{skillId}/auto-update", h.patchSpaceSkillAutoUpdate)
-	r.Delete("/spaces/{spaceId}/skills/{skillId}", h.deleteSpaceSkill)
+	r.Patch("/spaces/{spaceId}/skills/{skillId}", gated(perm.PluginsManage, h.patchSpaceSkill))
+	r.Post("/spaces/{spaceId}/skills/{skillId}/update", gated(perm.PluginsManage, h.updateSpaceSkill))
+	r.Patch("/spaces/{spaceId}/skills/{skillId}/auto-update", gated(perm.PluginsManage, h.patchSpaceSkillAutoUpdate))
+	r.Delete("/spaces/{spaceId}/skills/{skillId}", gated(perm.PluginsManage, h.deleteSpaceSkill))
 	r.Get("/spaces/{spaceId}/skills/{skillId}/file", h.getSpaceSkillFile)
 
 	r.Get("/agents/{agentId}/skills", h.listAgentSkills)
-	r.Post("/agents/{agentId}/skills/install", h.installSkill)
+	r.Post("/agents/{agentId}/skills/install", gated(perm.PluginsManage, h.installSkill))
 	r.Get("/agents/{agentId}/skills/{skillId}", h.getAgentSkill)
-	r.Patch("/agents/{agentId}/skills/{skillId}", h.patchAgentSkill)
-	r.Delete("/agents/{agentId}/skills/{skillId}", h.deleteAgentSkill)
+	r.Patch("/agents/{agentId}/skills/{skillId}", gated(perm.PluginsManage, h.patchAgentSkill))
+	r.Delete("/agents/{agentId}/skills/{skillId}", gated(perm.PluginsManage, h.deleteAgentSkill))
 	r.Get("/agents/{agentId}/skills/{skillId}/file", h.getAgentSkillFile)
 }
 func (h *handler) authorizeSkillSpace(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -438,8 +439,8 @@ func (h *handler) patchSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	now := runtimeTimeString(h.store.now())
 	if scope == "tenant" {
-		if b.AutoUpdate != nil && !spaceAdminAllowed(principal(r)) {
-			httpx.Error(w, http.StatusForbidden, "modifying tenant skill autoUpdate requires an owner or administrator")
+		if b.AutoUpdate != nil && !interactiveCan(principal(r), perm.PluginsManage) {
+			httpx.PermissionDenied(w, perm.PluginsManage)
 			return
 		}
 		if b.Enabled != nil {
@@ -506,8 +507,8 @@ func (h *handler) patchSpaceSkillAutoUpdate(w http.ResponseWriter, r *http.Reque
 	tenant := principal(r).TenantID
 	paramID := chi.URLParam(r, "skillId")
 	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
-		if !spaceAdminAllowed(principal(r)) {
-			httpx.Error(w, http.StatusForbidden, "modifying tenant skill autoUpdate requires an owner or administrator")
+		if !interactiveCan(principal(r), perm.PluginsManage) {
+			httpx.PermissionDenied(w, perm.PluginsManage)
 			return
 		}
 		if err := h.deps.Gorm.WithContext(ctx).Model(&tenantSkill{}).Where("id=?", tRow.ID).Updates(map[string]any{"auto_update": *b.Enabled, "updated_at": runtimeTimeString(h.store.now())}).Error; err != nil {
@@ -536,8 +537,8 @@ func (h *handler) updateSpaceSkill(w http.ResponseWriter, r *http.Request) {
 	tenant := principal(r).TenantID
 	paramID := chi.URLParam(r, "skillId")
 	if tRow, err := h.tenantSkillRecord(ctx, tenant, paramID); err == nil {
-		if !spaceAdminAllowed(principal(r)) {
-			httpx.Error(w, http.StatusForbidden, "updating tenant skills requires an owner or administrator")
+		if !interactiveCan(principal(r), perm.PluginsManage) {
+			httpx.PermissionDenied(w, perm.PluginsManage)
 			return
 		}
 		if _, err := h.updateSkillFromCache(ctx, tenant, tRow.SkillID); err != nil {

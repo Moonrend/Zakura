@@ -24,6 +24,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/emailtmpl"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/emailverify"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 )
 
 var (
@@ -108,6 +109,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) {
 		pr.Get("/api/tenant/onboarding", onboardingHandler(s))
 		pr.Patch("/api/tenant/onboarding", patchOnboardingHandler(s))
 		pr.Post("/api/tenant/onboarding/complete", completeOnboardingHandler(s))
+		registerPermissionRoutes(pr, s)
 	})
 	r.Get("/api/invites/{token}", inspectInviteHandler(s))
 	r.With(httpx.OptionalAuth(deps)).Post("/api/invites/{token}/accept", acceptInviteHandler(s, deps))
@@ -286,7 +288,7 @@ func currentHandler(s *Service, deps *appdeps.Dependencies) http.HandlerFunc {
 			return
 		}
 		platformAdmin := deps.MultiTenant && u.IsPlatformAdmin
-		httpx.JSON(w, 200, map[string]any{"user": u, "tenant": t, "role": p.Role, "isPlatformAdmin": platformAdmin, "canUseLocalRunner": u.CanUseLocalRunner, "multiTenant": deps.MultiTenant, "edition": deps.Edition, "registrationEnabled": deps.Edition == "saas", "connect": map[string]any{"spaceMcpPattern": deps.PublicURL + "/mcp", "agentMcpPattern": deps.PublicURL + "/mcp", "authorizeUrl": deps.WebURL + "/console/oauth/authorize", "tokenUrl": deps.PublicURL + "/token", "registerUrl": deps.PublicURL + "/oauth/register", "oauthMetadataUrl": deps.PublicURL + "/.well-known/oauth-authorization-server", "resourceMetadataUrl": deps.PublicURL + "/.well-known/oauth-protected-resource", "webPublicUrl": deps.WebURL, "clientIdMetadataDocumentSupported": true}})
+		httpx.JSON(w, 200, map[string]any{"user": u, "tenant": t, "role": p.Role, "permissions": p.Permissions.Map(), "isPlatformAdmin": platformAdmin, "canUseLocalRunner": u.CanUseLocalRunner, "multiTenant": deps.MultiTenant, "edition": deps.Edition, "registrationEnabled": deps.Edition == "saas", "connect": map[string]any{"spaceMcpPattern": deps.PublicURL + "/mcp", "agentMcpPattern": deps.PublicURL + "/mcp", "authorizeUrl": deps.WebURL + "/console/oauth/authorize", "tokenUrl": deps.PublicURL + "/token", "registerUrl": deps.PublicURL + "/oauth/register", "oauthMetadataUrl": deps.PublicURL + "/.well-known/oauth-authorization-server", "resourceMetadataUrl": deps.PublicURL + "/.well-known/oauth-protected-resource", "webPublicUrl": deps.WebURL, "clientIdMetadataDocumentSupported": true}})
 	}
 }
 
@@ -679,9 +681,17 @@ func listMembersHandler(s *Service) http.HandlerFunc {
 			Role      string  `gorm:"column:role"`
 			Status    string  `gorm:"column:status"`
 			CreatedAt string  `gorm:"column:created_at"`
+			Overrides string  `gorm:"column:permission_overrides_json"`
+			Admin     bool    `gorm:"column:is_platform_admin"`
 		}
+		var tenant models.Tenant
+		if err := s.gdb(r.Context()).Select("member_permissions_json").Where("id = ?", p.TenantID).Take(&tenant).Error; err != nil {
+			httpx.Error(w, 500, "query failed")
+			return
+		}
+		defaults := tenant.MemberPermissionsJSON
 		if err := s.gdb(r.Context()).Table("tenant_memberships AS m").
-			Select("m.id AS id,u.id AS user_id,u.email,u.name,m.role,m.status,m.created_at").
+			Select("m.id AS id,u.id AS user_id,u.email,u.name,m.role,m.status,m.created_at,m.permission_overrides_json,u.is_platform_admin").
 			Joins("JOIN users u ON u.id = m.user_id").
 			Where("m.tenant_id = ?", p.TenantID).
 			Order("m.created_at").Find(&rows).Error; err != nil {
@@ -691,8 +701,10 @@ func listMembersHandler(s *Service) http.HandlerFunc {
 		out := []map[string]any{}
 		for _, row := range rows {
 			out = append(out, map[string]any{
-				"id": row.ID, "role": row.Role, "status": row.Status, "createdAt": row.CreatedAt,
-				"user": map[string]any{"id": row.UserID, "email": row.Email, "name": nullableString(row.Name)},
+				"id": row.ID, "userId": row.UserID, "role": row.Role, "status": row.Status, "createdAt": row.CreatedAt,
+				"user":        map[string]any{"id": row.UserID, "email": row.Email, "name": nullableString(row.Name)},
+				"permissions": perm.Effective(row.Role, row.Admin, defaults, row.Overrides).Map(),
+				"overrides":   perm.Overrides(row.Overrides),
 			})
 		}
 		httpx.JSON(w, 200, map[string]any{"members": out})

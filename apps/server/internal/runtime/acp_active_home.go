@@ -27,13 +27,17 @@ type acpHomeRecord struct {
 	Signature    string
 }
 type acpHomeBinding struct {
-	record                                                  acpHomeRecord
-	previous                                                string
-	actor, tenant, space, profile, node, computer, instance string
-	generation                                              int64
-	candidate, native                                       bool
-	setup                                                   acpSetup
-	fs                                                      acpManagedFS
+	record   acpHomeRecord
+	previous string
+	// actor is the home scope ("space:<id>": one login per Space and profile).
+	// principal is who opened this binding (user:, key: or session:), for
+	// authorization of login writes only.
+	actor, principal                                 string
+	tenant, space, profile, node, computer, instance string
+	generation                                       int64
+	candidate, native                                bool
+	setup                                            acpSetup
+	fs                                               acpManagedFS
 }
 
 type acpFreshLoginKey struct{}
@@ -46,6 +50,11 @@ func acpRunnerIncarnation(runner *runnerSession) string {
 	return ""
 }
 
+// acpSpaceHomeActor is the home scope of every ACP conversation and job in a
+// Space: subscription logins belong to the Space, not to a member.
+func acpSpaceHomeActor(space string) string { return "space:" + space }
+
+// acpHomeActor is the caller's identity (not the home scope).
 func acpHomeActor(ctx context.Context, sess Session) string {
 	if p, ok := httpx.PrincipalFrom(ctx); ok {
 		if p.APIKey && p.APIKeyID != "" {
@@ -105,11 +114,17 @@ func (b *acpHomeBinding) reserve(ctx context.Context) error {
 	return nil
 }
 
-func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec *resolvedExecution, setup acpSetup, actor string, force bool) (*acpHomeBinding, error) {
-	if actor == "" || !acpProfileIDPattern.MatchString(setup.ID) || exec.spaceID == "" || exec.nodeID == "" || exec.computer.ID == "" {
+// lookupACPHome resolves the Space's home for a profile. principal is the
+// identity of the caller (it never selects the home).
+func (h *handler) lookupACPHome(ctx context.Context, runner *runnerSession, exec *resolvedExecution, setup acpSetup, principal string, force bool) (*acpHomeBinding, error) {
+	return h.lookupACPHomeScoped(ctx, runner, exec, setup, acpSpaceHomeActor(exec.spaceID), principal, force)
+}
+
+func (h *handler) lookupACPHomeScoped(ctx context.Context, runner *runnerSession, exec *resolvedExecution, setup acpSetup, actor, principal string, force bool) (*acpHomeBinding, error) {
+	if actor == "" || principal == "" || !acpProfileIDPattern.MatchString(setup.ID) || exec.spaceID == "" || exec.nodeID == "" || exec.computer.ID == "" {
 		return nil, errors.New("invalid ACP home identity")
 	}
-	b := &acpHomeBinding{setup: setup, actor: actor, tenant: exec.computer.TenantID, space: exec.spaceID, profile: setup.ID, node: exec.nodeID, computer: exec.computer.ID}
+	b := &acpHomeBinding{setup: setup, actor: actor, principal: principal, tenant: exec.computer.TenantID, space: exec.spaceID, profile: setup.ID, node: exec.nodeID, computer: exec.computer.ID}
 	if exec.workspace != nil {
 		b.instance, b.generation = exec.workspace.Target.InstanceID, exec.workspace.Target.Generation
 	}
@@ -201,7 +216,7 @@ func (h *handler) confirmACPHome(ctx context.Context, b *acpHomeBinding, token s
 	if b == nil || !b.candidate {
 		return nil
 	}
-	if strings.HasPrefix(b.actor, "session:") && b.native {
+	if strings.HasPrefix(b.principal, "session:") && b.native {
 		return errors.New("ACP login requires an authenticated user")
 	}
 	if err := b.verify(ctx); err != nil {
@@ -218,7 +233,7 @@ func (h *handler) protocolLoginTarget(ctx context.Context, live *acpLiveRuntime,
 		return live, false, nil
 	}
 	actor, ok := httpx.PrincipalFrom(ctx)
-	if !ok || b.actor != acpHomeActor(ctx, Session{ID: live.sid}) || !b.native {
+	if !ok || b.actor != acpSpaceHomeActor(live.spaceID) || !b.native {
 		return nil, false, errACPManagedConflict
 	}
 	if !b.candidate || live.homePublished.Load() {
@@ -246,7 +261,7 @@ func (h *handler) publishProtocolHome(ctx context.Context, live *acpLiveRuntime,
 	if b == nil {
 		return nil
 	}
-	if ctx.Err() != nil || b.actor != acpHomeActor(ctx, Session{ID: live.sid}) || h.validateACPTerminalAuthPrincipal(ctx, b.actor, b.tenant, b.space, live.agentID) != nil {
+	if ctx.Err() != nil || b.actor != acpSpaceHomeActor(live.spaceID) || h.validateACPTerminalAuthPrincipal(ctx, acpHomeActor(ctx, Session{ID: live.sid}), b.tenant, b.space, live.agentID) != nil {
 		return errACPAuthLockLost
 	}
 	profile, err := h.acpProfile(ctx, b.tenant, live.agentID, b.profile)

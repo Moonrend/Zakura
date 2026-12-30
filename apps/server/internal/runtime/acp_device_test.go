@@ -45,6 +45,9 @@ type deviceTestRig struct {
 	auth                    map[string]any
 	poll                    func(*http.Request) (*http.Response, error)
 	fs                      *acpHomeFixture
+	docker                  atomic.Bool
+	// extra answers runner methods first when it returns true.
+	extra func(method string, params map[string]any) (any, bool, error)
 }
 
 func newDeviceTestRig(t *testing.T) *deviceTestRig {
@@ -62,9 +65,14 @@ func newDeviceTestRig(t *testing.T) *deviceTestRig {
 	}
 	rig.space = space
 	handle := func(method string, params map[string]any) (any, error) {
+		if rig.extra != nil {
+			if res, ok, err := rig.extra(method, params); ok {
+				return res, err
+			}
+		}
 		switch method {
 		case "sys.info":
-			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "privateHomeV1": true, "privateCreateV1": !rig.noCreate.Load(), "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"storageRoot": "/srv/zakura", "version": "test", "kind": "computer", "capabilities": map[string]any{"host": true, "docker": rig.docker.Load(), "privateHomeV1": true, "privateCreateV1": !rig.noCreate.Load(), "privateAtomicFS": rig.private.Load(), "filesystemNoFollowStat": true}}, nil
 		case "host.fs.mkdir":
 			if params["path"] == "/" {
 				return map[string]any{"abs": "/srv/zakura/workspace"}, nil
@@ -238,7 +246,8 @@ func TestACPIndependentDeviceAccounts(t *testing.T) {
 				matches++
 			}
 		}
-		if user == "user" && matches != 2 || user != "user" && matches != 0 {
+		// Logins belong to the Space: every member sees the Space account.
+		if matches != 2 {
 			t.Fatalf("viewer %s saw %d account labels", user, matches)
 		}
 	}

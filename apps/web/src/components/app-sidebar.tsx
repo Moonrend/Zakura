@@ -38,6 +38,7 @@ import { api, setSession } from "@/lib/api";
 import { DEFAULT_CHAT_MODE_KEY, defaultChatHref } from "@/lib/default-chat-mode";
 import { SPACE_SUBNAV } from "@/lib/space-subnav";
 import { infrastructureNav, isSettingsPath, navLinkActive, settingsNav } from "@/lib/settings-nav";
+import { usePermissions } from "@/hooks/use-permissions";
 import { fetchSpaces, type SpaceItem } from "@/lib/spaces";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/springs";
@@ -484,7 +485,8 @@ function SettingsSidebar({
   isPlatformAdmin: boolean;
 }) {
   const me = useMeOptional();
-  const groups = settingsNav({ multiTenant, isPlatformAdmin, role: me?.role });
+  const { can } = usePermissions();
+  const groups = settingsNav({ multiTenant, isPlatformAdmin, role: me?.role, can });
 
   return (
     <>

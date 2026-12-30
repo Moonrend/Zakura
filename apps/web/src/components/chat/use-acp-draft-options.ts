@@ -2,9 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { acpStandby } from "@/lib/acp";
 import {
   normalizeAcpOptionList,
+  parseAcpAuthStatus,
   parseAcpSpeed,
+  type AcpAuthStatus,
   type AcpSpeed,
 } from "./chat-helpers";
 
@@ -17,6 +20,13 @@ import {
 
 type OptionList = { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
 export type AcpDraftOptions = {
+  /** From the Space's standby (POST …/acp/standby): its state, sign-in and start error. */
+  standby?: {
+    state: "ready" | "starting" | "unavailable";
+    reason?: string;
+    authStatus?: AcpAuthStatus;
+    canManage?: boolean;
+  };
   models?: OptionList;
   reasoning?: { current?: string; available: Array<{ id: string; name: string }>; configId?: string };
   speed?: AcpSpeed;
@@ -24,6 +34,31 @@ export type AcpDraftOptions = {
 };
 
 const cache = new Map<string, Promise<AcpDraftOptions | null>>();
+
+/**
+ * The standby answers with the options and sign-in state at once; without a
+ * standby endpoint (404) the read-only options endpoint is the fallback.
+ */
+async function loadDraftOptions(agentId: string, profileId: string, project: string | null): Promise<AcpDraftOptions | null> {
+  const standby = await acpStandby(agentId, project).catch(() => undefined);
+  // state "none": no standby for this executor; the options endpoint answers.
+  if (standby && standby.state !== "none" && standby.profileId === profileId) {
+    const options = parseAcpDraftOptions(standby);
+    const state = standby.state === "ready" || standby.state === "unavailable" ? standby.state : "starting";
+    return {
+      ...(options ?? {}),
+      standby: {
+        state,
+        ...(standby.reason ? { reason: standby.reason } : {}),
+        ...(standby.authStatus !== undefined ? { authStatus: parseAcpAuthStatus(standby.authStatus) } : {}),
+        ...(typeof standby.canManage === "boolean" ? { canManage: standby.canManage } : {}),
+      },
+    };
+  }
+  const params = new URLSearchParams({ profileId, ...(project ? { project } : {}) });
+  return api(`/api/agents/${encodeURIComponent(agentId)}/acp/options?${params}`, { cacheTtlMs: false, timeoutMs: 8000 })
+    .then(parseAcpDraftOptions);
+}
 const resolved = new Map<string, AcpDraftOptions | null>();
 
 function list(raw: unknown): OptionList | undefined {
@@ -75,9 +110,7 @@ export function useAcpDraftOptions({
     }
     let promise = cache.get(key);
     if (!promise) {
-      const params = new URLSearchParams({ profileId, ...(project ? { project } : {}) });
-      promise = api(`/api/agents/${encodeURIComponent(agentId)}/acp/options?${params}`, { cacheTtlMs: false, timeoutMs: 8000 })
-        .then(parseAcpDraftOptions)
+      promise = loadDraftOptions(agentId, profileId, project)
         .catch(() => {
           cache.delete(key); // a failed read may be retried on a later pick
           return null;

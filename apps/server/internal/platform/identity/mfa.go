@@ -608,11 +608,11 @@ func (s *Service) verifySecondFactor(ctx context.Context, userID, code, recovery
 		if step, ok := totpStep(string(plain), code, s.deps.Clock()); err == nil && ok {
 			// Each time step is accepted once: the conditional UPDATE lets only
 			// one request claim it, and earlier steps stay rejected.
-			res, e := s.deps.DB.ExecContext(ctx, s.q(`UPDATE users SET totp_last_step=? WHERE id=? AND totp_last_step<?`), step, userID, step)
-			if e != nil {
+			res := s.gdb(ctx).Model(&models.User{}).Where("id = ? AND totp_last_step < ?", userID, step).Update("totp_last_step", step)
+			if res.Error != nil {
 				return errors.New("verification temporarily unavailable")
 			}
-			if n, _ := res.RowsAffected(); n == 1 {
+			if res.RowsAffected == 1 {
 				return nil
 			}
 			return errTOTPReused

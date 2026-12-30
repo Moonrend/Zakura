@@ -16,6 +16,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -23,16 +24,16 @@ import (
 
 func (h *handler) registerChannels(r chi.Router) {
 	r.Get("/api/remote-channels", h.listRemoteChannels)
-	r.Post("/api/remote-channels", h.createRemoteChannel)
-	r.Patch("/api/remote-channels/{id}", h.patchRemoteChannel)
-	r.Delete("/api/remote-channels/{id}", h.deleteRemoteChannel)
-	r.Post("/api/remote-channels/{id}/webhook/sync", h.syncRemoteChannelWebhookEndpoint)
-	r.Post("/api/remote-channels/{id}/access/approve", h.approveRemoteChannel)
-	r.Post("/api/remote-channels/{id}/access/deny", h.denyRemoteChannel)
+	r.Post("/api/remote-channels", gated(perm.PluginsManage, h.createRemoteChannel))
+	r.Patch("/api/remote-channels/{id}", gated(perm.PluginsManage, h.patchRemoteChannel))
+	r.Delete("/api/remote-channels/{id}", gated(perm.PluginsManage, h.deleteRemoteChannel))
+	r.Post("/api/remote-channels/{id}/webhook/sync", gated(perm.PluginsManage, h.syncRemoteChannelWebhookEndpoint))
+	r.Post("/api/remote-channels/{id}/access/approve", gated(perm.PluginsManage, h.approveRemoteChannel))
+	r.Post("/api/remote-channels/{id}/access/deny", gated(perm.PluginsManage, h.denyRemoteChannel))
 	r.Get("/api/email-connectors", h.listEmailConnectors)
-	r.Post("/api/email-connectors", h.createEmailConnector)
-	r.Patch("/api/email-connectors/{id}", h.patchEmailConnector)
-	r.Delete("/api/email-connectors/{id}", h.deleteEmailConnector)
+	r.Post("/api/email-connectors", gated(perm.PluginsManage, h.createEmailConnector))
+	r.Patch("/api/email-connectors/{id}", gated(perm.PluginsManage, h.patchEmailConnector))
+	r.Delete("/api/email-connectors/{id}", gated(perm.PluginsManage, h.deleteEmailConnector))
 }
 
 var remotePlatforms = func() []string {
@@ -412,11 +413,31 @@ func (h *handler) listRemoteChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]map[string]any, 0)
+	byID := map[string]map[string]any{}
+	platforms := map[string]bool{}
 	for _, row := range rows {
 		if h.authorizeChannel(r, bindingRow(row)) != nil {
 			continue
 		}
-		out = append(out, h.bindingView(tenant, bindingRow(row)))
+		view := h.bindingView(tenant, bindingRow(row))
+		out = append(out, view)
+		byID[*row.ID] = view
+		platforms[row.Platform] = true
+	}
+	if len(platforms) > 0 {
+		// Compared tenant-wide: a bot shared with another Space still loses messages.
+		names := make([]string, 0, len(platforms))
+		for name := range platforms {
+			names = append(names, name)
+		}
+		var tenantRows []models.AgentChannelBinding
+		if e := h.deps.Gorm.WithContext(r.Context()).Where("tenant_id = ? AND platform IN ? AND config_enc <> ''", tenant, names).Find(&tenantRows).Error; e == nil {
+			all := make([]remoteChannelRow, 0, len(tenantRows))
+			for _, row := range tenantRows {
+				all = append(all, bindingRow(row))
+			}
+			h.markDuplicateBots(tenant, all, byID)
+		}
 	}
 	base := strings.TrimRight(h.deps.PublicURL, "/")
 	httpx.JSON(w, 200, map[string]any{
@@ -464,6 +485,7 @@ func (h *handler) createRemoteChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	configEnc := ""
 	var generatedSecrets map[string]string
+	var identityCfg map[string]any
 	if !emptyCredentials(b.Credentials) && (b.CredentialsEnabled == nil || *b.CredentialsEnabled) {
 		var incoming map[string]any
 		if json.Unmarshal(b.Credentials, &incoming) != nil {
@@ -476,6 +498,7 @@ func (h *handler) createRemoteChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		generatedSecrets = gen
+		identityCfg = merged
 		if len(merged) > 0 {
 			mergedRaw, _ := json.Marshal(merged)
 			enc, e := encrypt(h.deps.Secret, p.TenantID+":"+id, mergedRaw)
@@ -494,8 +517,15 @@ func (h *handler) createRemoteChannel(w http.ResponseWriter, r *http.Request) {
 	if b.AgentID != "" {
 		create["agent_id"] = b.AgentID
 	}
-	if e := h.deps.Gorm.WithContext(r.Context()).Model(&models.AgentChannelBinding{}).Create(create).Error; e != nil {
+	dup, e := h.writeChannelExclusive(r.Context(), p.TenantID, b.Platform, "", identityCfg, func(tx *gorm.DB) error {
+		return tx.Model(&models.AgentChannelBinding{}).Create(create).Error
+	})
+	if e != nil {
 		writeErr(w, e)
+		return
+	}
+	if dup != nil {
+		httpx.JSON(w, http.StatusConflict, duplicateBotBody(*dup))
 		return
 	}
 	row, e := h.loadRemoteChannelRow(r.Context(), p.TenantID, id)
@@ -651,6 +681,12 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "no supported fields")
 		return
 	}
+	var identityCfg map[string]any
+	if nextEnc, ok := updates["config_enc"].(string); ok && nextEnc != "" && nextEnc != existing.ConfigEnc {
+		if rawNext, de := decrypt(h.deps.Secret, p.TenantID+":"+id, nextEnc); de == nil {
+			_ = json.Unmarshal(rawNext, &identityCfg)
+		}
+	}
 	if existing.Platform == "telegram" {
 		if nextEnc, ok := updates["config_enc"].(string); ok && nextEnc != "" {
 			if rawNext, de := decrypt(h.deps.Secret, p.TenantID+":"+id, nextEnc); de == nil {
@@ -667,12 +703,21 @@ func (h *handler) patchRemoteChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	updates["updated_at"] = h.now().Format(time.RFC3339Nano)
-	res := h.deps.Gorm.WithContext(r.Context()).Model(&models.AgentChannelBinding{}).Where("tenant_id = ? AND id = ?", p.TenantID, id).Updates(updates)
-	if res.Error != nil {
-		writeErr(w, res.Error)
+	var affected int64
+	dup, e := h.writeChannelExclusive(r.Context(), p.TenantID, existing.Platform, id, identityCfg, func(tx *gorm.DB) error {
+		res := tx.Model(&models.AgentChannelBinding{}).Where("tenant_id = ? AND id = ?", p.TenantID, id).Updates(updates)
+		affected = res.RowsAffected
+		return res.Error
+	})
+	if e != nil {
+		writeErr(w, e)
 		return
 	}
-	if res.RowsAffected == 0 {
+	if dup != nil {
+		httpx.JSON(w, http.StatusConflict, duplicateBotBody(*dup))
+		return
+	}
+	if affected == 0 {
 		httpx.Error(w, 404, "Not found")
 		return
 	}

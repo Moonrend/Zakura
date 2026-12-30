@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useMe } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { Button } from "@/components/ui/button";
 import { subscribePlatformEvents } from "@/lib/platform-events";
 import { runnerNeedsReinstall } from "@/lib/runner-updates";
@@ -16,9 +17,11 @@ export function RunnerError({ error, retry }: { error: string; retry: () => void
   );
 }
 
+/** May add, update and remove devices: the 管理设备 permission. */
 export function useCanManageRunners() {
   const me = useMe();
-  return me.isPlatformAdmin || me.role === "owner" || me.role === "admin";
+  const { can } = usePermissions();
+  return me.isPlatformAdmin === true || can("devices.manage");
 }
 
 export function isSharedRunner(node: RuntimeNode) {

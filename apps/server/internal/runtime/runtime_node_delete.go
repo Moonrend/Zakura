@@ -7,6 +7,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 )
@@ -16,8 +17,11 @@ var errRuntimeNodeHasComputers = errors.New("remove the computers attached to th
 
 func (h *handler) deleteRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	p, id := principal(r), chi.URLParam(r, "id")
-	if p.SpaceID != "" || p.AgentID != "" || p.APIKey && !APIKeyScopeAllows(p, "computers:manage") || !p.APIKey && p.Role != "owner" && p.Role != "admin" && !p.IsPlatformAdmin {
+	if p.SpaceID != "" || p.AgentID != "" || p.APIKey && !APIKeyScopeAllows(p, "computers:manage") {
 		httpx.Error(w, http.StatusForbidden, "node management permission required")
+		return
+	}
+	if !requirePermission(w, r, perm.DevicesManage) {
 		return
 	}
 	err := h.removeRuntimeNode(r.Context(), p.TenantID, id)

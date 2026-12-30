@@ -27,6 +27,10 @@ type Memory struct {
 	ContentHash    *string `gorm:"column:content_hash;type:TEXT" json:"content_hash"`
 	CreatedAt      string  `gorm:"column:created_at;type:TEXT;not null" json:"created_at"`
 	UpdatedAt      string  `gorm:"column:updated_at;type:TEXT;not null" json:"updated_at"`
+	ScopeKind      string  `gorm:"column:scope_kind;type:TEXT;not null;default:'global'" json:"scope_kind"`
+	ScopeID        *string `gorm:"column:scope_id;type:TEXT" json:"scope_id"`
+	RecallCount    int32   `gorm:"column:recall_count;type:INTEGER;not null" json:"recall_count"`
+	LastRecalledAt *string `gorm:"column:last_recalled_at;type:TEXT" json:"last_recalled_at"`
 }
 
 // TableName Memory's table name

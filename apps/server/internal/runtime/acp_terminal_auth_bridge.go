@@ -167,8 +167,7 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 				return h.completeACPTerminalAuth(reconnectCtx, attempt, observedExit)
 			})
 		if err != nil {
-			raw, _ := json.Marshal(map[string]any{"type": "error", "message": err.Error()})
-			_ = bridge.write(0x1, raw)
+			_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 			return
 		}
 		if receivedExit {
@@ -178,18 +177,18 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 	}()
 	rt := attempt.runtime
 	if !rt.beginOperation() {
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP authentication is busy"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(errACPTurnRunning, "terminal login"))
 		return
 	}
 	unlockAuth = rt.endOperation
 	current, err := h.resolveACPTerminalAuth(ctx, attempt.ticket.Tenant, attempt.ticket.Agent, attempt.ticket.Session, attempt.ticket.Method)
 	if err != nil || current.runtime != rt || current.ticket.ConfigHash != attempt.ticket.ConfigHash {
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP authentication changed"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(errACPAuthLockLost, "terminal login"))
 		return
 	}
 	unblock, err := h.acp.drainProfile(ctx, rt.tenantID, rt.spaceID, rt.profileID, rt)
 	if err != nil {
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP credentials are busy or cleanup is unconfirmed"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
 	// The existing finalizer releases admission after sidecar cleanup and
@@ -202,16 +201,14 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 		// An empty list after a timed-out create is not proof a late create cannot
 		// arrive. Cleanup is attempted, but its active writer lease stays retained.
 		createKnown = !remoteStarted
-		message := acpLoginStartMessage(err, "ACP authentication terminal could not start")
-		raw, _ := json.Marshal(map[string]any{"type": "error", "message": message})
-		_ = bridge.write(0x1, raw)
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
 	var started struct {
 		ID string `json:"id"`
 	}
 	if err = h.executionRemote(attempt.target.runner, attempt.target.exec).call(ctx, "docker.exec.start", map[string]any{"id": container, "command": attempt.command, "workingDir": rt.workingDir, "env": acpTerminalAuthEnvironment(attempt), "tty": true, "cols": 80, "rows": 24}, &started); err != nil || started.ID == "" {
-		_ = bridge.write(0x1, []byte(`{"type":"error","message":"ACP interactive authentication unavailable"}`))
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
 	defer func() {
@@ -320,7 +317,7 @@ func (h *handler) checkTerminalLogin(ctx context.Context, attempt *acpTerminalAu
 	if actor.TenantID != ticket.Tenant || identity != ticket.Principal || actor.OAuth && !actor.OAuthExpiresAt.After(h.store.now()) {
 		return errors.New("terminal original authorization expired; reconnect with current authorization")
 	}
-	if b := attempt.target.binding; b != nil && b.actor != identity {
+	if b := attempt.target.binding; b != nil && b.principal != identity {
 		return errACPAuthLockLost
 	}
 	return nil

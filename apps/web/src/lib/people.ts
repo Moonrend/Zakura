@@ -16,3 +16,15 @@ export type Person = {
 export function personName(person: Pick<Person, "name" | "email">) {
   return person.name?.trim() || person.email;
 }
+
+/** A row of /api/tenant/members (admins only). `id` is the membership id. */
+export type TenantMember = {
+  id: string;
+  userId?: string;
+  role: string;
+  status?: string;
+  user: { id: string; email: string; name: string | null };
+  /** Effective permissions after the team defaults and this member's overrides. */
+  permissions?: Record<string, boolean>;
+  overrides?: Record<string, "allow" | "deny">;
+};

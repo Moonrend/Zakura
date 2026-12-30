@@ -32,7 +32,7 @@ func newLoginSessionRig(t *testing.T, fake *fakeACPAdapter) *loginSessionRig {
 		h:     manager.h,
 		base:  "/agents/" + agent.ID + "/sessions/" + session.ID + "/acp/",
 		key:   acpLoginScope{tenant: "tenant", user: "user", space: agent.SpaceID, agent: agent.ID, sid: session.ID},
-		actor: httpx.Principal{TenantID: "tenant", UserID: "user"},
+		actor: httpx.Principal{TenantID: "tenant", UserID: "user", Role: "owner"},
 	}
 }
 
@@ -210,7 +210,7 @@ func TestACPLoginSessionReopenFailureReleasesConfirmedWriter(t *testing.T) {
 	}}
 	rig := newLoginSessionRig(t, fake)
 	view := rig.settled(t, rig.login(t, "start", "login"))
-	if view.Status != "error" || view.Code != acpAuthCodeFailed || !strings.Contains(view.Error, "session could not reopen") {
+	if view.Status != "error" || view.Code != acpAuthCodeFailed || !strings.Contains(view.Error, "会话没能重新打开") {
 		t.Fatalf("unexpected reopen outcome: %s/%s", view.Status, view.Code)
 	}
 	assertACPInfrastructureClaims(t, rig.h, rig.key.space, false)
@@ -333,7 +333,7 @@ func TestCodexDeviceMissingAndLateCancelAreTerminal(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"attemptId": id})
 		r := httptest.NewRequest("POST", "/"+rig.space.ID+"/codex/"+action, strings.NewReader(string(body)))
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r.WithContext(httpx.WithPrincipal(r.Context(), httpx.Principal{TenantID: "tenant", UserID: user})))
+		router.ServeHTTP(w, r.WithContext(httpx.WithPrincipal(r.Context(), httpx.Principal{TenantID: "tenant", UserID: user, Role: "owner"})))
 		var response struct {
 			Cancelled bool            `json:"cancelled"`
 			Device    acpDevicePublic `json:"device"`

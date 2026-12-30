@@ -72,6 +72,9 @@ func (h *handler) loginScope(r *http.Request) (acpLoginScope, error) {
 }
 
 func (h *handler) startACPLoginSession(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	key, err := h.loginScope(r)
 	if err != nil {
@@ -178,10 +181,16 @@ func (s *acpLoginSession) public() acpDevicePublic {
 }
 
 func (h *handler) pollACPLoginSession(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	h.readACPLoginSession(w, r, false)
 }
 
 func (h *handler) cancelACPLoginSession(w http.ResponseWriter, r *http.Request) {
+	if !h.requireACPLoginManage(w, r) {
+		return
+	}
 	h.readACPLoginSession(w, r, true)
 }
 
@@ -205,7 +214,7 @@ func (h *handler) readACPLoginSession(w http.ResponseWriter, r *http.Request, ca
 func acpLoginFailure(err error) acpDevicePublic {
 	_, code, message := classifyACPAuthError(err, "ACP sign-in unavailable")
 	if errors.Is(err, context.Canceled) {
-		code, message = "auth_cancelled", "Sign-in cancelled"
+		code, message = "auth_cancelled", "已取消登录。"
 	}
 	return acpDevicePublic{Status: acpLoginError, Code: code, Error: message}
 }
@@ -234,7 +243,7 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 		if errors.Is(err, errACPRuntimeBusy) {
 			return acpLoginFailure(err)
 		}
-		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "Unsupported ACP authentication method"}
+		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "这个 Agent 不支持这种登录方式。"}
 	}
 	// Acquisition and the RPC must share the same pinned workspace and owner
 	// scope. Only acquisition shares the remaining 60 s startup budget.
@@ -313,7 +322,7 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 		// response cannot turn that acknowledgement into an unknown writer.
 		h.acp.retireProfileProcesses(key.tenant, key.space, live.profileID, errors.New("ACP signed in"), live)
 		logACPAuthFailure(live, "login", s.method, exec.nodeID, err, true)
-		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "ACP session could not reopen after sign-in"}
+		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "登录已完成，但会话没能重新打开。请重新连接后检查账号。"}
 	case "":
 		// Admission failed before the RPC, or the final local snapshot could
 		// not be persisted after a reply. Neither is an unconfirmed writer.

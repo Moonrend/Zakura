@@ -94,3 +94,39 @@ test("HOME guidance survives a 409 and device completion without entering the po
     assert.equal(describeAcpDeviceAttemptError(message), message);
   }
 });
+
+test("Space login codes map to the Space-login reasons", () => {
+  const manage = classifyAcpAuthError(apiError("forbidden", 403, { code: "acp_login_manage_required" }));
+  assert.equal(manage.kind, "manage_required");
+  assert.equal(manage.message, "需要「管理 Agent」权限才能登录或退出这个 Agent。");
+  assert.equal(classifyAcpAuthError(apiError("missing", 404, { code: "acp_personal_login_missing" })).kind, "personal_login_missing");
+  assert.equal(classifyAcpAuthError(apiError("missing", 404, { code: "acp_personal_login_missing" })).message, "没有可以迁移的个人登录。");
+  assert.equal(classifyAcpAuthError(apiError("exists", 409, { code: "acp_space_login_exists" })).message, "这个空间已经有登录。确认替换后再迁移你的个人登录。");
+  const busy = classifyAcpAuthError(apiError("busy", 409, { code: "acp_busy" }));
+  assert.equal(busy.kind, "busy");
+  assert.equal(busy.message, "Agent 正在运行或登录中，请稍后再试。");
+  assert.equal(classifyAcpAuthError(apiError("exists", 409, { code: "acp_space_login_exists" })).kind, "space_login_exists");
+});
+
+test("Space account calls use the profile's account endpoints", async (t) => {
+  const { adoptMyAcpLogin, fetchAcpAccountStatus, logoutAcpAccount } = await import("./acp.ts");
+  const calls: Array<{ url: string; method?: string; body?: string }> = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    calls.push({ url: String(url), method: init?.method, body: typeof init?.body === "string" ? init.body : undefined });
+    return Response.json(String(url).endsWith("/account")
+      ? { state: "authenticated", accountLabel: " me@example.com ", canManage: true, personalLoginAvailable: "yes" }
+      : { ok: true });
+  });
+  const status = await fetchAcpAccountStatus("sp", "codex.p-0123456789abcdef");
+  assert.deepEqual(status, { state: "authenticated", accountLabel: "me@example.com", canManage: true, personalLoginAvailable: false });
+  await adoptMyAcpLogin("sp", "codex");
+  await adoptMyAcpLogin("sp", "codex", true);
+  await logoutAcpAccount("sp", "codex");
+  const base = "/api/spaces/sp/acp/agents";
+  assert.deepEqual(calls.map((c) => [c.method ?? "GET", c.url, c.body ?? null]), [
+    ["GET", `${base}/codex.p-0123456789abcdef/account`, null],
+    ["POST", `${base}/codex/account/adopt-mine`, "{}"],
+    ["POST", `${base}/codex/account/adopt-mine`, '{"replace":true}'],
+    ["POST", `${base}/codex/account/logout`, null],
+  ]);
+});

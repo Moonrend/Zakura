@@ -221,6 +221,10 @@ func (h *handler) acquireACPTransientAuthLock(ctx context.Context, tenant, space
 			h.acp.mu.Unlock()
 		}
 		err := h.acquireACPAuthLock(ctx, tenant, space, profile, kind, token, ttl, targets...)
+		if errors.Is(err, errACPProfileQuarantined) && h.acp != nil {
+			// Confirm the earlier cleanup in the background; a retry then works.
+			h.acp.reconcileCleanupLater(map[acpProfileKey]bool{{tenant, space, profile}: true})
+		}
 		if !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthReconcileRequired) {
 			return err
 		}
@@ -402,7 +406,7 @@ func (h *handler) acquireACPAuthLock(ctx context.Context, tenant, space, profile
 		if quarantined {
 			// Losing the response to DELETE can leave just the uncertain intent.
 			// Even a fresh INSERT must not bypass that writer fence.
-			return errACPAuthReconcileRequired
+			return errACPProfileQuarantined
 		}
 		result := tx.Exec(`INSERT INTO acp_profile_auth_locks(tenant_id,space_id,profile_id,token,kind,expires_at,updated_at,node_id,computer_id,workspace_instance_id,workspace_generation)
 			SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM acp_device_auth_attempts WHERE tenant_id=? AND space_id=? AND profile_id=? AND status IN ('unknown','persisting'))

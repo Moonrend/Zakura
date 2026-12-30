@@ -17,6 +17,7 @@ import (
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/db/models"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/Moonrend/Zakura/apps/server/internal/platform/perm"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -154,8 +155,8 @@ func (h *handler) registerMisc(r chi.Router) {
 	r.Post("/model-upstreams/{id}/auth/cancel", h.modelAuthCancel)
 	r.Post("/model-upstreams/{id}/auth/logout", h.modelAuthLogout)
 	r.Get("/system/image-updates", h.imageUpdateList)
-	r.Post("/system/image-updates/check", h.imageUpdateCheck)
-	r.Post("/system/image-updates/check-all", h.imageUpdateCheckAll)
+	r.Post("/system/image-updates/check", gated(perm.DevicesManage, h.imageUpdateCheck))
+	r.Post("/system/image-updates/check-all", gated(perm.DevicesManage, h.imageUpdateCheckAll))
 }
 func (h *handler) getSetting(ctx context.Context, owner, key string) (map[string]any, error) {
 	var row struct {
@@ -264,7 +265,7 @@ func (h *handler) getCapability(w http.ResponseWriter, r *http.Request, key stri
 	httpx.JSON(w, http.StatusOK, result)
 }
 func (h *handler) putCapability(w http.ResponseWriter, r *http.Request, key string) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	var cfg map[string]any
@@ -298,7 +299,7 @@ func (h *handler) putWebSearch(w http.ResponseWriter, r *http.Request) {
 	h.putCapability(w, r, "web-search")
 }
 func (h *handler) patchInstanceTool(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.PluginsManage) {
 		return
 	}
 	p := principal(r)
@@ -407,7 +408,7 @@ func (h *handler) modelAuthConfig(ctx context.Context, tenant, id string) (Upstr
 }
 func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	p := principal(r)
@@ -503,7 +504,7 @@ func (h *handler) modelAuthStart(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	p := principal(r)
@@ -600,7 +601,7 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	p := principal(r)
@@ -618,7 +619,7 @@ func (h *handler) modelAuthSubmit(w http.ResponseWriter, r *http.Request) {
 	h.submitSubscription(w, r, u, cfg, b)
 }
 func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	p := principal(r)
@@ -638,7 +639,7 @@ func (h *handler) modelAuthCancel(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"loginId": b.LoginID, "kind": "device", "status": "cancelled"})
 }
 func (h *handler) modelAuthLogout(w http.ResponseWriter, r *http.Request) {
-	if !requireProviderAdmin(w, r) {
+	if !requireInteractivePermission(w, r, perm.ModelsManage) {
 		return
 	}
 	p := principal(r)
