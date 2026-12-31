@@ -892,22 +892,13 @@ func (h *handler) checkNodeImages(ctx context.Context, tenant, nodeID string, pu
 		return nil, err
 	}
 	name, status, kind, shared := node.Name, node.Status, node.Kind, node.IsShared
-	images := []string{}
-	if err := h.deps.Gorm.WithContext(ctx).Model(&models.Space{}).Where("tenant_id=? AND runtime_node_id=? AND workspace_image IS NOT NULL", tenant, nodeID).Distinct().Pluck("workspace_image", &images).Error; err != nil {
-		return nil, err
-	}
 	session := h.hub.current(nodeID, node.Generation)
 	if session == nil {
 		return nil, fmt.Errorf("runtime node agent is offline")
 	}
 	status = runnerStatus(status, session)
-	if pull {
-		for _, image := range images {
-			_ = session.call(ctx, "docker.pull", map[string]any{"image": image}, nil)
-		}
-	}
-	var entries []map[string]any
-	if err := session.call(ctx, "docker.images", map[string]any{"images": images}, &entries); err != nil {
+	entries, _, err := h.workspaceImagePlan(ctx, tenant, session, "", pull)
+	if err != nil {
 		return nil, err
 	}
 	updates, stale, errs := false, false, false

@@ -27,6 +27,8 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	}
 	var mu sync.Mutex
 	containers := map[string]computerContainer{}
+	receipts := map[string]computerContainer{}
+	imageID := "sha256:before"
 	creates := 0
 	loseAttach := true
 	h := builtinToolHarness(t, d, "rnr_instance_lifecycle", func(method string, p map[string]any) (any, error) {
@@ -66,7 +68,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 			}
 			return []computerContainer{}, nil
 		case "docker.images":
-			return []computerImageStatus{}, nil
+			return []computerImageStatus{{Image: serverComputerImage, ID: imageID}}, nil
 		case "docker.pull":
 			return map[string]any{}, nil
 		case "docker.create":
@@ -84,20 +86,33 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 			}
 			creates++
 			c := workspaceReceiptFixture(p, fmt.Sprintf("docker-%d", creates))
+			c.ImageID = imageID
+			receipts[c.Labels["zakura.create-operation"]] = c
 			containers[b.Target.InstanceID] = c
 			return c, nil
 		case "docker.create.status":
-			c, ok := containers[fmt.Sprint(p["instanceId"])]
+			c, ok := receipts[fmt.Sprint(p["operationId"])]
 			if !ok || p["operationId"] != c.Labels["zakura.create-operation"] {
 				return nil, errors.New("receipt identity changed")
 			}
 			return workspaceReceiptStatusFixture(c), nil
+		case "docker.inspect":
+			for _, c := range containers {
+				if c.DockerID == p["id"] {
+					return c, nil
+				}
+			}
+			return nil, fmt.Errorf("No such object: %s", p["id"])
 		case "docker.stop", "docker.start":
 			b, err := binding()
 			if err != nil {
 				return nil, err
 			}
 			c := containers[b.Target.InstanceID]
+			if method == "docker.stop" && p["remove"] == true && p["id"] == c.DockerID && c.Status == "exited" {
+				delete(containers, b.Target.InstanceID)
+				return map[string]any{"ok": true}, nil
+			}
 			if p["id"] != c.DockerID || p["remove"] == true {
 				return nil, errors.New("wrong lifecycle target")
 			}
@@ -185,8 +200,42 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatalf("old metadata overwritten: %d %v", count, err)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if creates != 2 || len(containers) != 2 {
+		mu.Unlock()
 		t.Fatalf("old container interfered: %d %d", creates, len(containers))
+	}
+	imageID = "sha256:after"
+	mu.Unlock()
+	runner, err := h.hub.get("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, targets, err := h.workspaceImagePlan(ctx, "tenant", runner, serverComputerImage, false)
+	if err != nil || len(targets) != 1 || targets[0].container.DockerID != "docker-2" {
+		t.Fatalf("plan: %+v %v", targets, err)
+	}
+	busy, err := h.acquireSpaceSharedLease(ctx, "tenant", space.ID, "terminal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.upgradeWorkspace(ctx, runner, targets[0]); err == nil {
+		t.Fatal("replaced busy workspace")
+	}
+	busy.release()
+	updated, err := h.upgradeWorkspace(ctx, runner, targets[0])
+	if err != nil || updated.DockerID != "docker-3" || updated.Labels["zakura.disk"] != secondDisk || updated.Labels["zakura.workspace-instance"] != second.InstanceID {
+		t.Fatalf("upgrade: %+v %v", updated, err)
+	}
+	if _, err = h.upgradeWorkspace(ctx, runner, targets[0]); err == nil {
+		t.Fatal("stale plan accepted")
+	}
+	_, targets, err = h.workspaceImagePlan(ctx, "tenant", runner, serverComputerImage, false)
+	if err != nil || len(targets) != 0 {
+		t.Fatalf("unexpected pending update: %+v %v", targets, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if creates != 3 || containers[first.InstanceID].DockerID != "docker-1" {
+		t.Fatal("upgrade touched another instance")
 	}
 }

@@ -23,6 +23,7 @@ var _ computers.CreationProvider = serverComputerProvider{}
 const serverComputerImage = "sunwuyuan/zakura-workspace-dev:latest"
 
 type computerContainer struct {
+	ImageID  string            `json:"imageId,omitempty"`
 	DockerID string            `json:"dockerId"`
 	Name     string            `json:"name"`
 	Image    string            `json:"image"`

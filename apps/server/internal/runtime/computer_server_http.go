@@ -477,8 +477,18 @@ func (l *workspaceLease) removeStoppedWorkspace(ctx context.Context, obs workspa
 	if err != nil {
 		return err
 	}
+	var remote *remoteWorkspace
+	if l.Space.CurrentWorkspaceInstanceID != nil {
+		remote, err = l.remoteWorkspace(ctx)
+		if err != nil {
+			return err
+		}
+		if remote.runner != runner {
+			return workspaces.ErrUnverified
+		}
+	}
 	l.retained = true
-	if err = runner.call(ctx, "docker.stop", map[string]any{"id": obs.Container.DockerID, "remove": true}, nil); err != nil {
+	if err = cleanupWorkspaceContainer(ctx, runner, remote, obs.Container.DockerID); err != nil {
 		return l.uncertain(err)
 	}
 	after, err := l.h.observeSpaceWorkspace(ctx, l.Space)

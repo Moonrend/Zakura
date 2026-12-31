@@ -197,7 +197,25 @@ func (h *handler) reconcileWorkspaceCreate(ctx context.Context, lease *workspace
 		// Only an explicit "no such object" reaches this point, so the effect is
 		// provably absent and a new operation is safe.
 		if err := lease.fenced(ctx, func(tx *gorm.DB) error {
-			return tx.Table("workspace_create_operations").Where("space_id=? AND tenant_id=? AND node_id=? AND operation_id=?", op.SpaceID, op.TenantID, op.NodeID, op.OperationID).Delete(map[string]any{}).Error
+			if op.target != nil {
+				// The replacement keeps the same disk and generation but needs a
+				// fresh create operation. Release both references atomically.
+				r := tx.Table("workspace_instances").Where("id=? AND tenant_id=? AND space_id=? AND generation=? AND revoked_at IS NULL AND create_operation_id=? AND (docker_id IS NULL OR docker_id=?)", op.target.InstanceID, op.TenantID, op.SpaceID, op.target.Generation, op.OperationID, receipt.Container.DockerID).Updates(map[string]any{"create_operation_id": nil, "docker_id": nil, "state": "stopped", "updated_at": runtimeTimeString(h.store.now())})
+				if r.Error != nil {
+					return r.Error
+				}
+				if r.RowsAffected != 1 {
+					return workspaces.ErrConflict
+				}
+			}
+			r := tx.Table("workspace_create_operations").Where("space_id=? AND tenant_id=? AND node_id=? AND operation_id=?", op.SpaceID, op.TenantID, op.NodeID, op.OperationID).Delete(map[string]any{})
+			if r.Error != nil {
+				return r.Error
+			}
+			if r.RowsAffected != 1 {
+				return workspaces.ErrConflict
+			}
+			return nil
 		}); err != nil {
 			return err
 		}

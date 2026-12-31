@@ -114,6 +114,7 @@ type Volume struct {
 }
 
 type ContainerInfo struct {
+	ImageID         string            `json:"imageId,omitempty"`
 	ACPShellHealthy bool              `json:"acpShellHealthy,omitempty"`
 	DockerID        string            `json:"dockerId"`
 	Name            string            `json:"name"`
@@ -567,6 +568,7 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 	rows := make([]ContainerInfo, 0, len(raw))
 	for _, c := range raw {
 		info := ContainerInfo{
+			ImageID:  c.Image,
 			DockerID: c.Id,
 			Name:     strings.TrimPrefix(c.Name, "/"),
 			Image:    c.Config.Image,

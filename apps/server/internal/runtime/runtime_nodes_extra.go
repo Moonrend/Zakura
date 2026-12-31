@@ -811,18 +811,18 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 	}
 	recreated := []map[string]any{}
 	if body.RecreateRunning == nil || *body.RecreateRunning {
-		var result struct {
-			Recreated []struct {
-				DockerID, Name string
-				Labels         map[string]string
-			} `json:"recreated"`
-		}
-		if err = session.call(r.Context(), "docker.recreate", map[string]any{"image": body.Image}, &result); err != nil {
+		_, targets, err := h.workspaceImagePlan(r.Context(), principal(r).TenantID, session, body.Image, false)
+		if err != nil {
 			httpx.Error(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		for _, item := range result.Recreated {
-			recreated = append(recreated, map[string]any{"agentId": item.Labels["zakura.agent"], "spaceId": item.Labels["zakura.space"], "dockerId": item.DockerID, "name": item.Name})
+		for _, target := range targets {
+			item, err := h.upgradeWorkspace(r.Context(), session, target)
+			if err != nil {
+				h.serverComputerLifecycleError(w, err)
+				return
+			}
+			recreated = append(recreated, map[string]any{"agentId": item.Labels["zakura.agent"], "spaceId": target.space.ID, "dockerId": item.DockerID, "name": item.Name})
 		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"image": body.Image, "images": []string{body.Image}, "status": "updated", "recreated": recreated})
@@ -843,34 +843,15 @@ func (h *handler) runtimeImageUpdates(w http.ResponseWriter, r *http.Request) {
 		statusErr(w, err)
 		return
 	}
-	rows, err := h.deps.Gorm.WithContext(r.Context()).Raw(`SELECT DISTINCT workspace_image FROM spaces WHERE tenant_id=? AND runtime_node_id=? AND workspace_image IS NOT NULL`, p.TenantID, nodeID).Rows()
-	if err != nil {
-		statusErr(w, err)
-		return
-	}
-	images := []string{}
-	for rows.Next() {
-		var image string
-		if rows.Scan(&image) == nil {
-			images = append(images, image)
-		}
-	}
-	rows.Close()
 	session, err := h.hub.get(nodeID)
 	if err != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	var result []map[string]any
-	if err = session.call(r.Context(), "docker.images", map[string]any{"images": images}, &result); err != nil {
+	result, _, err := h.workspaceImagePlan(r.Context(), p.TenantID, session, "", false)
+	if err != nil {
 		httpx.Error(w, http.StatusBadGateway, err.Error())
 		return
-	}
-	for _, entry := range result {
-		entry["kind"] = "workspace"
-		if _, ok := entry["updateAvailable"]; !ok {
-			entry["updateAvailable"] = entry["runningStale"]
-		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"images": result, "checkedAt": h.store.now().UnixMilli()})
 }
