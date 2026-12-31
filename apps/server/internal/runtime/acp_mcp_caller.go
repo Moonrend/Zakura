@@ -200,9 +200,6 @@ func (rt *acpLiveRuntime) mcpCaller(grant *acpMCPGrant) acpMCPCaller {
 	rt.mu.Lock()
 	workingDir := rt.workingDir
 	rt.mu.Unlock()
-	project := ""
-	if rest, ok := strings.CutPrefix(workingDir, "/workspace/"); ok {
-		project, _, _ = strings.Cut(rest, "/")
-	}
+	project := acpWorkingDirProject(workingDir)
 	return acpMCPCaller{TenantID: rt.tenantID, SpaceID: rt.spaceID, AgentID: rt.agentID, SessionID: rt.sid, ProfileID: rt.profileID, UserID: grant.actor.UserID, Project: project, WorkingDir: workingDir, rt: rt}
 }

@@ -14,7 +14,7 @@ import (
 func acpCallerFixture(t *testing.T) (*handler, *acpLiveRuntime, acpMCPCaller) {
 	t.Helper()
 	h, rt, _ := acpMCPFixture(t)
-	rt.workingDir = "/workspace/site"
+	rt.workingDir = "/workspace/projects/site"
 	if _, err := rt.mcpSessionServers(context.Background()); err != nil || rt.mcpGrantHash == "" {
 		t.Fatalf("grant: %v", err)
 	}
@@ -22,7 +22,7 @@ func acpCallerFixture(t *testing.T) (*handler, *acpLiveRuntime, acpMCPCaller) {
 	grant := h.acp.mcpGrants[rt.mcpGrantHash]
 	h.acp.mu.Unlock()
 	caller := rt.mcpCaller(grant)
-	if caller.Project != "site" || caller.WorkingDir != "/workspace/site" || caller.UserID != "acp-user" || caller.SessionID != rt.sid {
+	if caller.Project != "site" || caller.WorkingDir != "/workspace/projects/site" || caller.UserID != "acp-user" || caller.SessionID != rt.sid {
 		t.Fatalf("caller %#v", caller)
 	}
 	ctx := withACPMCPCaller(context.Background(), caller)

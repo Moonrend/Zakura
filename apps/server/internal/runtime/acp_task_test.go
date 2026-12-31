@@ -175,7 +175,7 @@ func TestACPTaskModelDispatchAndContinuation(t *testing.T) {
 				t.Fatalf("wrong resume %+v count=%d", task, resumes.Load())
 			}
 			e := task.executor()
-			if e.SameDeviceAsCaller != "same" || e.SameDeviceAsProject != "same" || e.WorkingDir != "/workspace/one" || e.NodeID != "node" || strings.Contains(task.Target, "SECRET") {
+			if e.SameDeviceAsCaller != "same" || e.SameDeviceAsProject != "same" || e.WorkingDir != "/workspace/projects/one" || e.NodeID != "node" || strings.Contains(task.Target, "SECRET") {
 				t.Fatal(task.Target)
 			}
 			if tc.mode == "success" {

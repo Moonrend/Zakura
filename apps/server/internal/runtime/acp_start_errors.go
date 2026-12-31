@@ -81,7 +81,10 @@ func classifyACPStartError(err error) (acpErrorClass, bool) {
 		return acpErrorClass{http.StatusServiceUnavailable, acpCodeImageNotReady, "Agent 镜像尚未就绪，请在空间设置中下载镜像后重试。"}, true
 	case acpAuthRequired(err):
 		return acpErrorClass{http.StatusConflict, acpCodeLoginRequired, "此 Agent 需要先登录，请在空间设置中完成登录。"}, true
-	case errors.Is(err, errACPCredentialBusy), errors.Is(err, errACPRuntimeBusy):
+	case errors.Is(err, errACPCleanupUnconfirmed):
+		// A quarantine left by an earlier cleanup; a reconcile lifts it.
+		return acpErrorClass{http.StatusConflict, acpAuthCodeCleanupPending, acpTextCleanupPending}, true
+	case errors.Is(err, errACPCredentialBusy), errors.Is(err, errACPRuntimeBusy), errors.Is(err, errACPAuthBusy):
 		return acpErrorClass{http.StatusConflict, acpCodeBusy, "Agent 正在登录或运行中，请稍后再试。"}, true
 	case strings.Contains(err.Error(), "workspace subpath"):
 		// The runner refused a project mount (missing, not a directory, symlink).

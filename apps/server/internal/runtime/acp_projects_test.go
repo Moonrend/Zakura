@@ -23,11 +23,11 @@ func TestACPWorkspaceScopeDecision(t *testing.T) {
 	if got := acpWorkspaceSubpaths("", home); got != nil {
 		t.Fatalf("no project must keep the whole workspace: %v", got)
 	}
-	if got := acpWorkspaceSubpaths("site", home); len(got) != 2 || got[0] != "site" || got[1] != ".zakura/acp/codex/managed/abc" {
+	if got := acpWorkspaceSubpaths("site", home); len(got) != 2 || got[0] != "projects/site" || got[1] != ".zakura/acp/codex/managed/abc" {
 		t.Fatalf("project scope %v", got)
 	}
-	for _, bad := range []string{"", "/tmp/home", "/workspace/site/.home"} {
-		if got := acpWorkspaceSubpaths("site", bad); len(got) != 1 || got[0] != "site" {
+	for _, bad := range []string{"", "/tmp/home", "/workspace/projects/site/.home", "/workspace/projects"} {
+		if got := acpWorkspaceSubpaths("site", bad); len(got) != 1 || got[0] != "projects/site" {
 			t.Fatalf("home %q widened the mount: %v", bad, got)
 		}
 	}
@@ -39,8 +39,8 @@ func TestACPWorkspaceScopeDecision(t *testing.T) {
 			t.Errorf("project %v = %q", tc.project, got)
 		}
 	}
-	prompt := acpSystemPrompt("/workspace/site", true, true)
-	if !strings.Contains(prompt, `"site" at /workspace/site`) || !strings.Contains(prompt, "Only this directory") || !strings.Contains(prompt, "`zakura` MCP tools") || !strings.Contains(prompt, "approval") {
+	prompt := acpSystemPrompt("/workspace/projects/site", true, true)
+	if !strings.Contains(prompt, `"site" at /workspace/projects/site`) || !strings.Contains(prompt, "Only this directory") || !strings.Contains(prompt, "`zakura` MCP tools") || !strings.Contains(prompt, "approval") {
 		t.Fatal(prompt)
 	}
 	if prompt := acpSystemPrompt("/workspace", false, false); !strings.Contains(prompt, "whole workspace") || strings.Contains(prompt, "zakura") {
@@ -92,14 +92,14 @@ func TestACPProjectSidecarMountsOnlyTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	subpaths := acpWorkspaceSubpaths("site", "/workspace/.zakura/acp/codex/managed/abc")
-	if _, err := h.startACPContainer(ctx, runner, exec, "session", "codex", "adapter:1", "/workspace/site", nil, subpaths...); err != nil {
+	if _, err := h.startACPContainer(ctx, runner, exec, "session", "codex", "adapter:1", "/workspace/projects/site", nil, subpaths...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.startACPContainer(ctx, runner, exec, "other", "codex", "adapter:1", "/workspace", nil); err != nil {
 		t.Fatal(err)
 	}
 	failSubpath = true
-	if _, err := h.startACPContainer(ctx, runner, exec, "escape", "codex", "adapter:1", "/workspace/site", nil, subpaths...); err == nil {
+	if _, err := h.startACPContainer(ctx, runner, exec, "escape", "codex", "adapter:1", "/workspace/projects/site", nil, subpaths...); err == nil {
 		t.Fatal("a refused subpath must fail the start, never fall back to the whole workspace")
 	}
 	mu.Lock()
@@ -111,7 +111,7 @@ func TestACPProjectSidecarMountsOnlyTheProject(t *testing.T) {
 	volume := creates[0]["volumes"].([]any)[0].(map[string]any)
 	// The runner receives the exact disk mount and narrows it after checking
 	// every component without following symlinks (see the agent tests).
-	if len(scoped) != 2 || scoped[0] != "site" || scoped[1] != ".zakura/acp/codex/managed/abc" || volume["containerPath"] != "/workspace" || creates[0]["workingDir"] != "/workspace/site" {
+	if len(scoped) != 2 || scoped[0] != "projects/site" || scoped[1] != ".zakura/acp/codex/managed/abc" || volume["containerPath"] != "/workspace" || creates[0]["workingDir"] != "/workspace/projects/site" {
 		t.Fatalf("project create %#v", creates[0])
 	}
 	if _, present := creates[1]["workspaceSubpaths"]; present {
@@ -248,10 +248,10 @@ func TestACPProjectSwitchStartsNewSessionWithTranscript(t *testing.T) {
 	mu.Lock()
 	second := news[len(news)-1]
 	mu.Unlock()
-	if loads.Load() != 0 || second["cwd"] != "/workspace/site" || len(news) != 2 {
+	if loads.Load() != 0 || second["cwd"] != "/workspace/projects/site" || len(news) != 2 {
 		t.Fatalf("new session %#v loads=%d", second, loads.Load())
 	}
-	if sp, _ := second["systemPrompt"].(map[string]any); sp["mode"] != "append" || !strings.Contains(string(raw(sp)), "/workspace/site") {
+	if sp, _ := second["systemPrompt"].(map[string]any); sp["mode"] != "append" || !strings.Contains(string(raw(sp)), "/workspace/projects/site") {
 		t.Fatalf("system prompt %#v", second["systemPrompt"])
 	}
 	if snap := rt.snapshot(); snap["confined"] != false || snap["confinedReason"] != acpUnconfinedHost || snap["project"] != "site" {
@@ -540,6 +540,7 @@ func TestACPProjectMountVerificationAndFallback(t *testing.T) {
 				case "host.fs.reserveHome", "host.fs.checkHome", "host.fs.list", "host.fs.stat", "host.fs.read", "host.fs.write":
 					return home.run(method, params)
 				case "host.fs.mkdir":
+					_, _ = home.run(method, params)
 					return map[string]any{"abs": "/srv/zakura/workspace"}, nil
 				case "docker.images":
 					return []any{}, nil
@@ -584,7 +585,7 @@ func TestACPProjectMountVerificationAndFallback(t *testing.T) {
 				t.Fatalf("container left behind: removed=%v err=%v", removed, err)
 			}
 			scoped, _ := created["workspaceSubpaths"].([]any)
-			if (len(scoped) == 2) != tc.subpaths || (tc.subpaths && scoped[0] != "site") {
+			if (len(scoped) == 2) != tc.subpaths || (tc.subpaths && scoped[0] != "projects/site") {
 				t.Fatalf("subpaths %#v", created["workspaceSubpaths"])
 			}
 			if tc.subpaths {

@@ -42,6 +42,7 @@ type acpRuntimeManager struct {
 	reconciling map[string]bool // tenant\x00space -> a background cleanup reconcile runs
 	closed      chan struct{}   // closed by closeAll (see closedCh)
 	shutdownOne sync.Once
+	connectedAt map[string]int64 // node -> when its current connection was installed
 }
 
 type acpRuntimeStart struct {
@@ -678,10 +679,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	argv := append([]string{command}, stringSlice(profile["args"])...)
 	env := stringMap(profile["env"])
-	workingDir := "/workspace"
-	if sess.Project != nil && *sess.Project != "" && !strings.Contains(*sess.Project, "..") && !strings.HasPrefix(*sess.Project, "/") {
-		workingDir += "/" + strings.Trim(*sess.Project, "/")
-	}
+	workingDir := acpProjectDir(acpSessionProject(sess))
 	agent, err := m.h.store.GetAgent(ctx, tenantID, agentID)
 	if err != nil {
 		return nil, err
@@ -818,6 +816,12 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if inFlight != nil && inFlight.deleted.Load() {
 		return nil, context.Canceled
 	}
+	// The project directory exists before anything is launched in it (created
+	// when missing, as Zakura's own runs do). A failure here has no effect.
+	legacyProjectDir, err := prepareACPProjectDir(ctx, remote, acpSessionProject(sess))
+	if err != nil {
+		return nil, err
+	}
 	if image != "" && imageID == "" {
 		if err := lease.check(ctx); err != nil {
 			return nil, err
@@ -884,6 +888,12 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			setRemoteEffect(true)
 			containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, profileID, image, workingDir, env, subpaths...)
 			if err != nil {
+				if acpCreateRefusedBeforeEffect(err) {
+					// The runner answered that it refused the request while
+					// validating it: no container exists.
+					setRemoteEffect(false)
+					return nil, acpProjectUnavailableError{err}
+				}
 				return nil, err
 			}
 			params = map[string]any{"id": containerID}
@@ -961,6 +971,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: profileID, runner: runner, processID: started.ID, containerID: containerID, computerID: resolvedHost, writeMethod: writeMethod, closeMethod: closeMethod, pending: map[string]chan acpRPCReply{}, inbound: map[string]acpInbound{}, done: make(chan struct{}), state: map[string]any{"runtimeId": started.ID, "sessionId": sid, "profileId": profileID, "state": "starting"}, userID: userID, toolStarted: map[string]time.Time{}, toolRecorded: map[string]bool{}}
 	rt.shell = shell
 	rt.homeBinding = binding
+	if legacyProjectDir != "" {
+		rt.state["legacyProjectDir"] = legacyProjectDir
+	}
 	acpConfinementState(rt.state, acpSessionProject(sess), len(subpaths) > 0, unconfined)
 	// A reaper or restart between session/new and the next prompt must not
 	// swallow the notice. Only carry our own fixed message, not origin text.

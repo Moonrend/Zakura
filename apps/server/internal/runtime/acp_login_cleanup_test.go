@@ -198,7 +198,8 @@ func TestACPLoginAfterServerRestart(t *testing.T) {
 	slices.Sort(stopped)
 	got := slices.Clone(stopped)
 	mu.Unlock()
-	if !slices.Equal(got, []string{"previous-chat", "previous-login", "previous-standby"}) {
+	// "this-process" has no live owner in this (fresh) process: removed too.
+	if !slices.Equal(got, []string{"previous-chat", "previous-login", "previous-standby", "this-process"}) {
 		t.Fatalf("swept %v", got)
 	}
 	if uncertainACPLeases(t, r.h, r.space.ID) != 0 {

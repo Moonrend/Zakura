@@ -73,6 +73,7 @@ type acpStandby struct {
 	runDone  chan struct{}
 	startErr error
 	started  *acpLiveRuntime // what the start launched, also when it was discarded
+	sid      string          // session ID of the running start
 }
 
 type acpStandbyPool struct {
@@ -326,6 +327,9 @@ func (p *acpStandbyPool) run(ctx context.Context, cancel context.CancelFunc, e *
 		return
 	}
 	sid := acpStandbySessionPrefix + h.store.id()
+	p.mu.Lock()
+	e.sid = sid
+	p.mu.Unlock()
 	sess := Session{ID: sid, AgentID: agent, Kind: "acp", Status: "active", Origin: raw(map[string]any{"runtime": "acp", "acpProfileId": key.profile})}
 	if key.project != "" {
 		sess.Project = &key.project
@@ -723,6 +727,12 @@ func (p *acpStandbyPool) closeAll() {
 // lifted), then preloads the Spaces bound to it.
 func (p *acpStandbyPool) runnerConnected(runner *runnerSession) {
 	h := p.m.h
+	p.m.mu.Lock()
+	if p.m.connectedAt == nil {
+		p.m.connectedAt = map[string]int64{}
+	}
+	p.m.connectedAt[runner.nodeID] = h.store.now().UnixMilli()
+	p.m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(h.deps.RunContext(), 2*time.Minute)
 	defer cancel()
 	var caps struct {
@@ -736,7 +746,7 @@ func (p *acpStandbyPool) runnerConnected(runner *runnerSession) {
 	left := map[string]bool{}
 	if caps.Docker {
 		var err error
-		if left, err = p.m.sweepACPContainers(ctx, runner, "", false); err != nil {
+		if left, err = p.m.sweepACPContainers(ctx, runner, "", true); err != nil {
 			slog.Warn("ACP orphan sweep failed", "node", runner.nodeID, "error", err)
 			return
 		}
@@ -750,7 +760,8 @@ func (p *acpStandbyPool) runnerConnected(runner *runnerSession) {
 	}
 	for _, s := range spaces {
 		if !left[s.ID] {
-			p.m.clearACPCleanupQuarantine(ctx, s.TenantID, s.ID, false)
+			p.m.forgetConfirmedClosed(runner.nodeID, s.ID)
+			p.m.clearACPCleanupQuarantine(ctx, s.TenantID, s.ID, true)
 		}
 	}
 	for _, s := range spaces {
@@ -942,10 +953,7 @@ func (m *acpRuntimeManager) reclaimDraft(tenant, sid string) bool {
 	ctx, cancel := context.WithTimeout(m.h.deps.RunContext(), 10*time.Second)
 	defer cancel()
 	def, _, err := m.h.spaceDefaultACP(ctx, tenant, rt.spaceID)
-	project := ""
-	if rest, ok := strings.CutPrefix(rt.workingDir, "/workspace/"); ok {
-		project = rest
-	}
+	project := acpWorkingDirProject(rt.workingDir)
 	slot := acpStandbyKey{tenant: tenant, space: rt.spaceID, profile: rt.profileID, actor: acpSpaceHomeActor(rt.spaceID), project: project}
 	if err != nil || def != rt.profileID || (rt.homeBinding != nil && rt.homeBinding.actor != slot.actor) {
 		_ = rt.close(nil)
@@ -1000,4 +1008,21 @@ func (h *handler) postACPStandby(w http.ResponseWriter, r *http.Request) {
 	view := h.acp.standbys().ensure(r.Context(), p.TenantID, agent.SpaceID, project)
 	view["canManage"] = canManageSpaceACP(p)
 	httpx.JSON(w, 200, view)
+}
+
+// retryNow starts the Space's standbys that wait out a backoff (a quarantine
+// or lock just lifted), with a fresh failure count.
+func (p *acpStandbyPool) retryNow(tenant, space string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, e := range p.items {
+		if e.key.tenant != tenant || e.key.space != space || e.rt != nil || e.cancel != nil || e.agent == "" {
+			continue
+		}
+		if e.timer == nil && e.reason != acpStandbyLoginRequired && e.reason != acpStandbyStartFailed && e.reason != acpStandbyNodeOffline {
+			continue
+		}
+		e.failures = 0
+		p.startLocked(e, e.agent)
+	}
 }

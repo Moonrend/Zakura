@@ -262,9 +262,16 @@ func (h *handler) reconcileACPAuthentication(ctx context.Context, tenant, space,
 	if err = runner.call(ctx, "docker.list", map[string]any{"label": "zakura.space=" + space}, &containers); err != nil {
 		return errors.New("cannot confirm authentication process absence on the original node")
 	}
+	var owned map[string]bool
+	if h.acp != nil {
+		owned = h.acp.ownedACPContainers().containers // live runtimes of other profiles
+	}
 	for _, container := range containers {
 		if container.DockerID == "" || container.Labels["zakura.tenant"] != tenant || container.Labels["zakura.space"] != space {
 			return errors.New("authentication process ownership is incomplete")
+		}
+		if owned[container.DockerID] {
+			continue
 		}
 		purpose := container.Labels["zakura.purpose"]
 		if purpose == "acp-adapter" || purpose == "acp-login" {

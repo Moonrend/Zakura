@@ -212,7 +212,7 @@ func (h *handler) acpSwitchTranscript(ctx context.Context, sid string, marker ac
 		if p == "" {
 			return "the whole workspace"
 		}
-		return "project " + p + " (/workspace/" + p + ")"
+		return "project " + p + " (" + acpProjectDir(p) + ")"
 	}
 	return "[Zakura context, not a new request] This conversation was moved from " + where(marker.From) + " to " + where(marker.To) +
 		". You are in a new session in the new directory. Excerpt of the earlier conversation (user and assistant messages only):\n\n" +

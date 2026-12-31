@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +114,15 @@ func startACPRunner(t *testing.T, serverURL, token string, fake *fakeACPAdapter)
 			switch frame.Method {
 			case "sys.info":
 				result = map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true}, "hostInfo": map[string]any{}}
+			case "host.fs.stat", "host.fs.list":
+				// Project directories exist (and are empty); nothing else is modelled.
+				if target, _ := frame.Params["path"].(string); strings.HasPrefix(target, "/projects") {
+					if frame.Method == "host.fs.stat" {
+						result = runnerFSEntry{Name: path.Base(target), Path: target, IsDir: true, Mode: "drwxr-xr-x"}
+					} else {
+						result = map[string]any{"entries": []any{}}
+					}
+				}
 			case "host.pty.start":
 				fake.mu.Lock()
 				fake.process++

@@ -179,7 +179,7 @@ func TestACPStandbyRecyclesOnReconfigureAndKeepsTwoProjects(t *testing.T) {
 	r.waitStandby(t, r.key("a"), "evicted", func(e *acpStandby) bool { return e == nil })
 	r.waitStandby(t, r.key("b"), "kept", ready)
 	cRT := r.waitStandby(t, r.key("c"), "kept", ready)
-	if cRT.workingDir != "/workspace/c" {
+	if cRT.workingDir != "/workspace/projects/c" {
 		t.Fatalf("project standby cwd %s", cRT.workingDir)
 	}
 	pool.ensure(context.Background(), "tenant", r.agent.SpaceID, "b") // b is newest now
@@ -332,7 +332,7 @@ func TestACPStandbyOrphanSweep(t *testing.T) {
 				return nil, errors.New("wrong label")
 			}
 			// An earlier instance's container, a live one of this process and
-			// an unowned one of this process (still settling: kept at connect).
+			// an unowned one of this process.
 			mu.Lock()
 			defer mu.Unlock()
 			out := []map[string]any{}
@@ -360,7 +360,7 @@ func TestACPStandbyOrphanSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.acp.mu.Lock()
-	h.acp.runtimes["tenant\x00live"] = &acpLiveRuntime{containerID: "owned", done: make(chan struct{})}
+	h.acp.runtimes["tenant\x00live"] = &acpLiveRuntime{containerID: "owned", runner: runner, done: make(chan struct{})}
 	h.acp.mu.Unlock()
 	h.acp.standbys().runnerConnected(runner)
 	h.acp.mu.Lock()
@@ -368,7 +368,10 @@ func TestACPStandbyOrphanSweep(t *testing.T) {
 	h.acp.mu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(stopped) != 1 || stopped[0] != "orphan" {
+	// "mine" belongs to this process but has no live owner (a lost or failed
+	// runtime): removed too; the live runtime's container stays.
+	slices.Sort(stopped)
+	if !slices.Equal(stopped, []string{"mine", "orphan"}) {
 		t.Fatalf("swept %v", stopped)
 	}
 }

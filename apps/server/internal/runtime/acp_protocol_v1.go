@@ -203,7 +203,7 @@ func (h *handler) getACPOptions(w http.ResponseWriter, r *http.Request) {
 			writeACPBadRequest(w, errors.New("invalid project"))
 			return
 		}
-		cwd += "/" + project
+		cwd = acpProjectDir(project)
 	}
 	if h.acp != nil {
 		if out, ok := h.acp.liveOptions(r.Context(), p.TenantID, agent.SpaceID, profileID, cwd); ok {

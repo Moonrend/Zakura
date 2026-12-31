@@ -35,47 +35,68 @@ const acpCleanupSettle = 30 * time.Second
 // First wait of a background reconcile (a variable for tests).
 var acpReconcileDelay = 2 * time.Second
 
-// ownedACPContainers lists the containers live runtimes of this process use,
-// and the Spaces where something is starting, reclaiming or closing (their
-// containers are left alone by an own-instance sweep).
-func (m *acpRuntimeManager) ownedACPContainers() (map[string]bool, map[string]bool) {
-	owned, busy := map[string]bool{}, map[string]bool{}
-	m.mu.Lock()
-	for _, rt := range m.runtimes {
-		if !rt.isClosed() && rt.containerID != "" {
-			owned[rt.containerID] = true
-		}
+// acpOwners is what this process still uses: containers of live runtimes
+// (on the runner's current connection), sessions that are starting, and
+// Spaces where a draft is being returned to the pool.
+type acpOwners struct {
+	containers map[string]bool
+	starting   map[string]bool // session IDs
+	reclaiming map[string]bool // Space IDs
+}
+
+// liveOn reports whether rt still runs on its node's current connection. A
+// runtime of a replaced connection lost its streams (the runner closed them).
+func (m *acpRuntimeManager) liveOn(rt *acpLiveRuntime) bool {
+	if rt.isClosed() || rt.runner == nil || m.h.hub == nil {
+		return false
 	}
-	for _, flight := range m.starting {
-		busy[flight.spaceID] = true
+	current, err := m.h.hub.get(rt.runner.nodeID)
+	return err == nil && current == rt.runner
+}
+
+func (m *acpRuntimeManager) ownedACPContainers() acpOwners {
+	o := acpOwners{containers: map[string]bool{}, starting: map[string]bool{}, reclaiming: map[string]bool{}}
+	m.mu.Lock()
+	var live []*acpLiveRuntime
+	for _, rt := range m.runtimes {
+		live = append(live, rt)
+	}
+	for key := range m.starting {
+		_, sid, _ := strings.Cut(key, "\x00")
+		o.starting[sid] = true
 	}
 	pool := m.standby
 	m.mu.Unlock()
 	if pool != nil {
 		pool.mu.Lock()
 		for _, e := range pool.items {
-			if e.rt != nil && e.rt.containerID != "" {
-				owned[e.rt.containerID] = true
+			if e.rt != nil {
+				live = append(live, e.rt)
 			}
-			if e.cancel != nil {
-				busy[e.key.space] = true
+			if e.cancel != nil && e.sid != "" {
+				o.starting[e.sid] = true
 			}
 		}
 		for space, n := range pool.reclaiming {
 			if n > 0 {
-				busy[space] = true
+				o.reclaiming[space] = true
 			}
 		}
 		pool.mu.Unlock()
 	}
+	for _, rt := range live {
+		if rt.containerID != "" && m.liveOn(rt) {
+			o.containers[rt.containerID] = true
+		}
+	}
 	if m.warm != nil {
 		m.warm.mu.Lock()
 		for _, shell := range m.warm.idle {
-			owned[shell.id] = true
+			o.containers[shell.id] = true
 		}
 		m.warm.mu.Unlock()
 	}
-	return owned, busy
+	return o
 }
 
 // sweepACPContainers removes the ACP containers on runner that no live
@@ -96,16 +117,20 @@ func (m *acpRuntimeManager) sweepACPContainers(ctx context.Context, runner *runn
 		}
 		return all, nil
 	}
-	owned, busy := m.ownedACPContainers()
+	owners := m.ownedACPContainers()
 	orphan := func(c acpSidecarContainer) bool {
 		l := c.Labels
-		if c.DockerID == "" || l["zakura.space"] == "" || space != "" && l["zakura.space"] != space || owned[c.DockerID] {
+		if c.DockerID == "" || l["zakura.space"] == "" || space != "" && l["zakura.space"] != space || owners.containers[c.DockerID] {
 			return false
 		}
 		if l[acpInstanceLabel] != acpProcessInstance {
 			return true
 		}
-		return own && l["zakura.purpose"] == "acp-adapter" && !busy[l["zakura.space"]]
+		// This process's adapter with no live owner: a runtime that was lost
+		// with a replaced runner connection, or a failed start. Not one that
+		// is still starting, a warm shell or a draft going back to the pool.
+		return own && l["zakura.purpose"] == "acp-adapter" && l["zakura.acp-shell"] == "" &&
+			!owners.starting[l["zakura.session"]] && !owners.reclaiming[l["zakura.space"]]
 	}
 	containers, err := list()
 	if err != nil {
@@ -168,44 +193,72 @@ func (m *acpRuntimeManager) sweepACPContainers(ctx context.Context, runner *runn
 	return left, nil
 }
 
-// profileActive reports whether this process runs or starts anything on the
-// profile (its own cleanup is then still in progress).
+// profileActive reports whether this process still has remote work on the
+// profile: a live runtime on the runner's current connection, or a start past
+// its first remote effect. A start that is refused before any effect (for
+// example by the quarantine itself) does not count.
 func (m *acpRuntimeManager) profileActive(tenant, space, profile string) bool {
 	key := acpProfileKey{tenant, space, profile}
 	m.mu.Lock()
+	var live []*acpLiveRuntime
 	for _, rt := range m.runtimes {
-		if rt.profileKey() == key && !rt.isClosed() {
-			m.mu.Unlock()
-			return true
+		if rt.profileKey() == key {
+			live = append(live, rt)
 		}
 	}
 	for _, flight := range m.starting {
-		if (acpProfileKey{flight.tenantID, flight.spaceID, flight.profileID}) == key {
+		if (acpProfileKey{flight.tenantID, flight.spaceID, flight.profileID}) == key && !flight.preEffect.Load() {
 			m.mu.Unlock()
 			return true
 		}
 	}
 	pool := m.standby
 	m.mu.Unlock()
-	if pool == nil {
-		return false
-	}
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
-	for _, e := range pool.items {
-		if (acpProfileKey{e.key.tenant, e.key.space, e.key.profile}) == key && (e.rt != nil || e.cancel != nil) {
+	if pool != nil {
+		pool.mu.Lock()
+		for _, e := range pool.items {
+			if (acpProfileKey{e.key.tenant, e.key.space, e.key.profile}) != key {
+				continue
+			}
+			if e.rt != nil {
+				live = append(live, e.rt)
+			}
+			if e.cancel != nil && e.flight != nil && !e.flight.preEffect.Load() {
+				pool.mu.Unlock()
+				return true
+			}
+		}
+		reclaiming := pool.reclaiming[space] > 0
+		pool.mu.Unlock()
+		if reclaiming {
 			return true
 		}
 	}
-	return pool.reclaiming[space] > 0
+	for _, rt := range live {
+		if m.liveOn(rt) {
+			return true
+		}
+	}
+	return false
 }
 
-// clearACPCleanupQuarantine lifts uncertain profile intents of a Space whose
-// ACP containers were just confirmed gone. Intents of earlier server
-// instances always qualify (the runner closed their streams when this process
-// took over); with own also this instance's settled ones for profiles that run
-// in containers. Credential outcomes that are unknown (a device login still
-// persisting, an interactive or recovering lock) keep their quarantine.
+// clearACPCleanupQuarantine lifts the profile quarantine of a Space whose
+// ACP containers were just confirmed gone (no orphan left on its node). A
+// profile lease qualifies when its owner is gone:
+//   - an earlier server process held it (the runner closed that process's
+//     streams when this one took over);
+//   - it was marked before the node's current connection (the runner closed
+//     the old connection's streams);
+//   - its recorded failure is a request the runner refused before creating
+//     anything (a workspace subpath check);
+//   - with own, it is this process's, settled, and the profile runs in
+//     containers (removing the container ended every process in it).
+//
+// An expired profile lease of an earlier process (never released) is also
+// cleared, and so are expired authentication locks left behind (protocol,
+// device, pending terminal, recovering). Unknown credential outcomes keep
+// their quarantine: a device login still persisting, an interactive terminal
+// login.
 func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenant, space string, own bool) int {
 	h := m.h
 	var rows []struct {
@@ -218,7 +271,28 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 		return 0
 	}
 	now := h.store.now().UnixMilli()
+	connected := m.nodeConnectedAt(ctx, tenant, space)
+	credentialUnknown := func(profile string) bool {
+		var unknown int64
+		err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"unknown", "persisting"}).Count(&unknown).Error
+		return err != nil || unknown != 0
+	}
+	type lockRow struct {
+		Kind      string `gorm:"column:kind"`
+		ExpiresAt int64  `gorm:"column:expires_at"`
+	}
+	lockOf := func(profile string) (lockRow, bool) {
+		var locks []lockRow
+		if h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("kind,expires_at").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Find(&locks).Error != nil || len(locks) == 0 {
+			return lockRow{}, false
+		}
+		return locks[0], true
+	}
+	// An abandoned lock blocks as much as the lease; an active one belongs to
+	// someone.
+	abandonedLock := func(l lockRow) bool { return l.ExpiresAt <= now && l.Kind != "terminal" }
 	cleared := 0
+	released := map[string]bool{}
 	for _, row := range rows {
 		var intent workspaceIntent
 		if json.Unmarshal([]byte(row.IntentJSON), &intent) != nil || intent.SharedProfile == "" {
@@ -226,35 +300,16 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 		}
 		profile := intent.SharedProfile
 		earlier := row.UpdatedAt < m.startedMs
-		// An expired profile lease of an earlier process was never released
-		// (the process died holding it). Nothing renews or recovers it, and it
-		// blocks the Space's workspace stop, start and migration.
 		abandoned := earlier && !intent.Uncertain && row.ExpiresAt <= now
 		if !intent.Uncertain && !abandoned {
 			continue
 		}
-		if !earlier && (!own || now-row.UpdatedAt < acpCleanupSettle.Milliseconds() || !m.containerProfile(ctx, tenant, space, profile)) {
+		ownerGone := earlier || connected > 0 && row.UpdatedAt < connected || acpCreateRefusedBeforeEffect(errors.New(intent.LastError)) ||
+			own && now-row.UpdatedAt >= acpCleanupSettle.Milliseconds() && m.containerProfile(ctx, tenant, space, profile)
+		if !ownerGone || m.profileActive(tenant, space, profile) || credentialUnknown(profile) {
 			continue
 		}
-		if m.profileActive(tenant, space, profile) {
-			continue
-		}
-		var unknown int64
-		if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"unknown", "persisting"}).Count(&unknown).Error; err != nil || unknown != 0 {
-			continue
-		}
-		var locks []struct {
-			Kind      string `gorm:"column:kind"`
-			ExpiresAt int64  `gorm:"column:expires_at"`
-		}
-		if err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("kind,expires_at").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Find(&locks).Error; err != nil {
-			continue
-		}
-		held := false
-		for _, lock := range locks {
-			held = held || lock.Kind == "terminal" || lock.Kind == "recovering" || lock.ExpiresAt > now
-		}
-		if held {
+		if lock, ok := lockOf(profile); ok && !abandonedLock(lock) {
 			continue
 		}
 		result := h.deps.Gorm.WithContext(ctx).Exec(`DELETE FROM computer_workspace_shared_leases WHERE tenant_id=? AND space_id=? AND token=? AND intent_json=? AND updated_at=?`, tenant, space, row.Token, row.IntentJSON, row.UpdatedAt)
@@ -262,7 +317,29 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 			continue
 		}
 		cleared++
+		released[profile] = true
 		slog.Info("ACP cleanup confirmed; profile released", "space", space, "profile", profile, "earlierInstance", earlier, "abandoned", abandoned, "cause", intent.LastError)
+	}
+	// Expired locks the profile's quarantine (or an interrupted recovery)
+	// left behind, once nothing on the profile is quarantined or running.
+	var locks []struct {
+		Profile   string `gorm:"column:profile_id"`
+		Kind      string `gorm:"column:kind"`
+		Token     string `gorm:"column:token"`
+		ExpiresAt int64  `gorm:"column:expires_at"`
+	}
+	_ = h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("profile_id,kind,token,expires_at").Where("tenant_id=? AND space_id=? AND expires_at<=?", tenant, space, now).Find(&locks).Error
+	for _, lock := range locks {
+		if lock.Kind == "terminal" || m.profileQuarantined(ctx, tenant, space, lock.Profile) || m.profileActive(tenant, space, lock.Profile) || credentialUnknown(lock.Profile) || lock.Kind == "device" && m.deviceAttemptActive(ctx, tenant, space, lock.Profile) {
+			continue
+		}
+		result := h.deps.Gorm.WithContext(ctx).Exec(`DELETE FROM acp_profile_auth_locks WHERE tenant_id=? AND space_id=? AND profile_id=? AND token=? AND expires_at<=?`, tenant, space, lock.Profile, lock.Token, now)
+		if result.Error != nil || result.RowsAffected != 1 {
+			continue
+		}
+		cleared++
+		released[lock.Profile] = true
+		slog.Info("ACP expired authentication lock released", "space", space, "profile", lock.Profile, "kind", lock.Kind)
 	}
 	if cleared > 0 {
 		m.mu.Lock()
@@ -271,8 +348,40 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 			m.authChanged = nil
 		}
 		m.mu.Unlock()
+		// Standbys waiting out a backoff start now.
+		m.standbys().retryNow(tenant, space)
 	}
 	return cleared
+}
+
+func (m *acpRuntimeManager) profileQuarantined(ctx context.Context, tenant, space, profile string) bool {
+	var rows []string
+	if err := m.h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Where("tenant_id=? AND space_id=?", tenant, space).Pluck("intent_json", &rows).Error; err != nil {
+		return true
+	}
+	for _, raw := range rows {
+		var intent workspaceIntent
+		if json.Unmarshal([]byte(raw), &intent) != nil || intent.Uncertain && intent.SharedProfile == profile {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *acpRuntimeManager) deviceAttemptActive(ctx context.Context, tenant, space, profile string) bool {
+	var n int64
+	err := m.h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"starting", "pending", "polling", "persisting", "unknown"}).Count(&n).Error
+	return err != nil || n != 0
+}
+
+// nodeConnectedAt is when the Space's runner node connected to this process
+// (0 if unknown).
+func (m *acpRuntimeManager) nodeConnectedAt(ctx context.Context, tenant, space string) int64 {
+	var node string
+	_ = m.h.deps.Gorm.WithContext(ctx).Table("spaces").Select("COALESCE(runtime_node_id,'')").Where("tenant_id=? AND id=?", tenant, space).Scan(&node).Error
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.connectedAt[node]
 }
 
 func (m *acpRuntimeManager) containerProfile(ctx context.Context, tenant, space, profile string) bool {
@@ -319,6 +428,7 @@ func (m *acpRuntimeManager) reconcileSpaceCleanup(tenant, space string, delay ti
 		}
 		done := false
 		if err == nil && !left[space] {
+			m.forgetConfirmedClosed(runner.nodeID, space)
 			m.clearACPCleanupQuarantine(ctx, tenant, space, true)
 			done = !m.quarantined(ctx, tenant, space)
 		}
@@ -546,4 +656,18 @@ func (m *acpRuntimeManager) shutdownCleanup(ctx context.Context) {
 	mu.Lock()
 	slog.Info("ACP containers removed at shutdown", "removed", removed, "remaining", remaining, "complete", ctx.Err() == nil, "elapsed", time.Since(started).Round(time.Millisecond))
 	mu.Unlock()
+}
+
+// forgetConfirmedClosed drops closed runtimes of a Space whose ACP containers
+// were just confirmed gone on node: their unconfirmed cleanup (for example a
+// stream lost with a replaced runner connection) is now confirmed, so a
+// credential drain must not keep joining it.
+func (m *acpRuntimeManager) forgetConfirmedClosed(node, space string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, rt := range m.runtimes {
+		if rt.isClosed() && rt.spaceID == space && rt.runner != nil && rt.runner.nodeID == node {
+			delete(m.runtimes, key)
+		}
+	}
 }

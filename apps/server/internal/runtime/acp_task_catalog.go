@@ -144,7 +144,7 @@ func (s *Store) acpTaskScope(ctx context.Context, tenant string, parent Session)
 			return target, ErrNotFound
 		}
 		target.Project = slug
-		target.WorkingDir += "/" + slug
+		target.WorkingDir = acpProjectDir(slug)
 	}
 	return target, nil
 }
