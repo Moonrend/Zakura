@@ -265,7 +265,10 @@ func validateRunSpec(spec RunSpec) error {
 			return fmt.Errorf("invalid ACP image ID")
 		}
 	}
-	if spec.ACPShell && (spec.Labels["zakura.purpose"] != "acp-adapter" || spec.Labels["zakura.acp-shell"] != "v1" || len(spec.Env) > 0 || len(spec.Command) > 0 || spec.Restart != "no" || !acpShellVolumes(spec.Volumes) || !strings.HasPrefix(spec.Image, "sha256:") || spec.StdinOpen || spec.Privileged || spec.WorkingDir != "/workspace" || len(spec.Ports) != 0 || spec.Network != "") {
+	if spec.ACPShell && spec.Network != "" && spec.Network != "none" && spec.Network != publicNetwork && spec.Network != "zakura-isolated-egress" {
+		return fmt.Errorf("invalid ACP shell network")
+	}
+	if spec.ACPShell && (spec.Labels["zakura.purpose"] != "acp-adapter" || spec.Labels["zakura.acp-shell"] != "v1" || len(spec.Env) > 0 || len(spec.Command) > 0 || spec.Restart != "no" || !acpShellVolumes(spec.Volumes) || !strings.HasPrefix(spec.Image, "sha256:") || spec.StdinOpen || spec.Privileged || spec.WorkingDir != "/workspace" || len(spec.Ports) != 0) {
 		return fmt.Errorf("invalid ACP shell configuration")
 	}
 	if spec.Privileged {
@@ -362,15 +365,13 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	if spec.WorkingDir != "" {
 		args = append(args, "-w", spec.WorkingDir)
 	}
-	if spec.Network != "" && spec.Network != "bridge" && spec.Network != "default" {
-		args = append(args, "--network", spec.Network)
-	}
 	for k, v := range spec.Env {
 		args = append(args, "-e", k+"="+v)
 	}
 	for k, v := range spec.Labels {
 		args = append(args, "--label", k+"="+v)
 	}
+	var publish []string
 	for _, p := range spec.Ports {
 		proto := p.Protocol
 		if proto == "" {
@@ -386,7 +387,21 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		} else if p.HostIP != "" {
 			bind = fmt.Sprintf("%s::%d/%s", p.HostIP, p.ContainerPort, proto)
 		}
-		args = append(args, "-p", bind)
+		publish = append(publish, "-p", bind)
+	}
+	var owner string
+	if spec.Network == publicNetwork {
+		var err error
+		owner, err = createPublicNetwork(ctx, publish)
+		if err != nil {
+			return ContainerInfo{}, err
+		}
+		args = append(args, "--network", "container:"+owner)
+	} else {
+		if spec.Network != "" && spec.Network != "bridge" && spec.Network != "default" {
+			args = append(args, "--network", spec.Network)
+		}
+		args = append(args, publish...)
 	}
 	for _, v := range spec.Volumes {
 		if flag := volumeMountFlag(v); flag != "" {
@@ -405,6 +420,9 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	// writing the container ID to stdout.
 	out, errOut, err := runDockerOutput(cmd)
 	if err != nil {
+		if owner != "" && ctx.Err() == nil {
+			removeNetworkOwner(owner)
+		}
 		return ContainerInfo{}, fmt.Errorf("docker run: %s", combineDockerError(out, errOut))
 	}
 	lines := strings.Fields(strings.TrimSpace(string(out)))
@@ -412,13 +430,24 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		return ContainerInfo{}, fmt.Errorf("docker run: empty container ID")
 	}
 	id := lines[len(lines)-1]
-	return Inspect(ctx, id)
+	info, err := Inspect(ctx, id)
+	if err == nil && owner != "" && len(publish) > 0 {
+		// Docker records published ports on the namespace owner, not the
+		// workload. The MCP bridge needs the allocated host port at creation.
+		var network ContainerInfo
+		network, err = Inspect(ctx, owner)
+		info.Ports = network.Ports
+	}
+	return info, err
 }
 
 // Start resumes an existing container without replacing it or its bind mounts.
 func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if !ValidateArgToken(idOrName) {
 		return ContainerInfo{}, fmt.Errorf("container identity is required")
+	}
+	if err := resumePublicNetwork(ctx, idOrName); err != nil {
+		return ContainerInfo{}, err
 	}
 	out, err := CommandContext(ctx, "start", idOrName).CombinedOutput()
 	if err != nil {
@@ -439,9 +468,13 @@ func Stop(ctx context.Context, idOrName string, remove bool) error {
 		return fmt.Errorf("docker stop: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	if remove {
+		owners := publicNetworkOwners(ctx, []string{idOrName})
 		out, err = CommandContext(ctx, "rm", idOrName).CombinedOutput()
 		if err != nil && !dockerContainerAbsent(out) {
 			return fmt.Errorf("docker rm: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		for _, owner := range owners {
+			removeNetworkOwner(owner)
 		}
 	}
 	return nil
@@ -462,8 +495,12 @@ func StopRemoveAll(ctx context.Context, ids []string) error {
 	if out, err := CommandContext(ctx, append([]string{"stop"}, ids...)...).CombinedOutput(); err != nil && !dockerContainerAbsent(out) {
 		return fmt.Errorf("docker stop: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	owners := publicNetworkOwners(ctx, ids)
 	if out, err := CommandContext(ctx, append([]string{"rm"}, ids...)...).CombinedOutput(); err != nil && !dockerContainerAbsent(out) {
 		return fmt.Errorf("docker rm: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	for _, owner := range owners {
+		removeNetworkOwner(owner)
 	}
 	return nil
 }

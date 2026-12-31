@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestACPShellNetworks(t *testing.T) {
+	spec := RunSpec{
+		ACPShell: true, Image: "sha256:" + strings.Repeat("a", 64),
+		WorkingDir: "/workspace", Restart: "no",
+		Volumes: []Volume{{HostPath: "/disk/workspace", ContainerPath: "/workspace"}},
+		Labels:  map[string]string{"zakura.purpose": "acp-adapter", "zakura.acp-shell": "v1"},
+	}
+	for network, allowed := range map[string]bool{"": true, "none": true, "zakura-public-v1": true, "zakura-isolated-egress": true, "bridge": false, "host": false, "container:other": false, "other": false} {
+		spec.Network = network
+		if err := validateRunSpec(spec); (err == nil) != allowed {
+			t.Fatalf("ACP shell network %q: %v", network, err)
+		}
+	}
+}
+
 func TestVolumeMountFlagBindWindowsPath(t *testing.T) {
 	got := volumeMountFlag(Volume{
 		HostPath:      `C:\ProgramData\zakura\agent\agents\a\workspace`,

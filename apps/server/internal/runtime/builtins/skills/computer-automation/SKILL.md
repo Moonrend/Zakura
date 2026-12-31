@@ -9,6 +9,8 @@ description: 使用容器工作区的无障碍 snapshot 和 ref 操作完整桌�
 
 调用 `re_desktop_info` 查看 supported、ready、DISPLAY、width/height 和 reason。本机（host）工作区只提供文件与终端；图形桌面需要 Docker 容器工作区，可在电脑页面启用。桌面启动失败时检查电脑页面的启动日志，不要盲目重复点击。
 
+新版完整镜像可从 Applications 菜单打开 Thunar、Mousepad 和 Xfce Terminal。桌面 Workspace 链接指向 `/workspace`，需要保留的文件请存到这里。安装软件前检查 `/etc/zakura/capabilities.txt`。Debian 工作区可直接执行 `apt-get update && apt-get install -y 包名`。共享节点默认允许 IPv4 公网访问，限制内网和其他租户。遇到网络或权限限制时说明具体错误，不要尝试提权、切换到宿主机或绕过出口策略。
+
 先调用 `re_computer_observe observe=snapshot`，获取桌面上下文、角色/名称、可点击或可聚焦节点、文本树和 e1/e2 等 ref；需要同时看图时加 screenshot=true。snapshot 默认最多读取 300 个节点，可设置 max_nodes=1–500，文本、输出或时间上限也可能使 truncated=true。只使用实际返回的 ref；省略的控件可用截图定位。
 
 ref 属于当前 Agent 最近一次 snapshot，5 分钟后过期；新 snapshot 会废弃旧 ref，不能使用 browser_observe 的 ref。点击/聚焦时会重新验证 AT-SPI 节点、状态和位置。遇到失效、节点消失、窗口关闭或桌面会话重启，必须重新 snapshot；同一次调用即使带了 x/y，也不会把无效 ref 降级成坐标输入。

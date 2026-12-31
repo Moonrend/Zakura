@@ -103,8 +103,9 @@ RUN set -eux; \
   rm -rf /root/.cache /root/.npm
 
 COPY entrypoint-base.sh /usr/local/bin/zakura-workspace-base
+COPY configure-apt.sh /usr/local/bin/zakura-configure-apt
 COPY capabilities.txt /etc/zakura/capabilities.txt
-RUN chmod +x /usr/local/bin/zakura-workspace-base
+RUN chmod +x /usr/local/bin/zakura-workspace-base /usr/local/bin/zakura-configure-apt
 
 ENTRYPOINT ["/usr/local/bin/zakura-workspace-base"]
 
@@ -118,6 +119,7 @@ RUN set -eux; \
   apt-get install -y --no-install-recommends \
     build-essential pkg-config \
     xvfb openbox xdotool scrot imagemagick x11-apps \
+    xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar mousepad adwaita-icon-theme \
     dbus dbus-x11 at-spi2-core libatk-adaptor python3-dbus python3-gi gir1.2-atspi-2.0 \
     fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fontconfig \
     x11vnc novnc websockify \
@@ -128,12 +130,15 @@ RUN set -eux; \
   chmod 1777 /tmp/.X11-unix
 
 ENV DISPLAY=:99 \
+    XDG_CURRENT_DESKTOP=XFCE \
+    XDG_MENU_PREFIX=xfce- \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/zakura-display/session-bus \
     GTK_MODULES=atk-bridge \
     NO_AT_BRIDGE=0 \
     QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 
 COPY entrypoint.sh /usr/local/bin/zakura-workspace
+COPY xfce4-panel.xml /etc/xdg/xfce4/panel/default.xml
 COPY desktop-a11y.py /usr/local/bin/zakura-desktop-a11y
 RUN chmod +x /usr/local/bin/zakura-workspace /usr/local/bin/zakura-desktop-a11y
 

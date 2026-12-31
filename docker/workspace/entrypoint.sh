@@ -2,6 +2,7 @@
 # Zakura workspace PID1 — prebaked image (languages + optional display/browser).
 # Host workspace is bind-mounted at /workspace (shared with agent fs_* tools).
 set -u
+/usr/local/bin/zakura-configure-apt
 
 export DEBIAN_FRONTEND=noninteractive
 export DISPLAY="${DISPLAY:-:99}"
@@ -192,7 +193,18 @@ update_display_readiness() {
 start_display || true
 start_accessibility || true
 
-openbox >>/var/log/zakura/openbox.log 2>&1 &
+ensure_desktop() {
+  local app
+  for app in openbox xfsettingsd xfdesktop xfce4-panel; do
+    if ! pgrep -x "$app" >/dev/null; then
+      "$app" >>"/var/log/zakura/$app.log" 2>&1 &
+    fi
+  done
+}
+
+mkdir -p "$HOME/Desktop"
+ln -sT /workspace "$HOME/Desktop/Workspace" 2>/dev/null || true
+ensure_desktop
 sleep 0.5
 
 if [ "$COMPUTER" = "1" ] || [ "$COMPUTER" = "true" ]; then
@@ -228,9 +240,7 @@ update_display_readiness
       log "desktop D-Bus session down — restarting; GUI apps may need restarting to register again"
       start_accessibility || true
     fi
-    if ! pgrep -x openbox >/dev/null; then
-      openbox >>/var/log/zakura/openbox.log 2>&1 &
-    fi
+    ensure_desktop
     if [ "$COMPUTER" = "1" ] || [ "$COMPUTER" = "true" ]; then
       if ! pgrep -x x11vnc >/dev/null; then
         log "VNC down — restarting x11vnc"

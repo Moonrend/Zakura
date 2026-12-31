@@ -462,6 +462,17 @@ func (s *runnerSession) readLoop() {
 }
 
 func (s *runnerSession) call(ctx context.Context, method string, params any, out any) error {
+	if method == "docker.create" || method == "docker.run" {
+		var err error
+		params, err = s.tenantContainerParams(ctx, method, params)
+		if err != nil {
+			return err
+		}
+	}
+	return s.callRPC(ctx, method, params, out)
+}
+
+func (s *runnerSession) callRPC(ctx context.Context, method string, params any, out any) error {
 	defer acpPhase(ctx, "rpc."+method)()
 	if ctx.Value(acpStartupKey{}) != nil && method != "docker.pull" {
 		budget := 10 * time.Second

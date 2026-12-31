@@ -3,6 +3,7 @@
 # Host workspace is bind-mounted at /workspace (shared with agent fs_* tools).
 # Full display/browser stack lives in the "full" image entrypoint.
 set -u
+/usr/local/bin/zakura-configure-apt
 
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/opt/zakura/acp/bin:/usr/local/node/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"

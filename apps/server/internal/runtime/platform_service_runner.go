@@ -55,7 +55,8 @@ func deployServiceOnRunner(ctx context.Context, r *runnerSession, key, name, ima
 		spec["ports"] = []map[string]any{{"containerPort": port, "hostPort": hostPort, "hostIp": "127.0.0.1"}}
 	}
 	var container struct{ DockerID string }
-	err := r.call(ctx, "docker.create", spec, &container)
+	// Platform services have an administrator-managed network of their own.
+	err := r.callRPC(ctx, "docker.create", spec, &container)
 	if err == nil && container.DockerID == "" {
 		return "", errors.New("server node did not return a container ID")
 	}

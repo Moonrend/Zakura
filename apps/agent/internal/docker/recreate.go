@@ -47,6 +47,12 @@ func RecreateStale(ctx context.Context, image string) (RecreateResult, error) {
 			continue
 		}
 		spec.Image = image
+		// Namespace-backed containers need lifecycle-managed replacement so
+		// their network owner and published ports are replaced together.
+		if strings.HasPrefix(spec.Network, "container:") {
+			res.Skipped++
+			continue
+		}
 		bak := spec.Name + ".bak"
 		_ = CommandContext(ctx, "rm", "-f", bak).Run()
 		if spec.Name != "" {

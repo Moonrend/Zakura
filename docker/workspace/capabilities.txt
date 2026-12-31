@@ -17,6 +17,9 @@ Shell
   cwd defaults to /workspace
   No command allowlist — any command the container user can run is allowed.
   Prefer writing outputs under /workspace so the console file browser can see them.
+  Debian packages (with network access): apt-get update && apt-get install -y <package>
+  No sudo needed. Packages requiring chown, setuid, services or kernel access may fail.
+  Installed packages live in this container only. Recreating it resets system files.
 
 ACP adapters (installed on demand, not baked into the image)
   /workspace/.zakura/acp/<agent-id>/<version>/
@@ -30,5 +33,7 @@ Caches (under /workspace so they persist with the volume)
   acp:  /workspace/.zakura/cache
 
 Display (when browser/desktop enabled)
-  Chromium CDP :9222
-  noVNC :6080
+  Openbox with Xfce panel and desktop, Thunar, Mousepad, xfce4-terminal
+  Per-container AT-SPI session for re_computer_observe, re_computer_click and re_computer_type
+  Chromium CDP on loopback :9222 when enabled
+  Authenticated VNC via the console proxy, local noVNC disabled by default
