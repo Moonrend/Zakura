@@ -5,6 +5,7 @@ import { safeConnectionText } from "@/lib/connection-text";
 import { RuntimeIcon } from "@/components/chat/runtime-icon";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { ExternalLink, MoreHorizontal, Plus, SquareTerminal } from "lucide-react";
@@ -78,7 +79,9 @@ import {
   type AcpAgentMeta,
 } from "@/lib/acp";
 import { fetchAgents } from "@/lib/agents";
-import { classifyAcpAuthError, describeAcpAuthError, describeAcpDeviceAttemptError } from "@/lib/acp-auth-errors";
+import { classifyAcpAuthError, describeAcpAuthError, type AcpAuthFailure } from "@/lib/acp-auth-errors";
+import { useMeOptional } from "@/components/me-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import { expiredLogin, loginFailure, loginPollDelay } from "@/lib/acp-login";
 import { codexVerificationUrl, loginCodexOnNode } from "@/lib/codex-node-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
@@ -167,7 +170,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   // Space subscription logins, one status read per agent unless an action refreshes it.
   const [accounts, setAccounts] = useState<Record<string, AcpAccountStatus>>({});
-  const [accountErrors, setAccountErrors] = useState<Record<string, string>>({});
+  // A failed account action keeps its retry, so 重试 repeats exactly what failed.
+  const [accountErrors, setAccountErrors] = useState<Record<string, { failure: AcpAuthFailure; retry: () => void } | null>>({});
+  const [advancedOpen, setAdvancedOpen] = useState("");
   const [accountBusy, setAccountBusy] = useState<Record<string, "logout" | "adopt">>({});
   const requestedAccountsRef = useRef(new Set<string>());
   const nameDirtyRef = useRef(false);
@@ -439,11 +444,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
 
   async function runAccountAction(profileId: string, kind: "logout" | "adopt", action: () => Promise<unknown>) {
     setAccountBusy((current) => ({ ...current, [profileId]: kind }));
-    setAccountErrors((current) => ({ ...current, [profileId]: "" }));
+    setAccountErrors((current) => ({ ...current, [profileId]: null }));
     try {
       await action();
     } catch (err) {
-      setAccountErrors((current) => ({ ...current, [profileId]: describeAcpAuthError(err) }));
+      const retry = () => void runAccountAction(profileId, kind, action);
+      setAccountErrors((current) => ({ ...current, [profileId]: { failure: classifyAcpAuthError(err), retry } }));
     } finally {
       await refreshAccount(profileId);
       setAccountBusy((current) => {
@@ -788,6 +794,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       </Button>
     );
 
+    const openRecovery = () => {
+      setDeviceLoginId(null);
+      setAdvancedOpen("advanced");
+      window.requestAnimationFrame(() => document.getElementById("acp-advanced")?.scrollIntoView({ block: "start" }));
+    };
+
     let signInRows: ReactNode = null;
     if (method === "route") {
       signInRows = (
@@ -868,7 +880,15 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           description={
             <>
               {description}
-              {error ? <span role="alert" className="mt-0.5 block text-destructive">{error}</span> : null}
+              {error ? (
+                <AcpAuthFailureNote
+                  failure={error.failure}
+                  onRetry={error.retry}
+                  onReconnect={startLogin}
+                  onDeviceLogin={startLogin}
+                  onRecover={openRecovery}
+                />
+              ) : null}
             </>
           }
         >
@@ -1030,7 +1050,12 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
           {signInRows}
         </SettingsSection>
 
-        <Accordion className="-mx-3 w-auto max-w-none">
+        <Accordion
+          id="acp-advanced"
+          className="-mx-3 w-auto max-w-none scroll-mt-20"
+          value={advancedOpen}
+          onValueChange={(value: string) => setAdvancedOpen(value)}
+        >
           <AccordionItem value="advanced" highlight="trigger">
             <AccordionTrigger>高级</AccordionTrigger>
             <AccordionContent>
@@ -1094,6 +1119,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             profileId={setup.id}
             agentId={{ spaceId: id }}
             onLoginSaved={() => { void load({ keepLocal: true }); void refreshAccount(setup.id); }}
+            onRecover={openRecovery}
             dialog={{
               open: deviceLoginId === setup.id,
               onOpenChange: (open) => setDeviceLoginId(open ? setup.id : null),
@@ -1744,6 +1770,48 @@ function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
   );
 }
 
+/**
+ * A login error as one sentence and its one action. Text the server didn't
+ * phrase for people (an adapter's own message) only appears as a tooltip.
+ */
+function AcpAuthFailureNote({ failure, onRetry, onReconnect, onDeviceLogin, onRecover, hideRetry = false }: {
+  failure: AcpAuthFailure;
+  onRetry?: () => void;
+  onReconnect?: () => void;
+  onDeviceLogin?: () => void;
+  onRecover?: () => void;
+  /** The surrounding controls already offer retrying. */
+  hideRetry?: boolean;
+}) {
+  const me = useMeOptional();
+  const { can } = usePermissions();
+  const canManageDevices = Boolean(me?.isPlatformAdmin) || can("devices.manage");
+  const link = "text-foreground underline underline-offset-2";
+  let action: ReactNode = null;
+  if (failure.action === "retry" && !hideRetry && onRetry) {
+    action = <button type="button" className={link} onClick={onRetry}>重试</button>;
+  } else if (failure.action === "reconnect" && !hideRetry && (onReconnect ?? onRetry)) {
+    action = <button type="button" className={link} onClick={onReconnect ?? onRetry}>重新连接</button>;
+  } else if (failure.action === "device_login" && !hideRetry && onDeviceLogin) {
+    action = <button type="button" className={link} onClick={onDeviceLogin}>用设备码登录</button>;
+  } else if (failure.action === "recover" && onRecover) {
+    action = <button type="button" className={link} onClick={onRecover}>检查认证恢复</button>;
+  } else if (failure.action === "devices" && canManageDevices) {
+    action = <Link href="/dashboard/runners" className={link}>查看设备</Link>;
+  }
+  const message = <span role="alert" className="text-destructive">{failure.message}</span>;
+  return (
+    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-caption">
+      {failure.detail ? (
+        <Tooltip content={failure.detail}>
+          <span tabIndex={0} className="cursor-help rounded-[2px] outline-none focus-visible:ring-1 focus-visible:ring-ring">{message}</span>
+        </Tooltip>
+      ) : message}
+      {action}
+    </span>
+  );
+}
+
 type DevicePanelOptions = {
   profileId?: string;
   autoStart?: boolean;
@@ -1751,6 +1819,8 @@ type DevicePanelOptions = {
   onLoginSaved?: () => void;
   /** Render as a sign-in dialog instead of inline. It starts an attempt each time it opens. */
   dialog?: { open: boolean; onOpenChange: (open: boolean) => void; title: string };
+  /** Opens the auth recovery flow for errors that need it. Without it they only say so. */
+  onRecover?: () => void;
 };
 
 export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
@@ -1760,9 +1830,11 @@ export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & {
   return <CodexDeviceAttemptPanel key={`${targetKey}:${options.profileId}`} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", autoStart, dialog }: DevicePanelOptions & { targetKey: string }) {
+function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", autoStart, dialog, onRecover }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<AcpAuthFailure | null>(null);
+  const [cancelUnconfirmed, setCancelUnconfirmed] = useState(false);
+  const error = failure?.message ?? null;
   const [busy, setBusy] = useState<"load" | "start" | "node" | "cancel" | null>(null);
   const [nodeCode, setNodeCode] = useState("");
   const generation = useRef(0);
@@ -1823,14 +1895,14 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
         })
         .catch((err) => {
           if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
-          const failure = classifyAcpAuthError(err);
+          const next = classifyAcpAuthError(err);
           // A concurrent background poll may win the CAS or finish after the
           // browser times out. Re-read the same attempt only until its expiry.
-          if (failure.kind === "conflict" || failure.kind === "timeout") {
+          if (next.kind === "conflict" || next.kind === "timeout") {
             setSnap(loginPollDelay(snap) === null ? expiredLogin(snap) : { ...snap, nextPollAt: undefined });
             return;
           }
-          setError(failure.message);
+          setFailure(next);
         })
         .finally(() => {
           if (request.current === controller) request.current = null;
@@ -1849,7 +1921,8 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
     const controller = new AbortController();
     request.current = controller;
     setBusy("start");
-    setError(null);
+    setFailure(null);
+    setCancelUnconfirmed(false);
     try {
       if (!native) {
         try {
@@ -1872,9 +1945,9 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
         if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
         if (existing) {
           setSnap(existing);
-          setError(null);
+          setFailure(null);
         } else {
-          setError(describeAcpAuthError(err));
+          setFailure(classifyAcpAuthError(err));
         }
       }
     } finally {
@@ -1917,7 +1990,7 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
     const controller = new AbortController();
     request.current = controller;
     setBusy("cancel");
-    setError(null);
+    setFailure(null);
     try {
       const result = await cancelAcpDeviceLogin(target(), profileId, attemptId, controller.signal);
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return false;
@@ -1935,7 +2008,9 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
       if (mounted.current && !controller.signal.aborted && generation.current === current) {
         // Keep the attempt, its code and retry controls until cancellation is
         // confirmed. Aborting a browser fetch does not cancel server-side work.
-        setError(`取消未确认：${describeAcpAuthError(err)}`);
+        const reason = classifyAcpAuthError(err);
+        setFailure({ ...reason, message: `取消未确认：${reason.message}` });
+        setCancelUnconfirmed(true);
       }
       return false;
     } finally {
@@ -1955,19 +2030,21 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
     : !snap ? null
     : pending ? `等待确认${Number.isFinite(expiry) ? `，代码在 ${new Date(expiry).toLocaleTimeString()} 前有效` : "…"}`
     : snap.status === "success" ? "已登录，凭据已保存。"
-    : snap.code === "auth_failed" ? describeAcpDeviceAttemptError(snap.error)
-    : loginFailure(snap).message;
-  const regionBlocked = snap?.code === "codex_server_region_unsupported" || error === "Codex device authentication operation failed";
+    : null;
+  // A finished attempt that didn't sign in. Its stored code decides the next step.
+  const attemptFailure = snap && !onNode && !pending && snap.status !== "success" ? loginFailure(snap) : null;
+  const shown = failure ?? attemptFailure;
+  // Whether the next step is simply asking for a new code.
+  const canStartAgain = !shown || shown.action === "retry" || shown.action === "reconnect" || shown.action === "device_login";
 
   if (dialog) {
     const succeeded = !onNode && snap?.status === "success";
-    const failed = !onNode && !pending && !succeeded && Boolean(snap);
     const close = () => dialog.onOpenChange(false);
     const dismiss = async () => {
       if (onNode || busy === "start") {
         // Closing while a code is being fetched abandons it; the next open asks again.
         request.current?.abort();
-      } else if (pending && !error?.startsWith("取消未确认")) {
+      } else if (pending && !cancelUnconfirmed) {
         // A failed cancellation already said so; the next dismissal just closes.
         if (!(await cancel())) return;
       }
@@ -1993,19 +2070,15 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
             ) : busy === "load" || busy === "start" ? (
               <p role="status" className="text-body text-muted-foreground">正在获取设备码…</p>
             ) : null}
-            {statusText ? (
-              <p role="status" className={failed ? "text-body text-destructive" : "text-caption text-muted-foreground"}>
-                {statusText}
-              </p>
-            ) : null}
-            {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+            {statusText ? <p role="status" className="text-caption text-muted-foreground">{statusText}</p> : null}
+            {shown ? <AcpAuthFailureNote failure={shown} onRecover={onRecover} hideRetry /> : null}
           </div>
           <DialogFooter>
             {pending || onNode ? (
               <>
                 <Button variant="secondary" loading={busy === "cancel"} onClick={() => void dismiss()}>取消</Button>
                 {error && pending ? (
-                  <Button disabled={!!busy} onClick={() => setError(null)}>重试查询</Button>
+                  <Button disabled={!!busy} onClick={() => setFailure(null)}>重试查询</Button>
                 ) : userCode ? (
                   <Button leadingIcon={ExternalLink} onClick={copyAndOpen}>{verificationUri ? "复制并打开" : "复制代码"}</Button>
                 ) : null}
@@ -2018,10 +2091,7 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
             ) : (
               <>
                 <Button variant="secondary" onClick={close}>取消</Button>
-                {!quarantined && regionBlocked ? (
-                  <Button variant="secondary" disabled={!!busy} onClick={() => void start(true, true)}>在运行节点登录</Button>
-                ) : null}
-                {!quarantined ? (
+                {!quarantined && canStartAgain ? (
                   <Button loading={busy === "load" || busy === "start"} disabled={!!busy} onClick={() => void start()}>
                     {snap || error ? "重试" : "获取设备码"}
                   </Button>
@@ -2045,19 +2115,16 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
         </p>
       ) : null}
       {statusText ? <p className="text-caption text-muted-foreground" role="status">{statusText}</p> : null}
-      {error ? <p className="text-caption text-destructive" role="alert">{error}</p> : null}
+      {shown ? <AcpAuthFailureNote failure={shown} onRecover={onRecover} hideRetry /> : null}
       <div className="flex flex-wrap gap-2">
         {onNode ? <Button variant="ghost" size="compact" onClick={() => request.current?.abort()}>取消登录</Button>
         : pending ? <>
-          {error ? <Button variant="secondary" size="compact" disabled={!!busy} onClick={() => setError(null)}>重试查询</Button> : null}
+          {error ? <Button variant="secondary" size="compact" disabled={!!busy} onClick={() => setFailure(null)}>重试查询</Button> : null}
           <Button variant="ghost" size="compact" loading={busy === "cancel"} disabled={!!busy} onClick={() => void cancel()}>
             取消登录
           </Button>
-        </> : !quarantined ? (
+        </> : !quarantined && canStartAgain ? (
           <>
-          {regionBlocked ? (
-            <Button variant="secondary" size="compact" disabled={!!busy || disabled} onClick={() => void start(true, true)}>在运行节点登录</Button>
-          ) : null}
           <Button variant="secondary" size="compact" loading={busy === "start" || busy === "load"} disabled={!!busy || disabled} onClick={() => void start()}>
             登录
           </Button>

@@ -99,19 +99,71 @@ func desktopExecError(action string, result map[string]any, err error) error {
 	return fmt.Errorf("%s failed: %v", action, err)
 }
 
+// desktopScript runs cmd against the workspace display. DISPLAY must be
+// exported: "DISPLAY=:99 a=b; cmd" only sets a shell variable.
+func desktopScript(cmd string) string {
+	return "export DISPLAY=:99; " + cmd
+}
+
+// xdotoolButton maps a button name to the X11 button number xdotool expects.
+func xdotoolButton(button string) (int, bool) {
+	switch button {
+	case "left":
+		return 1, true
+	case "middle":
+		return 2, true
+	case "right":
+		return 3, true
+	}
+	return 0, false
+}
+
+const (
+	screenshotImageWidth   = 1280
+	screenshotImageMaxB64  = 1500000
+	screenshotImageQuality = 75
+)
+
+// screenshotScript captures the display to path and prints its size; with
+// image it also prints a downscaled JPEG as base64 on the second line. A
+// capture that fails or is empty exits nonzero.
+func screenshotScript(path string, image bool) string {
+	script := "mkdir -p /workspace/.zakura/screenshots; tmp=" + shellSingleQuote(path) + "; " +
+		`import -window root "$tmp" 2>/dev/null || scrot -o "$tmp" 2>/dev/null || { echo 'could not capture the display (import and scrot failed)' >&2; exit 3; }; ` +
+		`size=$(stat -c%s "$tmp" 2>/dev/null || echo 0); [ "$size" -gt 0 ] || { echo 'the screenshot is empty' >&2; exit 4; }; echo "$size"`
+	if image {
+		script += fmt.Sprintf(`; convert "$tmp" -resize '%dx>' -quality %d jpg:- 2>/dev/null | base64 -w0`, screenshotImageWidth, screenshotImageQuality)
+	}
+	return desktopScript(script)
+}
+
 func (h *handler) runComputerScreenshot(ctx context.Context, tenant, agent string, _ map[string]any) (json.RawMessage, error) {
 	nonce := make([]byte, 4)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
 	path := "/workspace/.zakura/screenshots/shot-" + hex.EncodeToString(nonce) + ".png"
-	script := "DISPLAY=:99 tmp=" + path + "; mkdir -p /workspace/.zakura/screenshots; import -window root $tmp 2>/dev/null || scrot -o $tmp; echo $(stat -c%s $tmp 2>/dev/null || echo 0)"
-	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", script)
+	image := wantsToolImages(ctx)
+	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", screenshotScript(path, image))
 	if err != nil {
-		return nil, desktopExecError("screenshot", result, err)
+		if detail := desktopStderr(result); detail != "" {
+			return nil, toolCoded("desktop_screenshot_failed", detail)
+		}
+		return nil, toolCoded("desktop_screenshot_failed", err.Error())
 	}
-	size, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(result["stdout"])))
-	return builtinJSON(map[string]any{"path": path, "size": size})
+	stdout, _ := result["stdout"].(string)
+	lines := strings.SplitN(strings.TrimSpace(stdout), "\n", 2)
+	size, _ := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if size <= 0 {
+		return nil, toolCoded("desktop_screenshot_failed", "the screenshot is empty")
+	}
+	out := map[string]any{"path": path, "size": size}
+	if image && len(lines) == 2 {
+		if data := strings.TrimSpace(lines[1]); data != "" && len(data) <= screenshotImageMaxB64 {
+			out["image"] = map[string]any{"mimeType": "image/jpeg", "data": data}
+		}
+	}
+	return builtinJSON(out)
 }
 
 func (h *handler) runComputerClick(ctx context.Context, tenant, agent string, args map[string]any) (json.RawMessage, error) {
@@ -127,9 +179,8 @@ func (h *handler) runComputerClick(ctx context.Context, tenant, agent string, ar
 	if button == "" {
 		button = agentDesktopButtonDefault
 	}
-	switch button {
-	case "left", "right", "middle":
-	default:
+	buttonNumber, ok := xdotoolButton(button)
+	if !ok {
 		return nil, errors.New("button must be left, right or middle")
 	}
 	count := builtinIntArg(args, "count", 1)
@@ -143,12 +194,12 @@ func (h *handler) runComputerClick(ctx context.Context, tenant, agent string, ar
 	if value, ok := args["move_first"].(bool); ok {
 		moveFirst = value
 	}
-	script := "DISPLAY=:99 xdotool "
+	script := "xdotool "
 	if moveFirst {
 		script += fmt.Sprintf("mousemove %d %d ", x, y)
 	}
-	script += fmt.Sprintf("click --button %s --repeat %d", button, count)
-	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", script)
+	script += fmt.Sprintf("click --repeat %d %d", count, buttonNumber)
+	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", desktopScript(script))
 	if err != nil {
 		return nil, desktopExecError("click", result, err)
 	}
@@ -164,8 +215,8 @@ func (h *handler) runComputerType(ctx context.Context, tenant, agent string, arg
 	if delay > 200 {
 		delay = 200
 	}
-	script := "DISPLAY=:99 xdotool type --delay " + strconv.Itoa(delay) + " -- " + shellSingleQuote(text)
-	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", script)
+	script := "xdotool type --delay " + strconv.Itoa(delay) + " -- " + shellSingleQuote(text)
+	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", desktopScript(script))
 	if err != nil {
 		return nil, desktopExecError("type", result, err)
 	}
@@ -177,8 +228,8 @@ func (h *handler) runComputerKey(ctx context.Context, tenant, agent string, args
 	if !validDesktopKey(key) {
 		return nil, errors.New("invalid key")
 	}
-	script := "DISPLAY=:99 xdotool key -- " + shellSingleQuote(key)
-	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", script)
+	script := "xdotool key -- " + shellSingleQuote(key)
+	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", desktopScript(script))
 	if err != nil {
 		return nil, desktopExecError("key", result, err)
 	}
@@ -186,8 +237,8 @@ func (h *handler) runComputerKey(ctx context.Context, tenant, agent string, args
 }
 
 func (h *handler) runDesktopInfo(ctx context.Context, tenant, agent string, _ map[string]any) (json.RawMessage, error) {
-	script := "DISPLAY=:99 xdotool getdisplaygeometry; echo ---; xdotool getwindowfocus getwindowname 2>/dev/null; echo ---; uptime"
-	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", script)
+	script := "xdotool getdisplaygeometry; echo ---; xdotool getwindowfocus getwindowname 2>/dev/null; echo ---; uptime"
+	result, err := h.runtimeExec(ctx, tenant, agent, "bash", "-lc", desktopScript(script))
 	if err != nil {
 		return nil, desktopExecError("desktop_info", result, err)
 	}

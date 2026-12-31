@@ -243,7 +243,12 @@ func (h *handler) acpDeviceFinish(ctx context.Context, a *acpDeviceAttempt, stat
 		return err
 	}
 	a.UserCode, a.VerificationURI = "", ""
-	return h.releaseACPAuthLock(ctx, a.TenantID, a.SpaceID, a.ProfileID, a.ID)
+	err := h.releaseACPAuthLock(ctx, a.TenantID, a.SpaceID, a.ProfileID, a.ID)
+	if err == nil && h.acp != nil {
+		// Standbys held off by this login start again (signed out or not).
+		go h.acp.standbys().loginChanged(a.TenantID, a.SpaceID, a.ProfileID)
+	}
+	return err
 }
 
 func (h *handler) acpDeviceUnknown(ctx context.Context, a *acpDeviceAttempt) error {

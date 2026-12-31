@@ -159,3 +159,100 @@ func removeReceiptContainer(ctx context.Context, expected docker.ContainerInfo) 
 	}
 	return nil
 }
+
+// removableLabels are the labels a batch removal may select by: a server
+// process stamps its ACP containers with its own instance.
+var removableLabels = map[string]bool{"zakura.acp-instance": true}
+
+func validLabelValue(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// removeLabeledContainers removes, in one batch, the committed containers of
+// this instance's ledger that carry key=value (a server process's ACP
+// containers when it shuts down). Each removal is confirmed by a fresh list
+// before its effect is released; anything left is reported, not guessed.
+func (h *Handler) removeLabeledContainers(ctx context.Context, b protocol.Binding, key, value string) (any, error) {
+	if !removableLabels[key] || !validLabelValue(value) {
+		return nil, fmt.Errorf("unsupported container label")
+	}
+	guard, err := h.workspaceState.BeginEffectCleanup(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	defer guard.Close()
+	effects, err := guard.Effects()
+	if err != nil {
+		return nil, err
+	}
+	live, err := docker.List(ctx, key+"="+value)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]docker.ContainerInfo{}
+	for _, c := range live {
+		byID[c.DockerID] = c
+	}
+	type removal struct {
+		effect workspacestate.Effect
+		id     string
+	}
+	var batch []removal
+	for _, effect := range effects {
+		if effect.Released || !workspaceEffectMatches(effect, b.Target) {
+			continue
+		}
+		status, err := docker.CreateReceiptStatus(ctx, h.workspaceState.StateRoot, *effect.Create)
+		if err != nil || status.State != "committed" || status.Container == nil {
+			continue // an unconfirmed creation is settled by its own cleanup
+		}
+		expected := *status.Container
+		actual, ok := byID[expected.DockerID]
+		if !ok || actual.Labels[key] != value || actual.Name != expected.Name || effect.ExternalID != "" && effect.ExternalID != expected.DockerID {
+			continue
+		}
+		owned := true
+		for k, v := range expected.Labels {
+			owned = owned && actual.Labels[k] == v
+		}
+		if owned {
+			batch = append(batch, removal{effect, expected.DockerID})
+		}
+	}
+	ids := make([]string, 0, len(batch))
+	for _, r := range batch {
+		ids = append(ids, r.id)
+	}
+	if len(ids) > 0 {
+		_ = docker.StopRemoveAll(ctx, ids) // confirmed below
+	}
+	remaining, err := docker.List(ctx, key+"="+value)
+	if err != nil {
+		return nil, err
+	}
+	still := map[string]bool{}
+	for _, c := range remaining {
+		still[c.DockerID] = true
+	}
+	removed, left := 0, 0
+	for _, r := range batch {
+		if still[r.id] {
+			left++
+			continue
+		}
+		if err := guard.ConfirmEffectReleased(r.effect); err != nil {
+			return nil, err
+		}
+		h.forgetACPShell(r.id)
+		removed++
+	}
+	return map[string]any{"removed": removed, "remaining": left}, nil
+}

@@ -36,7 +36,7 @@ export function AcpSubagentRow({ item }: { item: Subagent }) {
         title={item.description}
       >
         <GitBranch aria-hidden className="size-3.5 shrink-0 opacity-60" />
-        <span className="shrink-0 text-foreground/90">{item.title}</span>
+        <span className="min-w-0 max-w-[60%] truncate text-foreground/90" title={item.title}>{item.title}</span>
         {status ? <span className={cn("shrink-0 text-[11px]", item.status === "failed" && "text-destructive")}>{status}</span> : null}
         {/* The only part that changes while the child streams. */}
         <span className={cn("min-w-0 flex-1 truncate text-[12px] text-muted-foreground/70", running && "text-shimmer")}>{item.latest}</span>

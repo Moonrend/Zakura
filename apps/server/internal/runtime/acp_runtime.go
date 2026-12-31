@@ -40,6 +40,8 @@ type acpRuntimeManager struct {
 	standby     *acpStandbyPool
 	startedMs   int64           // process start: older uncertain intents belong to earlier instances
 	reconciling map[string]bool // tenant\x00space -> a background cleanup reconcile runs
+	closed      chan struct{}   // closed by closeAll (see closedCh)
+	shutdownOne sync.Once
 }
 
 type acpRuntimeStart struct {
@@ -193,6 +195,11 @@ func newACPRuntimeManager(h *handler) *acpRuntimeManager {
 	}
 	go func() {
 		<-h.deps.RunContext().Done()
+		// Remove containers while the runner sockets are still open (the
+		// server's BeforeShutdown joins this), then close what is left.
+		ctx, cancel := context.WithTimeout(context.Background(), acpShutdownCleanupBudget)
+		m.shutdown(ctx)
+		cancel()
 		m.closeAll()
 	}()
 	return m
@@ -200,8 +207,15 @@ func newACPRuntimeManager(h *handler) *acpRuntimeManager {
 
 func (m *acpRuntimeManager) closeAll() {
 	m.mu.Lock()
+	if !m.stopped && m.closed != nil {
+		close(m.closed)
+	}
 	m.stopped = true
 	m.cancelStartsLocked("")
+	var flights []chan struct{}
+	for _, flight := range m.starting {
+		flights = append(flights, flight.done)
+	}
 	items := make([]*acpLiveRuntime, 0, len(m.runtimes))
 	for _, rt := range m.runtimes {
 		items = append(items, rt)
@@ -215,6 +229,16 @@ func (m *acpRuntimeManager) closeAll() {
 	m.warm.drain("")
 	for _, rt := range items {
 		rt.close(errors.New("server shutting down"))
+	}
+	// Starts already past their first remote effect finish (they were told to
+	// stop at the next safe point) and close what they launched.
+	deadline := time.After(20 * time.Second)
+	for _, done := range flights {
+		select {
+		case <-done:
+		case <-deadline:
+			return
+		}
 	}
 }
 

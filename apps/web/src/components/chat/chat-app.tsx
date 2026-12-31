@@ -4869,7 +4869,7 @@ export function ChatApp() {
                 {!sidebarOpen && (
                   <SpaceAgentSwitcher
                     variant="header"
-                    className={sessionTitle ? "max-w-[40%] shrink-0" : undefined}
+                    className={sessionTitle ? "max-w-full shrink-0" : undefined}
                     headerLabel={
                       botTab
                         ? undefined

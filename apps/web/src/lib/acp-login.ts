@@ -1,5 +1,5 @@
 import type { AcpDeviceAttempt } from "./acp";
-import { classifyAcpAuthError, type AcpAuthFailure } from "./acp-auth-errors";
+import { classifyAcpAuthError, describeAcpDeviceAttemptError, type AcpAuthFailure } from "./acp-auth-errors";
 
 /** Only a pending attempt has another poll. Never use a server watchdog as a UI timer. */
 export function loginPollDelay(attempt: AcpDeviceAttempt, now = Date.now()): number | null {
@@ -19,11 +19,18 @@ export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
   if (attempt.status === "unknown" && attempt.code !== "auth_outcome_unknown") {
     const expired = attempt.code === "auth_timeout";
     return {
-      kind: expired ? "timeout" : "other", retryable: true,
-      message: expired ? "本次登录已过期，可以重新登录。" : "找不到本次登录记录，可以重新检查登录或重试。",
+      kind: expired ? "timeout" : "other", retryable: true, action: "retry", code: attempt.code,
+      message: expired ? "登录码已过期，请重新登录。" : "找不到本次登录记录，可以重新检查登录或重试。",
     };
   }
-  return classifyAcpAuthError({ message: attempt.error || "登录失败，请重试。", body: { code: attempt.code } });
+  if (attempt.code === "auth_cancelled" || attempt.code === "auth_failed" || attempt.code === "auth_timeout") {
+    return {
+      kind: attempt.code === "auth_cancelled" ? "cancelled" : attempt.code === "auth_timeout" ? "timeout" : "failed",
+      retryable: true, action: "retry", code: attempt.code,
+      message: describeAcpDeviceAttemptError(attempt.error, attempt.code),
+    };
+  }
+  return classifyAcpAuthError({ message: attempt.error ?? "", body: { code: attempt.code } });
 }
 
 export function grokVerificationLink(value?: string): string | undefined {

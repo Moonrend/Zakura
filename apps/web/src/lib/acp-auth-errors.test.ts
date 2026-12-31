@@ -37,19 +37,23 @@ test("server codes map to specific reasons", () => {
   assert.equal(unknown.retryable, false);
 });
 
-test("expired-but-unconfirmed lock asks for reconciliation instead of waiting", () => {
-  const failure = classifyAcpAuthError(apiError(
-    "another profile authentication is active: an expired authentication has an unconfirmed outcome; reconcile profile authentication",
-    409, { code: "auth_busy" }));
+test("an unconfirmed lock is recognized by its code, not by sniffing auth_busy text", () => {
+  const failure = classifyAcpAuthError(apiError("上一次登录的结果还没有确认。", 409, { code: "auth_reconcile_required" }));
   assert.equal(failure.kind, "reconcile");
+  assert.equal(failure.action, "recover");
   assert.equal(failure.retryable, false);
+  const busy = classifyAcpAuthError(apiError("another profile authentication is active; reconcile profile authentication", 409, { code: "auth_busy" }));
+  assert.equal(busy.kind, "busy");
+  assert.equal(busy.action, "retry");
 });
 
 test("legacy messages without codes and browser timeouts are classified", () => {
   assert.equal(classifyAcpAuthError(new Error("another profile authentication is active")).kind, "busy");
   assert.equal(classifyAcpAuthError(new DOMException("signal timed out", "TimeoutError")).kind, "timeout");
   assert.equal(classifyAcpAuthError(apiError("ACP authentication attempt is busy or changed; retry", 409)).kind, "conflict");
-  assert.equal(classifyAcpAuthError(new Error("something else")).message, "something else");
+  const unknown = classifyAcpAuthError(new Error("something else"));
+  assert.equal(unknown.message, "登录失败，请重试");
+  assert.equal(unknown.detail, "something else");
 });
 
 test("account checks allow a full initialization and auth_failed always offers retry", () => {
@@ -73,16 +77,15 @@ test("route warnings explain account bypass and preserve both model choices", ()
 });
 
 test("runtime errors are rewritten only when they are about authentication", () => {
-  assert.match(describeAcpRuntimeError("another profile authentication is active"), /认证被占用/);
+  assert.match(describeAcpRuntimeError("another profile authentication is active"), /正在登录或启动/);
   assert.equal(describeAcpRuntimeError("pull ACP adapter: i/o timed out"), "pull ACP adapter: i/o timed out");
 });
 
 test("device attempt errors name the cause", () => {
-  assert.match(describeAcpDeviceAttemptError("Space infrastructure is not available for authentication"), /节点离线/);
-  assert.match(describeAcpDeviceAttemptError("Device authentication expired"), /过期/);
-  assert.match(describeAcpDeviceAttemptError("Invalid Codex identity token"), /重新开始设备登录/);
-  assert.match(describeAcpDeviceAttemptError("Runtime node requires secure credential write support"), /升级节点/);
-  assert.equal(describeAcpDeviceAttemptError(undefined), "设备登录失败");
+  assert.equal(describeAcpDeviceAttemptError("Codex device authentication operation failed", "auth_failed"), "登录没有完成，请重新登录。");
+  assert.equal(describeAcpDeviceAttemptError("whatever", "auth_cancelled"), "已取消登录。");
+  assert.equal(describeAcpDeviceAttemptError("Device authentication expired", "auth_timeout"), "登录码已过期，请重新登录。");
+  assert.equal(describeAcpDeviceAttemptError(undefined), "登录没有完成，请重新登录。");
 });
 
 test("HOME guidance survives a 409 and device completion without entering the poll loop", () => {
@@ -129,4 +132,48 @@ test("Space account calls use the profile's account endpoints", async (t) => {
     ["POST", `${base}/codex/account/adopt-mine`, '{"replace":true}'],
     ["POST", `${base}/codex/account/logout`, null],
   ]);
+});
+
+test("every fixed server code gets the server's sentence and one action", () => {
+  const cases: Array<[string, number, string, string]> = [
+    ["acp_turn_running", 409, "turn_running", "wait"],
+    ["acp_busy", 409, "busy", "wait"],
+    ["acp_cleanup_pending", 409, "busy", "retry"],
+    ["auth_busy", 409, "busy", "retry"],
+    ["auth_reconcile_required", 409, "reconcile", "recover"],
+    ["auth_outcome_unknown", 409, "unknown_outcome", "recover"],
+    ["auth_interrupted", 409, "interrupted", "reconnect"],
+    ["auth_failed", 409, "failed", "retry"],
+    ["auth_home_conflict", 409, "failed", "retry"],
+    ["acp_device_login_required", 409, "device_login_required", "device_login"],
+    ["node_offline", 503, "node_offline", "devices"],
+    ["auth_timeout", 504, "timeout", "retry"],
+    ["auth_unavailable", 409, "unavailable", "retry"],
+    ["codex_server_region_unsupported", 409, "server_region", "none"],
+    ["permission_denied", 403, "manage_required", "permission"],
+  ];
+  for (const [code, status, kind, action] of cases) {
+    const text = `服务器说明：${code}。`;
+    const failure = classifyAcpAuthError(apiError(text, status, { error: text, code }));
+    assert.equal(failure.kind, kind, code);
+    assert.equal(failure.action, action, code);
+    assert.equal(failure.message, text, code);
+  }
+});
+
+test("English never becomes the main text", () => {
+  for (const raw of ["Codex device authentication operation failed", "ACP credentials are busy or cleanup is unconfirmed", "ACP process cleanup is unconfirmed"]) {
+    const failure = classifyAcpAuthError(apiError(raw, 409, { error: raw, code: "some_new_code" }));
+    assert.equal(failure.message, "登录失败，请重试");
+    assert.equal(failure.detail, raw);
+    assert.doesNotMatch(classifyAcpAuthError(apiError(raw, 409, { error: raw, code: "acp_cleanup_pending" })).message, /[A-Za-z]{4}/);
+  }
+  const adapter = classifyAcpAuthError(apiError("Agent 拒绝了本次登录。", 409, { code: "auth_failed", detail: "invalid_grant: token revoked" }));
+  assert.equal(adapter.message, "Agent 拒绝了本次登录。");
+  assert.equal(adapter.detail, "invalid_grant: token revoked");
+});
+
+test("terminal error frames carry the code in errorCode", () => {
+  const failure = classifyAcpAuthError({ message: "上一次登录还在清理。", body: { errorCode: "acp_cleanup_pending" } });
+  assert.equal(failure.action, "retry");
 });

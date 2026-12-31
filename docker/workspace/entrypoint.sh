@@ -54,7 +54,9 @@ start_chrome() {
   sleep 0.3
   rm -rf /tmp/zakura-chrome/Singleton* /tmp/zakura-chrome/Lock 2>/dev/null || true
   log "starting browser: $bin"
-  "$bin" --no-sandbox --disable-dev-shm-usage --disable-gpu \
+  # --test-type suppresses the "unsupported command-line flag" infobar that
+  # --no-sandbox shows on every page (ChromeDriver passes it for the same reason).
+  "$bin" --no-sandbox --test-type --disable-dev-shm-usage --disable-gpu \
     --no-first-run --no-default-browser-check --force-renderer-accessibility \
     --disable-features=TranslateUI \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \

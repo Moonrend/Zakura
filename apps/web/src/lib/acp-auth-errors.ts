@@ -1,3 +1,5 @@
+import { permissionDeniedText } from "./permissions";
+
 /**
  * Maps ACP authentication failures (protocol authenticate, terminal ticket,
  * Codex device flow) to a specific, actionable reason. The server tags known
@@ -5,107 +7,150 @@
  * message is matched as a fallback.
  */
 export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "server_region"
-  | "manage_required" | "personal_login_missing" | "space_login_exists" | "other";
+  | "manage_required" | "personal_login_missing" | "space_login_exists" | "turn_running" | "interrupted" | "device_login_required"
+  | "unavailable" | "cancelled" | "other";
 
-export type AcpAuthFailure = { kind: AcpAuthFailureKind; message: string; retryable: boolean };
+/**
+ * The one thing the UI offers next to the message: nothing to do, wait,
+ * retry, the recovery flow in the agent's settings, reconnect, start the
+ * device login, open the devices page, or the permission helper.
+ */
+export type AcpAuthAction = "none" | "wait" | "retry" | "recover" | "reconnect" | "device_login" | "devices" | "permission";
+
+export type AcpAuthFailure = {
+  kind: AcpAuthFailureKind;
+  message: string;
+  retryable: boolean;
+  action?: AcpAuthAction;
+  code?: string;
+  /** Text for a tooltip only: the adapter's own message or an unmapped server text. */
+  detail?: string;
+};
 
 /** A fresh account check can take one 60 s handshake. */
 export const ACP_ACCOUNT_TIMEOUT_MS = 70_000;
 /** Client budget for terminal tickets and cancellation, including the 30 s lock wait. */
 export const ACP_AUTH_REQUEST_TIMEOUT_MS = 45_000;
 
-function errorParts(error: unknown): { status?: number; code?: string; message: string; name?: string } {
+export const ACP_AUTH_GENERIC_MESSAGE = "登录失败，请重试";
+
+function errorParts(error: unknown): { status?: number; code?: string; message: string; name?: string; detail?: string; body?: Record<string, unknown> } {
   if (error && typeof error === "object") {
     const e = error as { status?: unknown; body?: unknown; message?: unknown; name?: unknown };
     const body = e.body && typeof e.body === "object" ? e.body as Record<string, unknown> : {};
+    const bodyError = typeof body.error === "string" ? body.error : undefined;
     return {
       status: typeof e.status === "number" ? e.status : undefined,
-      code: typeof body.code === "string" ? body.code : undefined,
-      message: typeof e.message === "string" ? e.message : String(error),
+      code: typeof body.code === "string" ? body.code : typeof body.errorCode === "string" ? body.errorCode : undefined,
+      message: bodyError ?? (typeof e.message === "string" ? e.message : String(error)),
       name: typeof e.name === "string" ? e.name : undefined,
+      detail: typeof body.detail === "string" && body.detail.trim() ? body.detail.trim() : undefined,
+      body,
     };
   }
   return { message: String(error) };
 }
 
+const cjk = /[\u3400-\u9fff]/;
+
+/** The server's fixed Chinese text when it sent one; otherwise ours. Never raw English. */
+function serverText(message: string, fallback: string): string {
+  const text = message.trim();
+  return text && cjk.test(text) ? text : fallback;
+}
+
 export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
-  const { status, code, message, name } = errorParts(error);
+  const { status, code, message, name, detail, body } = errorParts(error);
   const lower = message.toLowerCase();
-  // Subscription logins belong to the Space; only its managers change them.
-  if (code === "permission_denied") {
-    return { kind: "manage_required", retryable: false, message };
+  const known = (kind: AcpAuthFailureKind, action: AcpAuthAction, fallback: string, extra: Partial<AcpAuthFailure> = {}): AcpAuthFailure => ({
+    kind, action, code, retryable: action === "retry" || action === "wait" || action === "reconnect" || action === "device_login",
+    message: serverText(message, fallback), ...extra,
+  });
+  switch (code) {
+    case "permission_denied":
+      return known("manage_required", "permission", "", {
+        retryable: false,
+        message: permissionDeniedText({ ...body, code }) ?? "你没有执行这个操作的权限，请联系团队管理员。",
+      });
+    case "acp_login_manage_required":
+      return known("manage_required", "none", "需要「管理 Agent」权限才能登录或退出这个 Agent。");
+    case "acp_turn_running":
+      return known("turn_running", "wait", "Agent 正在运行，请等它结束后再试。");
+    case "acp_busy":
+      return known("busy", "wait", "Agent 正在运行或登录中，请稍后再试。");
+    case "acp_cleanup_pending":
+      return known("busy", "retry", "上一次登录还在清理，请过几秒再试。");
+    case "auth_busy":
+      return known("busy", "retry", "这个 Agent 正在登录或启动，请稍后重试。");
+    case "auth_reconcile_required":
+      return known("reconcile", "recover", "上一次登录的结果还没有确认。请空间管理员在 Agent 设置中检查认证恢复后再登录。");
+    case "auth_outcome_unknown":
+      return known("unknown_outcome", "recover", "登录结果未知，这个配置已被隔离保护。请空间管理员在 Agent 设置中解除认证隔离后再登录。");
+    case "auth_interrupted":
+      return known("interrupted", "reconnect", "登录被中断，请重新连接后再试。");
+    case "auth_home_conflict":
+      return known("failed", "retry", "登录目录有冲突，原登录已保留，请重试登录。");
+    case "auth_failed":
+      return known("failed", "retry", lower.includes("session/new") || lower.includes("session could not reopen")
+        ? "登录后未能打开 Agent 会话，请先重新检查登录。"
+        : "Agent 拒绝了本次登录，请重试登录，或选择其他登录方式。", { detail });
+    case "acp_device_login_required":
+      return known("device_login_required", "device_login", "需要先用设备码登录。");
+    case "node_offline":
+      return known("node_offline", "devices", "运行节点离线，无法完成登录。请确认节点在线后重试。");
+    case "auth_timeout":
+      return known("timeout", "retry", "登录请求超时，请重试。");
+    case "auth_unavailable":
+      return known("unavailable", "retry", "暂时无法使用这个登录方式，请稍后重试。");
+    case "auth_cancelled":
+      return known("cancelled", "retry", "已取消登录。");
+    case "codex_server_region_unsupported":
+      return known("server_region", "none", "OpenAI 不支持服务器所在地区的设备登录，请在运行节点上登录。");
+    case "acp_personal_login_missing":
+      return known("personal_login_missing", "none", "没有可以迁移的个人登录。");
+    case "acp_space_login_exists":
+      return known("space_login_exists", "none", "这个空间已经有登录。确认替换后再迁移你的个人登录。");
   }
-  if (code === "acp_login_manage_required") {
-    return { kind: "manage_required", retryable: false, message: "需要「管理 Agent」权限才能登录或退出这个 Agent。" };
+  // Servers before fixed codes sent English text only; keep the old matching as a fallback.
+  if (!code) {
+    if (lower.includes("outcome unknown") || lower.includes("outcome is unknown")) {
+      return known("unknown_outcome", "recover", "登录结果未知，这个配置已被隔离保护。请空间管理员在 Agent 设置中解除认证隔离后再登录。");
+    }
+    if (lower.includes("another profile authentication is active") || lower.includes("profile authentication is busy")
+      || lower.includes("authentication or prompt is active") || lower.includes("lock expired or was replaced")) {
+      return known("busy", "retry", "这个 Agent 正在登录或启动，请稍后重试。");
+    }
+    if (status === 503 || lower.includes("node agent is offline") || lower.includes("infrastructure is not available")) {
+      return known("node_offline", "devices", "运行节点离线，无法完成登录。请确认节点在线后重试。");
+    }
+    if (status === 504 || name === "TimeoutError" || lower.includes("timed out")) {
+      return known("timeout", "retry", "登录请求超时，请重试。");
+    }
+    if (lower.includes("attempt is busy or changed")) {
+      return known("conflict", "retry", "登录状态正在后台更新，请稍后再查询。");
+    }
   }
-  if (code === "acp_busy") {
-    return { kind: "busy", retryable: true, message: "Agent 正在运行或登录中，请稍后再试。" };
-  }
-  if (code === "acp_personal_login_missing") {
-    return { kind: "personal_login_missing", retryable: false, message: "没有可以迁移的个人登录。" };
-  }
-  if (code === "acp_space_login_exists") {
-    return { kind: "space_login_exists", retryable: false, message: "这个空间已经有登录。确认替换后再迁移你的个人登录。" };
-  }
-  if (code === "codex_server_region_unsupported") {
-    return { kind: "server_region", retryable: false, message: "OpenAI 不支持服务器所在地区的设备登录，请在运行节点上登录。" };
-  }
-  if (code === "auth_home_conflict" || (code === "auth_failed" && message.startsWith("ACP HOME "))) {
-    return { kind: "failed", retryable: true, message };
-  }
-  if (code === "auth_failed") {
-    const reason = lower.includes("session/new") || lower.includes("session could not reopen")
-      ? "登录后未能打开 Agent 会话，请先重新检查登录。"
-      : lower.includes("requires a native grok account")
-        ? "Grok 设备登录需要原生账号模式。请检查 Agent 的认证方式并重新连接。"
-        : lower.includes("unsupported acp authentication method")
-          ? "Agent 不支持这个登录方式，请重新检查登录或选择其他方式。"
-          : "Agent 拒绝了本次认证。请重试登录，或选择其他登录方式。";
-    return { kind: "failed", retryable: true, message: reason };
-  }
-  if (code === "auth_cancelled") return { kind: "other", retryable: true, message: "已取消登录，可以重新开始。" };
-  if (code === "auth_unavailable") return { kind: "other", retryable: true, message: "暂时无法使用此认证方式，请检查 Agent 配置后重试。" };
-  if (code === "auth_outcome_unknown" || lower.includes("outcome unknown") || lower.includes("outcome is unknown")) {
-    return { kind: "unknown_outcome", retryable: false, message: "认证结果未知，此配置已被隔离保护。请管理员确认后在 Agent 设置中解除认证隔离，再重新登录。" };
-  }
-  if (lower.includes("reconcile profile authentication")) {
-    return { kind: "reconcile", retryable: false, message: "上一次认证结果未确认，认证锁需要管理员在 Agent 设置中解除隔离后才能重新登录；等待不会自动恢复。" };
-  }
-  if (code === "auth_busy" || lower.includes("another profile authentication is active")
-    || lower.includes("profile authentication is busy") || lower.includes("authentication or prompt is active")
-    || lower.includes("lock expired or was replaced")) {
-    return { kind: "busy", retryable: true, message: "认证被占用：同一配置的另一个登录或 Agent 启动正在进行。请先完成或取消那个登录，稍后再试。" };
-  }
-  if (code === "node_offline" || status === 503 || lower.includes("node agent is offline") || lower.includes("infrastructure is not available")) {
-    return { kind: "node_offline", retryable: true, message: "运行节点离线，无法完成认证。请确认节点在线后重试。" };
-  }
-  if (code === "auth_timeout" || status === 504 || name === "TimeoutError" || lower.includes("timed out") || lower.includes("signal timed out")) {
-    return { kind: "timeout", retryable: true, message: "认证请求超时，请重新检查登录状态后再试。" };
-  }
-  if (lower.includes("attempt is busy or changed")) {
-    return { kind: "conflict", retryable: true, message: "认证状态正在后台更新，请稍后再查询。" };
-  }
-  return { kind: "other", retryable: true, message: message || "认证失败" };
+  // Unknown codes and untagged errors: a Chinese server text is shown as is;
+  // anything else becomes the generic sentence with the original as a tooltip.
+  const text = message.trim();
+  if (text && cjk.test(text)) return { kind: "other", action: "retry", retryable: true, code, message: text, detail };
+  return { kind: "other", action: "retry", retryable: true, code, message: ACP_AUTH_GENERIC_MESSAGE, detail: text || detail };
 }
 
 export function describeAcpAuthError(error: unknown): string {
   return classifyAcpAuthError(error).message;
 }
 
-/** Server-side device attempt `error` strings are English; give the user the cause. */
-export function describeAcpDeviceAttemptError(error: string | undefined): string {
-  if (!error) return "设备登录失败";
-  const lower = error.toLowerCase();
-  if (lower.includes("infrastructure is not available") || lower.includes("target is no longer available")) {
-    return "运行节点离线或不可用，设备登录已结束。请确认节点在线后重新开始。";
-  }
-  if (lower.includes("target or profile changed") || lower.includes("target changed")) return "Agent 配置或运行节点已变更，设备登录已结束，请重新开始。";
-  if (lower.includes("interrupted")) return "设备登录被中断，请重新开始。";
-  if (lower.includes("expired")) return "设备码已过期，请重新开始。";
-  if (lower.includes("token exchange failed") || lower.includes("authorization failed") || lower.includes("invalid codex identity")) return "Codex 授权失败，请重新开始设备登录。";
-  if (lower.includes("secure credential write")) return "运行节点不支持安全写入凭据，请升级节点后重试。";
-  if (lower.includes("device authentication")) return "未能完成设备登录，请重新开始。";
-  return error;
+/**
+ * A finished device attempt's stored code and text. auth_failed keeps a stored
+ * Chinese conflict text; English adapter text never becomes the message.
+ */
+export function describeAcpDeviceAttemptError(error: string | undefined, code?: string): string {
+  if (code === "auth_cancelled") return "已取消登录。";
+  if (code === "auth_timeout") return "登录码已过期，请重新登录。";
+  if (error && cjk.test(error)) return error;
+  if (code === "auth_failed" || !code) return "登录没有完成，请重新登录。";
+  return classifyAcpAuthError({ message: error ?? "", body: { code } }).message;
 }
 
 export function describeAcpRouteWarning(warning?: string): string | undefined {

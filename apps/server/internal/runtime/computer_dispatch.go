@@ -14,7 +14,7 @@ func computerBoundTool(name string) bool {
 	switch name {
 	case "fs_list", "fs_read", "fs_write", "shell_exec", "apply_patch",
 		"computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info",
-		"browser_open", "browser_click", "browser_type", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+		"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
 		return true
 	}
 	// Until MCP transports carry a pinned runtime, fail closed for both catalog

@@ -8,7 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
+
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 )
 
 // acpProcessInstance is stamped on every ACP container this server process
@@ -208,19 +212,27 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 		Token      string `gorm:"column:token"`
 		IntentJSON string `gorm:"column:intent_json"`
 		UpdatedAt  int64  `gorm:"column:updated_at"`
+		ExpiresAt  int64  `gorm:"column:expires_at"`
 	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("token,intent_json,updated_at").Where("tenant_id=? AND space_id=?", tenant, space).Find(&rows).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Table("computer_workspace_shared_leases").Select("token,intent_json,updated_at,expires_at").Where("tenant_id=? AND space_id=?", tenant, space).Find(&rows).Error; err != nil {
 		return 0
 	}
 	now := h.store.now().UnixMilli()
 	cleared := 0
 	for _, row := range rows {
 		var intent workspaceIntent
-		if json.Unmarshal([]byte(row.IntentJSON), &intent) != nil || !intent.Uncertain || intent.SharedProfile == "" {
+		if json.Unmarshal([]byte(row.IntentJSON), &intent) != nil || intent.SharedProfile == "" {
 			continue
 		}
 		profile := intent.SharedProfile
 		earlier := row.UpdatedAt < m.startedMs
+		// An expired profile lease of an earlier process was never released
+		// (the process died holding it). Nothing renews or recovers it, and it
+		// blocks the Space's workspace stop, start and migration.
+		abandoned := earlier && !intent.Uncertain && row.ExpiresAt <= now
+		if !intent.Uncertain && !abandoned {
+			continue
+		}
 		if !earlier && (!own || now-row.UpdatedAt < acpCleanupSettle.Milliseconds() || !m.containerProfile(ctx, tenant, space, profile)) {
 			continue
 		}
@@ -250,7 +262,7 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 			continue
 		}
 		cleared++
-		slog.Info("ACP cleanup confirmed; profile released", "space", space, "profile", profile, "earlierInstance", earlier, "cause", intent.LastError)
+		slog.Info("ACP cleanup confirmed; profile released", "space", space, "profile", profile, "earlierInstance", earlier, "abandoned", abandoned, "cause", intent.LastError)
 	}
 	if cleared > 0 {
 		m.mu.Lock()
@@ -279,12 +291,13 @@ func (m *acpRuntimeManager) containerProfile(ctx context.Context, tenant, space,
 // reconcileSpaceCleanup sweeps a Space's orphaned ACP containers (including
 // this instance's) and lifts the quarantine they caused. It retries with
 // backoff until the cleanup is confirmed, so a 「稍后重试」 converges.
-func (m *acpRuntimeManager) reconcileSpaceCleanup(tenant, space string) {
+func (m *acpRuntimeManager) reconcileSpaceCleanup(tenant, space string, delay time.Duration, stop <-chan struct{}) {
 	h := m.h
-	delay := acpReconcileDelay
 	for attempt := 0; attempt < 6; attempt++ {
 		select {
 		case <-h.deps.RunContext().Done():
+			return
+		case <-stop:
 			return
 		case <-time.After(delay):
 		}
@@ -348,13 +361,189 @@ func (m *acpRuntimeManager) reconcileCleanupLater(keys map[acpProfileKey]bool) {
 		if running {
 			continue
 		}
+		delay, stop := acpReconcileDelay, m.closedCh()
 		go func() {
 			defer func() {
 				m.mu.Lock()
 				delete(m.reconciling, space)
 				m.mu.Unlock()
 			}()
-			m.reconcileSpaceCleanup(key.tenant, key.space)
+			m.reconcileSpaceCleanup(key.tenant, key.space, delay, stop)
 		}()
 	}
+}
+
+// acpInteractiveLoginActive reports whether a member's interactive login
+// (device code or login terminal) holds the profile.
+func (h *handler) acpInteractiveLoginActive(ctx context.Context, tenant, space, profile string) bool {
+	var n int64
+	err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Where("tenant_id=? AND space_id=? AND profile_id=? AND kind IN ? AND expires_at>?", tenant, space, profile, []string{"device", "terminal-pending", "terminal"}, h.store.now().UnixMilli()).Count(&n).Error
+	return err == nil && n != 0
+}
+
+// closedCh is closed by closeAll: background reconciles end with the manager.
+func (m *acpRuntimeManager) closedCh() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed == nil {
+		m.closed = make(chan struct{})
+		if m.stopped {
+			close(m.closed)
+		}
+	}
+	return m.closed
+}
+
+// The overall budget of the shutdown cleanup (dev restarts stay fast).
+const acpShutdownCleanupBudget = 3 * time.Second
+
+// shutdown runs shutdownCleanup once; a concurrent caller waits for it.
+func (m *acpRuntimeManager) shutdown(ctx context.Context) {
+	m.shutdownOne.Do(func() { m.shutdownCleanup(ctx) })
+}
+
+// shutdownCleanup removes this process's ACP containers before the runner
+// connections close: one batch per runner and workspace instance, selected by
+// this process's instance label through the instance's binding. It stops new
+// starts first. Whatever does not finish within ctx is left to the sweep when
+// the node reconnects.
+func (m *acpRuntimeManager) shutdownCleanup(ctx context.Context) {
+	h := m.h
+	started := time.Now()
+	type batch struct {
+		runner  *runnerSession
+		remote  *remoteWorkspace
+		known   []string // fallback for runners without workspace.removeLabeled
+		binding protocol.Binding
+	}
+	batches := map[string]*batch{}
+	var plain []struct {
+		runner *runnerSession
+		id     string
+	}
+	add := func(runner *runnerSession, remote *remoteWorkspace, id string) {
+		if runner == nil {
+			return
+		}
+		if remote == nil || remote.workspace == nil {
+			if id != "" {
+				plain = append(plain, struct {
+					runner *runnerSession
+					id     string
+				}{runner, id})
+			}
+			return
+		}
+		key := runner.nodeID + "\x00" + remote.workspace.Target.InstanceID
+		b := batches[key]
+		if b == nil {
+			b = &batch{runner: runner, remote: remote, binding: *remote.workspace}
+			batches[key] = b
+		}
+		if id != "" {
+			b.known = append(b.known, id)
+		}
+	}
+	spaces := map[[2]string]bool{} // something is starting there
+	m.mu.Lock()
+	m.stopped = true
+	m.cancelStartsLocked("")
+	for _, rt := range m.runtimes {
+		add(rt.runner, rt.remote, rt.containerID)
+	}
+	for _, flight := range m.starting {
+		spaces[[2]string{flight.tenantID, flight.spaceID}] = true
+	}
+	pool := m.standby
+	m.mu.Unlock()
+	if pool != nil {
+		pool.mu.Lock()
+		pool.stopped = true
+		for _, e := range pool.items {
+			if e.rt != nil {
+				add(e.rt.runner, e.rt.remote, e.rt.containerID)
+			}
+			if e.cancel != nil {
+				spaces[[2]string{e.key.tenant, e.key.space}] = true
+			}
+		}
+		pool.mu.Unlock()
+	}
+	if m.warm != nil {
+		m.warm.mu.Lock()
+		for _, shell := range m.warm.idle {
+			add(shell.key.runner, shell.remote, shell.id)
+		}
+		m.warm.mu.Unlock()
+	}
+	for space := range spaces {
+		var agent string
+		if h.deps.Gorm.WithContext(ctx).Table("agents").Select("id").Where("tenant_id=? AND space_id=?", space[0], space[1]).Order("created_at,id").Limit(1).Scan(&agent).Error != nil || agent == "" {
+			continue
+		}
+		if exec, err := resolveACPHost(ctx, h, space[0], agent, ""); err == nil {
+			if runner, err := h.hub.get(exec.nodeID); err == nil {
+				add(runner, h.executionRemote(runner, exec), "")
+			}
+		}
+	}
+	if len(batches) == 0 && len(plain) == 0 {
+		return
+	}
+	var mu sync.Mutex
+	removed, remaining := 0, 0
+	var wg sync.WaitGroup
+	for _, b := range batches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var out struct {
+				Removed   int `json:"removed"`
+				Remaining int `json:"remaining"`
+			}
+			err := b.runner.call(ctx, "workspace.removeLabeled", map[string]any{"workspace": b.binding, "label": acpInstanceLabel + "=" + acpProcessInstance}, &out)
+			if err != nil && strings.Contains(err.Error(), "unsupported workspace method") {
+				// An older runner: remove the containers this process knows.
+				out.Removed, out.Remaining, err = 0, 0, nil
+				for _, id := range b.known {
+					if cleanupWorkspaceContainer(ctx, b.runner, b.remote, id) == nil {
+						out.Removed++
+					} else {
+						out.Remaining++
+					}
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				remaining += len(b.known)
+				return
+			}
+			removed += out.Removed
+			remaining += out.Remaining
+		}()
+	}
+	for _, c := range plain {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := c.runner.call(ctx, "docker.stop", map[string]any{"id": c.id, "remove": true}, nil)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				remaining++
+			} else {
+				removed++
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	mu.Lock()
+	slog.Info("ACP containers removed at shutdown", "removed", removed, "remaining", remaining, "complete", ctx.Err() == nil, "elapsed", time.Since(started).Round(time.Millisecond))
+	mu.Unlock()
 }

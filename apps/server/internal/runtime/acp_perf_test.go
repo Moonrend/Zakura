@@ -260,6 +260,21 @@ exec "$DOCKER" "$@"
 		}
 	}
 	t.Log("cold", time.Since(start), rt.snapshot()["state"], "containers", len(list()))
+	// ZAKURA_ACP_TEST_SHUTDOWN=1: the shutdown cleanup with three live adapters.
+	if os.Getenv("ZAKURA_ACP_TEST_SHUTDOWN") == "1" {
+		for range 2 {
+			if ensure(newSession()) == nil {
+				return
+			}
+		}
+		before := len(list())
+		cleanup, cancel := context.WithTimeout(context.Background(), acpShutdownCleanupBudget)
+		started := time.Now()
+		h.acp.shutdown(cleanup)
+		cancel()
+		t.Log("shutdown cleanup", time.Since(started), "containers", before, "->", len(list()))
+		return
+	}
 	// ZAKURA_ACP_TEST_STANDBY=1: a new conversation adopting the Space standby.
 	if os.Getenv("ZAKURA_ACP_TEST_STANDBY") == "1" {
 		if err := h.saveSpaceACP(ctx, "tenant", a.SpaceID, map[string]any{"defaultRuntime": "codex", "agents": map[string]any{"codex": map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}}}); err != nil {

@@ -2,6 +2,7 @@
 
 import {
   Fragment,
+  isValidElement,
   useEffect,
   useMemo,
   useRef,
@@ -14,6 +15,7 @@ import { builtinToolLabel } from "@/lib/builtin-tool-label";
 import { BuiltinToolDetail } from "./builtin-tool-detail";
 import { McpAppSlot, McpToolResultView, ToolRowOpenContext, parseMcpToolResult } from "./mcp-tool-result";
 import { splitCodedError } from "@/lib/mcp-elicitation";
+import { parseByteTerminalResult } from "@/lib/terminal-bytes";
 import { chatSessionHref, shouldLetBrowserHandleClick } from "@/lib/nav";
 import { useOpenConversation } from "./chat-navigation";
 import { McpToolIcon, mcpToolHintsText, mcpToolIcon, mcpToolTitle } from "@/components/mcp/capability-explorers";
@@ -380,6 +382,15 @@ function detailOf(...parts: ReactNode[]): ReactNode {
 }
 
 /** 子代理/委派运行记录链接：完整对话已落库为独立会话，可跳转查看 */
+/** The plain text of a row label, for its title tooltip. */
+function textOf(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return "";
+}
+
 /** A delegate_agent result that says its child is still working. */
 function delegateRunning(resultText: string | undefined): boolean {
   if (!resultText || resultText[0] !== "{") return false;
@@ -502,7 +513,19 @@ function describeCallBody(
   /** 结果解析不出结构时的兜底文本块；只有 ok 的确认信息不值得展开 */
   // New tools fail as "code: message": the user reads the message, the code is a tooltip.
   const coded = call.isError ? splitCodedError(result) : null;
-  const resultBlock =
+  // Some ACP agents return terminal output as an array of bytes: decode it.
+  const byteTerminal = done ? parseByteTerminalResult(result) : null;
+  const resultBlock = byteTerminal ? (
+    <div className="min-w-0 space-y-1.5">
+      {byteTerminal.command ? <Meta><span className="font-mono wrap-anywhere">$ {byteTerminal.command}</span></Meta> : null}
+      {byteTerminal.exitCode ? <Meta>退出码 {byteTerminal.exitCode}</Meta> : null}
+      {byteTerminal.output ? (
+        <Block text={foldPtyText(byteTerminal.output)} />
+      ) : (
+        <Meta>无输出</Meta>
+      )}
+    </div>
+  ) :
     done && result && !(ok && isBareAck(result)) ? (
       coded?.code ? (
         <div title={coded.code}><Block text={coded.message} tone="error" /></div>
@@ -923,6 +946,10 @@ function describeCallBody(
       <span className="font-mono">{displayName}</span>
     ),
     detail: detailOf(
+      // The row label may end in an ellipsis; the full tool name is always here.
+      argsText || mcpResult || genericDocs.length > 0 || resultBlock || (mcpTitle && !title) ? (
+        <Meta><span className="wrap-anywhere">{mcpTitle && !title ? `${mcpTitle} · ${name}` : displayName}</span></Meta>
+      ) : null,
       argsText ? <Block text={truncate(argsText, 4000)} label="参数" /> : null,
       mcpResult ? (
         <McpToolResultView result={mcpResult} agentId={agentId} hints={mcpToolHintsText(call.annotations)} />
@@ -1113,7 +1140,7 @@ function ToolRow({
 
   return (
     <div className="flex w-full min-w-0 flex-col items-start">
-      <div className="flex max-w-full min-w-0 items-center gap-2">
+      <div className="flex w-full min-w-0 items-center gap-2">
       <button
         type="button"
         disabled={!expandable}
@@ -1125,19 +1152,22 @@ function ToolRow({
           if (!open) void ensureDetail();
         }}
         className={cn(
-          "group/row -ml-1.5 flex w-max max-w-full items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground",
+          // As wide as its content, shrinking (with the label truncating) only when the line is full.
+          "group/row -ml-1.5 flex w-max max-w-full min-w-0 items-center gap-2 rounded-lg py-1 pr-2 pl-1.5 text-left text-[13px] text-muted-foreground",
           "transition-colors duration-150 ease-fluid",
           expandable && "hover:text-foreground",
           call.isError && "text-destructive/85 hover:text-destructive",
         )}
       >
         <StatusIcon running={running || loadingDetail} error={call.isError} Icon={Icon} node={iconNode} />
+        {/* One line: a long label ends with an ellipsis (full text in the title and the detail). */}
         <span
-          className={cn("min-w-0 whitespace-normal [overflow-wrap:anywhere]", running && runningLabel && "text-shimmer")}
+          title={running && runningLabel ? runningLabel : textOf(label) || undefined}
+          className={cn("min-w-0 truncate", running && runningLabel && "text-shimmer")}
         >
           {running && runningLabel ? runningLabel : label}
         </span>
-        {trailing}
+        {trailing ? <span className="flex shrink-0 items-center">{trailing}</span> : null}
         {call.isError && <span className="shrink-0 text-[11px]" title={failureCode || undefined}>失败</span>}
         {duration && (
           <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/50">

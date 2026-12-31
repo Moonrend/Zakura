@@ -112,12 +112,6 @@
   text-wrap: pretty;
 }
 
-.bot-thread .bot-reply {
-  border: 1px solid color-mix(in oklch, var(--foreground) 22%, var(--background));
-  border-radius: 6px;
-  padding: 8px 12px;
-}
-
 .bot-compose {
   border-color: color-mix(in oklch, var(--foreground) 22%, var(--background));
 }

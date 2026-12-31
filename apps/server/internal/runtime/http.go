@@ -65,6 +65,7 @@ func RegisterRoutes(r chi.Router, deps *appdeps.Dependencies) MCPInstanceLifecyc
 	h.hub = newRunnerHub(deps)
 	h.service = NewService(h.store)
 	h.acp = newACPRuntimeManager(h)
+	deps.BeforeShutdown = h.acp.shutdown
 	h.migrateLegacyComponentConfigs(deps.RunContext())
 	h.migrateLegacyScopedPlugins(deps.RunContext())
 	h.service.acpQueueAdmission = h.admitACPQueue
@@ -1127,7 +1128,7 @@ func (h *handler) composer(w http.ResponseWriter, r *http.Request) {
 		groups = append(groups,
 			map[string]any{"id": "builtin:computer", "kind": "builtin", "label": "Computer environment", "tools": []string{"fs_list", "fs_read", "fs_write", "shell_exec", "apply_patch"}},
 			map[string]any{"id": "builtin:desktop", "kind": "builtin", "label": "Desktop control", "tools": []string{"computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info"}},
-			map[string]any{"id": "builtin:browser", "kind": "builtin", "label": "Browser", "tools": []string{"browser_open", "browser_click", "browser_type"}},
+			map[string]any{"id": "builtin:browser", "kind": "builtin", "label": "Browser", "tools": []string{"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot"}},
 		)
 	}
 	if agent.EnableMemory && spaceConfigMemoryEnabled(space.Config) {

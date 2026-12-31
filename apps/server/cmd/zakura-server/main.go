@@ -114,6 +114,13 @@ func main() {
 			cancel()
 		}
 	}
+	// Remove this process's ACP containers while the runner sockets are still
+	// open. The budget keeps restarts fast; the reconnect sweep handles the rest.
+	if deps.BeforeShutdown != nil {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		deps.BeforeShutdown(cleanupCtx)
+		cleanupCancel()
+	}
 	hijacked.Range(func(key, _ any) bool {
 		_ = key.(net.Conn).Close()
 		hijacked.Delete(key)

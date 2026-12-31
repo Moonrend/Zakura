@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type acpTerminal struct {
 	done            chan struct{}
 	once            sync.Once
 	detach          func()
+	program         string // argv[0], named when it is missing
 }
 
 // ACP paths are logical workspace paths, never arbitrary API/runner host paths.
@@ -350,7 +352,8 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 		return nil, err
 	}
 	method, closeMethod := "host.exec.start", "host.exec.kill"
-	args := map[string]any{"spaceId": rt.spaceID, "command": append([]string{command}, stringSlice(params["args"])...), "workingDir": cwd, "env": env}
+	argv := acpTerminalArgv(command, stringSlice(params["args"]))
+	args := map[string]any{"spaceId": rt.spaceID, "command": argv, "workingDir": cwd, "env": env}
 	if space.WorkspaceKind != "host" {
 		obs, err := rt.manager.h.observeSpaceWorkspace(ctx, space)
 		if err != nil {
@@ -367,12 +370,15 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 		ID string `json:"id"`
 	}
 	if err = rt.workspaceRemote().call(ctx, method, args, &started); err != nil {
+		if acpMissingProgram(err.Error()) {
+			return nil, fmt.Errorf("%s: command not found in the workspace", argv[0])
+		}
 		return nil, err
 	}
 	if started.ID == "" {
 		return nil, errors.New("runner returned no ACP terminal id")
 	}
-	terminal := &acpTerminal{id: started.ID, closeMethod: closeMethod, job: method == "host.exec.start", limit: limit, done: make(chan struct{})}
+	terminal := &acpTerminal{id: started.ID, closeMethod: closeMethod, job: method == "host.exec.start", limit: limit, done: make(chan struct{}), program: argv[0]}
 	if !terminal.job {
 		terminal.detach = rt.runner.onStream(started.ID, func(channel string, data []byte) {
 			terminal.mu.Lock()
@@ -386,6 +392,7 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 				if json.Unmarshal(data, &status) == nil {
 					if status.ExitCode != nil {
 						terminal.exitStatus["exitCode"] = *status.ExitCode
+						terminal.explainMissingLocked(*status.ExitCode)
 					}
 					if status.Signal != nil {
 						terminal.exitStatus["signal"] = *status.Signal
@@ -451,6 +458,7 @@ func (rt *acpLiveRuntime) refreshTerminal(ctx context.Context, t *acpTerminal) e
 	t.setOutput(snap.Stdout + snap.Stderr)
 	if snap.ExitCode != nil {
 		t.exitStatus = map[string]any{"exitCode": *snap.ExitCode}
+		t.explainMissingLocked(*snap.ExitCode)
 		t.once.Do(func() { close(t.done) })
 	}
 	return nil
@@ -511,4 +519,31 @@ func (rt *acpLiveRuntime) terminalCallback(ctx context.Context, method string, p
 		out["exitStatus"] = terminal.exitStatus
 	}
 	return out, nil
+}
+
+// acpTerminalArgv follows other ACP clients (Zed runs terminal commands
+// through a shell): a command with no args that is not a single executable
+// token is a command line, run with /bin/sh -c. With args, argv is kept.
+func acpTerminalArgv(command string, args []string) []string {
+	if len(args) == 0 && strings.ContainsAny(command, " \t\n|&;<>()$`\\\"'*?[]#~{}!") {
+		return []string{"/bin/sh", "-c", command}
+	}
+	return append([]string{command}, args...)
+}
+
+// acpMissingProgram recognizes the runner's and the container runtime's
+// "no such executable" failures (exit 127 from docker exec, exec.LookPath).
+func acpMissingProgram(text string) bool {
+	text = strings.ToLower(text)
+	return strings.Contains(text, "executable file not found") ||
+		strings.Contains(text, "oci runtime exec failed") && strings.Contains(text, "no such file or directory") ||
+		strings.HasPrefix(text, "fork/exec ") && strings.Contains(text, "no such file or directory")
+}
+
+// explainMissingLocked replaces a runtime's raw failure for a missing program
+// with the shell's wording, naming the program. The caller holds t.mu.
+func (t *acpTerminal) explainMissingLocked(code int) {
+	if (code == 127 || code == 126) && acpMissingProgram(t.output) {
+		t.setOutput(t.program + ": command not found in the workspace\n")
+	}
 }

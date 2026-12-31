@@ -129,7 +129,8 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 	if json.Unmarshal(raw, &args) != nil || args == nil {
 		return nil, errors.New("tool arguments must be a JSON object")
 	}
-	ctx := r.Context()
+	// MCP clients can show images, so screenshot tools return them as content.
+	ctx := withToolImages(r.Context())
 	caller, acpCaller := acpMCPCallerFrom(ctx)
 	auditAgent := p.AgentID
 	defer func() {
@@ -277,14 +278,17 @@ func (h *handler) mcpBuiltinComputer(ctx context.Context, tenant, space, name st
 		capability = computers.Files
 	case "computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info":
 		capability = computers.Desktop
-	case "browser_open", "browser_click", "browser_type":
+	}
+	if isBrowserTool(name) {
 		capability = computers.Browser
 	}
 	if !c.Has(capability) {
 		return nil, fmt.Errorf("%s is not available on this computer", capability)
 	}
 	if c.IsServer() {
-		return serverComputerExecution(c), nil
+		// The same binding runtimeExec resolves: files and commands must reach
+		// the workspace disk the container mounts, not the legacy Space root.
+		return h.resolveWorkspaceExecution(ctx, c, "")
 	}
 	if capability == computers.Desktop || capability == computers.Browser {
 		return nil, errors.New("this tool requires the Space workspace")

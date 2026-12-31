@@ -730,7 +730,7 @@ export function Composer({
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           className={cn(
-            "relative z-10 overflow-hidden rounded-xl border bg-card",
+            "relative z-10 overflow-hidden rounded-[12px] border bg-card",
             "transition-colors duration-200 ease-fluid",
             focused || editing || dragging ? "border-foreground/30" : "border-border",
           )}
@@ -771,7 +771,7 @@ export function Composer({
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.985 }}
               transition={{ duration: 0.15, ease: [0.32, 0.72, 0, 1] }}
-              className="absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-[6px] border border-dashed border-foreground/30 bg-background/95 text-sm text-foreground"
+              className="absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-[inherit] border border-dashed border-foreground/30 bg-background/95 text-sm text-foreground"
             >
               <Upload className="size-4" />
               {canAttach ? "松开即可上传到工作区" : "该 Agent 未开启电脑环境"}

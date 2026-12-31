@@ -54,10 +54,13 @@ type Dependencies struct {
 	OnTenantCreated        func(context.Context, string)
 	SendTransactionalEmail func(context.Context, string, string, string, string) error
 	RecordUsage            func(context.Context, UsageRecord) error
-	Redis                  RedisCache
-	ProviderTestPrivate    bool // Loopback provider fixtures only; production leaves this false.
-	AllowPrivateUpstreams  bool
-	TrustedProxyCIDRs      []netip.Prefix
+	// BeforeShutdown runs after the signal and before upgraded connections
+	// (runner sockets) close; ctx carries its short budget.
+	BeforeShutdown        func(context.Context)
+	Redis                 RedisCache
+	ProviderTestPrivate   bool // Loopback provider fixtures only; production leaves this false.
+	AllowPrivateUpstreams bool
+	TrustedProxyCIDRs     []netip.Prefix
 }
 
 func (d *Dependencies) IsSaaS() bool {

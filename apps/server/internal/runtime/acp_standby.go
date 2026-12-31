@@ -314,6 +314,17 @@ func (p *acpStandbyPool) run(ctx context.Context, cancel context.CancelFunc, e *
 		fail(err, acpStandbyProfileUnavailable, false) // a settings save retries
 		return
 	}
+	if h.acpInteractiveLoginActive(ctx, key.tenant, key.space, key.profile) {
+		// A member is signing in (device code). Starting now would race the
+		// login for the profile lock and poll it in the user's place; the
+		// login's end restarts this standby.
+		p.mu.Lock()
+		if e.generation == gen && p.items[key] == e {
+			e.cancel, e.state, e.reason = nil, "unavailable", acpStandbyLoginRequired
+		}
+		p.mu.Unlock()
+		return
+	}
 	sid := acpStandbySessionPrefix + h.store.id()
 	sess := Session{ID: sid, AgentID: agent, Kind: "acp", Status: "active", Origin: raw(map[string]any{"runtime": "acp", "acpProfileId": key.profile})}
 	if key.project != "" {

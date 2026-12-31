@@ -59,7 +59,7 @@ test("Bot replies stay fully readable across live and historical direct and grou
       }));
       const triggers = html.match(/class="bot-message [^"]+"/g) ?? [];
       assert.equal(triggers.length, 4);
-      assert.match(triggers[0]!, /rounded-2xl bg-muted/);
+      for (const trigger of triggers) assert.match(trigger, /rounded-\[20px\] bg-muted/);
       assert.doesNotMatch(triggers.slice(0, 2).join(""), /bot-reply/);
       assert.match(html, /\*\*原文\*\*.*\*\*同伴\*\*/s);
       for (const trigger of triggers.slice(2)) {

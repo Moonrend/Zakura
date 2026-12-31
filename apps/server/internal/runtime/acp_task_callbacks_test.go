@@ -33,8 +33,13 @@ func TestACPTaskCallbackPaths(t *testing.T) {
 			t.Errorf("accepted disabled callback %s", method)
 		}
 	}
+	// An interactive session resolves a relative path against its own working
+	// directory (the adapter's cwd), still inside /workspace.
 	rt.sid = "interactive"
-	if got, err := rt.acpCallbackPath("docs/a"); err != nil || got != "/workspace/docs/a" {
+	if got, err := rt.acpCallbackPath("docs/a"); err != nil || got != "/workspace/one/docs/a" {
+		t.Fatal(got, err)
+	}
+	if got, err := rt.acpCallbackPath("/workspace/two/a"); err != nil || got != "/workspace/two/a" {
 		t.Fatal(got, err)
 	}
 }

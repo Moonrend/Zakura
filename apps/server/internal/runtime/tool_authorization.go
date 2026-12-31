@@ -141,7 +141,7 @@ func (h *handler) authorizeToolComputer(ctx context.Context, tenant, space, sess
 		capability = computers.Files
 	case "computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info":
 		capability = computers.Desktop
-	case "browser_open", "browser_click", "browser_type":
+	case "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot":
 		capability = computers.Browser
 	}
 	if !c.Has(capability) {

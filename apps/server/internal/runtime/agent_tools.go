@@ -528,9 +528,10 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 				"applied": map[string]any{"type": "boolean", "description": "True when the patch applied cleanly."},
 				"stdout":  map[string]any{"type": "string", "description": "Patch command standard output."},
 			}, "applied", "stdout"), "patch"),
-			directBuiltinWithOutput("computer_screenshot", "Take a PNG screenshot of the workspace desktop.", map[string]any{}, objectOutputSchema(map[string]any{
-				"path": map[string]any{"type": "string", "description": "Workspace file path where the PNG screenshot was saved."},
-				"size": map[string]any{"type": "integer", "minimum": 0, "description": "PNG file size in bytes."},
+			directBuiltinWithOutput("computer_screenshot", "Take a screenshot of the whole workspace desktop (all windows). Saved as PNG under /workspace/.zakura/screenshots; MCP clients also receive it as an image (JPEG, at most 1280px wide). For web pages prefer browser_snapshot or browser_screenshot.", map[string]any{}, objectOutputSchema(map[string]any{
+				"path":  map[string]any{"type": "string", "description": "Workspace file path where the PNG screenshot was saved."},
+				"size":  map[string]any{"type": "integer", "minimum": 0, "description": "PNG file size in bytes."},
+				"image": toolImageOutputSchema(),
 			}, "path", "size")),
 			directBuiltinWithOutput("computer_click", "Click on the workspace desktop at pixel coordinates.", map[string]any{
 				"x":          map[string]any{"type": "integer", "description": "Pixel x coordinate."},
@@ -562,31 +563,49 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 				"uptime":        map[string]any{"type": []string{"string", "null"}, "description": "System uptime text, or null."},
 				"display":       map[string]any{"type": "string", "description": "X11 display identifier (e.g. \":99\")."},
 			}, "geometry", "focusedWindow", "uptime", "display")),
-			directBuiltinWithOutput("browser_open", "Open a URL in the workspace browser (Chromium via CDP) and return the page URL, title and visible text.", map[string]any{
+			directBuiltinWithOutput("browser_open", "Open a URL in the workspace browser. Returns the page URL, title, visible text and its clickable/typeable elements with refs (same as browser_snapshot).", map[string]any{
 				"url": map[string]any{"type": "string", "minLength": 1, "description": "http:// or https:// URL to open."},
+			}, browserSnapshotOutputSchema(), "url"),
+			directBuiltinWithOutput("browser_snapshot", "Read the current page in the workspace browser: URL, title, visible text and interactive elements, each with a ref (e.g. e12) to pass to browser_click or browser_type. Use this instead of screenshots or xdotool to find what to click.", map[string]any{}, browserSnapshotOutputSchema()),
+			directBuiltinWithOutput("browser_click", "Click an element in the workspace browser with a real mouse click. Pass a ref from browser_snapshot (preferred) or a CSS selector.", map[string]any{
+				"ref":        map[string]any{"type": "string", "pattern": "^e[0-9]+$", "description": "Element ref from the latest browser_snapshot, e.g. e12."},
+				"selector":   map[string]any{"type": "string", "minLength": 1, "description": "CSS selector, used when no ref is given."},
+				"timeout_ms": map[string]any{"type": "integer", "minimum": 1, "default": 5000, "description": "How long to wait for the element, in ms. Default 5000."},
 			}, objectOutputSchema(map[string]any{
-				"ok":    map[string]any{"type": "boolean", "description": "True when navigation succeeded."},
-				"url":   map[string]any{"type": "string", "description": "Resolved page URL after navigation."},
-				"title": map[string]any{"type": "string", "description": "Document title."},
-				"text":  map[string]any{"type": "string", "description": "Visible document body text excerpt (up to 4000 characters)."},
-			}, "ok"), "url"),
-			directBuiltinWithOutput("browser_click", "Click an element in the workspace browser by CSS selector.", map[string]any{
-				"selector":   map[string]any{"type": "string", "minLength": 1, "description": "CSS selector of the element to click."},
-				"timeout_ms": map[string]any{"type": "integer", "minimum": 1, "default": 5000, "description": "Deadline in ms waiting for the element. Default 5000."},
+				"ok":      map[string]any{"type": "boolean", "description": "True when the element was clicked."},
+				"clicked": map[string]any{"type": "string", "description": "The ref or selector that was clicked."},
+				"url":     map[string]any{"type": "string", "description": "Page URL after the click."},
+				"title":   map[string]any{"type": "string", "description": "Document title after the click."},
+			}, "ok", "clicked", "title")),
+			directBuiltinWithOutput("browser_type", "Type text into a field in the workspace browser, replacing its value. Target it with a ref from browser_snapshot or a CSS selector (omit both for the focused field). Set submit to press Enter.", map[string]any{
+				"ref":      map[string]any{"type": "string", "pattern": "^e[0-9]+$", "description": "Element ref from the latest browser_snapshot, e.g. e7."},
+				"selector": map[string]any{"type": "string", "description": "CSS selector, used when no ref is given."},
+				"text":     map[string]any{"type": "string", "minLength": 1, "description": "Text to type."},
+				"submit":   map[string]any{"type": "boolean", "default": false, "description": "Press Enter after typing. Default false."},
 			}, objectOutputSchema(map[string]any{
-				"ok":      map[string]any{"type": "boolean", "description": "True when the element was found and clicked."},
-				"clicked": map[string]any{"type": "string", "description": "CSS selector that was clicked."},
-				"title":   map[string]any{"type": "string", "description": "Document title after clicking."},
-			}, "ok", "clicked", "title"), "selector"),
-			directBuiltinWithOutput("browser_type", "Type text into an element (or the focused element) in the workspace browser; optionally submit.", map[string]any{
-				"selector": map[string]any{"type": "string", "description": "CSS selector of the target element. Omit to type into the currently focused element."},
-				"text":     map[string]any{"type": "string", "minLength": 1, "description": "Non-empty text to type."},
-				"submit":   map[string]any{"type": "boolean", "default": false, "description": "Press Enter and submit the surrounding form after typing. Default false."},
-			}, objectOutputSchema(map[string]any{
-				"ok":    map[string]any{"type": "boolean", "description": "True when typing succeeded."},
-				"typed": map[string]any{"type": "integer", "minimum": 0, "description": "Character length of typed text."},
-				"title": map[string]any{"type": "string", "description": "Document title after typing."},
+				"ok":        map[string]any{"type": "boolean", "description": "True when the text was typed."},
+				"typed":     map[string]any{"type": "integer", "minimum": 0, "description": "Number of characters typed."},
+				"submitted": map[string]any{"type": "boolean", "description": "True when Enter was pressed."},
+				"url":       map[string]any{"type": "string", "description": "Page URL after typing."},
+				"title":     map[string]any{"type": "string", "description": "Document title after typing."},
 			}, "ok", "typed", "title"), "text"),
+			directBuiltinWithOutput("browser_back", "Go back to the previous page in the workspace browser.", map[string]any{}, objectOutputSchema(map[string]any{
+				"ok":    map[string]any{"type": "boolean", "description": "True when the browser went back."},
+				"url":   map[string]any{"type": "string", "description": "Page URL after going back."},
+				"title": map[string]any{"type": "string", "description": "Document title after going back."},
+			}, "ok", "url", "title")),
+			directBuiltinWithOutput("browser_screenshot", "Capture the visible part of the current page in the workspace browser as a JPEG (at most 1280px wide). MCP clients receive the image itself; it is also saved under /workspace/.zakura/screenshots.", map[string]any{
+				"max_width": map[string]any{"type": "integer", "minimum": 200, "maximum": 1280, "default": 1280, "description": "Maximum image width in pixels. Default 1280."},
+			}, objectOutputSchema(map[string]any{
+				"ok":       map[string]any{"type": "boolean", "description": "True when the screenshot was captured."},
+				"url":      map[string]any{"type": "string", "description": "Page URL."},
+				"title":    map[string]any{"type": "string", "description": "Document title."},
+				"width":    map[string]any{"type": "integer", "minimum": 0, "description": "Image width in pixels."},
+				"height":   map[string]any{"type": "integer", "minimum": 0, "description": "Image height in pixels."},
+				"mimeType": map[string]any{"type": "string", "description": "Image MIME type (image/jpeg)."},
+				"path":     map[string]any{"type": "string", "description": "Workspace path of the saved image, or empty when saving failed."},
+				"image":    toolImageOutputSchema(),
+			}, "ok", "width", "height", "mimeType")),
 		)
 	}
 	if platformWebDefaults.webSearchEnabled {

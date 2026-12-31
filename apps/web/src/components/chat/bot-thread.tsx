@@ -791,6 +791,7 @@ export function BotThread({
   }, [sessionKey, keyboardOpen]);
 
   const canSend = !pending && Boolean(value.trim() || attachments.length);
+  const canAttach = main?.allowAttachments !== false;
 
   const portrait = avatar && mood === "idle" ? (
     <BotAvatar name={name} url={avatar} color={color} shape={shape} className="size-[26px] md:size-7" />
@@ -1523,13 +1524,13 @@ export function BotThread({
           }
           animate={{ scale: 1, y: 0 }}
           transition={SEND_SPRING}
-          className="bot-compose pointer-events-auto relative flex items-end gap-2 md:rounded-2xl md:border md:bg-background md:p-2"
+          className="bot-compose pointer-events-auto relative flex items-end gap-2 md:rounded-[27px] md:border md:bg-background md:p-1"
           onSubmit={(e) => {
             e.preventDefault();
             triggerSend();
           }}
         >
-          {main?.allowAttachments !== false && (
+          {canAttach && (
             <>
               <input
                 ref={picker}
@@ -1545,7 +1546,7 @@ export function BotThread({
                 whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
                 whileHover={prefersReducedMotion ? undefined : { scale: 1.05 }}
                 transition={SEND_SPRING}
-                className="md:absolute md:bottom-2 md:left-2"
+                className="md:absolute md:bottom-2.5 md:left-2.5"
               >
                 <Button
                   variant="ghost"
@@ -1561,7 +1562,7 @@ export function BotThread({
             </>
           )}
 
-          <div className="bot-editor min-w-0 flex-1 rounded-2xl border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
+          <div className="bot-editor min-w-0 flex-1 rounded-[23px] border border-border/70 bg-muted transition-colors focus-within:border-ring md:rounded-none md:border-0 md:bg-transparent">
             <AnimatePresence initial={false}>
               {replyTarget && (
                 <motion.div
@@ -1570,7 +1571,7 @@ export function BotThread({
                   animate={prefersReducedMotion ? { opacity: 1 } : { height: "auto", opacity: 1 }}
                   exit={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-xs text-muted-foreground"
+                  className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-1.5 text-xs text-muted-foreground"
                 >
                   <span className="min-w-0 truncate">
                     回复 <strong className="font-medium text-foreground">{replyTarget.senderName}</strong>：{replyTarget.text}
@@ -1592,7 +1593,7 @@ export function BotThread({
                   animate={prefersReducedMotion ? { opacity: 1 } : { height: "auto", opacity: 1 }}
                   exit={prefersReducedMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="flex items-center gap-1.5 overflow-x-auto border-b border-border/50 px-3 py-1.5"
+                  className="flex items-center gap-1.5 overflow-x-auto border-b border-border/50 px-4 py-1.5"
                 >
                   <AtSign size={13} className="shrink-0 text-muted-foreground" />
                   {mentionCandidates.map((m) => (
@@ -1642,7 +1643,7 @@ export function BotThread({
                     {attachments.map((file) => (
                       <li
                         key={file.path}
-                        className="flex max-w-48 shrink-0 items-center gap-1 rounded-xl border bg-background px-2 py-1 text-xs"
+                        className="flex max-w-48 shrink-0 items-center gap-1 rounded-full border bg-background py-1 pl-3 pr-1 text-xs"
                       >
                         <Paperclip size={14} />
                         <span className="truncate">{file.name}</span>
@@ -1660,7 +1661,7 @@ export function BotThread({
               )}
             </AnimatePresence>
 
-            <div className="flex items-end pl-4 md:flex-col md:items-stretch md:pl-0">
+            <div className={cn("flex items-end pl-4", canAttach && "md:pl-11")}>
               <textarea
                 ref={editor}
                 aria-label="消息"
@@ -1679,7 +1680,7 @@ export function BotThread({
                     if (!e.repeat) triggerSend();
                   }
                 }}
-                className="field-sizing-content max-h-[min(8rem,calc(var(--vv-height,100dvh)*0.26))] min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none md:min-h-12 md:px-2"
+                className="field-sizing-content max-h-[min(8rem,calc(var(--vv-height,100dvh)*0.26))] min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none"
               />
               <motion.button
                 type="submit"
@@ -1696,7 +1697,7 @@ export function BotThread({
                     : { scale: 0.84 }
                 }
                 transition={SEND_SPRING}
-                className="relative m-1.5 inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-foreground text-background transition-colors hover:bg-foreground/85 disabled:pointer-events-none disabled:bg-muted disabled:text-muted-foreground md:self-end"
+                className="relative m-1.5 inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-foreground text-background transition-colors hover:bg-foreground/85 disabled:pointer-events-none disabled:bg-muted disabled:text-muted-foreground"
               >
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.span

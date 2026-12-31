@@ -120,11 +120,11 @@ export function BotMessageMenu({
             }
           }}
           className={cn(
-            "bot-message relative block max-w-full select-none whitespace-pre-wrap break-normal [line-break:auto]",
+            "bot-message relative block max-w-full select-none whitespace-pre-wrap break-normal [line-break:auto] rounded-[20px] bg-muted px-3.5 py-2",
             isBot
-              ? "bot-reply w-fit"
+              ? "bot-reply"
               : "motion-safe:transition-transform motion-safe:duration-200 motion-safe:active:scale-[.96]",
-            mine && "rounded-2xl bg-muted px-3.5 py-2",
+            !mine && "w-fit",
           )}
         >
           {isBot ? <BotRichText text={text} /> : text}

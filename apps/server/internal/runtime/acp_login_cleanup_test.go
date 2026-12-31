@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 )
@@ -238,4 +240,159 @@ func TestACPLoginCleanupPendingConverges(t *testing.T) {
 		}
 	}
 	r.complete(t, r.start(t)) // 重试
+}
+
+// Shutdown removes this process's containers in one batch per runner and
+// workspace instance while the sockets are open, and gives up at its budget.
+func TestACPShutdownCleanupBatchesByInstance(t *testing.T) {
+	for _, mode := range []string{"batch", "old-runner", "hung-runner"} {
+		t.Run(mode, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := map[string][]map[string]any{}
+			hang := make(chan struct{})
+			d := testDeps(t)
+			seedTenant(t, d, "tenant")
+			h := builtinToolHarness(t, d, "rnr_acp_shutdown", func(method string, params map[string]any) (any, error) {
+				mu.Lock()
+				calls[method] = append(calls[method], params)
+				mu.Unlock()
+				switch method {
+				case "sys.info":
+					return map[string]any{"storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true}}, nil
+				case "workspace.removeLabeled":
+					switch mode {
+					case "old-runner":
+						return nil, errors.New("unsupported workspace method")
+					case "hung-runner":
+						<-hang
+					}
+					return map[string]any{"removed": 2, "remaining": 0}, nil
+				case "docker.stop":
+					return map[string]any{"ok": true}, nil
+				}
+				return nil, errors.New("unexpected " + method)
+			})
+			h.acp = newACPRuntimeManager(h)
+			t.Cleanup(h.acp.closeAll)
+			runner, err := h.hub.get("node")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				// Answer the hung call before the harness closes: the runner
+				// answers in order, so a later call returns after it.
+				close(hang)
+				_ = runner.call(context.Background(), "sys.info", map[string]any{}, nil)
+			})
+			remote := func(instance string) *remoteWorkspace {
+				return &remoteWorkspace{runner: runner, workspace: &protocol.Binding{Target: protocol.Target{InstanceID: instance}}}
+			}
+			h.acp.mu.Lock()
+			for i, rt := range []*acpLiveRuntime{
+				{runner: runner, remote: remote("one"), containerID: "a"},
+				{runner: runner, remote: remote("one"), containerID: "b"},
+				{runner: runner, remote: remote("two"), containerID: "c"},
+				{runner: runner, containerID: "legacy"},
+			} {
+				rt.done = make(chan struct{})
+				h.acp.runtimes["tenant\x00"+strconv.Itoa(i)] = rt
+			}
+			h.acp.mu.Unlock()
+			t.Cleanup(func() { // fixtures, not real adapters: nothing to close
+				h.acp.mu.Lock()
+				h.acp.runtimes = map[string]*acpLiveRuntime{}
+				h.acp.mu.Unlock()
+			})
+			budget := time.Second
+			if mode == "hung-runner" {
+				budget = 200 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
+			defer cancel()
+			started := time.Now()
+			h.acp.shutdown(ctx)
+			if elapsed := time.Since(started); elapsed > budget+100*time.Millisecond {
+				t.Fatalf("shutdown cleanup took %v", elapsed)
+			}
+			h.acp.mu.Lock()
+			stopped := h.acp.stopped
+			h.acp.mu.Unlock()
+			if !stopped {
+				t.Fatal("new starts still admitted")
+			}
+			if mode == "hung-runner" {
+				return // gave up at the budget; the reconnect sweep takes over
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			batches := calls["workspace.removeLabeled"]
+			instances := []string{}
+			for _, p := range batches {
+				if p["label"] != acpInstanceLabel+"="+acpProcessInstance {
+					t.Fatalf("batch selects %v", p["label"])
+				}
+				instances = append(instances, p["workspace"].(map[string]any)["target"].(map[string]any)["instanceId"].(string))
+			}
+			slices.Sort(instances)
+			if !slices.Equal(instances, []string{"one", "two"}) {
+				t.Fatalf("batches %v", instances)
+			}
+			stops := []string{}
+			for _, p := range calls["docker.stop"] {
+				stops = append(stops, p["id"].(string))
+			}
+			slices.Sort(stops)
+			want := []string{"legacy"}
+			if mode == "old-runner" {
+				want = []string{"a", "b", "c", "legacy"} // one by one through the binding
+			}
+			if !slices.Equal(stops, want) {
+				t.Fatalf("stops %v", stops)
+			}
+		})
+	}
+}
+
+// An earlier process that died holding a profile lease leaves it expired but
+// never released; it blocks workspace stop, start and migration. Once the
+// node's sweep confirms that process's containers are gone it is released.
+// A live lease, and an uncertain lease without a profile, are left alone.
+func TestACPAbandonedProfileLeaseReleased(t *testing.T) {
+	r := newDeviceTestRig(t)
+	now := r.h.store.now().UnixMilli()
+	insert := func(intent workspaceIntent, updated, expires int64) string {
+		raw, _ := json.Marshal(intent)
+		token := r.h.store.id()
+		if _, err := r.h.deps.DB.Exec(`INSERT INTO computer_workspace_shared_leases(token,space_id,tenant_id,operation,expires_at,intent_json,updated_at,workspace_generation) VALUES(?,?,?,?,?,?,?,0)`, token, r.space.ID, "tenant", "configuring", expires, string(raw), updated); err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	abandoned := insert(workspaceIntent{PreviousStatus: "running", SharedProfile: "codex"}, now-time.Hour.Milliseconds(), now-time.Minute.Milliseconds())
+	live := insert(workspaceIntent{PreviousStatus: "running", SharedProfile: "codex"}, now-time.Minute.Milliseconds(), now+time.Minute.Milliseconds())
+	unbound := insert(workspaceIntent{PreviousStatus: "running", Uncertain: true, LastError: "shared workspace write outcome is unknown"}, now-time.Hour.Milliseconds(), now+time.Minute.Milliseconds())
+	r.h.acp = newACPRuntimeManager(r.h)
+	t.Cleanup(r.h.acp.closeAll)
+	if _, err := r.h.acquireSpaceWorkspace(context.Background(), "tenant", r.space.ID, "stopping", false, nil); err == nil {
+		t.Fatal("fixture: workspace lifecycle not blocked")
+	}
+	runner, err := r.h.hub.get("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.h.acp.standbys().runnerConnected(runner)
+	left := map[string]bool{}
+	rows, err := r.h.deps.DB.Query(`SELECT token FROM computer_workspace_shared_leases WHERE space_id=?`, r.space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var token string
+		_ = rows.Scan(&token)
+		left[token] = true
+	}
+	_ = rows.Close()
+	if left[abandoned] || !left[live] || !left[unbound] {
+		t.Fatalf("leases left %v (abandoned %s, live %s, unbound %s)", left, abandoned, live, unbound)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
@@ -130,18 +131,76 @@ func mcpToolIcons(tool map[string]any) []any {
 	return out
 }
 
+// compactMCPTools is the default tools/list of Zakura's MCP server. Zakura's
+// own tools (shell, files, browser, desktop, web, memory, skills, ...) are
+// always first-class entries with their schemas, for ACP agents and plain
+// Space MCP clients alike: they are few, they are what agents most often
+// need, and hiding them behind tool_search made agents conclude they did not
+// exist. Third-party MCP tools keep their configured exposure (deferred by
+// default) behind tool_search, whose description names those servers.
 func compactMCPTools(catalog agentCatalog) []map[string]any {
 	search := toolSearchDefinition()
-	if hints := renderServerHints(catalog); hints != "" {
-		search.Description += "\n\n" + hints
-	}
+	search.Description = mcpToolSearchDescription(catalog)
 	out := []map[string]any{mcpListedTool(search), mcpListedTool(toolExecuteDefinition())}
 	for _, tool := range catalog.Tools {
-		if tool.Exposure == "direct" {
+		if tool.Kind == "builtin" && tool.Exposure != "hidden" || tool.Exposure == "direct" {
 			out = append(out, mcpListedTool(tool))
 		}
 	}
 	return out
+}
+
+// mcpToolSearchDescription says what tool_search finds on this surface: the
+// third-party MCP servers whose tools are not listed individually.
+func mcpToolSearchDescription(catalog agentCatalog) string {
+	servers, seen := []string{}, map[string]bool{}
+	for _, tool := range catalog.Tools {
+		if tool.Kind != "mcp" || tool.Exposure != "deferred" {
+			continue
+		}
+		name := tool.ServerName
+		if name == "" {
+			name = tool.ServerRef
+		}
+		if key := tool.ServerRef + "\x00" + tool.InstanceID; !seen[key] {
+			seen[key] = true
+			servers = append(servers, name)
+		}
+	}
+	sort.Strings(servers)
+	native := mcpNativeToolSummary(catalog)
+	var b strings.Builder
+	if len(servers) == 0 {
+		b.WriteString("Inspect any listed tool's full input and output schema by exact name (names:[...]). No third-party MCP server tools are waiting to be discovered; every available tool is listed directly.")
+	} else {
+		fmt.Fprintf(&b, "Search the tools of the third-party MCP servers connected here: %s. Their tools are not listed individually: find one by keywords or server, inspect it with includeSchemas:true, then call it with tool_execute({name, arguments}).", strings.Join(servers, ", "))
+	}
+	if native != "" {
+		b.WriteString(" Zakura's own tools are listed directly and called by name, no search needed: " + native + ".")
+	}
+	if hints := renderServerHints(catalog); hints != "" {
+		b.WriteString("\n\n" + hints)
+	}
+	return b.String()
+}
+
+// mcpNativeToolSummary names the families of Zakura tools present.
+func mcpNativeToolSummary(catalog agentCatalog) string {
+	families := []struct{ label, prefix string }{
+		{"shell_exec", "shell_exec"}, {"files (fs_*, apply_patch)", "fs_"}, {"browser (browser_*)", "browser_"},
+		{"desktop (computer_*, desktop_info)", "computer_"}, {"web_search/web_fetch", "web_"}, {"memory", "memory_"},
+		{"skills", "list_skills"}, {"computers (list_computers)", "list_computers"},
+	}
+	have := []string{}
+	for _, family := range families {
+		for _, tool := range catalog.Tools {
+			if tool.Kind == "builtin" && tool.Exposure != "hidden" && strings.HasPrefix(tool.Name, family.prefix) {
+				have = append(have, family.label)
+				break
+			}
+		}
+	}
+	return strings.Join(have, ", ")
 }
 
 func mcpStructuredResult(value any) map[string]any {
@@ -155,8 +214,10 @@ func mcpStructuredResult(value any) map[string]any {
 func mcpBuiltinCallResult(raw json.RawMessage) map[string]any {
 	var obj map[string]any
 	if json.Valid(raw) && json.Unmarshal(raw, &obj) == nil && obj != nil {
+		// Screenshots carry their bytes as MCP image content (computer_tool_images.go).
+		raw, images := splitToolImage(raw)
 		return map[string]any{
-			"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+			"content":           append([]map[string]any{{"type": "text", "text": string(raw)}}, images...),
 			"structuredContent": json.RawMessage(raw),
 		}
 	}

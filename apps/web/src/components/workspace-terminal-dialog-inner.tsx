@@ -7,7 +7,7 @@ import { ExternalLink, Maximize2, Minimize2, RotateCcw, Unplug, X } from "lucide
 import { acpAdapterLoginBootScript } from "@zakura/shared";
 import { api } from "@/lib/api";
 import { cancelAcpTerminalTicket } from "@/lib/acp";
-import { ACP_AUTH_REQUEST_TIMEOUT_MS, describeAcpAuthError } from "@/lib/acp-auth-errors";
+import { ACP_AUTH_REQUEST_TIMEOUT_MS, classifyAcpAuthError } from "@/lib/acp-auth-errors";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
 import { createTerminalOutput, piLoginInput, terminalHref } from "@/lib/terminal-links";
 import { cn } from "@/lib/utils";
@@ -73,6 +73,8 @@ function useWorkspaceTerminalSession({
   }, []);
   const [state, setState] = useState<State>("idle");
   const [detail, setDetail] = useState("正在连接…");
+  // The server's own text behind a generic login error, for a tooltip only.
+  const [detailTip, setDetailTip] = useState<string>();
   const profileId = request?.profileId;
 
   function resize(cols: number, rows: number) {
@@ -117,6 +119,7 @@ function useWorkspaceTerminalSession({
     const generation = generationRef.current;
     setState("connecting");
     setDetail("正在连接…");
+    setDetailTip(undefined);
     try {
       // An ACP login must land *inside that adapter's container*: the CLI and
       // the credential volume live there, and the workspace container has
@@ -158,7 +161,8 @@ function useWorkspaceTerminalSession({
       };
       socket.onmessage = (event) => {
         if (generation !== generationRef.current || socketRef.current !== socket) return;
-        let message: { type?: string; data?: string; message?: string; command?: string; code?: number | null; autoBoot?: boolean; interactiveLogin?: string };
+        // `code` is the exit code of exit frames; error frames carry theirs in `errorCode`.
+        let message: { type?: string; data?: string; message?: string; errorCode?: string; command?: string; code?: number | null; autoBoot?: boolean; interactiveLogin?: string };
         try {
           message = JSON.parse(String(event.data));
         } catch {
@@ -185,7 +189,13 @@ function useWorkspaceTerminalSession({
           output.reset();
         } else if (message.type === "error") {
           setState("error");
-          setDetail(message.message ? describeAcpAuthError(new Error(message.message)) : "终端连接失败");
+          if (message.message || message.errorCode) {
+            const failure = classifyAcpAuthError({ message: message.message ?? "", body: { code: message.errorCode } });
+            setDetail(failure.message);
+            setDetailTip(failure.detail);
+          } else {
+            setDetail("终端连接失败");
+          }
         } else if (message.type === "exit" && !reportedExit) {
           output.flush();
           reportedExit = true;
@@ -217,9 +227,16 @@ function useWorkspaceTerminalSession({
       if (generation !== generationRef.current) return;
       releasePendingTicket();
       setState("error");
-      setDetail(ticketMethodId
-        ? describeAcpAuthError(error)
-        : describeErrorRef.current?.(error) ?? (error instanceof Error ? error.message : String(error)));
+      if (ticketMethodId) {
+        const failure = classifyAcpAuthError(error);
+        setDetail(failure.message);
+        setDetailTip(failure.detail);
+      } else if (describeErrorRef.current) {
+        setDetail(describeErrorRef.current(error));
+        setDetailTip(classifyAcpAuthError(error).detail);
+      } else {
+        setDetail(error instanceof Error ? error.message : String(error));
+      }
     }
   }, [agentId, disconnect, focus, loginWindow, profileId, releasePendingTicket, sendInput, ticketJsonText, ticketMethodId, ticketPath, write]);
 
@@ -251,7 +268,7 @@ function useWorkspaceTerminalSession({
   }
 
   return {
-    ref, focus, ready, setReady, state, setState, detail, setDetail, loginHref,
+    ref, focus, ready, setReady, state, setState, detail, detailTip, setDetail, loginHref,
     sizeRef, sendInput, resize, handleConnection, resolveLink,
     connected: state === "connected",
     connecting: state === "connecting" || state === "idle",
@@ -299,13 +316,13 @@ function TerminalSurface({ session, className }: { session: TerminalSession; cla
  */
 export function WorkspaceTerminalEmbedInner({ className, ...options }: WorkspaceTerminalEmbedProps) {
   const session = useWorkspaceTerminalSession({ ...options, open: true });
-  const { state, detail, connected, connecting, handleConnection } = session;
+  const { state, detail, detailTip, connected, connecting, handleConnection } = session;
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
         <span
           role="status"
-          title={detail}
+          title={detailTip ?? detail}
           className={cn("min-w-0 flex-1 truncate text-caption", state === "error" ? "text-destructive" : "text-muted-foreground")}
         >
           {detail}
@@ -335,7 +352,7 @@ export function WorkspaceTerminalEmbedInner({ className, ...options }: Workspace
 
 export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: WorkspaceTerminalDialogProps) {
   const session = useWorkspaceTerminalSession(props);
-  const { state, detail, loginHref, connected, connecting, handleConnection, focus } = session;
+  const { state, detail, detailTip, loginHref, connected, connecting, handleConnection, focus } = session;
   const request = props.request;
   const open = props.open;
   const [expanded, setExpanded] = useState(false);
@@ -360,7 +377,7 @@ export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: Workspa
             </DialogTitle>
             <DialogDescription
               role="status"
-              title={detail}
+              title={detailTip ?? detail}
               className={cn(
                 "mt-0.5 text-caption",
                 state === "error" ? "max-h-24 overflow-y-auto wrap-anywhere text-destructive" : "truncate",

@@ -56,7 +56,7 @@ func TestRunBuiltinToolComputerScreenshot(t *testing.T) {
 	if shot["size"] != float64(12345) {
 		t.Fatalf("screenshot size: %#v", shot)
 	}
-	if !strings.Contains(*last, "DISPLAY=:99") || !strings.Contains(*last, "import -window root") {
+	if !strings.HasPrefix(*last, "export DISPLAY=:99; ") || !strings.Contains(*last, "import -window root") || strings.Contains(*last, "base64") {
 		t.Fatalf("screenshot command: %q", *last)
 	}
 }
@@ -71,11 +71,11 @@ func TestRunBuiltinToolComputerClick(t *testing.T) {
 	if click["ok"] != true || click["x"] != float64(10) || click["y"] != float64(20) {
 		t.Fatalf("click result: %#v", click)
 	}
-	if !strings.Contains(*last, "mousemove 10 20 click --button left --repeat 1") {
+	if *last != "export DISPLAY=:99; xdotool mousemove 10 20 click --repeat 1 1" {
 		t.Fatalf("click command: %q", *last)
 	}
 	_, _ = h.runBuiltinTool(ctx, "tenant", agent.ID, "computer_click", raw(map[string]any{"x": 5, "y": 6, "button": "right", "count": 2}))
-	if !strings.Contains(*last, "mousemove 5 6 click --button right --repeat 2") {
+	if *last != "export DISPLAY=:99; xdotool mousemove 5 6 click --repeat 2 3" {
 		t.Fatalf("click variant command: %q", *last)
 	}
 	if _, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "computer_click", raw(map[string]any{"x": 1, "y": 2, "button": "scroll"})); err == nil || !strings.Contains(err.Error(), "button") {

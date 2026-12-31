@@ -696,7 +696,7 @@ function renderRunItems(
           ) : null}
           <div className="min-w-0 space-y-1">
             <div className="text-xs text-muted-foreground">{senderName}<span className="ml-2">{it.platform === "zakurabot" ? "Zakura Bot" : it.platform}</span></div>
-            <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5 text-[14px] leading-6 text-foreground">
+            <div className="rounded-[12px] rounded-tl-sm bg-muted/50 px-4 py-2.5 text-[14px] leading-6 text-foreground">
               <BotCollapsibleText
                 messageId={it.id}
                 text={it.content}
@@ -711,7 +711,6 @@ function renderRunItems(
               />
             </div>
             {it.attachments?.length ? <AttachmentChips agentId={opts.agentId} attachments={it.attachments} onOpenFile={opts.onOpenFile} /> : null}
-            <CopyButton text={it.content} />
           </div>
         </div>,
       );
@@ -883,7 +882,7 @@ function turnMemoryItems(items: TimelineItem[]): TimelineMemoryItem[] {
 /** 相对整行限宽，避免 break-words 把中文 min-content 收成单字宽。 */
 const USER_BUBBLE_FRAME = "w-max max-w-[min(85%,36rem)]";
 const USER_BUBBLE_BODY =
-  "surface-2 whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-[15px] leading-7 tracking-[-0.011em] text-foreground";
+  "surface-2 whitespace-pre-wrap break-words rounded-[12px] px-4 py-2.5 text-[15px] leading-7 tracking-[-0.011em] text-foreground";
 
 export function ChatMessages({
   acpTasks,

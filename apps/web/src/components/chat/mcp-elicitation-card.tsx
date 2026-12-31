@@ -64,7 +64,7 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
 
   const header = (
     <div className="flex min-w-0 flex-col gap-0.5">
-      {item.server ? <span className="text-caption text-muted-foreground">{item.server}</span> : null}
+      {item.server ? <span className="truncate text-caption text-muted-foreground" title={item.server}>{item.server}</span> : null}
       <span className="font-medium wrap-anywhere">{item.message || (item.mode === "url" ? "需要打开链接" : "需要补充信息")}</span>
     </div>
   );

@@ -170,7 +170,7 @@ func (h *handler) runBuiltinTool(ctx context.Context, tenant, agent, name string
 		return h.runBuiltinToolSessions(ctx, tenant, agent, name, parsed)
 	case "computer_screenshot", "computer_click", "computer_type", "computer_key", "desktop_info":
 		return h.runBuiltinToolDesktop(ctx, tenant, agent, name, parsed)
-	case "browser_open", "browser_click", "browser_type":
+	case "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot":
 		return h.runBuiltinToolBrowser(ctx, tenant, agent, name, args)
 	case "web_search":
 		return h.runWebSearch(ctx, tenant, agent, args)

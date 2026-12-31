@@ -447,6 +447,27 @@ func Stop(ctx context.Context, idOrName string, remove bool) error {
 	return nil
 }
 
+// StopRemoveAll stops the containers together (Docker stops them in
+// parallel, each within its own stop timeout) and then removes them. The
+// caller confirms the outcome with a fresh list.
+func StopRemoveAll(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		if !ValidateArgToken(id) {
+			return fmt.Errorf("container identity is required")
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if out, err := CommandContext(ctx, append([]string{"stop"}, ids...)...).CombinedOutput(); err != nil && !dockerContainerAbsent(out) {
+		return fmt.Errorf("docker stop: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	if out, err := CommandContext(ctx, append([]string{"rm"}, ids...)...).CombinedOutput(); err != nil && !dockerContainerAbsent(out) {
+		return fmt.Errorf("docker rm: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
 // Only Docker's explicit daemon not-found response proves absence. Timeouts,
 // permission failures and unavailable engines must never authorize removal.
 func dockerContainerAbsent(out []byte) bool {

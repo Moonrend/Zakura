@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,10 +59,10 @@ func TestRunBuiltinToolBrowserOpen(t *testing.T) {
 		t.Fatalf("browser_open result: %#v", out)
 	}
 	argv := *last
-	if len(argv) != 4 || argv[0] != "node" || argv[1] != "/workspace/.zakura/browser/driver.mjs" || argv[2] != "open" {
+	if len(argv) != 6 || argv[0] != "node" || argv[1] != "--input-type=module" || argv[2] != "-e" || argv[3] != browserDriverJS || argv[4] != "open" {
 		t.Fatalf("browser argv: %#v", argv)
 	}
-	decoded, decErr := base64.StdEncoding.DecodeString(argv[3])
+	decoded, decErr := base64.StdEncoding.DecodeString(argv[5])
 	if decErr != nil {
 		t.Fatalf("decode payload: %v", decErr)
 	}
@@ -75,13 +74,13 @@ func TestRunBuiltinToolBrowserOpen(t *testing.T) {
 
 func TestRunBuiltinToolBrowserClickNotFound(t *testing.T) {
 	h, agent, last := browserHarness(t, func([]string) (map[string]any, error) {
-		return map[string]any{"exitCode": 1, "stdout": `{"ok":false,"error":"element not found: #x"}`, "stderr": ""}, nil
+		return map[string]any{"exitCode": 1, "stdout": `{"ok":false,"code":"browser_element_not_found","error":"element not found: #x"}`, "stderr": ""}, nil
 	})
 	_, err := h.runBuiltinToolBrowser(context.Background(), "tenant", agent.ID, "browser_click", raw(map[string]any{"selector": "#x"}))
-	if err == nil || err.Error() != "element not found: #x" {
+	if err == nil || err.Error() != "browser_element_not_found: element not found: #x" {
 		t.Fatalf("browser_click error: %v", err)
 	}
-	if argv := *last; len(argv) != 4 || argv[2] != "click" || argv[1] != "/workspace/.zakura/browser/driver.mjs" {
+	if argv := *last; len(argv) != 6 || argv[4] != "click" {
 		t.Fatalf("browser argv: %#v", argv)
 	}
 }
@@ -96,10 +95,10 @@ func TestRunBuiltinToolBrowserTypePayload(t *testing.T) {
 		t.Fatalf("browser_type result: %#v", out)
 	}
 	argv := *last
-	if argv[2] != "type" {
+	if argv[4] != "type" {
 		t.Fatalf("browser argv: %#v", argv)
 	}
-	decoded, decErr := base64.StdEncoding.DecodeString(argv[3])
+	decoded, decErr := base64.StdEncoding.DecodeString(argv[5])
 	if decErr != nil {
 		t.Fatalf("decode payload: %v", decErr)
 	}
@@ -127,8 +126,10 @@ func TestRunBuiltinToolBrowserURLScheme(t *testing.T) {
 	}
 }
 
-func TestWriteBrowserDriverRepeatedly(t *testing.T) {
-	var writes int
+// The driver used to be written with host.fs.write to the legacy Space root
+// while the exec ran in a container that mounts a v2 disk, so node found no
+// file. It now travels in argv: nothing is written before the exec.
+func TestBrowserDriverNeedsNoWorkspaceFile(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	node := "node"
@@ -141,35 +142,29 @@ func TestWriteBrowserDriverRepeatedly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]string{}
-	h := builtinToolHarness(t, d, "rnr_browser_write", func(method string, params map[string]any) (any, error) {
+	var methods []string
+	h := builtinToolHarness(t, d, "rnr_browser_nofile", func(method string, params map[string]any) (any, error) {
+		methods = append(methods, method)
 		switch method {
 		case "sys.info":
 			return map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true}, "hostInfo": map[string]any{}}, nil
 		case "docker.list":
 			return []map[string]any{{"dockerId": "ws", "labels": map[string]string{"zakura.space": space.ID, "zakura.purpose": "workspace"}}}, nil
-		case "host.fs.write":
-			writes++
-			path := fmt.Sprint(params["path"])
-			data, decodeErr := base64.StdEncoding.DecodeString(fmt.Sprint(params["base64"]))
-			if decodeErr != nil {
-				return nil, decodeErr
-			}
-			files[path] = string(data)
-			return map[string]any{"ok": true, "path": path}, nil
 		case "docker.exec":
-			return map[string]any{"exitCode": 0, "stdout": `{"ok":true}`, "stderr": ""}, nil
+			return map[string]any{"exitCode": 0, "stdout": `{"ok":true,"url":"https://example.com","title":"","text":"","elements":[]}`, "stderr": ""}, nil
 		}
 		return nil, fmt.Errorf("unexpected method %s", method)
 	})
-	ctx := context.Background()
-	_, _ = h.runBuiltinToolBrowser(ctx, "tenant", agent.ID, "browser_open", raw(map[string]any{"url": "https://example.com"}))
-	_, _ = h.runBuiltinToolBrowser(ctx, "tenant", agent.ID, "browser_open", raw(map[string]any{"url": "https://example.com"}))
-	if writes != 2 {
-		t.Fatalf("expected driver written each call, got %d", writes)
+	if _, err := h.runBuiltinToolBrowser(context.Background(), "tenant", agent.ID, "browser_open", raw(map[string]any{"url": "https://example.com"})); err != nil {
+		t.Fatal(err)
 	}
-	if files["/.zakura/browser/driver.mjs"] != browserDriverJS {
-		t.Fatalf("driver content mismatch")
+	for _, method := range methods {
+		if strings.HasPrefix(method, "host.fs.") {
+			t.Fatalf("driver touched the workspace filesystem: %v", methods)
+		}
+	}
+	if len(browserDriverJS) > 100<<10 {
+		t.Fatalf("driver is %d bytes; it must stay well under the 128 KiB argv limit", len(browserDriverJS))
 	}
 }
 
@@ -186,7 +181,7 @@ func TestAgentToolCatalogBrowserGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	byName := catalogByName(catalog)
-	for _, name := range []string{"browser_open", "browser_click", "browser_type"} {
+	for _, name := range []string{"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot"} {
 		tool, ok := byName[name]
 		if !ok {
 			t.Fatalf("missing browser tool %s: %v", name, catalog.Tools)
@@ -215,13 +210,8 @@ func TestBrowserDriverScriptSmoke(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available")
 	}
-	dir := t.TempDir()
-	driverPath := filepath.Join(dir, "driver.mjs")
-	if err := os.WriteFile(driverPath, []byte(browserDriverJS), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	payload := base64.StdEncoding.EncodeToString([]byte(`{"url":"https://example.com"}`))
-	cmd := exec.Command(nodePath, driverPath, "open", payload)
+	cmd := exec.Command(nodePath, browserDriverArgv("open", []byte(`{"url":"https://example.com"}`))...)
+	cmd.Env = append(os.Environ(), "ZAKURA_CDP_BASE=http://127.0.0.1:1")
 	output, runErr := cmd.CombinedOutput()
 	if runErr == nil {
 		t.Fatalf("expected nonzero exit, output: %s", output)

@@ -115,6 +115,19 @@ func (h *Handler) workspaceControl(ctx context.Context, method string, raw json.
 			return nil, err
 		}
 		return h.releaseWorkspace(ctx, b)
+	case "workspace.removeLabeled":
+		var request struct {
+			Workspace protocol.Binding `json:"workspace"`
+			Label     string           `json:"label"`
+		}
+		if err := decodeDockerCreate(raw, &request); err != nil {
+			return nil, err
+		}
+		if err := request.Workspace.Validate(); err != nil {
+			return nil, err
+		}
+		key, value, _ := strings.Cut(request.Label, "=")
+		return h.removeLabeledContainers(ctx, request.Workspace, key, value)
 	case "workspace.attach", "workspace.revoke":
 		var b protocol.Binding
 		if err := decodeDockerCreate(raw, &b); err != nil {

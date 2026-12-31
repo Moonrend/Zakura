@@ -67,6 +67,11 @@ func (rt *acpLiveRuntime) activeACPTask(ctx context.Context, run string) (acpTas
 // session/new. Never clean traversal away or accept a sibling prefix.
 func (rt *acpLiveRuntime) acpCallbackPath(value string) (string, error) {
 	if !strings.HasPrefix(rt.sid, acpTaskPrefix) {
+		// A relative path or cwd is relative to the session's working
+		// directory (a project), as for the adapter itself.
+		if value != "" && !strings.HasPrefix(value, "/") && rt.workingDir != "" {
+			value = rt.workingDir + "/" + value
+		}
 		return acpWorkspacePath(value)
 	}
 	if value == "" || rt.workingDir == "" {

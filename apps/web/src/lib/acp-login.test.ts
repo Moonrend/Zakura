@@ -71,9 +71,11 @@ test("unknown attempts remain retryable unless a credential write is isolated", 
   const quarantined = attempt("unknown", "auth_outcome_unknown");
   assert.match(loginFailure(quarantined).message, /隔离/);
   assert.equal(loginFailure(quarantined).retryable, false);
-  assert.equal(loginFailure({ ...attempt("error", "auth_busy"), error: "reconcile profile authentication" }).retryable, false);
-  assert.match(loginFailure(attempt("error", "auth_failed")).message, /重试/);
-  assert.match(loginFailure(attempt("error", "auth_cancelled")).message, /取消/);
+  assert.equal(loginFailure({ ...attempt("error", "auth_reconcile_required"), error: "reconcile profile authentication" }).retryable, false);
+  assert.equal(loginFailure(attempt("error", "auth_failed")).message, "登录没有完成，请重新登录。");
+  assert.equal(loginFailure({ ...attempt("error", "auth_failed"), error: "ACP HOME 冲突，已保留原登录，请重试登录。" }).message, "ACP HOME 冲突，已保留原登录，请重试登录。");
+  assert.equal(loginFailure(attempt("error", "auth_cancelled")).message, "已取消登录。");
+  assert.equal(loginFailure(attempt("error", "auth_timeout")).message, "登录码已过期，请重新登录。");
 });
 
 test("Grok sign-in renders trusted HTTPS links only", () => {

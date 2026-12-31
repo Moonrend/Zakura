@@ -179,6 +179,7 @@ func TestACPDraftCodedErrorsAndIdempotentRetry(t *testing.T) {
 	manager, agent, _ := acpAuthHarness(t, &fakeACPAdapter{})
 	h := manager.h
 	h.acp = manager
+	t.Cleanup(manager.closeAll) // drafts start adapters: stop them before the fake runner closes
 	actor := acpMCPUser(t, h)
 	post := func(body map[string]any) (int, map[string]any) {
 		raw, _ := json.Marshal(body)
