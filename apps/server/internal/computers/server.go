@@ -84,13 +84,14 @@ func (s Store) ServerComputer(ctx context.Context, tenant, space string) (Comput
 
 // Get returns one computer's public configuration, scoped to tenant and Space.
 func (s Store) Get(ctx context.Context, tenant, space, id string) (Computer, error) {
-	return scanComputer(s.DB.QueryRowContext(ctx, s.query(computerSelect+` WHERE c.tenant_id=? AND c.space_id=? AND c.id=?`), tenant, space, id))
+	return scanComputer(s.DB.QueryRowContext(ctx, s.query(computerSelect+` WHERE c.tenant_id=? AND c.space_id=? AND c.id=? AND `+visibleComputer), tenant, space, id))
 }
 
 // computerSelect never reads settings or credentials. The Space join supplies
 // the server computer's live workspace configuration.
-const computerSelect = `SELECT c.id,c.tenant_id,c.space_id,c.name,c.provider,c.role,COALESCE(c.runtime_node_id,''),c.capabilities_json,c.idle_seconds,c.max_lifetime_seconds,COALESCE(s.runtime_node_id,''),COALESCE(s.workspace_kind,''),s.enable_computer
- FROM computers c JOIN spaces s ON s.id=c.space_id AND s.tenant_id=c.tenant_id`
+const computerSelect = `SELECT c.id,c.tenant_id,c.space_id,CASE WHEN c.id LIKE 'direct:%' THEN COALESCE(n.name,c.name) ELSE c.name END,c.provider,c.role,COALESCE(c.runtime_node_id,''),c.capabilities_json,c.idle_seconds,c.max_lifetime_seconds,COALESCE(s.runtime_node_id,''),COALESCE(s.workspace_kind,''),s.enable_computer
+ FROM computers c JOIN spaces s ON s.id=c.space_id AND s.tenant_id=c.tenant_id
+ LEFT JOIN runtime_nodes n ON n.id=c.runtime_node_id AND n.tenant_id=c.tenant_id AND c.provider='remote_agent'`
 
 func scanComputer(row runtimeScanner) (Computer, error) {
 	var c Computer

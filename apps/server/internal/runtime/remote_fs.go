@@ -68,7 +68,11 @@ func (h *handler) remoteWorkspace(ctx context.Context, tenant, agent string) (*r
 		if err != nil {
 			return nil, true, err
 		}
-		return &remoteWorkspace{runner: runner, spaceID: exec.spaceID, root: exec.hostRoot}, true, nil
+		remote := &remoteWorkspace{runner: runner, spaceID: exec.spaceID, root: exec.hostRoot}
+		if exec.computer.Provider == computers.RemoteAgent {
+			remote.validate = h.directFileValidator(exec)
+		}
+		return remote, true, nil
 	}
 	if exec := pinnedExecution(ctx); exec != nil && exec.workspace != nil {
 		remote, err := h.remotePinnedWorkspace(ctx, exec)
@@ -188,6 +192,16 @@ func remoteMethodAcceptsWorkspaceBinding(method string) bool {
 		return false
 	}
 	return strings.HasPrefix(method, "host.fs.") || strings.HasPrefix(method, "docker.")
+}
+
+// A multi-step operation can retain the handle after its Space loses access.
+func (h *handler) directFileValidator(exec *resolvedExecution) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if !h.directRuntimeCurrent(ctx, exec) {
+			return errors.New("直连电脑的文件不可用")
+		}
+		return nil
+	}
 }
 
 func (r *remoteWorkspace) call(ctx context.Context, method string, params map[string]any, out any) error {

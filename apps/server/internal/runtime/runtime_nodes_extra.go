@@ -479,6 +479,7 @@ tailscale up --login-server=%s --auth-key="file:$tmp/ts-key" --hostname=%s --acc
 // never the historical persisted status. Draining remains an operator state.
 func (h *handler) projectRuntimeNode(record runnerRecord) map[string]any {
 	node := runtimeNodeFromModel(record.RuntimeNode)
+	node["autoUpdate"] = record.AutoUpdate
 	s := h.hub.current(*record.ID, record.Generation)
 	node["executable"] = s != nil
 	node["status"] = runnerStatus(record.Status, s)
@@ -656,6 +657,7 @@ func (h *handler) runtimeBootstrapSh(w http.ResponseWriter, r *http.Request) {
 
 type runnerUpdateJob struct {
 	automatic       bool
+	bundled         bool
 	ID              string `json:"id"`
 	NodeID          string `json:"nodeId"`
 	Phase           string `json:"phase"`
@@ -789,10 +791,12 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 	})
 	defer unsubscribe()
 	set(func(j *runnerUpdateJob) { j.Phase = "downloading" })
+	session.updateNotice("downloading")
 	var result struct {
-		OK             bool   `json:"ok"`
-		AlreadyCurrent bool   `json:"alreadyCurrent"`
-		Note           string `json:"note"`
+		OK              bool   `json:"ok"`
+		AlreadyCurrent  bool   `json:"alreadyCurrent"`
+		InstalledSHA256 string `json:"installedSha256"`
+		Note            string `json:"note"`
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
@@ -803,11 +807,19 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 	if downloadURL == "" {
 		downloadURL, sha, err = h.bundledRunnerUpdate(ctx, session)
 	}
+	if err == nil && job.automatic && !session.autoUpdateEnabled(ctx) {
+		err = errors.New("设备自动更新已关闭或不可用")
+	}
 	if err == nil {
-		err = session.call(ctx, "sys.update", map[string]any{"url": downloadURL, "sha256": sha, "version": job.Version, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}, &result)
+		err = session.call(ctx, "sys.update", map[string]any{"url": downloadURL, "sha256": sha, "version": job.Version, "automatic": job.automatic, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}, &result)
 	}
 	if err == nil && result.OK && !result.AlreadyCurrent {
 		set(func(j *runnerUpdateJob) { j.Phase = "restarting" })
+		// Mac bundles are signed locally after verifying the release. Check the
+		// new process against the exact signed executable before reporting success.
+		if session.hasMenu() && result.InstalledSHA256 != "" {
+			sha = result.InstalledSHA256
+		}
 		err = h.waitForRunnerDigest(ctx, job.NodeID, sha)
 	}
 	finished := h.store.now().UnixMilli()
@@ -825,6 +837,13 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 			j.Note = result.Note
 		}
 	})
+	if err != nil || !result.OK {
+		session.updateNotice("failed")
+	} else if result.AlreadyCurrent {
+		session.updateNotice("current")
+	} else if current, e := h.hub.get(job.NodeID); e == nil {
+		current.updateNotice("completed")
+	}
 }
 func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) {
 	if err := h.authorizeRuntimeNodeUpdate(r.Context(), principal(r), chi.URLParam(r, "id")); err != nil {

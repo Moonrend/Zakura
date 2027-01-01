@@ -555,7 +555,12 @@ func (c sessionColumns) session() Session {
 const sessionColumnsList = "id,agent_id,title,status,kind,project,origin_json,model,model_route_id,reasoning,draft_text,last_seq,active_run_id,created_by_user_id,created_at,updated_at"
 
 func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, in Session) (Session, error) {
-	if _, e := s.GetAgent(ctx, tenant, agent); e != nil {
+	return s.createSessionWithComputer(ctx, tenant, user, agent, in, "")
+}
+
+func (s *Store) createSessionWithComputer(ctx context.Context, tenant, user, agent string, in Session, computer string) (Session, error) {
+	a, e := s.GetAgent(ctx, tenant, agent)
+	if e != nil {
 		return Session{}, e
 	}
 	now := s.now()
@@ -578,8 +583,24 @@ func (s *Store) CreateSession(ctx context.Context, tenant, user, agent string, i
 	}
 	in.CreatedAt = now
 	in.UpdatedAt = now
-	e := s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return insertSessionTx(tx, tenant, agent, in)
+	e = s.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if computer == "" {
+			return insertSessionTx(tx, tenant, agent, in)
+		}
+		if err := lockDirectAccess(tx, tenant, a.SpaceID); err != nil {
+			return err
+		}
+		if err := insertSessionTx(tx, tenant, agent, in); err != nil {
+			return err
+		}
+		result := tx.Exec(computers.SetSessionDefaultSQL, in.ID, tenant, a.SpaceID, computer)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
 	})
 	if e != nil {
 		return Session{}, e

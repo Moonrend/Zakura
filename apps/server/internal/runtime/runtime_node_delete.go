@@ -41,10 +41,11 @@ func (h *handler) deleteRuntimeNode(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) removeRuntimeNode(ctx context.Context, tenant, id string) error {
 	now := h.store.now()
+	var rev directRevocation
 	err := h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Lock owners in the same order as attachment and retirement. A concurrent
 		// replacement on a different node remains independent of this deletion.
-		if err := tx.Exec(`UPDATE spaces SET workspace_generation=workspace_generation WHERE tenant_id=? AND runtime_node_id=?`, tenant, id).Error; err != nil {
+		if err := tx.Exec(`UPDATE spaces SET workspace_generation=workspace_generation WHERE tenant_id=? AND (runtime_node_id=? OR id IN (SELECT space_id FROM computers WHERE tenant_id=? AND runtime_node_id=? AND provider='remote_agent'))`, tenant, id, tenant, id).Error; err != nil {
 			return err
 		}
 		result := tx.Table("runtime_nodes").Where("tenant_id=? AND id=? AND is_shared=FALSE AND kind<>'local'", tenant, id).UpdateColumn("status", gorm.Expr("status"))
@@ -61,7 +62,15 @@ func (h *handler) removeRuntimeNode(ctx context.Context, tenant, id string) erro
 		if bound != 0 {
 			return errRuntimeNodeBound
 		}
-		// Server computers follow their Space; attached ones name the node directly.
+		// Direct bindings follow the device. Retain historical run pins but
+		// remove the device from every catalog and future chat selection.
+		if err := rev.revoke(tx, tenant, "", id); err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE computers SET runtime_node_id=NULL WHERE tenant_id=? AND runtime_node_id=? AND provider='remote_agent'`, tenant, id).Error; err != nil {
+			return err
+		}
+		// Server computers follow their Space; other attachments still block deletion.
 		if err := tx.Table("computers").Where("tenant_id=? AND runtime_node_id=? AND role<>'server' AND deletion_pending=FALSE", tenant, id).Count(&bound).Error; err != nil {
 			return err
 		}
@@ -96,5 +105,6 @@ func (h *handler) removeRuntimeNode(ctx context.Context, tenant, id string) erro
 			h.hub.remove(session)
 		}
 	}
+	h.finishDirectRevocation(ctx, tenant, rev, "deleted")
 	return nil
 }

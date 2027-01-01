@@ -36,6 +36,9 @@ func TestComputerSelectionHTTP(t *testing.T) {
 	if err := d.Gorm.Exec(`INSERT INTO computers(id,tenant_id,space_id,name,provider,settings_json,secret_ref,created_at,updated_at) VALUES('one','tenant',?,'One','e2b','{"apiKey":"secret-value"}','secret-ref','now','now')`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,last_seen_at,created_at,updated_at) VALUES('node','tenant','Remote','remote','computer','offline','/srv/zakura','now','now','now')`).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Gorm.Exec(`INSERT INTO computers(id,tenant_id,space_id,name,provider,runtime_node_id,created_at,updated_at) VALUES('remote','tenant',?,'Remote','remote_agent','node','now','now')`, space.ID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +63,14 @@ func TestComputerSelectionHTTP(t *testing.T) {
 		t.Fatalf("missing: %d %s", w.Code, w.Body)
 	}
 	server := "server:" + space.ID
+	if w := call(http.MethodPut, path, `{"computerId":"remote"}`, p); w.Code != http.StatusConflict {
+		t.Fatalf("offline direct device selected: %d %s", w.Code, w.Body)
+	}
 	for _, tc := range []struct {
 		body, choice, effective, provider string
 		lifecycle                         bool
 	}{
 		{`{"computerId":"one"}`, "one", "one", "e2b", true},
-		{`{"computerId":"remote"}`, "remote", "remote", "remote_agent", true},
 		{`{"computerId":null}`, "", server, "server", false},
 		{`{"computerId":"` + server + `"}`, "", server, "server", false},
 	} {
@@ -98,6 +103,9 @@ func TestComputerSelectionHTTP(t *testing.T) {
 	var catalog []map[string]any
 	if json.Unmarshal(w.Body.Bytes(), &catalog) != nil || len(catalog) != 3 || catalog[0]["id"] != server || catalog[0]["role"] != "server" {
 		t.Fatalf("server computer must be listed first: %s", w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"directOnline":false`) {
+		t.Fatalf("missing offline indicator: %s", w.Body)
 	}
 	if w := call(http.MethodGet, "/spaces/"+space.ID+"/computer-default", "", p); w.Code != 200 || !strings.Contains(w.Body.String(), server) {
 		t.Fatalf("space default: %d %s", w.Code, w.Body)

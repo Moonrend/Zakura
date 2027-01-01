@@ -51,7 +51,7 @@ func (h *handler) runHostDesktop(ctx context.Context, exec *resolvedExecution, n
 			return nil, errors.New("invalid desktop frame")
 		}
 		path := "/.zakura/screenshots/shot-" + rand.Text() + ".jpg"
-		remote := remoteWorkspace{runner: s, root: exec.hostRoot, spaceID: exec.spaceID, privateWrites: true}
+		remote := remoteWorkspace{runner: s, root: exec.hostRoot, spaceID: exec.spaceID, privateWrites: true, validate: h.directFileValidator(exec)}
 		if _, err = remote.write(ctx, path, jpg); err != nil {
 			return nil, err
 		}

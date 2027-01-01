@@ -85,23 +85,25 @@ type runnerStream struct {
 }
 
 type runnerSession struct {
-	acpPulls       sync.Map // image -> *acpImageLookup, only while a pull is in progress
-	hub            *runnerHub
-	nodeID         string
-	conn           net.Conn
-	rw             *bufio.ReadWriter
-	writeGate      chan struct{}
-	mu             sync.Mutex
-	pending        map[string]chan runnerReply
-	streamQueues   map[string]*runnerStream
-	streamBytes    int
-	retiredStreams map[string]uint64
-	retiredIDs     [2 * runnerStreamMaxPending]string
-	retiredSeq     uint64
-	done           chan struct{}
-	closeOne       sync.Once
-	ready          atomic.Bool
-	lastSeen       atomic.Int64
+	acpPulls        sync.Map // image -> *acpImageLookup, only while a pull is in progress
+	hub             *runnerHub
+	nodeID          string
+	conn            net.Conn
+	rw              *bufio.ReadWriter
+	writeGate       chan struct{}
+	mu              sync.Mutex
+	pending         map[string]chan runnerReply
+	streamQueues    map[string]*runnerStream
+	streamBytes     int
+	retiredStreams  map[string]uint64
+	retiredIDs      [2 * runnerStreamMaxPending]string
+	retiredSeq      uint64
+	done            chan struct{}
+	closeOne        sync.Once
+	ready           atomic.Bool
+	configChanged   chan struct{}
+	updateRequested chan struct{}
+	lastSeen        atomic.Int64
 	// Immutable after admission. Generation fences other hubs with the same DB.
 	tokenHash, installation string
 	generation              int64
@@ -176,6 +178,8 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s := &runnerSession{writeGate: make(chan struct{}, 1), hub: h.hub, nodeID: nodeID, conn: conn, rw: rw, pending: map[string]chan runnerReply{}, streamQueues: map[string]*runnerStream{}, done: make(chan struct{})}
 	s.tokenHash, s.installation = hash, installationIncarnation
+	s.configChanged = make(chan struct{}, 1)
+	s.updateRequested = make(chan struct{}, 1)
 	s.generation = node.Generation + 1
 	s.lastSeen.Store(time.Now().UnixMilli())
 	stopShutdown := context.AfterFunc(h.deps.RunContext(), func() { s.close(errors.New("server stopped")) })
@@ -198,7 +202,9 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 	// The credential remains node authentication material, but it is no longer
 	// retained as retrievable installation material after successful enrollment.
 	runnerTokenCache.Delete(nodeID)
+	h.sendRunnerSettings(s)
 	h.autoUpdateRunner(s)
+	var lastRequest time.Time
 	nextUpdate := time.Now().Add(15 * time.Minute)
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -206,6 +212,14 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-s.done:
 			return
+		case <-s.configChanged:
+			h.sendRunnerSettings(s)
+			h.autoUpdateRunner(s)
+		case <-s.updateRequested:
+			if time.Since(lastRequest) >= 5*time.Second {
+				lastRequest = time.Now()
+				h.requestRunnerUpdate(s)
+			}
 		case <-ticker.C:
 			refreshCtx, refreshCancel := context.WithTimeout(h.deps.RunContext(), 8*time.Second)
 			refreshErr := h.refreshRunnerSession(refreshCtx, s)
@@ -219,6 +233,7 @@ func (h *handler) runnerHubHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if refreshErr == nil && time.Now().After(nextUpdate) {
+				h.sendRunnerSettings(s)
 				h.autoUpdateRunner(s)
 				nextUpdate = time.Now().Add(15 * time.Minute)
 			}
@@ -438,6 +453,15 @@ func (s *runnerSession) readLoop() {
 		}
 		s.lastSeen.Store(time.Now().UnixMilli())
 		switch frame.Type {
+		case "update.request":
+			// Only a request for this connection's bundled release. Ignore all
+			// caller-supplied ids, URLs and other parameters.
+			if s.ready.Load() {
+				select {
+				case s.updateRequested <- struct{}{}:
+				default:
+				}
+			}
 		case "pong", "hello":
 			continue
 		case "res":

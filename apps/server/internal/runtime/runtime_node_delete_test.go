@@ -159,9 +159,9 @@ func TestRuntimeNodeDeletionRefusesAttachedComputers(t *testing.T) {
 	seedTenant(t, d, "tenant")
 	h := &handler{deps: d, store: NewStore(d)}
 	for _, statement := range []string{
-		`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES('node','tenant','Node','node','computer','offline','/fixture','before','before')`,
+		`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES('node','tenant','Node','node','server','offline','/fixture','before','before')`,
 		`INSERT INTO spaces(id,tenant_id,name,slug,created_at,updated_at) VALUES('space','tenant','Space','space','before','before')`,
-		`INSERT INTO computers(id,tenant_id,space_id,name,provider,role,runtime_node_id,created_at,updated_at) VALUES('laptop','tenant','space','Laptop','remote_agent','attached','node','before','before')`,
+		`INSERT INTO computers(id,tenant_id,space_id,name,provider,role,runtime_node_id,created_at,updated_at) VALUES('laptop','tenant','space','Temporary','temporary','attached','node','before','before')`,
 	} {
 		if _, err := d.DB.Exec(statement); err != nil {
 			t.Fatal(err)

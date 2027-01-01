@@ -727,7 +727,10 @@ func (h *handler) duplicateAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) createSession(w http.ResponseWriter, r *http.Request) {
-	var in Session
+	var in struct {
+		Session
+		InitialComputerID string `json:"initialComputerId"`
+	}
 	if httpx.DecodeJSON(r, &in) != nil {
 		httpx.Error(w, 400, "invalid JSON")
 		return
@@ -742,12 +745,40 @@ func (h *handler) createSession(w http.ResponseWriter, r *http.Request) {
 	if p.APIKey {
 		userID = ""
 	}
-	x, e := h.store.CreateSession(r.Context(), p.TenantID, userID, chi.URLParam(r, "id"), in)
+	agentID := chi.URLParam(r, "id")
+	if in.InitialComputerID != "" {
+		if in.Kind == "acp" {
+			writeACPComputerFixed(w)
+			return
+		}
+		a, err := h.store.GetAgent(r.Context(), p.TenantID, agentID)
+		if err != nil {
+			statusErr(w, err)
+			return
+		}
+		if !computerScopeAllowed(p, a.SpaceID, agentID) || httpx.AuthorizeResource(r.Context(), h.deps, p, a.SpaceID, agentID) != nil {
+			httpx.Error(w, http.StatusForbidden, "computer scope denied")
+			return
+		}
+		var ok bool
+		in.InitialComputerID, ok = h.prepareChatComputer(w, r, a.SpaceID, in.InitialComputerID)
+		if !ok {
+			return
+		}
+	}
+	x, e := h.store.createSessionWithComputer(r.Context(), p.TenantID, userID, agentID, in.Session, in.InitialComputerID)
 	if e != nil {
+		if errors.Is(e, sql.ErrNoRows) && in.InitialComputerID != "" {
+			computerStatusError(w, e)
+			return
+		}
 		statusErr(w, e)
 		return
 	}
-	httpx.JSON(w, 201, x)
+	httpx.JSON(w, 201, struct {
+		Session
+		InitialComputerID string `json:"initialComputerId,omitempty"`
+	}{x, in.InitialComputerID})
 }
 func (h *handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)

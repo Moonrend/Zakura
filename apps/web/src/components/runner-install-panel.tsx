@@ -59,7 +59,7 @@ export function RunnerInstallPanel({ install }: {
           {install.kind === "computer" ? (
             <p>请使用普通用户{windows ? " PowerShell" : "终端"}。连接成功后将自动移除同一账户和权限范围内可确认归属的旧直连服务，保留工作区数据和 Docker 服务器。</p>
           ) : <p>此服务器节点独立安装，可与其他 Runner 共存。</p>}
-          {!windows && <p>Mac 请用登录账户执行，无需 sudo。{install.kind === "server" ? "先启动 Docker Desktop 或 OrbStack。" : "如需共享主屏幕和控制键鼠，输入 y，按提示为 Agent 开启屏幕录制和辅助功能，回车重新检查。跳过后仍可用文件和终端。"}</p>}
+          {!windows && <p>Mac 请用登录账户执行，无需 sudo。{install.kind === "server" ? "先启动 Docker Desktop 或 OrbStack。" : "安装后，按 Zakura Runner 窗口提示将应用拖入系统设置，或点「＋」添加。跳过后仍可用文件和终端，随时可从菜单栏打开「桌面权限」。"}</p>}
         </div>
       )}
       {install.enableTailscale && (

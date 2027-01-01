@@ -123,6 +123,163 @@ func TestWorkspaceDiskPinsUnpinnedNodeAndRefreshesCapabilities(t *testing.T) {
 	}
 }
 
+func TestDirectComputerSpaceAccess(t *testing.T) {
+	d := testDeps(t)
+	seedProviderAdmin(t, d, "tenant")
+	seedTenant(t, d, "other")
+	ctx := t.Context()
+	store := NewStore(d)
+	first, err := store.CreateSpace(ctx, "tenant", Space{Name: "First"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mkdir atomic.Int32
+	h := builtinToolHarness(t, d, "rnr_direct", func(method string, params map[string]any) (any, error) {
+		switch method {
+		case "sys.info":
+			return map[string]any{"kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]bool{"hostDesktop": true, "host": true, "pty": true}}, nil
+		case "workspace.revoke", "sandbox.policy":
+			return map[string]bool{"enforced": false}, nil
+		case "host.fs.mkdir":
+			if mkdir.Add(1) == 1 {
+				return nil, fmt.Errorf("lost response")
+			}
+			return map[string]any{"ok": true, "abs": path.Join(params["root"].(string), params["path"].(string))}, nil
+		}
+		return nil, fmt.Errorf("unexpected RPC %s", method)
+	})
+	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET kind='computer' WHERE id='node'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	agent, err := store.CreateAgent(ctx, "tenant", Agent{Name: "Agent", SpaceID: first.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := store.CreateSession(ctx, "tenant", "", agent.ID, Session{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	h.registerComputers(router)
+	router.Post("/agents/{id}/cloud/sessions", h.createSession)
+	p := httpx.Principal{TenantID: "tenant", Role: "owner", UserID: "provider-admin-tenant"}
+	call := func(method, url, body string, code int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithPrincipal(ctx, p)))
+		if w.Code != code {
+			t.Fatalf("%s %s: %d %s", method, url, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	selection := "/agents/" + agent.ID + "/cloud/sessions/" + chat.ID + "/computer"
+	access := "/spaces/" + first.ID + "/direct-computers/node"
+	if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES('pending','tenant','Pending','pending','computer','offline','/srv/zakura','now','now')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result := call("GET", "/runtime-nodes/pending/spaces", "", 200); !strings.Contains(result, `"enabled":true`) {
+		t.Fatal(result)
+	}
+	call("PUT", "/spaces/"+first.ID+"/direct-computers/pending", `{"enabled":false}`, 200)
+	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET last_seen_at='now' WHERE id='pending'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	var list []computers.Computer
+	if err := json.Unmarshal([]byte(call("GET", selection+"s", "", 200)), &list); err != nil || len(list) != 2 || list[1].Provider != computers.RemoteAgent || list[1].DirectOnline == nil || !*list[1].DirectOnline || mkdir.Load() != 0 {
+		t.Fatal(err, list)
+	}
+	id := list[1].ID
+	if result := call("POST", "/spaces/"+first.ID+"/computers", `{"provider":"remote_agent","runtimeNodeId":"node"}`, 200); !strings.Contains(result, id) {
+		t.Fatal("legacy client created a duplicate", result)
+	}
+	choose := fmt.Sprintf(`{"computerId":%q}`, id)
+	sessions := "/agents/" + agent.ID + "/cloud/sessions"
+	initial := fmt.Sprintf(`{"initialComputerId":%q}`, id)
+	call("POST", sessions, fmt.Sprintf(`{"kind":"acp","initialComputerId":%q}`, id), 409)
+	var created struct{ ID, InitialComputerID string }
+	if err := json.Unmarshal([]byte(call("POST", sessions, initial, 201)), &created); err != nil || created.ID == "" || created.InitialComputerID != id {
+		t.Fatal(err, created)
+	}
+	if target, explicit, err := h.computerStore().SessionComputer(ctx, "tenant", first.ID, created.ID); err != nil || !explicit || target.ID != id {
+		t.Fatal("first turn selection missing", target, err)
+	}
+	for i := 0; i < 2; i++ {
+		if result := call("PUT", selection, choose, 200); !strings.Contains(result, `"lifecycleAvailable":false`) {
+			t.Fatal(result)
+		}
+	}
+	before, err := h.computerStore().ActiveRuntime(ctx, "tenant", first.ID, id, "")
+	if err != nil || before.State != computers.Ready || before.RootPath == "" || mkdir.Load() != 2 {
+		t.Fatal(err, before, mkdir.Load())
+	}
+	if result := call("GET", "/agents/"+agent.ID+"/cloud/computer-access?session="+chat.ID, "", 200); !strings.Contains(result, `"canOpenDesktop":true`) {
+		t.Fatal(result)
+	}
+	p.Role = "member"
+	call("PUT", access, `{"enabled":false}`, 403)
+	p.Role = "owner"
+	call("PUT", access, `{}`, 400)
+	call("PUT", access, `{"enabled":false}`, 200)
+	if result := call("GET", selection+"s", "", 200); strings.Contains(result, "remote_agent") {
+		t.Fatal(result)
+	}
+	if result := call("GET", selection, "", 200); !strings.Contains(result, `"computerId":null`) {
+		t.Fatal(result)
+	}
+	call("PUT", selection, choose, 404)
+	call("POST", sessions, initial, 404)
+	if _, err := store.createSessionWithComputer(ctx, "tenant", "", agent.ID, Session{}, id); err == nil {
+		t.Fatal("draft creation ignored a concurrent revoke")
+	}
+	if rows, err := store.ListSessions(ctx, "tenant", agent.ID, nil, 10, 0); err != nil || len(rows) != 2 {
+		t.Fatal("failed selections left empty sessions", len(rows), err)
+	}
+	if err := h.computerStore().SetSessionDefault(ctx, "tenant", first.ID, chat.ID, id); err == nil {
+		t.Fatal("stale write selected a disabled device")
+	}
+	if notice, err := h.sessionComputerProblem(ctx, "tenant", first.ID, chat.ID); err != nil || notice == nil || notice.Reason != "disabled" || notice.Selected {
+		t.Fatal("missing access change notice", notice, err)
+	}
+	second, err := store.CreateSpace(ctx, "tenant", Space{Name: "Second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := call("GET", "/spaces/"+second.ID+"/computers", "", 200); !strings.Contains(result, "remote_agent") || strings.Contains(result, id) {
+		t.Fatal(result)
+	}
+	if result := call("GET", "/runtime-nodes/node/spaces", "", 200); strings.Count(result, `"enabled":true`) != 1 || strings.Count(result, `"enabled":false`) != 1 {
+		t.Fatal(result)
+	}
+	if result := call("GET", "/spaces/"+first.ID+"/direct-computers", "", 200); !strings.Contains(result, `"enabled":false`) {
+		t.Fatal(result)
+	}
+	p.SpaceID = second.ID
+	call("GET", "/runtime-nodes/node/spaces", "", 403)
+	call("PUT", access, `{"enabled":true}`, 403)
+	p.SpaceID = ""
+	p.TenantID = "other"
+	if result := call("GET", "/runtime-nodes/node/spaces", "", 200); result != "[]\n" && result != "[]" {
+		t.Fatal(result)
+	}
+	p.TenantID = "tenant"
+	call("PUT", access, `{"enabled":true}`, 200)
+	call("PUT", selection, choose, 200)
+	after, err := h.computerStore().ActiveRuntime(ctx, "tenant", first.ID, id, "")
+	if err != nil || before.ID != after.ID || before.RootPath != after.RootPath {
+		t.Fatal(err, after)
+	}
+	if err := h.removeRuntimeNode(ctx, "tenant", "node"); err != nil {
+		t.Fatal(err)
+	}
+	if notice, err := h.sessionComputerProblem(ctx, "tenant", first.ID, chat.ID); err != nil || notice == nil || notice.Code != computers.CodeDeleted || notice.Selected {
+		t.Fatal("missing device removal notice", notice, err)
+	}
+	if result := call("GET", selection+"s", "", 200); strings.Contains(result, "remote_agent") {
+		t.Fatal(result)
+	}
+}
+
 func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
@@ -434,6 +591,7 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 		t.Fatal("approved terminal rejected input")
 	}
 	router.Get("/spaces/{id}/computers/{cid}/desktop-proxy", h.computerDesktopProxy)
+	router.Get("/spaces/{id}/computers/{cid}/terminal-proxy", h.computerTerminalProxy)
 	proxy := httptest.NewServer(router)
 	defer proxy.Close()
 	wsCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -482,6 +640,61 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	}
 	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET is_shared=FALSE WHERE id='node'`).Error; err != nil {
 		t.Fatal(err)
+	}
+	// Disabling a legacy attachment also revokes already resolved targets.
+	issue := func(kind string) string {
+		t.Helper()
+		w := call("POST", base+"/"+kind+"-ticket", `{}`)
+		var response struct{ Ticket string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Ticket == "" {
+			t.Fatal(w.Code, w.Body)
+		}
+		return "ws" + strings.TrimPrefix(proxy.URL, "http") + base + "/" + kind + "-proxy?token=" + response.Ticket
+	}
+	unused := issue("desktop")
+	terminal, _, err := websocket.Dial(wsCtx, issue("terminal"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.CloseNow()
+	if _, data, err := terminal.Read(wsCtx); err != nil || !strings.Contains(string(data), `"type":"ready"`) {
+		t.Fatalf("terminal not ready: %s %v", data, err)
+	}
+	desktop, _, err := websocket.Dial(wsCtx, issue("desktop"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.CloseNow()
+	if err := desktop.Write(wsCtx, websocket.MessageText, []byte(`{"action":"frame"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := desktop.Read(wsCtx); err != nil {
+		t.Fatal(err)
+	}
+	owner = httpx.Principal{TenantID: "tenant", Role: "owner", UserID: "user-1"}
+	accessPath := "/spaces/" + space.ID + "/direct-computers/node"
+	if w := call("PUT", accessPath, `{"enabled":false}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	for _, conn := range []*websocket.Conn{desktop, terminal} {
+		if _, _, err := conn.Read(wsCtx); err == nil || wsCtx.Err() != nil {
+			t.Fatalf("revoked socket still open: %v", err)
+		}
+	}
+	if h.hostDisplayAvailable(ctx, attached) || h.directRuntimeCurrent(ctx, execTarget) || activePTY.write([]byte("a")) == nil || h.renewComputerTerminal(ctx, desktopTicket) == nil {
+		t.Fatal("disabled direct computer retained access")
+	}
+	if _, _, err := rw.read(pinnedCtx, "/note.txt", 1024); err == nil {
+		t.Fatal("file handle retained access after revocation")
+	}
+	if _, err := h.resolveExecutionGuard(runCtx, "tenant", agent.ID, session.ID, nil); err == nil {
+		t.Fatal("pinned execution escaped revocation")
+	}
+	if w := call("PUT", accessPath, `{"enabled":true}`); w.Code != 200 || !h.hostDisplayAvailable(ctx, attached) {
+		t.Fatal(w.Code, w.Body)
+	}
+	if _, resp, err := websocket.Dial(wsCtx, unused, nil); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatal("unused desktop ticket survived disable and re-enable", err)
 	}
 	if err := d.Gorm.Exec(`UPDATE computer_runtimes SET root_path='/replacement' WHERE id=?`, reserved.RuntimeID).Error; err != nil {
 		t.Fatal(err)

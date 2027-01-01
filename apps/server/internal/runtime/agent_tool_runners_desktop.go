@@ -125,12 +125,28 @@ const (
 	screenshotImageQuality = 75
 )
 
-// screenshotScript captures the display to path and prints its size; with
-// image it also prints a downscaled JPEG as base64 on the second line. A
-// capture that fails or is empty exits nonzero.
+// X11 may answer before the desktop paints. Check RGB pixels even when the
+// capture command succeeds and writes a nonempty PNG.
+const captureX11 = `
+has_pixels() {
+  [ -s "$tmp" ] && [ "$(convert "$tmp" -alpha off -format '%[fx:maxima>0]' info: 2>/dev/null)" = 1 ]
+}
+capture_display() {
+  import -window root "$tmp" 2>/dev/null && has_pixels && return 0
+  for delay in 0.15 0.4 0.8; do
+    sleep "$delay"
+    scrot -o "$tmp" 2>/dev/null && has_pixels && return 0
+  done
+  rm -f "$tmp"
+  echo 'desktop returned an empty or black image, check display readiness' >&2
+  exit 3
+}
+capture_display
+`
+
+// screenshotScript prints the PNG size and optionally a downscaled JPEG.
 func screenshotScript(path string, image bool) string {
-	script := "mkdir -p /workspace/.zakura/screenshots; tmp=" + shellSingleQuote(path) + "; " +
-		`import -window root "$tmp" 2>/dev/null || scrot -o "$tmp" 2>/dev/null || { echo 'could not capture the display (import and scrot failed)' >&2; exit 3; }; ` +
+	script := "mkdir -p /workspace/.zakura/screenshots; tmp=" + shellSingleQuote(path) + "; " + captureX11 +
 		`size=$(stat -c%s "$tmp" 2>/dev/null || echo 0); [ "$size" -gt 0 ] || { echo 'the screenshot is empty' >&2; exit 4; }; echo "$size"`
 	if image {
 		script += fmt.Sprintf(`; convert "$tmp" -resize '%dx>' -quality %d jpg:- 2>/dev/null | base64 -w0`, screenshotImageWidth, screenshotImageQuality)

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -107,6 +108,25 @@ func (h *handler) createComputer(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "直连电脑需要专属电脑节点，临时容器需要 Docker 服务器")
 			return
 		}
+		if c.Provider == computers.RemoteAgent {
+			// Older clients may still try to attach a discovered device. Never
+			// duplicate its directory or override the Space switch implicitly.
+			var existing string
+			err := h.deps.DB.QueryRowContext(r.Context(), h.deps.Rebind(`SELECT id FROM computers WHERE tenant_id=? AND space_id=? AND runtime_node_id=? AND provider='remote_agent' ORDER BY created_at,id LIMIT 1`), c.TenantID, c.SpaceID, c.RuntimeNodeID).Scan(&existing)
+			if err == nil {
+				card, readErr := h.computerStore().Get(r.Context(), c.TenantID, c.SpaceID, existing)
+				if readErr != nil {
+					computerStatusError(w, readErr)
+					return
+				}
+				httpx.JSON(w, 200, card)
+				return
+			}
+			if err != sql.ErrNoRows {
+				statusErr(w, err)
+				return
+			}
+		}
 	} else if c.RuntimeNodeID != "" {
 		httpx.Error(w, 400, "provider does not accept a runtime node")
 		return
@@ -164,6 +184,19 @@ func (h *handler) deleteComputer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		computerStatusError(w, err)
 		return
+	}
+	if deleted.Provider == computers.RemoteAgent {
+		err = h.changeDirectAccess(r.Context(), p.TenantID, space, deleted.RuntimeNodeID, false)
+		if err == nil {
+			httpx.JSON(w, 200, map[string]bool{"ok": true})
+			return
+		}
+		if err != sql.ErrNoRows {
+			computerStatusError(w, err)
+			return
+		}
+		// A stale manual attachment to a missing or non-computer node has
+		// no switch. Let the original cleanup path remove its records.
 	}
 	if err := h.prepareComputerDeletion(r.Context(), p.TenantID, space, computer); err != nil {
 		computerStatusError(w, err)

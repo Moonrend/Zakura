@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1.7
 
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS agent
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS agent
 WORKDIR /src
 ARG ZAKURA_AGENT_VERSION=dev
 ENV ZAKURA_AGENT_VERSION=$ZAKURA_AGENT_VERSION
 COPY apps/agent/ ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build bash scripts/pack.sh
 
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src/apps/server
 COPY apps/server/go.mod apps/server/go.sum ./
 COPY apps/agent/go.mod apps/agent/go.sum ../agent/

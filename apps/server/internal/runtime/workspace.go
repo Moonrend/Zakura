@@ -1010,12 +1010,13 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	} else {
 		runnerTokenCache.Store(id, token)
 	}
-	var loaded models.RuntimeNode
+	var loaded runnerRecord
 	if e = h.deps.Gorm.WithContext(r.Context()).Where("id = ?", id).Take(&loaded).Error; e != nil {
 		statusErr(w, e)
 		return
 	}
-	node := runtimeNodeFromModel(loaded)
+	node := runtimeNodeFromModel(loaded.RuntimeNode)
+	node["autoUpdate"] = loaded.AutoUpdate
 	loginServer, tsAvailable := h.runnerTailscaleMeta(r.Context(), p.TenantID)
 	install := h.runnerInstallPackage(node, token, "")
 	var installTailscale any
@@ -1044,6 +1045,22 @@ func (h *handler) patchRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updates := map[string]any{}
+	if value, exists := m["autoUpdate"]; exists {
+		enabled, ok := value.(bool)
+		if !ok {
+			httpx.Error(w, http.StatusBadRequest, "autoUpdate must be a boolean")
+			return
+		}
+		if err := h.authorizeRuntimeNodeUpdate(r.Context(), p, chi.URLParam(r, "id")); err != nil {
+			if errors.Is(err, errRuntimeNodeUpdateForbidden) {
+				httpx.Error(w, http.StatusForbidden, err.Error())
+			} else {
+				statusErr(w, err)
+			}
+			return
+		}
+		updates["auto_update"] = enabled
+	}
 	for k, col := range map[string]string{"name": "name", "endpoint": "endpoint", "labels": "labels_json"} {
 		if v, ok := m[k]; ok {
 			if k == "labels" {
@@ -1066,6 +1083,12 @@ func (h *handler) patchRuntimeNode(w http.ResponseWriter, r *http.Request) {
 	if res.RowsAffected == 0 {
 		statusErr(w, ErrNotFound)
 		return
+	}
+	if s, err := h.hub.get(chi.URLParam(r, "id")); err == nil {
+		select {
+		case s.configChanged <- struct{}{}:
+		default:
+		}
 	}
 	h.getRuntimeNode(w, r)
 }

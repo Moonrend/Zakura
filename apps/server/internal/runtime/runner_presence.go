@@ -18,6 +18,7 @@ import (
 // authenticated socket, including reconnects to the same storage on another hub.
 type runnerRecord struct {
 	models.RuntimeNode
+	AutoUpdate  bool   `gorm:"column:auto_update"`
 	Incarnation string `gorm:"column:incarnation"`
 	Generation  int64  `gorm:"column:connection_generation"`
 }

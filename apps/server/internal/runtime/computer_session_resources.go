@@ -194,12 +194,17 @@ func (h *handler) sessionComputerProblem(ctx context.Context, tenant, space, ses
 			return nil, err
 		}
 		var payload struct {
+			Reason       string `json:"reason"`
 			ComputerID   string `json:"computerId"`
 			ComputerName string `json:"computerName"`
 			Provider     string `json:"provider"`
 		}
 		_ = json.Unmarshal([]byte(latest.Raw), &payload)
-		return &sessionComputerProblem{Code: computers.CodeDeleted, ComputerID: payload.ComputerID, ComputerName: payload.ComputerName, Provider: payload.Provider, EventSeq: latest.Seq, Fallback: fallback}, nil
+		problem := &sessionComputerProblem{Code: computers.CodeDeleted, ComputerID: payload.ComputerID, ComputerName: payload.ComputerName, Provider: payload.Provider, EventSeq: latest.Seq, Fallback: fallback}
+		if payload.Reason == "disabled" {
+			problem.Code, problem.Reason = computers.CodeUnavailable, "disabled"
+		}
+		return problem, nil
 	}
 	c, err := s.Get(ctx, tenant, space, *selected)
 	if errors.Is(err, sql.ErrNoRows) {

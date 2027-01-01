@@ -148,6 +148,12 @@ var botWorkSQL string
 //go:embed sql/0044_acp_tasks.sql
 var acpTasksSQL string
 
+//go:embed sql/0055_direct_computer_access.sql
+var directComputerAccessSQL string
+
+//go:embed sql/0056_runner_auto_update.sql
+var runnerAutoUpdateSQL string
+
 type migration struct {
 	version             int
 	name, sql, postgres string
@@ -239,6 +245,8 @@ DELETE FROM store_catalog_entries WHERE kind = 'mcp_tools_cache';`, ""},
 	// Agent permission group: team Agent defaults, per-Agent overrides, and the
 	// Agent whose group an API key acts in (kept when an Agent key mints a key).
 	{54, "agent_permissions", "", ""},
+	{55, "direct_computer_access", directComputerAccessSQL, ""},
+	{56, "runner_auto_update", runnerAutoUpdateSQL, ""},
 }
 
 // columnMigrations add TEXT columns whose statements are built in Apply, so a

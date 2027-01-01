@@ -373,6 +373,9 @@ esac`,
 			if err != nil || !strings.Contains(string(unit), "zakura-agent-"+name) || !strings.Contains(string(unit), "ZAKURA_AGENT_INSTANCE") || !strings.Contains(string(unit), d.RunnerURL) {
 				t.Fatal("missing scoped service", host)
 			}
+			if system == "Darwin" && (!strings.Contains(string(unit), "<key>ZAKURA_AGENT_MENU</key><string>0</string>") || strings.Contains(string(unit), "Zakura Runner.app")) {
+				t.Fatal("server must stay headless")
+			}
 			_, err = os.Stat(filepath.Join(home, ".config/zakura/zakura-agent-"+name, "legacy-data"))
 			if (err == nil) != (host == "second.test") {
 				t.Fatal("lost legacy workspace association")
@@ -386,16 +389,6 @@ esac`,
 			script := strings.ReplaceAll(runnerShellInstaller(control, d.RunnerURL, "node", "computer", ""), "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
 			if confirm {
 				script = strings.Replace(script, `until "$bin" -check-device`, `until true -check-device`, 1)
-				if system == "Darwin" {
-					// Simulate consent and two permission retries without changing TCC settings.
-					script = strings.ReplaceAll(script, `[ -t 2 ]`, `true`)
-					script = strings.ReplaceAll(script, `</dev/tty`, `<&3`)
-					script = strings.Replace(script, "desktop=0", "exec 3<\"$HOME/answers\"\ndesktop=0", 1)
-					script = strings.Replace(script, `state=$(cat "$device_dir/desktop-status" 2>/dev/null || true)`, `IFS= read -r state <&3`, 1)
-					if err := os.WriteFile(filepath.Join(home, "answers"), []byte("y\nscreen\n\naccessibility\n\nready\n"), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
 			}
 			if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
 				t.Fatal(err)
@@ -408,9 +401,20 @@ esac`,
 				t.Fatal("leaked grant")
 			}
 			if system == "Darwin" && confirm {
-				for _, message := range []string{"屏幕与系统音频录制", "辅助功能", "已允许主屏幕录制和键鼠控制"} {
-					if !strings.Contains(string(out), message) {
-						t.Fatalf("missing permission step %s: %s", message, out)
+				instance := install.NodeInstance(control, "node", "computer")
+				contents := filepath.Join(home, "Applications/Zakura/zakura-agent-"+instance, "Zakura Runner.app/Contents")
+				for path, marker := range map[string]string{
+					filepath.Join(contents, "Info.plist"):                                             "<key>LSUIElement</key><true/>",
+					filepath.Join(contents, "Resources/Runner.icns"):                                  "icns",
+					filepath.Join(home, strings.Replace(service, firstName, instance, 1)):             filepath.Join(contents, "MacOS/Zakura Runner"),
+					filepath.Join(home, ".config/zakura/zakura-agent-"+instance, "device/show-setup"): "",
+				} {
+					data, e := os.ReadFile(path)
+					if e != nil || !strings.Contains(string(data), marker) || strings.Contains(string(data), grant) {
+						t.Fatalf("invalid Mac setup %s: %v", path, e)
+					}
+					if strings.HasSuffix(path, instance+".plist") && (!strings.Contains(string(data), "<key>SuccessfulExit</key><false/>") || !strings.Contains(string(data), "<key>ZAKURA_AGENT_MENU</key><string>1</string>")) {
+						t.Fatal("menu must not restart on Quit")
 					}
 				}
 			}
@@ -424,6 +428,31 @@ esac`,
 		if err := installDirect(d.PublicURL, false); err != nil {
 			t.Fatal(err)
 		}
+		if system == "Darwin" {
+			// A pre-menu LaunchAgent for the same identity used a bare executable.
+			cli := filepath.Join(home, ".local/bin/zakura-agent-"+old)
+			app := filepath.Join(home, "Applications/Zakura/zakura-agent-"+old, "Zakura Runner.app")
+			unit, err := os.ReadFile(oldUnit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy := strings.Replace(string(unit), filepath.Join(app, "Contents/MacOS/Zakura Runner"), cli, 1)
+			if err = os.WriteFile(oldUnit, []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(cli, []byte("old"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err = installDirect(d.PublicURL, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = os.Stat(cli); !os.IsNotExist(err) {
+				t.Fatal("old executable remains", err)
+			}
+			if _, err = os.Stat(app + ".bak"); err != nil {
+				t.Fatal("missing previous bundle", err)
+			}
+		}
 		if err := installDirect("https://second.test", false); err == nil {
 			t.Fatal("unconfirmed replacement succeeded")
 		}
@@ -433,7 +462,7 @@ esac`,
 		if err := installDirect("https://second.test", true); err != nil {
 			t.Fatal(err)
 		}
-		for _, removed := range []string{oldUnit, filepath.Join(home, ".local/bin/zakura-agent-"+old), filepath.Join(home, ".config/zakura/zakura-agent-"+old, "device/identity.json")} {
+		for _, removed := range []string{oldUnit, filepath.Join(home, ".local/bin/zakura-agent-"+old), filepath.Join(home, "Applications/Zakura/zakura-agent-"+old, "Zakura Runner.app"), filepath.Join(home, "Applications/Zakura/zakura-agent-"+old, "Zakura Runner.app.bak"), filepath.Join(home, ".config/zakura/zakura-agent-"+old, "device/identity.json")} {
 			if _, err := os.Stat(removed); !os.IsNotExist(err) {
 				t.Fatal("previous service still present", removed)
 			}

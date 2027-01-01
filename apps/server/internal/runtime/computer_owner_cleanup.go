@@ -173,6 +173,11 @@ func (h *handler) prepareOwnerDeletion(ctx context.Context, tenant, space, compu
 	}
 	var runtimes []ownerCleanupRuntime
 	for _, row := range targets {
+		// Direct runtimes only reference a host directory. Removing a Space
+		// never destroys the user's device or its local files.
+		if row.Provider == string(computers.RemoteAgent) {
+			continue
+		}
 		r, readErr := h.computerStore().GetRuntime(ctx, computers.Target{TenantID: tenant, SpaceID: space, ComputerID: row.ComputerID, RuntimeID: row.ID, Incarnation: row.Incarnation})
 		if readErr != nil {
 			resetFlag()

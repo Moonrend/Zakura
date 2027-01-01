@@ -2,7 +2,8 @@
 
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Clock, Cloud, Container, Monitor, MoreHorizontal, Plus, Terminal, type LucideIcon } from "lucide-react";
+import { Clock, Cloud, Container, MoreHorizontal, Plus, Terminal, type LucideIcon } from "lucide-react";
+import { DirectComputerAccess } from "@/components/direct-computer-access";
 import { toast } from "sonner";
 import { safeConnectionText } from "@/lib/connection-text";
 import { apiErrorCode, computerErrorMessage } from "@/lib/session-resources";
@@ -57,14 +58,13 @@ type Computer = {
 // The Space server computer is created with the Space and cannot be added here.
 type AttachedProvider = Exclude<Provider, "server">;
 const PROVIDERS: { id: AttachedProvider; label: string; description: string; icon: LucideIcon }[] = [
-  { id: "remote_agent", label: "直连电脑", description: "以本机账户执行命令和读写文件，Mac 授权后可操作主屏幕", icon: Monitor },
   { id: "ssh", label: "SSH 电脑", description: "连接已有 SSH 主机", icon: Terminal },
   { id: "temporary", label: "临时电脑", description: "按对话隔离，到期销毁", icon: Clock },
   { id: "e2b", label: "E2B", description: "托管沙箱环境", icon: Cloud },
   { id: "railway", label: "Railway VM", description: "托管虚拟机，自动生成密钥", icon: Container },
 ];
 const providerLabel = (p: Provider) =>
-  p === "server" ? "服务器电脑" : (PROVIDERS.find((x) => x.id === p)?.label ?? p);
+  p === "server" ? "服务器电脑" : p === "remote_agent" ? "直连电脑" : (PROVIDERS.find((x) => x.id === p)?.label ?? p);
 
 export function ComputerCatalog({ spaceId }: { spaceId: string }) {
   const [items, setItems] = useState<Computer[]>([]);
@@ -91,7 +91,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
     void load();
   }, [load]);
 
-  const attached = items.filter((c) => c.role !== "server" && c.provider !== "server");
+  const attached = items.filter((c) => c.role !== "server" && c.provider !== "server" && (!canManage || c.provider !== "remote_agent"));
   const add = canManage && (
     <Button variant="secondary" size="compact" leadingIcon={Plus} onClick={() => { setEditing(null); setOpen(true); }}>
       添加电脑
@@ -100,6 +100,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
 
   return (
     <>
+      <DirectComputerAccess spaceId={spaceId} />
       <SettingsSection
         id="computers"
         title="其他电脑"
@@ -115,7 +116,7 @@ export function ComputerCatalog({ spaceId }: { spaceId: string }) {
           <ListGroup>
             <EmptyState
               title="暂无其他电脑"
-              description="接入远程电脑、SSH 主机或按对话创建的临时电脑。"
+              description="可添加 SSH 主机、云端沙箱或按对话创建的临时电脑。"
               action={add}
             />
           </ListGroup>
@@ -190,7 +191,7 @@ function ComputerRow({
       label={c.name}
       description={note ? `${providerLabel(c.provider)}。${note}` : providerLabel(c.provider)}
     >
-      {c.provider === "remote_agent" || c.provider === "ssh" || c.provider === "railway" ? (
+      {c.provider === "ssh" || c.provider === "railway" ? (
         <ComputerRuntimeControls
           key={`${spaceId}:${c.id}`}
           base={`${base}/${encodeURIComponent(c.id)}`}
@@ -260,7 +261,7 @@ function AddComputerDialog({
   }, []);
 
   useEffect(() => {
-    if (open && (provider === "temporary" || provider === "remote_agent")) void loadNodes();
+    if (open && provider === "temporary") void loadNodes();
   }, [open, provider, loadNodes]);
 
   useEffect(() => {
@@ -290,12 +291,8 @@ function AddComputerDialog({
 
   const me = useMe();
   const isSaaS = isSaaSEdition(me);
-  const local = provider === "temporary" || provider === "remote_agent";
-  const available = nodes.filter((n) =>
-    provider === "remote_agent"
-      ? n.kind === "computer" && !n.isShared && n.access !== "shared"
-      : n.kind === "server",
-  );
+  const local = provider === "temporary";
+  const available = nodes.filter((n) => n.kind === "server");
 
   function handleOpenChange(next: boolean) {
     if (busy && !next) return;
@@ -517,9 +514,7 @@ function AddComputerDialog({
                   </div>
                 ) : available.length === 0 ? (
                   <p className="text-caption text-muted-foreground">
-                    {provider === "remote_agent"
-                      ? "请先在电脑与服务器页添加直连电脑。"
-                      : "请先添加 Docker 服务器。"}
+                    请先添加 Docker 服务器。
                   </p>
                 ) : (
                   <Select value={node || undefined} onValueChange={(value) => setNode(value)}>

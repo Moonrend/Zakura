@@ -1,0 +1,1 @@
+ALTER TABLE runtime_nodes ADD COLUMN auto_update BOOLEAN NOT NULL DEFAULT TRUE;

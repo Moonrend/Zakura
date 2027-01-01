@@ -14,6 +14,20 @@ import {
 const coded = (code: string, status = 409, extra: Record<string, unknown> = {}) =>
   Object.assign(new Error("computer runtime state changed or target does not exist"), { status, body: { error: "raw english", code, ...extra } });
 
+test("the first turn requires confirmation of the requested computer", async t => {
+  const { createCloudSession } = await import("./cloud-agent");
+  const id = "direct:3:one:mac";
+  let confirmed = false;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    assert.equal(init?.method, "POST");
+    assert.equal(JSON.parse(String(init?.body)).initialComputerId, id);
+    return Response.json({ id: "chat", ...(confirmed ? { initialComputerId: id } : {}) });
+  });
+  await assert.rejects(createCloudSession("agent", undefined, { initialComputerId: id }), /未确认所选电脑/);
+  confirmed = true;
+  assert.equal((await createCloudSession("agent", undefined, { initialComputerId: id })).id, "chat");
+});
+
 test("coded computer errors become plain Chinese, never the server text", () => {
   assert.equal(computerErrorMessage(coded("computer_pending_approval"), "x"), "这台电脑需要先确认创建");
   assert.equal(computerErrorMessage(coded("computer_creation_uncertain"), "x"), "创建结果还未确认，请核实创建结果");
@@ -50,6 +64,15 @@ test("a deleted computer the server already left offers to confirm the workspace
   assert.equal(notice?.message, "这个对话选择的电脑「我的电脑」已删除");
   assert.deepEqual(notice?.primary, { label: "改用工作区", action: { kind: "acknowledge-computer" } });
   assert.deepEqual(notice?.secondary, { label: "选择电脑", action: { kind: "choose-computer" } });
+});
+
+test("disabling direct access describes the fallback without reporting a deletion", () => {
+  const notice = sessionNotice("s1", {
+    computer: { code: "computer_unavailable", reason: "disabled", computerId: "pc", computerName: "Mac", selected: false, fallback: workspace },
+    model: null,
+  });
+  assert.equal(notice?.message, "此空间已停用直连电脑「Mac」，对话已改回服务器电脑");
+  assert.deepEqual(notice?.primary, { label: "知道了", action: { kind: "acknowledge-computer" } });
 });
 
 test("a computer still selected but being deleted switches the conversation", () => {

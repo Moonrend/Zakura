@@ -135,6 +135,12 @@ func (h *handler) authorizeToolComputer(ctx context.Context, tenant, space, sess
 	if err := h.requireSpaceInfrastructureAvailable(ctx, tenant, space); err != nil {
 		return err
 	}
+	if c.Provider == computers.RemoteAgent && !c.Has(computers.Commands) {
+		c, err = h.ensureDirectComputer(ctx, c)
+		if err != nil {
+			return err
+		}
+	}
 	capability := computers.Commands
 	switch name {
 	case "fs_list", "fs_read", "fs_write", "apply_patch":

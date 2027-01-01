@@ -229,7 +229,7 @@ func (h *handler) callMCPBuiltin(r *http.Request, p httpx.Principal, space, name
 		return h.runSkillTool(ctx, p.TenantID, space, agentID, name, raw)
 	}
 	if name == "list_computers" {
-		items, err := h.computerStore().List(ctx, p.TenantID, space)
+		items, err := h.computerCatalog(ctx, p.TenantID, space)
 		if err != nil {
 			return nil, err
 		}
@@ -271,6 +271,12 @@ func (h *handler) mcpBuiltinComputer(ctx context.Context, tenant, space, name st
 	}
 	if err := h.authorizeContextLocalNode(ctx, tenant, c.RuntimeNodeID); err != nil {
 		return nil, err
+	}
+	if c.Provider == computers.RemoteAgent {
+		c, err = h.ensureDirectComputer(ctx, c)
+		if err != nil {
+			return nil, err
+		}
 	}
 	capability := computers.Commands
 	switch name {

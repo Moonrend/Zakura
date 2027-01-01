@@ -15,6 +15,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 )
 
 type point struct{ X, Y float64 }
@@ -63,6 +64,13 @@ func bindFramework(lib uintptr, functions any) bool {
 	return true
 }
 
+func Access() (screen, input bool) {
+	if !load() {
+		return false, false
+	}
+	return cg.CGPreflightScreenCaptureAccess(), cg.CGPreflightPostEventAccess()
+}
+
 func permissions(request bool) string {
 	if !load() {
 		return "unsupported"
@@ -81,12 +89,76 @@ func geometry(size point) (int, int) {
 	return int(size.X * scale), int(size.Y * scale)
 }
 
-func capture(id uint32, w, h int) ([]byte, error) {
+// CGDisplayCreateImage can return an opaque black surface on modern macOS.
+// macOS 15.2+ offers a single-shot capture in global display coordinates.
+var screenshotManager = sync.OnceValue(func() objc.ID {
+	if _, err := purego.Dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", purego.RTLD_LAZY|purego.RTLD_LOCAL); err != nil {
+		return 0
+	}
+	manager := objc.ID(objc.GetClass("SCScreenshotManager"))
+	if manager == 0 || !objc.Send[bool](manager, objc.RegisterName("respondsToSelector:"), objc.RegisterName("captureImageInRect:completionHandler:")) {
+		return 0
+	}
+	return manager
+})
+
+var errBlankFrame = errors.New("Mac 主屏幕返回全黑画面，请唤醒并解锁电脑，确认已为 Agent 开启屏幕录制权限")
+
+func captureScreenKit(ctx context.Context, manager objc.ID, bounds rect, w, h int) ([]byte, error) {
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	// The image is borrowed for the duration of the completion handler. Finish
+	// drawing before returning. Late callbacks never block on a canceled RPC.
+	completion := objc.NewBlock(func(_ objc.Block, source, failure uintptr) {
+		if source == 0 || failure != 0 {
+			done <- result{err: errors.New("ScreenCaptureKit capture failed")}
+			return
+		}
+		data, err := encodeFrame(source, w, h)
+		done <- result{data, err}
+	})
+	defer completion.Release()
+	func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+		defer pool.Send(objc.RegisterName("drain"))
+		manager.Send(objc.RegisterName("captureImageInRect:completionHandler:"), bounds, completion)
+	}()
+	select {
+	case r := <-done:
+		return r.data, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("ScreenCaptureKit capture timed out")
+	}
+}
+
+func capture(ctx context.Context, id uint32, bounds rect, w, h int) ([]byte, error) {
+	if manager := screenshotManager(); manager != 0 {
+		if frame, err := captureScreenKit(ctx, manager, bounds, w, h); err == nil {
+			return frame, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if permissions(false) != "ready" {
+			return nil, ErrDenied
+		}
+	}
 	source := cg.CGDisplayCreateImage(id)
 	if source == 0 {
 		return nil, errors.New("无法捕获当前屏幕，请确认 Mac 已解锁且允许屏幕录制")
 	}
 	defer cg.CGImageRelease(source)
+	return encodeFrame(source, w, h)
+}
+
+func encodeFrame(source uintptr, w, h int) ([]byte, error) {
 	space := cg.CGColorSpaceCreateDeviceRGB()
 	if space == 0 {
 		return nil, errors.New("display color space unavailable")
@@ -101,9 +173,22 @@ func capture(id uint32, w, h int) ([]byte, error) {
 	cg.CGContextDrawImage(bitmap, rect{Size: point{float64(w), float64(h)}}, source)
 	cg.CGContextRelease(bitmap)
 	runtime.KeepAlive(img)
+	// Ignore alpha. An opaque but empty surface also encodes as a valid JPEG.
+	if blankFrame(img.Pix) {
+		return nil, errBlankFrame
+	}
 	var buf bytes.Buffer
 	err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 76})
 	return buf.Bytes(), err
+}
+
+func blankFrame(rgba []byte) bool {
+	for i := 0; i+3 < len(rgba); i += 4 {
+		if rgba[i]|rgba[i+1]|rgba[i+2] != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 var keys = map[string]uint16{
@@ -165,7 +250,7 @@ func perform(ctx context.Context, p request) (any, error) {
 	case "desktop_info":
 		return map[string]any{"geometry": fmt.Sprintf("%d %d", w, h), "display": "macOS", "focusedWindow": nil, "uptime": nil}, nil
 	case "frame":
-		return capture(id, w, h)
+		return capture(ctx, id, b, w, h)
 	case "computer_key":
 		code, flags, ok := keyCode(p.Key)
 		if !ok {

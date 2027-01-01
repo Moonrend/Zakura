@@ -23,6 +23,7 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/ssh"
+	"gorm.io/gorm"
 )
 
 // computerTerminalUnavailable is the single refusal surfaced whenever a
@@ -67,6 +68,13 @@ func (h *handler) resolveComputerTerminal(ctx context.Context, tenantID, spaceID
 // capability, or a missing runtime and otherwise pins the active ready
 // incarnation.
 func (h *handler) resolveReadyComputerTerminal(ctx context.Context, tenantID, spaceID string, c computers.Computer, sessionID string) (*resolvedExecution, error) {
+	if c.Provider == computers.RemoteAgent {
+		var err error
+		c, err = h.ensureDirectComputer(ctx, c)
+		if err != nil {
+			return nil, errors.New(computerTerminalUnavailable)
+		}
+	}
 	if c.IsServer() || !c.Has(computers.PTY) {
 		return nil, errors.New(computerTerminalUnavailable)
 	}
@@ -480,7 +488,25 @@ func (h *handler) issueComputerTicket(w http.ResponseWriter, r *http.Request, ki
 	mac := hmac.New(sha256.New, h.deps.Secret)
 	_, _ = mac.Write([]byte(binding.Profile + ":" + body))
 	token := body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if _, err = h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`INSERT INTO runtime_connection_tickets(token_hash,principal_id,tenant_id,space_id,profile_id,node_id,computer_id,config_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`), acpLoginDigest([]byte(token)), identity, p.TenantID, spaceID, binding.Profile, exec.nodeID, computerID, binding.ConfigHash, binding.Expires); err != nil {
+	save := func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO runtime_connection_tickets(token_hash,principal_id,tenant_id,space_id,profile_id,node_id,computer_id,config_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`, acpLoginDigest([]byte(token)), identity, p.TenantID, spaceID, binding.Profile, exec.nodeID, computerID, binding.ConfigHash, binding.Expires).Error
+	}
+	db := h.deps.Gorm.WithContext(r.Context())
+	if exec.computer.Provider == computers.RemoteAgent {
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := lockDirectAccess(tx, p.TenantID, spaceID); err != nil {
+				return err
+			}
+			var allowed int
+			if err := tx.Raw(approvedDirectRuntime+` AND r.id=? AND r.incarnation=? AND r.root_path=?`, p.TenantID, spaceID, computerID, exec.nodeID, exec.runtime.ID, exec.runtime.Incarnation, exec.hostRoot).Row().Scan(&allowed); err != nil {
+				return err
+			}
+			return save(tx)
+		})
+	} else {
+		err = save(db)
+	}
+	if err != nil {
 		statusErr(w, err)
 		return
 	}

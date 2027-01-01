@@ -309,11 +309,11 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
               </ul>
               {unavailable.some(node => node.kind === "computer") ? (
                 <p className="wrap-anywhere">
-                  要直接控制这台电脑，请在
+                  直连电脑可在对话中直接选择，也可以在
                   <Link className="mx-1 text-foreground underline underline-offset-2" href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=computers`}>
                     其他电脑
                   </Link>
-                  添加「直连电脑」。
+                  管理空间权限。
                 </p>
               ) : null}
             </div>

@@ -165,7 +165,9 @@ const quoted = (name: string | undefined) => (name ? `「${name}」` : "");
 
 export function computerNotice(sessionId: string, p: SessionComputerProblem): SessionNotice {
   const name = quoted(p.computerName);
-  const message = p.code === "computer_deleted"
+  const message = p.reason === "disabled"
+    ? `此空间已停用直连电脑${name}，对话已改回服务器电脑`
+    : p.code === "computer_deleted"
     ? `这个对话选择的电脑${name}已删除`
     : p.code === "computer_deleting"
       ? `这个对话选择的电脑${name}正在删除`
@@ -178,7 +180,7 @@ export function computerNotice(sessionId: string, p: SessionComputerProblem): Se
     message,
     // After a deletion the server already runs on the workspace; the primary
     // action then only confirms it for every client of the conversation.
-    primary: { label: "改用工作区", action: p.selected ? { kind: "use-workspace" } : { kind: "acknowledge-computer" } },
+    primary: { label: p.reason === "disabled" ? "知道了" : "改用工作区", action: p.selected ? { kind: "use-workspace" } : { kind: "acknowledge-computer" } },
     secondary: { label: "选择电脑", action: { kind: "choose-computer" } },
   };
 }

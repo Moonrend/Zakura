@@ -54,6 +54,7 @@ var runningSHA = sync.OnceValue(func() string {
 func currentSHA256() string { return runningSHA() }
 
 type UpdateParams struct {
+	Automatic      bool   `json:"automatic,omitempty"`
 	URL            string `json:"url"`
 	SHA256         string `json:"sha256"`
 	Signature      string `json:"signature,omitempty"`
@@ -69,14 +70,15 @@ type UpdateProgress struct {
 }
 
 type UpdateResult struct {
-	OK             bool   `json:"ok"`
-	Version        string `json:"version"`
-	SHA256         string `json:"sha256"`
-	BinPath        string `json:"binPath"`
-	AlreadyCurrent bool   `json:"alreadyCurrent"`
-	Restarting     bool   `json:"restarting"`
-	Note           string `json:"note,omitempty"`
-	afterReply     func()
+	InstalledSHA256 string `json:"installedSha256,omitempty"`
+	OK              bool   `json:"ok"`
+	Version         string `json:"version"`
+	SHA256          string `json:"sha256"`
+	BinPath         string `json:"binPath"`
+	AlreadyCurrent  bool   `json:"alreadyCurrent"`
+	Restarting      bool   `json:"restarting"`
+	Note            string `json:"note,omitempty"`
+	afterReply      func()
 }
 
 // AfterReply must be called only after the RPC response has been written.
@@ -191,8 +193,10 @@ func verifyUpdateSignature(sumHex, signature string) error {
 	return nil
 }
 
+func UpdatesAllowed() bool { return !envTruthy("ZAKURA_DISABLE_SELF_UPDATE") }
+
 func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(UpdateProgress)) (UpdateResult, error) {
-	if envTruthy("ZAKURA_DISABLE_SELF_UPDATE") {
+	if !UpdatesAllowed() {
 		return UpdateResult{}, fmt.Errorf("代理自更新已通过 ZAKURA_DISABLE_SELF_UPDATE 禁用")
 	}
 	if !u.mu.TryLock() {
@@ -227,7 +231,9 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 	}
 	result := UpdateResult{OK: true, Version: p.Version, SHA256: strings.ToLower(p.SHA256), BinPath: bin}
 	// Compare the running binary, not a file installed by an earlier, unrestarted update.
-	if equalFoldHex(u.runningSHA(), p.SHA256) {
+	bundle := menuBundle(bin)
+	running := u.runningSHA()
+	if equalFoldHex(running, p.SHA256) || bundle != "" && equalFoldHex(installedRelease(bin, running), p.SHA256) {
 		result.AlreadyCurrent = true
 		result.Note = "已是目标版本"
 		return result, nil
@@ -235,7 +241,11 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	f, err := os.CreateTemp(filepath.Dir(bin), ".zakura-agent-update-*")
+	stagingDir := filepath.Dir(bin)
+	if bundle != "" {
+		stagingDir = filepath.Dir(bundle)
+	}
+	f, err := os.CreateTemp(stagingDir, ".zakura-agent-update-*")
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("无法写入代理安装目录: %w", err)
 	}
@@ -277,7 +287,12 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 		return UpdateResult{}, err
 	}
 	report("installing")
-	if runtime.GOOS != "windows" {
+	if bundle != "" {
+		result.InstalledSHA256, err = installBundle(ctx, bundle, tmp, sum)
+		if err != nil {
+			return UpdateResult{}, err
+		}
+	} else if runtime.GOOS != "windows" {
 		if err := replaceBinary(bin, tmp); err != nil {
 			return UpdateResult{}, err
 		}
@@ -292,7 +307,13 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 	result.afterReply = sync.OnceFunc(func() {
 		if err := u.restart(bin, tmp); err != nil {
 			if runtime.GOOS != "windows" {
-				if rollbackErr := os.Rename(bin+".bak", bin); rollbackErr != nil {
+				var rollbackErr error
+				if bundle != "" {
+					rollbackErr = swapBundle(bundle+".bak", bundle)
+				} else {
+					rollbackErr = os.Rename(bin+".bak", bin)
+				}
+				if rollbackErr != nil {
 					err = fmt.Errorf("%w；回滚失败: %v", err, rollbackErr)
 				}
 			}

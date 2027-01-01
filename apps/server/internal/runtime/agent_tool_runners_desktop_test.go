@@ -4,6 +4,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -58,6 +60,30 @@ func TestRunBuiltinToolComputerScreenshot(t *testing.T) {
 	}
 	if !strings.HasPrefix(*last, "export DISPLAY=:99; ") || !strings.Contains(*last, "import -window root") || strings.Contains(*last, "base64") {
 		t.Fatalf("screenshot command: %q", *last)
+	}
+}
+
+func TestScreenshotWaitsForDesktopPixels(t *testing.T) {
+	image := os.Getenv("ZAKURA_TEST_X11_IMAGE")
+	if image == "" {
+		t.Skip("requires a workspace image with Xvfb")
+	}
+	const file = "/workspace/.zakura/screenshots/test.png"
+	script := `set -eu
+mkdir -p /tmp/.X11-unix
+Xvfb :99 -screen 0 640x480x24 -ac -noreset -nolisten tcp &
+export DISPLAY=:99
+for attempt in {1..40}; do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.1; done
+if ( ` + screenshotScript(file, false) + ` ); then exit 9; fi
+test ! -e ` + file + `
+(sleep 0.4; xmessage -geometry 320x180+10+10 'Ready') &
+( ` + screenshotScript(file, true) + ` ) > /tmp/result
+test -s ` + file + `
+tail -n1 /tmp/result | base64 -d | identify -format '%wx%h' jpg:-
+`
+	cmd := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network", "none", "--entrypoint", "bash", image, "-c", script)
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "640x480") {
+		t.Fatalf("capture failed: %v %s", err, out)
 	}
 }
 

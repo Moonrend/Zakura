@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/control"
 	"github.com/Moonrend/Zakura/apps/agent/transport"
 )
 
@@ -27,6 +28,65 @@ func validRunnerUpdate(target, digest string) bool {
 }
 
 var runnerPlatformPart = regexp.MustCompile(`^[a-z0-9]+$`)
+
+func (s *runnerSession) hasMenu() bool {
+	info := s.info.Load()
+	var caps struct {
+		NativeMenu bool `json:"nativeMenu"`
+	}
+	return s.installation == "" && info != nil && info.Kind == "computer" && json.Unmarshal(info.Capabilities, &caps) == nil && caps.NativeMenu
+}
+
+func (h *handler) sendRunnerSettings(s *runnerSession) {
+	if !s.hasMenu() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.deps.RunContext(), 3*time.Second)
+	defer cancel()
+	var settings control.Settings
+	err := s.binding(ctx, s.generation).Where("kind='computer' AND is_shared=FALSE").Select(`auto_update,name AS device,
+		(SELECT name FROM tenants WHERE id=runtime_nodes.tenant_id) AS team,
+		COALESCE((SELECT name FROM users WHERE id=runtime_nodes.created_by_user_id),'') AS created_by`).Row().Scan(&settings.AutoUpdate, &settings.Device, &settings.Team, &settings.CreatedBy)
+	if err != nil {
+		return
+	}
+	data, _ := json.Marshal(settings)
+	_ = s.writeJSON(runnerFrame{Type: "runner.settings", Params: data})
+}
+
+func (s *runnerSession) autoUpdateEnabled(ctx context.Context) bool {
+	var count int64
+	return s.binding(ctx, s.generation).Where("auto_update=TRUE").Count(&count).Error == nil && count == 1
+}
+
+// A local click can only request the release bundled with this control plane.
+// It cannot select an artifact, reach another device, or change cloud policy.
+func (h *handler) requestRunnerUpdate(s *runnerSession) {
+	if !s.hasMenu() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(h.deps.RunContext(), 3*time.Second)
+	defer cancel()
+	var count int64
+	if s.binding(ctx, s.generation).Where("kind='computer' AND is_shared=FALSE").Count(&count).Error != nil || count != 1 {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(runnerBinaryDir(), "VERSION"))
+	version := strings.TrimSpace(string(raw))
+	if err != nil || version == "" || version == "dev" {
+		s.updateNotice("unavailable")
+		return
+	}
+	if !h.queueBundledUpdate(s, version, false) {
+		s.updateNotice("busy")
+	}
+}
+
+func (s *runnerSession) updateNotice(phase string) {
+	if s.hasMenu() {
+		_ = s.writeJSON(runnerFrame{Type: "update.status", ID: phase})
+	}
+}
 
 // Only per-server services opt in. Compose and foreground binaries retain
 // their own lifecycle. Use the same authenticated update and digest check as
@@ -44,6 +104,12 @@ func (h *handler) autoUpdateRunner(s *runnerSession) {
 	if err != nil || version == "" || version == "dev" || version == info.Version || len(version) == 7 && len(info.Version) == 40 && strings.HasPrefix(info.Version, version) {
 		return
 	}
+	if s.autoUpdateEnabled(h.deps.RunContext()) {
+		h.queueBundledUpdate(s, version, true)
+	}
+}
+
+func (h *handler) queueBundledUpdate(s *runnerSession, version string, automatic bool) bool {
 	now := h.store.now().UnixMilli()
 	job := runnerUpdateJob{ID: h.store.id(), NodeID: s.nodeID, Phase: "queued", StartedAt: now, UpdatedAt: now, Version: version}
 	runnerUpdateJobs.Lock()
@@ -52,16 +118,18 @@ func (h *handler) autoUpdateRunner(s *runnerSession) {
 		if previous.NodeID != s.nodeID {
 			continue
 		}
-		if previous.FinishedAt == nil || now-previous.UpdatedAt < (15*time.Minute).Milliseconds() {
-			return
+		if previous.FinishedAt == nil || automatic && now-previous.UpdatedAt < (15*time.Minute).Milliseconds() {
+			return false
 		}
-		if previous.automatic {
+		if previous.bundled {
 			delete(runnerUpdateJobs.values, id)
 		}
 	}
-	job.automatic = true
+	job.automatic = automatic
+	job.bundled = true
 	runnerUpdateJobs.values[job.ID] = job
 	go h.runRunnerUpdate(h.deps.RunContext(), s, job, "", "", "", 0)
+	return true
 }
 
 func (h *handler) binaryTicket(platform, arch, expires string) string {

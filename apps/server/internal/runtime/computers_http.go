@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -36,6 +37,9 @@ func (h *handler) registerComputers(r chi.Router) {
 	r.Post("/spaces/{id}/computer/stop", h.stopServerComputer)
 	r.Post("/spaces/{id}/computer/recovery/acknowledge", h.acknowledgeWorkspaceRecovery)
 	r.Get("/spaces/{id}/computers", h.listComputers)
+	r.Get("/spaces/{id}/direct-computers", h.listDirectAccess)
+	r.Get("/runtime-nodes/{node}/spaces", h.listDirectAccess)
+	r.Put("/spaces/{id}/direct-computers/{node}", h.setDirectAccess)
 	r.Post("/spaces/{id}/computers", h.createComputer)
 	r.Patch("/spaces/{id}/computers/{cid}", h.updateComputer)
 	r.Get("/spaces/{id}/computers/{cid}/config", h.computerConfiguration)
@@ -94,7 +98,29 @@ func (h *handler) spaceComputers(r *http.Request, tenant, space string) ([]compu
 	} else if err != nil {
 		return nil, err
 	}
-	return s.List(r.Context(), tenant, space)
+	return h.computerCatalog(r.Context(), tenant, space)
+}
+
+func (h *handler) computerCatalog(ctx context.Context, tenant, space string) ([]computers.Computer, error) {
+	s := h.computerStore()
+	if err := s.DiscoverDirectComputers(ctx, tenant, space); err != nil {
+		return nil, err
+	}
+	items, err := s.List(ctx, tenant, space)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Provider != computers.RemoteAgent {
+			continue
+		}
+		online := h.directOnline(items[i].RuntimeNodeID)
+		items[i].DirectOnline = &online
+		if online && h.hostDisplayAvailable(ctx, items[i]) {
+			items[i].Capabilities = append(items[i].Capabilities, computers.Desktop)
+		}
+	}
+	return items, nil
 }
 func (h *handler) listComputers(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
@@ -158,7 +184,7 @@ func (h *handler) sessionComputerResponse(r *http.Request, space, session string
 			effectiveComputer = c
 		}
 	}
-	lifecycleAvailable := !effectiveComputer.IsServer() && computerLifecycleAdapterAvailable(effectiveComputer.Provider)
+	lifecycleAvailable := !effectiveComputer.IsServer() && effectiveComputer.Provider != computers.RemoteAgent && computerLifecycleAdapterAvailable(effectiveComputer.Provider)
 	return map[string]any{
 		"computerId":          choice,
 		"effectiveComputerId": effective,
@@ -178,6 +204,25 @@ func (h *handler) getSessionComputer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, 200, out)
+}
+
+// Resolve the same selection for both the first turn and later switches.
+func (h *handler) prepareChatComputer(w http.ResponseWriter, r *http.Request, space, id string) (string, bool) {
+	c, err := h.computerStore().Get(r.Context(), principal(r).TenantID, space, id)
+	if err != nil {
+		computerStatusError(w, err)
+		return "", false
+	}
+	if c.IsServer() {
+		return "", true
+	}
+	if c.Provider == computers.RemoteAgent {
+		if _, err = h.ensureDirectComputer(r.Context(), c); err != nil {
+			writeComputerError(w, http.StatusConflict, computers.CodeUnavailable, "直连电脑暂时不可用，请检查设备连接后重试", nil)
+			return "", false
+		}
+	}
+	return c.ID, true
 }
 
 // setSessionComputer changes the chat's choice for subsequent Runs. null, or
@@ -211,17 +256,13 @@ func (h *handler) setSessionComputer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if value != nil {
-		c, err := s.Get(r.Context(), p.TenantID, space, id)
-		if err != nil {
-			computerStatusError(w, err)
+		id, ok = h.prepareChatComputer(w, r, space, id)
+		if !ok {
 			return
-		}
-		if c.IsServer() {
-			value = nil
 		}
 	}
 	var err error
-	if value == nil {
+	if id == "" {
 		err = s.ClearSessionDefault(r.Context(), p.TenantID, space, sid)
 	} else {
 		err = s.SetSessionDefault(r.Context(), p.TenantID, space, sid, id)

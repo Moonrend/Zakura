@@ -108,7 +108,7 @@ func Collect(kind, storageRoot string) InfoResult {
 		Version: Version,
 		Kind:    kind,
 		Capabilities: map[string]any{
-			"autoUpdate": InstanceService() != ServiceName && !envTruthy("ZAKURA_DISABLE_SELF_UPDATE"),
+			"autoUpdate": InstanceService() != ServiceName && UpdatesAllowed(),
 			"host":       true,
 			"docker":     d.OK,
 			// Windows and Unix both provide a real interactive terminal.

@@ -27,8 +27,11 @@ type request struct {
 var ErrDenied = errors.New("请在直连电脑上开启桌面控制，并允许屏幕录制和辅助功能")
 
 type Controller struct {
-	mu sync.Mutex
+	mu      sync.Mutex
+	enabled func() bool
 }
+
+func WithConsent(enabled func() bool) *Controller { return &Controller{enabled: enabled} }
 
 // Initialize runs inside the LaunchAgent so TCC sees the actual responsible
 // executable. The installer can request a prompt once, never over RPC.
@@ -51,7 +54,9 @@ func Initialize() *Controller {
 	return &Controller{}
 }
 
-func (c *Controller) Ready() bool { return c != nil && permissions(false) == "ready" }
+func (c *Controller) Ready() bool {
+	return c != nil && (c.enabled == nil || c.enabled()) && permissions(false) == "ready"
+}
 
 func (c *Controller) Run(ctx context.Context, raw json.RawMessage) (any, error) {
 	if !c.Ready() {

@@ -23,7 +23,17 @@ import (
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 )
 
+// LocalMenu keeps the headless executor independent of the AppKit backend.
+type LocalMenu interface {
+	DesktopEnabled() bool
+	LocalUpdates() bool
+	AllowsAutomatic() bool
+	SetRequest(func())
+	Receive(string, string, json.RawMessage)
+}
+
 type Handler struct {
+	Menu             LocalMenu
 	Kind             string
 	desktop          *desktop.Controller
 	StorageRoot      string
@@ -59,6 +69,13 @@ func New(kind, storageRoot string) *Handler {
 		h.desktop = desktop.Initialize()
 	}
 	return h
+}
+
+func (h *Handler) AttachMenu(menu LocalMenu) {
+	if h.Kind == "computer" && !h.sandboxEnforced {
+		h.Menu = menu
+		h.desktop = desktop.WithConsent(menu.DesktopEnabled)
+	}
 }
 
 // CloseStreams tears down interactive transports when their connection closes.
@@ -147,6 +164,10 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		} else {
 			info := sys.Collect(h.Kind, h.StorageRoot)
 			info.Capabilities["hostDesktop"] = h.desktop.Ready()
+			if h.Menu != nil {
+				info.Capabilities["nativeMenu"] = true
+				info.Capabilities["autoUpdate"] = info.Capabilities["autoUpdate"] == true && h.Menu.LocalUpdates()
+			}
 			if (h.Kind == "server" || h.Kind == "computer") && !h.sandboxEnforced {
 				_, identityErr := h.workspaceState.Identity(ctx)
 				if identityErr == nil && h.workspaceState.VolumeName != "" {
@@ -167,6 +188,10 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 			break
 		}
 		var progress func(sys.UpdateProgress)
+		if p.Automatic && h.Menu != nil && !h.Menu.AllowsAutomatic() {
+			err = errors.New("自动更新未启用")
+			break
+		}
 		if p.ProgressStream != "" {
 			progress = func(event sys.UpdateProgress) {
 				data, _ := json.Marshal(event)

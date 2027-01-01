@@ -161,6 +161,10 @@ func connectOnce(ctx context.Context, cfg Config) error {
 		}
 	}
 
+	if menu := cfg.Handler.Menu; menu != nil {
+		menu.SetRequest(func() { send(rpc.Msg{Type: "update.request"}) })
+		defer menu.SetRequest(nil)
+	}
 	var requestMu sync.Mutex
 	requests := map[string]context.CancelFunc{}
 	var workers sync.WaitGroup
@@ -191,6 +195,9 @@ func connectOnce(ctx context.Context, cfg Config) error {
 		var msg rpc.Msg
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
+		}
+		if cfg.Handler.Menu != nil && (msg.Type == "runner.settings" || msg.Type == "update.status" || msg.Type == "welcome" || msg.Type == "ping") {
+			cfg.Handler.Menu.Receive(msg.Type, msg.ID, msg.Params)
 		}
 		if msg.Type == "welcome" || msg.Type == "ping" {
 			if cfg.Heartbeat != nil {

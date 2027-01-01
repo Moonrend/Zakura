@@ -74,6 +74,8 @@ export const CLOUD_AGENT_EVENT_TYPES = [
   /** 服务端后续消息队列快照（每次变更全量广播，多设备同步） */
   "queue_update",
   "queue.authorization_required",
+  "computer.selection_released",
+  "computer.notice_acknowledged",
   "acp.runtime.updated",
   "acp_task",
   /** ACP：第三方 Agent 请求工具授权 */

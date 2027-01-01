@@ -165,12 +165,31 @@ bin="/usr/local/bin/$service"
 if [ "$(id -u)" -ne 0 ]; then
   bin="$HOME/.local/bin/$service"
 fi
-mkdir -p "$(dirname "$bin")"
-staged=$(mktemp "$(dirname "$bin")/.zakura-agent.new.XXXXXXXX")
-cp "$tmp/zakura-agent" "$staged"
-chmod 0755 "$staged"
-# Atomic rename avoids overwriting a running Mach-O inode on Apple Silicon.
-mv -f "$staged" "$bin"
+menu=0
+previous_cli=''
+keep_alive='<true/>'
+if [ "$os" = darwin ] && [ "$KIND" = computer ] && [ -n "$device_dir" ]; then
+  # Keep each bundle at a stable path through upgrades. The executable inside
+  # the app owns both the Hub session and the macOS permission requests.
+  menu=1
+  keep_alive='<dict><key>SuccessfulExit</key><false/></dict>'
+  app="$HOME/Applications/Zakura/$service/Zakura Runner.app"
+  bin="$app/Contents/MacOS/Zakura Runner"
+  for folder in "$HOME/Applications/Zakura" "$HOME/Applications/Zakura/$service"; do
+    [ ! -L "$folder" ] || fail '应用目录不可信'
+    mkdir -p "$folder"
+  done
+  "$tmp/zakura-agent" -install-mac-app "$app"
+  touch_setup=$(mktemp "$device_dir/.setup.XXXXXXXX")
+  mv -f "$touch_setup" "$device_dir/show-setup"
+  echo '请在 Zakura Runner 窗口中设置桌面控制。跳过授权也能使用文件和终端。'
+else
+  mkdir -p "$(dirname "$bin")"
+  staged=$(mktemp "$(dirname "$bin")/.zakura-agent.new.XXXXXXXX")
+  cp "$tmp/zakura-agent" "$staged"
+  chmod 0755 "$staged"
+  mv -f "$staged" "$bin"
+fi
 
 # Only the agent account reads this file. Unit files and launchd plists hold paths.
 if [ -n "$token_file" ] && [ ! -e "$token_file" ]; then
@@ -181,20 +200,6 @@ if [ -n "$token_file" ] && [ ! -e "$token_file" ]; then
   pending_token=''
 fi
 unset TOKEN
-
-desktop=0
-if [ "$os" = darwin ] && [ "$KIND" = computer ] && [ -n "$device_dir" ]; then
-  echo '直连将以当前用户身份执行命令、读写文件。可选的桌面控制会共享主屏幕并允许远程操作鼠标和键盘。'
-  if [ -t 2 ]; then
-    printf '允许此节点控制 Mac 桌面？输入 y 继续授权，回车仅启用文件和终端：' >&2
-    IFS= read -r answer </dev/tty || exit 1
-    case "$answer" in y|Y)
-      desktop=1
-      rm -f "$device_dir/desktop-status"
-      : > "$device_dir/desktop-request" ;;
-    esac
-  fi
-fi
 
 if [ "$os" = "linux" ]; then
   systemd_value() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }
@@ -255,7 +260,7 @@ else
   <dict>
     <key>ZAKURA_AGENT_SERVER</key><string>$(xml_value "$SERVER")</string>
     <key>ZAKURA_AGENT_KIND</key><string>$KIND</string>
-    <key>ZAKURA_AGENT_DESKTOP</key><string>$desktop</string>
+    <key>ZAKURA_AGENT_MENU</key><string>$menu</string>
     <key>ZAKURA_AGENT_INSTANCE</key><string>$instance</string>
     <key>ZAKURA_AGENT_LEGACY_DATA</key><string>$legacy_data</string>
     <key>ZAKURA_AGENT_DEVICE_DIR</key><string>$(xml_value "$device_dir")</string>
@@ -272,7 +277,7 @@ else
   <key>StandardErrorPath</key><string>$(xml_value "$log_file")</string>
   <key>ThrottleInterval</key><integer>3</integer>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key>$keep_alive
 </dict></plist>
 "
   bootout_and_wait() {
@@ -287,6 +292,12 @@ else
   }
   mkdir -p "$HOME/Library/LaunchAgents"
   plist_path="$HOME/Library/LaunchAgents/$label.plist"
+  if [ "$menu" = 1 ] && [ -f "$plist_path" ] && [ ! -L "$plist_path" ] &&
+      grep -Fq "<string>$(xml_value "$HOME/.local/bin/$service")</string>" "$plist_path" &&
+      grep -Fq "<string>$(xml_value "$device_dir")</string>" "$plist_path" &&
+      grep -Fq '<key>ZAKURA_AGENT_KIND</key><string>computer</string>' "$plist_path"; then
+    previous_cli="$HOME/.local/bin/$service"
+  fi
   gui_domain="gui/$(id -u)"
   bootout_and_wait "$gui_domain" "$plist_path"
   printf '%s' "$plist" > "$plist_path"
@@ -302,38 +313,10 @@ else
   done
   # RunAtLoad starts the Agent. A kickstart here can interrupt the TCC prompt.
   echo "已安装 launchd ${label} (日志: ${log_file})"
-  if [ "$desktop" = 1 ]; then
-    while :; do
-      tries=0
-      while [ ! -s "$device_dir/desktop-status" ] && [ "$tries" -lt 15 ]; do sleep 0.2; tries=$((tries + 1)); done
-      state=$(cat "$device_dir/desktop-status" 2>/dev/null || true)
-      case "$state" in
-        ready) echo '已允许主屏幕录制和键鼠控制。'; break ;;
-        screen) pane=Privacy_ScreenCapture; title='屏幕与系统音频录制' ;;
-        accessibility) pane=Privacy_Accessibility; title='辅助功能' ;;
-        unsupported) echo '当前系统不支持桌面控制。'; break ;;
-        *) pane=''; title='登录项与扩展中的后台运行' ;;
-      esac
-      printf '请在系统设置中允许「%s」\n程序 %s\n' "$title" "$bin" >&2
-      printf '输入 s 打开设置，f 在访达中显示程序，回车重启并检查，q 跳过桌面：' >&2
-      IFS= read -r answer </dev/tty || exit 1
-      case "$answer" in
-        s) if [ -n "$pane" ]; then open "x-apple.systempreferences:com.apple.preference.security?$pane" || true; else open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' || true; fi; continue ;;
-        f) open -R "$bin" || true; continue ;;
-        q) rm -f "$device_dir/desktop-request" "$device_dir/desktop-status"
-           sed -i '' 's|<key>ZAKURA_AGENT_DESKTOP</key><string>1</string>|<key>ZAKURA_AGENT_DESKTOP</key><string>0</string>|' "$plist_path"
-           bootout_and_wait "$gui_domain" "$plist_path"
-           launchctl bootstrap "$gui_domain" "$plist_path"; break ;;
-      esac
-      rm -f "$device_dir/desktop-status"
-      : > "$device_dir/desktop-request"
-      launchctl kickstart -k "$gui_domain/$label"
-    done
-  fi
 fi
 
 # Never retire another service on a failed or unconfirmed enrollment.
-if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_service" ] || [ -n "$(sed -n '2p' "$tmp/plan")" ]; }; then
+if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_service" ] || [ -n "$previous_cli" ] || [ -n "$(sed -n '2p' "$tmp/plan")" ]; }; then
   echo '正在验证新设备连接…'
   tries=0
   until "$bin" -check-device "$device_dir" -node-id "$ZAKURA_INSTALL_NODE" -control "$ZAKURA_INSTALL_CONTROL" -server "$SERVER" -kind "$KIND"; do
@@ -349,6 +332,7 @@ if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_servi
     sleep 1
   done
   if [ "$KIND" = computer ]; then
+    if [ -n "$previous_cli" ]; then rm -f "$previous_cli" "$previous_cli.bak"; fi
     while IFS= read -r previous; do
       [ "$previous" != "$instance" ] || continue
       case "$previous" in ''|*[!a-z0-9.-]*) fail '无效的旧服务标识' ;; esac
@@ -361,6 +345,11 @@ if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_servi
         if [ "$(id -u)" -ne 0 ]; then scope=--user; prev_unit="$HOME/.config/systemd/user/$prev_service.service"; fi
       else
         prev_unit="$HOME/Library/LaunchAgents/dev.zakura.agent.$previous.plist"
+        prev_bin="$HOME/.local/bin/$prev_service"
+        prev_app="$HOME/Applications/Zakura/$prev_service/Zakura Runner.app"
+        if [ -f "$prev_unit" ] && grep -Fq "$prev_app/Contents/MacOS/Zakura Runner" "$prev_unit"; then
+          prev_bin="$prev_app/Contents/MacOS/Zakura Runner"
+        fi
       fi
       [ -f "$prev_unit" ] && [ ! -L "$prev_unit" ] && grep -Fq "$prev_dir/device" "$prev_unit" && grep -Fq "$prev_bin" "$prev_unit" || continue
       if [ "$os" = linux ]; then
@@ -368,7 +357,14 @@ if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_servi
       elif launchctl print "$gui_domain/dev.zakura.agent.$previous" >/dev/null 2>&1; then
         launchctl bootout "$gui_domain/dev.zakura.agent.$previous"
       fi
-      rm -f "$prev_unit" "$prev_bin" "$prev_bin.bak" "$prev_dir/device/identity.json"
+      if [ "$os" = darwin ] && [ "$prev_bin" = "$prev_app/Contents/MacOS/Zakura Runner" ]; then
+        "$tmp/zakura-agent" -retire-mac-app "$prev_app"
+        rm -f "$prev_dir/device/preferences.json" "$prev_dir/device/show-setup"
+        rmdir "$(dirname "$prev_app")" 2>/dev/null || true
+      else
+        rm -f "$prev_bin" "$prev_bin.bak"
+      fi
+      rm -f "$prev_unit" "$prev_dir/device/identity.json" "$prev_dir/device/desktop-status" "$prev_dir/device/desktop-request"
       if [ "$os" = linux ]; then systemctl $scope daemon-reload; fi
       echo "已移除原直连服务 $prev_service，工作区数据已保留。"
     done < "$tmp/plan"

@@ -3,13 +3,38 @@ package computers
 import (
 	"context"
 	"database/sql"
+	"time"
 )
+
+// DirectAccessSQL applies to a computers row aliased as c, including legacy
+// cards for the same device. Recheck it at dispatch for already pinned targets.
+const DirectAccessSQL = `NOT EXISTS (SELECT 1 FROM direct_computer_exclusions x
+ WHERE x.tenant_id=c.tenant_id AND x.space_id=c.space_id AND x.node_id=c.runtime_node_id)`
+
+const visibleComputer = `(c.provider<>'remote_agent' OR (c.deletion_pending=FALSE AND c.runtime_node_id IS NOT NULL AND ` + DirectAccessSQL + `))`
+
+// Only materialize the Space binding, never a host directory or a runtime.
+// The deterministic id makes concurrent first reads idempotent. Existing
+// attachments keep their original ids, workspace directories and Run pins.
+func (s Store) DiscoverDirectComputers(ctx context.Context, tenant, space string) error {
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.DB.ExecContext(ctx, s.query(`INSERT INTO computers(id,tenant_id,space_id,name,provider,role,runtime_node_id,created_at,updated_at)
+ SELECT 'direct:' || length(s.id) || ':' || s.id || ':' || n.id,s.tenant_id,s.id,n.name,'remote_agent','attached',n.id,?,?
+ FROM spaces s JOIN runtime_nodes n ON n.tenant_id=s.tenant_id
+ WHERE s.tenant_id=? AND s.id=? AND s.deletion_pending=FALSE AND n.kind='computer' AND n.is_shared=FALSE AND n.last_seen_at IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM direct_computer_exclusions x WHERE x.tenant_id=s.tenant_id AND x.space_id=s.id AND x.node_id=n.id)
+ AND NOT EXISTS (SELECT 1 FROM computers c WHERE c.tenant_id=s.tenant_id AND c.space_id=s.id AND c.runtime_node_id=n.id AND c.provider='remote_agent')
+ ON CONFLICT(id) DO NOTHING`), stamp, stamp, tenant, space)
+	return err
+}
 
 // List returns public configuration only; provider credentials and settings are
 // deliberately excluded even when the caller has configuration privileges. The
 // Space's server computer is always listed first.
 func (s Store) List(ctx context.Context, tenant, space string) ([]Computer, error) {
-	rows, err := s.DB.QueryContext(ctx, s.query(computerSelect+` WHERE c.tenant_id=? AND c.space_id=? ORDER BY CASE WHEN c.role='server' THEN 0 ELSE 1 END,c.created_at,c.id`), tenant, space)
+	rows, err := s.DB.QueryContext(ctx, s.query(computerSelect+` WHERE c.tenant_id=? AND c.space_id=? AND `+visibleComputer+`
+ AND (c.provider<>'remote_agent' OR (n.kind='computer' AND n.is_shared=FALSE AND n.last_seen_at IS NOT NULL))
+ ORDER BY CASE WHEN c.role='server' THEN 0 ELSE 1 END,c.created_at,c.id`), tenant, space)
 	if err != nil {
 		return nil, err
 	}

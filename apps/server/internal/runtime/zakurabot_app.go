@@ -582,7 +582,8 @@ func (h *handler) zakuraBotDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		httpx.Error(w, http.StatusConflict, "This workspace does not support a desktop")
 		return
 	}
-	result, err := h.runtimeExec(r.Context(), h.zakuraActor(r).TenantID, chi.URLParam(r, "id"), "sh", "-lc", `tmp=$(mktemp --suffix=.png); if command -v gnome-screenshot >/dev/null; then gnome-screenshot -f "$tmp"; elif command -v import >/dev/null; then import -window root "$tmp"; else exit 127; fi; base64 "$tmp" | tr -d '\n'; rm -f "$tmp"`)
+	frameScript := desktopScript(`tmp=$(mktemp --suffix=.png) || exit 1; trap 'rm -f "$tmp"' EXIT; ` + captureX11 + `base64 -w0 "$tmp"`)
+	result, err := h.runtimeExec(r.Context(), h.zakuraActor(r).TenantID, chi.URLParam(r, "id"), "sh", "-lc", frameScript)
 	if err != nil {
 		httpx.Error(w, http.StatusServiceUnavailable, "Zakura Bot operation is temporarily unavailable")
 		return

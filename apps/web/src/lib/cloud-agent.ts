@@ -1879,9 +1879,10 @@ export async function createCloudSession(
     project?: string | null;
     kind?: CloudAgentSessionKind;
     origin?: CloudAgentSessionOrigin;
+    initialComputerId?: string;
   },
 ) {
-  return api<CloudSession>(`/api/agents/${agentId}/cloud/sessions`, {
+  const created = await api<CloudSession & { initialComputerId?: string }>(`/api/agents/${agentId}/cloud/sessions`, {
     timeoutMs: 30000,
     method: "POST",
     json: {
@@ -1889,8 +1890,15 @@ export async function createCloudSession(
       ...(opts?.project !== undefined ? { project: opts.project } : {}),
       ...(opts?.kind ? { kind: opts.kind } : {}),
       ...(opts?.origin ? { origin: opts.origin } : {}),
+      ...(opts?.initialComputerId ? { initialComputerId: opts.initialComputerId } : {}),
     },
   });
+  // Older servers can ignore unfamiliar fields. Never send the first turn
+  // to the workspace when the user explicitly chose another computer.
+  if (opts?.initialComputerId && created.initialComputerId !== opts.initialComputerId) {
+    throw new Error("服务端未确认所选电脑，消息未发送。请更新服务端后重试。");
+  }
+  return created;
 }
 
 export async function getCloudSession(

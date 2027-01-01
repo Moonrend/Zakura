@@ -373,6 +373,7 @@ export function ChatApp() {
   const [transcriptSwitchTick, setTranscriptSwitchTick] = useState(0);
   // Computer / model problems of the open conversation (SessionResourceBar).
   const [computerMenuOpen, setComputerMenuOpen] = useState(false);
+  const [computerReleaseTick, setComputerReleaseTick] = useState(0);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [resourceTick, setResourceTick] = useState(0);
   // Agent notices (run_log "acp-notice") that arrived over the live stream.
@@ -442,6 +443,7 @@ export function ChatApp() {
   ]);
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
   const [draftProject, setDraftProject] = useState<string | null>(null);
+  const [draftComputerId, setDraftComputerId] = useState("");
   const [draftRevision, setDraftRevision] = useState(0);
   const unusedAcpDraft = useRef<{ agentId: string; id: string } | null>(null);
   const [acpSessionPanel, setAcpSessionPanel] = useState<"remote" | "projects" | "options" | null>(null);
@@ -1972,6 +1974,11 @@ export function ChatApp() {
       if (ev.seq <= seqRef.current) return;
       seqRef.current = ev.seq;
       if (isSessionResourceEvent(ev.type) || ev.type === "run_end" || ev.type === "run_error") setResourceTick(n => n + 1);
+      if (ev.type === "computer.selection_released") {
+        // Re-read the current choice in case another client already switched again.
+        setComputerReleaseTick(n => n + 1);
+        refreshConversationComputer();
+      }
       if (ev.type === "run_log" && (ev.payload as { data?: { source?: unknown } }).data?.source === "acp-notice") {
         setLiveNoticeIds((prev) => new Set(prev).add(ev.id));
       }
@@ -2085,7 +2092,7 @@ export function ChatApp() {
         scheduleList();
       }
     },
-    [scheduleList, bumpFlash],
+    [scheduleList, bumpFlash, refreshConversationComputer],
   );
 
   const loadSessionInner = useCallback(
@@ -2292,6 +2299,7 @@ export function ChatApp() {
    */
   const invalidateSelection = useCallback(() => {
     pendingSessionRequestRef.current++;
+    setDraftComputerId("");
     historyRequest.current?.abort();
     olderRequest.current?.abort();
     loadingOlderRef.current = false;
@@ -4106,6 +4114,7 @@ export function ChatApp() {
           undefined,
           {
             ...(draftProject ? { project: draftProject } : {}),
+            ...(!acpProfile && !botTab && draftComputerId ? { initialComputerId: draftComputerId } : {}),
             ...(acpProfile
               ? {
                   kind: "acp" as const,
@@ -5596,15 +5605,24 @@ export function ChatApp() {
                   <Monitor aria-hidden className="size-3.5 shrink-0" />
                   主电脑
                 </span>
-              ) : agentId && sessionId && !isNewSession ? (
+              ) : agentId && computerSessionId && !botTab && !isGatewaySession ? (
                 <ComputerSelector
-                  key={`${agentId}:${sessionId}`}
-                  selectionUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(sessionId)}/computer`}
-                  catalogUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(sessionId)}/computers`}
+                  key={`${agentId}:${computerSessionId}`}
+                  refreshKey={computerReleaseTick}
+                  selectionUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}/computer`}
+                  catalogUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}/computers`}
                   label="选择执行电脑"
                   hint="切换仅影响后续运行，不会移动文件或改变当前运行的电脑。"
                   open={computerMenuOpen}
                   onOpenChange={setComputerMenuOpen}
+                />
+              ) : !sessionId && !botTab && !openingKey && agent?.spaceId ? (
+                <ComputerSelector
+                  key={`draft:${agent.id}:${draftRevision}`}
+                  draft={{ value: draftComputerId, select: setDraftComputerId, sending }}
+                  catalogUrl={`/api/spaces/${encodeURIComponent(agent.spaceId)}/computers`}
+                  label="选择执行电脑"
+                  hint="第一条消息就会使用所选电脑，之后可随时切换。"
                 />
               ) : null
             }

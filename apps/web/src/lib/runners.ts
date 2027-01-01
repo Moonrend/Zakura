@@ -48,6 +48,7 @@ export type RuntimeNode = {
   hostInfo: RunnerHostInfo | Record<string, unknown>;
   storageRoot: string;
   agentVersion: string | null;
+  autoUpdate?: boolean;
   lastSeenAt: string | null;
   labels: Record<string, unknown>;
   isShared?: boolean;
@@ -119,7 +120,7 @@ export async function listRuntimeNodes(): Promise<RuntimeNode[]> {
 export function workspaceNodeUnavailableReason(node: RuntimeNode): string | null {
   if (node.canUse === false) return "没有使用此节点的权限";
   if (node.status !== "online") return node.status === "draining" ? "节点正在维护" : "节点离线";
-  if (node.kind === "computer") return "请在空间的电脑列表中添加直连电脑";
+  if (node.kind === "computer") return "直连电脑可在对话中选择，无法运行容器工作区";
   if (!["server", "local"].includes(node.kind)) return "此节点不支持工作区";
   if (node.capabilities.docker !== true) return node.dockerError || "节点的 Docker 不可用";
   if (node.capabilities.dockerCreateReceipts !== true) return "请先更新节点程序，再创建工作区";
@@ -252,7 +253,7 @@ export async function fetchRunnerMeshStatus(): Promise<{
 
 export async function patchRuntimeNode(
   id: string,
-  input: { name?: string; labels?: Record<string, unknown> },
+  input: { name?: string; labels?: Record<string, unknown>; autoUpdate?: boolean },
 ): Promise<RuntimeNode> {
   const res = await api<{ node: RuntimeNode }>(`/api/runtime-nodes/${id}`, {
     method: "PATCH",

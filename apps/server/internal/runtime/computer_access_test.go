@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -108,7 +109,6 @@ func TestComputerAccessMemberAdminDraftAndSession(t *testing.T) {
 		{"cloud", false, accessNoTerminal},
 		{"rail", true, ""},
 		{"ssh", true, ""},
-		{"remote", true, ""},
 	} {
 		if w := rig.as(accessMember, "PUT", selection, `{"computerId":"`+tc.id+`"}`); w.Code != 200 {
 			t.Fatalf("select %s: %d %s", tc.id, w.Code, w.Body)
@@ -117,6 +117,9 @@ func TestComputerAccessMemberAdminDraftAndSession(t *testing.T) {
 		if got.Server || got.ComputerID != tc.id || got.CanStart || got.CanOpenDesktop || got.DesktopReason != accessNoDisplay || got.CanOpenTerminal != tc.terminal || got.TerminalReason != tc.terminalReason {
 			t.Fatalf("%s: %+v", tc.id, got)
 		}
+	}
+	if w := rig.as(accessMember, "PUT", selection, `{"computerId":"remote"}`); w.Code != http.StatusConflict {
+		t.Fatalf("offline direct host selected: %d %s", w.Code, w.Body)
 	}
 	rig.as(accessMember, "PUT", selection, `{"computerId":null}`)
 

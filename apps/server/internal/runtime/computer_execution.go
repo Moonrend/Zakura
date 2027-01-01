@@ -98,10 +98,9 @@ func (h *handler) serverComputerHostRoot(ctx context.Context, exec *resolvedExec
 // falls back to another host. An explicit computerId wins for that call; else
 // the Run's pinned computer; else the Space server computer. The server
 // computer runs on the Space workspace transport. Every other computer must
-// have an active, non-expired runtime; when no active slot exists yet it records
-// intent without contacting any provider. A free, self-hosted temporary
-// container is then approved and created inline so a chat can execute
-// immediately; every other provider (E2B, Railway, SSH) only reserves and
+// have an active, non-expired runtime. Direct hosts prepare their Space
+// directory on demand. A free, self-hosted temporary container is approved
+// and created inline. Every other provider (E2B, Railway, SSH) only reserves and
 // reports that creation approval is still required. An ambiguous temporary
 // create leaves the runtime in Unknown and is never retried.
 func (h *handler) resolveExecutionGuard(ctx context.Context, tenant, agent, session string, args []byte) (*resolvedExecution, error) {
@@ -152,6 +151,12 @@ func (h *handler) resolveExecutionGuard(ctx context.Context, tenant, agent, sess
 	}
 	if c.IsServer() {
 		return h.resolveWorkspaceExecution(ctx, c, run)
+	}
+	if c.Provider == computers.RemoteAgent {
+		c, err = h.ensureDirectComputer(ctx, c)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Computer-scoped execution for adapters that are wired (server containers).
 	scope, err := c.Scope(session)

@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-type ComputerOption = { id: string; name: string; provider: string; role?: string };
+type ComputerOption = { id: string; name: string; provider: string; role?: string; directOnline?: boolean };
 type Selection = { computerId: string | null; serverComputerId?: string };
 
 // The selector remounts for every conversation. Starting from the last answer
@@ -27,17 +27,21 @@ const catalogScope = (url: string) => url.replace(/\/sessions\/[^/]+\/computers$
 // itself is never listed separately because choosing it means the same thing.
 // Mount with an identity key: pending requests must never update another chat.
 // open/onOpenChange let the conversation's resource notice open this menu.
-export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, onOpenChange }: {
-  selectionUrl: string;
+export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint, open, onOpenChange, refreshKey }: {
   catalogUrl: string;
   label: string;
   hint: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-}) {
+  refreshKey?: number;
+} & (
+  | { selectionUrl: string; draft?: never }
+  | { selectionUrl?: never; draft: { value: string; select: (id: string) => void; sending: boolean } }
+)) {
   const scope = catalogScope(catalogUrl);
   const [items, setItems] = useState<ComputerOption[]>(() => catalogCache.get(scope) ?? []);
-  const [value, setValue] = useState(() => selectionCache.get(selectionUrl) ?? "");
+  const [savedValue, setValue] = useState(() => selectionUrl ? selectionCache.get(selectionUrl) ?? "" : "");
+  const value = draft?.value ?? savedValue;
   const [loading, setLoading] = useState(true);
   // A first load with nothing cached shows its spinner only once it is slow.
   const [slow, setSlow] = useState(false);
@@ -47,6 +51,9 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
   const generation = useRef(0);
   const saving = useRef(false);
   const cached = catalogCache.has(scope);
+  useEffect(() => {
+    if (open) setRetry(n => n + 1);
+  }, [open]);
   useEffect(() => {
     if (!loading) {
       setSlow(false);
@@ -60,22 +67,26 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
     setLoading(true); setError("");
     Promise.all([
       api<ComputerOption[]>(catalogUrl, { cacheTtlMs: false }),
-      api<Selection>(selectionUrl, { cacheTtlMs: false }),
+      selectionUrl ? api<Selection>(selectionUrl, { cacheTtlMs: false }) : null,
     ]).then(([computers, selection]) => {
       if (current !== generation.current) return;
       catalogCache.set(catalogScope(catalogUrl), computers);
-      selectionCache.set(selectionUrl, selection.computerId ?? "");
-      setItems(computers); setValue(selection.computerId ?? "");
+      setItems(computers);
+      if (selectionUrl && selection) {
+        selectionCache.set(selectionUrl, selection.computerId ?? "");
+        setValue(selection.computerId ?? "");
+      }
     }).catch(e => {
       if (current === generation.current) setError(computerErrorMessage(e, "加载电脑选择失败"));
     }).finally(() => {
       if (current === generation.current) setLoading(false);
     });
     return () => { generation.current++; };
-  }, [selectionUrl, catalogUrl, retry]);
+  }, [selectionUrl, catalogUrl, retry, refreshKey]);
 
   // The resource notice can switch this conversation to the workspace.
   useEffect(() => {
+    if (!selectionUrl) return;
     const session = sessionFromSelectionUrl(selectionUrl);
     if (!session || typeof window === "undefined") return;
     const onSelection = (event: Event) => {
@@ -89,20 +100,28 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
   }, [selectionUrl]);
 
   async function select(computerId: string) {
+    if (draft) {
+      if (!draft.sending) draft.select(computerId);
+      return;
+    }
     if (saving.current) return;
     saving.current = true; setBusy(true);
     const current = generation.current;
     try {
       const result = await api<Selection>(selectionUrl, { method: "PUT", json: { computerId: computerId || null } });
+      if (current !== generation.current) {
+        setRetry(n => n + 1);
+        return;
+      }
       selectionCache.set(selectionUrl, result.computerId ?? "");
-      if (current === generation.current) setValue(result.computerId ?? "");
+      setValue(result.computerId ?? "");
       const session = sessionFromSelectionUrl(selectionUrl);
       if (session) announceComputerSelection({ ...session, computerId: result.computerId ?? null });
     } catch (e) {
       if (current === generation.current) toast.error(computerErrorMessage(e, "切换电脑失败"));
     } finally {
       saving.current = false;
-      if (current === generation.current) setBusy(false);
+      setBusy(false);
     }
   }
   const server = items.find(c => c.role === "server");
@@ -112,9 +131,12 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
     : server?.name ?? "工作区";
 
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange ? next => onOpenChange(next) : undefined}>
+    <DropdownMenu open={open} onOpenChange={next => {
+      if (open === undefined && next && !saving.current) setRetry(n => n + 1);
+      onOpenChange?.(next);
+    }}>
       <DropdownMenuTrigger
-        disabled={(loading && !cached) || busy}
+        disabled={(loading && !cached) || busy || draft?.sending}
         render={
           <button
             type="button"
@@ -137,7 +159,7 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
           </>
         ) : (
           <>
-            <DropdownMenuItem onClick={() => void select("")}>
+            <DropdownMenuItem disabled={loading || busy} onClick={() => void select("")}>
               <Monitor className="size-3.5" />
               <span className="min-w-0 flex-1 truncate">{server?.name ?? "工作区"}</span>
               <span className="text-caption text-muted-foreground">服务器电脑</span>
@@ -147,10 +169,10 @@ export function ComputerSelector({ selectionUrl, catalogUrl, label, hint, open, 
               <DropdownMenuItem disabled>当前电脑不可用</DropdownMenuItem>
             ) : null}
             {attached.map(c => (
-              <DropdownMenuItem key={c.id} onClick={() => void select(c.id)}>
+              <DropdownMenuItem key={c.id} disabled={loading || busy || c.directOnline === false} onClick={() => void select(c.id)}>
                 <Monitor className="size-3.5" />
                 <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                <span className="text-caption text-muted-foreground">{c.provider}</span>
+                <span className="text-caption text-muted-foreground">{c.provider === "remote_agent" ? c.directOnline === false ? "直连 · 离线" : "直连电脑" : c.provider}</span>
                 {value === c.id ? <Check className="size-3.5" /> : null}
               </DropdownMenuItem>
             ))}

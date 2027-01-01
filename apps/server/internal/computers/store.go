@@ -57,16 +57,33 @@ func (s Store) InitializeSessionDefault(ctx context.Context, tenant, space, sess
 	return id.String, err
 }
 
-// SetSessionDefault affects subsequent Runs only; run_computer_targets is immutable.
-func (s Store) SetSessionDefault(ctx context.Context, tenant, space, session, computer string) error {
-	result, err := s.DB.ExecContext(ctx, s.query(`INSERT INTO session_computer_defaults(session_id,tenant_id,space_id,computer_id)
+// SetSessionDefaultSQL is also used inside the transaction creating a chat
+// with a first-turn choice. Callers must hold the Space row lock.
+const SetSessionDefaultSQL = `INSERT INTO session_computer_defaults(session_id,tenant_id,space_id,computer_id)
  SELECT cs.id,c.tenant_id,c.space_id,c.id FROM cloud_agent_sessions cs
  JOIN agents a ON a.id=cs.agent_id AND a.tenant_id=cs.tenant_id
  JOIN computers c ON c.space_id=a.space_id AND c.tenant_id=cs.tenant_id
- WHERE cs.id=? AND cs.tenant_id=? AND a.space_id=? AND c.id=?
+ WHERE cs.id=? AND cs.tenant_id=? AND a.space_id=? AND c.id=? AND ` + visibleComputer + `
  ON CONFLICT(session_id) DO UPDATE SET computer_id=excluded.computer_id
- WHERE session_computer_defaults.tenant_id=excluded.tenant_id AND session_computer_defaults.space_id=excluded.space_id`), session, tenant, space, computer)
-	return requireRow(result, err)
+ WHERE session_computer_defaults.tenant_id=excluded.tenant_id AND session_computer_defaults.space_id=excluded.space_id`
+
+// SetSessionDefault affects subsequent Runs only; run_computer_targets is immutable.
+func (s Store) SetSessionDefault(ctx context.Context, tenant, space, session, computer string) error {
+	// Serialize selection with Space access changes. On PostgreSQL a single
+	// upsert could otherwise commit a stale choice after a concurrent revoke.
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = requireRow(tx.ExecContext(ctx, s.query(`UPDATE spaces SET deletion_pending=FALSE WHERE tenant_id=? AND id=? AND deletion_pending=FALSE`), tenant, space)); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, s.query(SetSessionDefaultSQL), session, tenant, space, computer)
+	if err = requireRow(result, err); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SnapshotRunTarget is retry-safe: the first persisted target wins even if the

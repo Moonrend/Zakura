@@ -10,7 +10,8 @@ import {
   useCachedImageUpdates, useCanManageRunners, useRunnerEvents, useVisiblePolling,
 } from "@/components/runner-page";
 import { DeviceUpdateRow } from "@/components/runner-updates";
-import { PageHeader, PageShell, SettingsRow, SettingsSection } from "@/components/settings-shell";
+import { PageHeader, PageShell, SettingsRow, SettingsSection, switchLabelHidden } from "@/components/settings-shell";
+import { DirectComputerAccess } from "@/components/direct-computer-access";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
@@ -67,6 +68,18 @@ function DevicePage({ node, reload }: { node: RuntimeNode; reload: () => Promise
   const canInstall = editable || (isPlatformAdmin && shared && node.kind !== "local");
   const addresses = runnerAddresses(node);
   const showUpdates = node.kind !== "local" && !reinstall;
+  const [changingPolicy, setChangingPolicy] = useState(false);
+  async function toggleUpdates(autoUpdate: boolean) {
+    setChangingPolicy(true);
+    try {
+      await patchRuntimeNode(node.id, { autoUpdate });
+      await reload();
+    } catch (err) {
+      toast.error(runnerErrorMessage(err, "未能保存自动更新设置。"));
+    } finally {
+      setChangingPolicy(false);
+    }
+  }
 
   return (
     <PageShell width="narrow">
@@ -91,8 +104,17 @@ function DevicePage({ node, reload }: { node: RuntimeNode; reload: () => Promise
         )}
       </SettingsSection>
 
+      {!shared && node.kind === "computer" && <DirectComputerAccess nodeId={node.id} />}
+
       {showUpdates && (
         <SettingsSection title="更新">
+          {editable && isPlatformAdmin && node.autoUpdate !== undefined && (
+            <SettingsRow label="自动更新代理" description={node.capabilities.nativeMenu && node.capabilities.autoUpdate === false
+              ? "这台 Mac 已暂停更新。请在菜单栏的 Zakura Runner 中恢复。"
+              : "云端在设备上线时和每隔 15 分钟检查新版本。安装时会短暂断开连接。"}>
+              <Switch className={switchLabelHidden} label="自动更新代理" checked={node.autoUpdate} disabled={changingPolicy} onToggle={() => void toggleUpdates(!node.autoUpdate)} />
+            </SettingsRow>
+          )}
           {node.kind === "server" && updates.error && !updates.checks ? (
             <SettingsRow label="更新">
               <RunnerError error={updates.error} retry={updates.reload} />
@@ -142,7 +164,7 @@ function ManageSection({ node, reload }: { node: RuntimeNode; reload: () => Prom
   async function remove() {
     if (deleting || !await confirm({
       title: `删除「${node.name}」？`,
-      description: "请先迁移或删除工作区。删除设备会撤销连接、停止同步清理任务，保留盘将无法用于重建。远端文件和容器会保留。",
+      description: node.kind === "computer" ? "所有空间都会断开这台电脑，使用它的对话将改回服务器电脑。本机文件会保留。" : "请先迁移或删除工作区。删除设备会撤销连接、停止同步清理任务，保留盘将无法用于重建。远端文件和容器会保留。",
       confirmLabel: "删除设备",
     })) return;
     setDeleting(true);

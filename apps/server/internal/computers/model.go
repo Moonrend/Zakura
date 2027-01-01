@@ -59,6 +59,8 @@ type Computer struct {
 	// "host", or "local" when the Space has no runtime node. Attached computers
 	// leave it empty.
 	WorkspaceKind string `json:"workspaceKind,omitempty"`
+	// Live catalog hint only. Never persisted or used for authorization.
+	DirectOnline *bool `json:"directOnline,omitempty"`
 }
 
 func (c Computer) Has(cap Capability) bool {

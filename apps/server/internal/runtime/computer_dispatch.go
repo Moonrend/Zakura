@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-
-	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 )
 
 type computerRunKey struct{}
@@ -42,7 +40,7 @@ func (h *handler) runListComputers(ctx context.Context, tenant, agent, session s
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := h.computerStore().List(ctx, tenant, space)
+	catalog, err := h.computerCatalog(ctx, tenant, space)
 	if err != nil {
 		return nil, err
 	}
@@ -50,8 +48,6 @@ func (h *handler) runListComputers(ctx context.Context, tenant, agent, session s
 	for i := range catalog {
 		if catalog[i].IsServer() {
 			serverID = &catalog[i].ID
-		} else if h.hostDisplayAvailable(ctx, catalog[i]) {
-			catalog[i].Capabilities = append(catalog[i].Capabilities, computers.Desktop)
 		}
 	}
 	defaultID := serverID

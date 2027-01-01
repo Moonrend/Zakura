@@ -18,12 +18,28 @@ import (
 	"github.com/Moonrend/Zakura/apps/agent/internal/dial"
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 	"github.com/Moonrend/Zakura/apps/agent/internal/host"
+	"github.com/Moonrend/Zakura/apps/agent/internal/menubar"
 	"github.com/Moonrend/Zakura/apps/agent/internal/rpc"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
 	"github.com/Moonrend/Zakura/apps/agent/internal/workspacestate"
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "-retire-mac-app" {
+		if err := sys.RemoveMacApp(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "-install-mac-app" {
+		if err := sys.InstallMacApp(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if menubar.Reopen() {
+		return
+	}
 	server := flag.String("server", env("ZAKURA_AGENT_SERVER", ""), "控制面 URL，如 https://zakura.example")
 	token := flag.String("token", "", "rnr_ 节点令牌")
 	kind := flag.String("kind", env("ZAKURA_AGENT_KIND", "computer"), "computer 或 server")
@@ -118,7 +134,14 @@ func main() {
 		}
 	}
 	log.Printf("zakura-agent %s 启动 kind=%s goos=%s/%s data=%s", sys.Version, *kind, runtime.GOOS, runtime.GOARCH, *data)
+	menu, err := menubar.New(*kind, deviceDir)
+	if err != nil {
+		log.Fatal(err)
+	}
 	h := rpc.New(*kind, *data)
+	if menu != nil {
+		h.AttachMenu(menu)
+	}
 	// Startup failures must stop the process with a non-zero status so that
 	// supervisors and operators see a crash instead of a clean exit.
 	run := func(ctx context.Context) error {
@@ -176,7 +199,11 @@ func main() {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx)
+	if h.Menu != nil {
+		err = menu.Run(ctx, run)
+	} else {
+		err = run(ctx)
+	}
 	stop()
 	if err != nil {
 		log.Fatalf("zakura-agent fatal: %v", err)

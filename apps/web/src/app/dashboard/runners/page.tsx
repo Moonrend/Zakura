@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { redirect, useSearchParams } from "next/navigation";
 import { useMe } from "@/components/me-context";
 import { RunnerInstall } from "@/components/runner-details";
+import { DirectComputerAccess } from "@/components/direct-computer-access";
 import {
   RunnerError, runnerAddresses, runnerDescription, runnerStatus, useCachedImageUpdates, useCanManageRunners,
   useRunnerEvents, useVisiblePolling,
@@ -161,8 +162,9 @@ function AddDevice({ rows, reload, close }: {
             {connected && current ? ["已连接", ...runnerAddresses(current)].join(" · ") : "等待连接…"}
           </p>
           {connected && <p className="text-caption text-muted-foreground">{kind === "computer"
-            ? "在空间的电脑列表中添加「直连电脑」，选择这台设备并批准使用。"
+            ? "现在可以在对话的电脑菜单中选择这台电脑。"
             : "可在空间的服务器设置中选择这台 Docker 服务器。"}</p>}
+          {kind === "computer" && <DirectComputerAccess nodeId={created.node.id} />}
           {!connected && (
             <RunnerInstall node={created.node} mesh={tailscale} initial={created.install && !current?.lastSeenAt ? {
               node: created.node, install: created.install, installTailscale: created.installTailscale ?? null,
@@ -180,7 +182,7 @@ function AddDevice({ rows, reload, close }: {
     <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <DialogHeader>
         <DialogTitle className="pr-7">添加设备</DialogTitle>
-        <DialogDescription>{kind === "computer" ? "直连后可在这台电脑上执行命令、读写文件。Mac 授权后还可查看主屏幕和操作键鼠。只向信任的空间开放。" : "服务器使用 Docker 运行隔离工作区，可在同一台机器上安装多个节点。"}</DialogDescription>
+        <DialogDescription>{kind === "computer" ? "连接后所有空间默认可用本机账户执行命令、读写文件。可在安装前按空间关闭。Mac 授权后还可查看主屏幕和操作键鼠。" : "服务器使用 Docker 运行隔离工作区，可在同一台机器上安装多个节点。"}</DialogDescription>
       </DialogHeader>
       <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
         <Field>
