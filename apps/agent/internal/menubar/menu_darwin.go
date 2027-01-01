@@ -32,7 +32,8 @@ type application struct {
 	checkNow func()
 }
 
-//go:embed monitorTemplate.png
+//go:generate rsvg-convert zakuraTemplate.svg -o zakuraTemplate.png
+//go:embed zakuraTemplate.png
 var trayIcon []byte
 
 func (a *application) permissionsGranted() (bool, bool) {
