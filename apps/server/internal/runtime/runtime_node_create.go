@@ -33,7 +33,6 @@ const (
 )
 
 var errRuntimeNodeSlugTaken = errors.New("设备标识已被占用，请换一个")
-var errDevRunnerConnected = errors.New("dev device already connected with its original token")
 
 const runtimeNodeSlugMax = 48
 
@@ -142,38 +141,25 @@ func devRunnerCommand(control, id, kind, token string) string {
 		` -data "$HOME/.zakura/dev-agents/"` + shellQuote(id)
 }
 
-// rotateDevRunnerToken issues a fresh loopback token for an offline,
-// unmanaged dev device after a dev server restart dropped the cached one.
-func (h *handler) rotateDevRunnerToken(ctx context.Context, tenant, id string) (string, error) {
-	var row struct {
-		TokenHash  string  `gorm:"column:token_hash"`
-		Generation int64   `gorm:"column:connection_generation"`
-		LastSeenAt *string `gorm:"column:last_seen_at"`
-	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("token_hash,connection_generation,last_seen_at").
-		Where("tenant_id=? AND id=? AND status='offline' AND device_certificate='' AND install_nonce='' AND "+unmanagedDevice, tenant, id).
-		Take(&row).Error; err != nil {
-		return "", err
-	}
-	// Viewing never invalidates a credential a device has already used; the
-	// developer restarts the agent with the original command instead.
-	if row.Generation != 0 || row.LastSeenAt != nil {
-		return "", errDevRunnerConnected
+// Only a confirmed reissue may rotate a previously used dev credential.
+// Match the entire snapshot so a concurrent admission or another confirmation wins once.
+func (h *handler) rotateDevRunnerToken(ctx context.Context, s runnerInstallSnapshot, confirmed bool) (string, error) {
+	if _, dev := h.devRunnerControlURL(); !dev || (!confirmed && s.mayHaveManualInstall()) || h.hub.current(s.ID, s.ConnectionGeneration) != nil {
+		return "", ErrConflict
 	}
 	token, hash, err := newRunnerToken()
 	if err != nil {
 		return "", err
 	}
-	result := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").
-		Where("tenant_id=? AND id=? AND token_hash=? AND status='offline' AND device_certificate='' AND install_nonce=''", tenant, id, row.TokenHash).
-		UpdateColumns(map[string]any{"token_hash": hash, "updated_at": runtimeTimeString(h.store.now())})
+	result := s.match(h.deps.Gorm.WithContext(ctx)).
+		UpdateColumns(map[string]any{"token_hash": hash, "status": "offline", "updated_at": runtimeTimeString(h.store.now())})
 	if result.Error != nil {
 		return "", result.Error
 	}
 	if result.RowsAffected != 1 {
 		return "", ErrConflict
 	}
-	runnerTokenCache.Store(id, token)
+	runnerTokenCache.Store(s.ID, token)
 	return token, nil
 }
 

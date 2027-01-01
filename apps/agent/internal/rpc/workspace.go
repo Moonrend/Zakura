@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 	"github.com/Moonrend/Zakura/apps/agent/internal/host"
 	"github.com/Moonrend/Zakura/apps/agent/internal/workspacestate"
 	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
@@ -62,6 +63,12 @@ func (h *Handler) dispatchWorkspace(ctx context.Context, msg Msg, send func(Msg)
 func (h *Handler) workspaceControl(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	s := h.workspaceState
 	switch method {
+	case "workspace.resources.validate":
+		var limits protocol.Resources
+		if err := decodeDockerCreate(raw, &limits); err != nil {
+			return nil, err
+		}
+		return limits, docker.CheckResourceCapacity(ctx, limits)
 	case "workspace.identity":
 		var empty struct{}
 		if err := decodeDockerCreate(raw, &empty); err != nil {
@@ -147,19 +154,20 @@ func (h *Handler) workspaceControl(ctx context.Context, method string, raw json.
 
 func (h *Handler) workspaceFS(ctx context.Context, binding protocol.Binding, method string, raw json.RawMessage) (any, error) {
 	var p struct {
-		Workspace *protocol.Binding `json:"workspace"`
-		SpaceID   string            `json:"spaceId"`
-		Root      string            `json:"root"`
-		Path      string            `json:"path"`
-		Max       int64             `json:"max"`
-		Content   string            `json:"content"`
-		Base64    string            `json:"base64"`
-		Mode      *uint32           `json:"mode"`
-		Atomic    *bool             `json:"atomic"`
-		NoFollow  json.RawMessage   `json:"noFollow"`
-		Recursive bool              `json:"recursive"`
-		OldPath   string            `json:"oldPath"`
-		NewPath   string            `json:"newPath"`
+		Workspace    *protocol.Binding `json:"workspace"`
+		SpaceID      string            `json:"spaceId"`
+		Root         string            `json:"root"`
+		Path         string            `json:"path"`
+		Max          int64             `json:"max"`
+		StorageLimit int64             `json:"storageLimitBytes"`
+		Content      string            `json:"content"`
+		Base64       string            `json:"base64"`
+		Mode         *uint32           `json:"mode"`
+		Atomic       *bool             `json:"atomic"`
+		NoFollow     json.RawMessage   `json:"noFollow"`
+		Recursive    bool              `json:"recursive"`
+		OldPath      string            `json:"oldPath"`
+		NewPath      string            `json:"newPath"`
 	}
 	if err := decodeDockerCreate(raw, &p); err != nil {
 		return nil, err
@@ -230,6 +238,9 @@ func (h *Handler) workspaceFS(ctx context.Context, binding protocol.Binding, met
 			if err != nil {
 				return nil, err
 			}
+		}
+		if err := guard.CheckWrite(ctx, canonical, int64(len(data)), p.StorageLimit); err != nil {
+			return nil, err
 		}
 		if method == "host.fs.privateCreate" {
 			return fs.CreatePrivateFile(p.Path, data)

@@ -11,7 +11,7 @@ import type { PendingToolApproval } from "@/lib/tool-approvals";
 
 const APPROVAL_EASE = [0.32, 0.72, 0, 1] as const;
 
-type ApprovalDecision = { requestId: string; decision: "approved" | "denied"; alwaysAllow?: boolean };
+type ApprovalDecision = { requestId: string; decision: "approved" | "denied"; alwaysAllow?: boolean; optionId?: string; cancelled?: boolean };
 
 export function ToolApprovalTray({ items, onResolve, inert }: {
   items: PendingToolApproval[];
@@ -82,10 +82,10 @@ export function ToolApprovalCard({ item, onResolve }: {
   const summary = ["command", "cmd", "path", "url", "target", "computerId"].flatMap(key => typeof fields[key] === "string" ? [`${key}: ${fields[key]}`] : []);
   const expired = !!item.expiresAt && Date.parse(item.expiresAt) <= Date.now();
   const seconds = item.expiresAt ? Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000)) : null;
-  async function resolve(decision: "approved" | "denied") {
+  async function resolve(decision: "approved" | "denied", optionId?: string, cancelled?: boolean) {
     if (pending || expired) return;
     setPending(true);
-    try { await onResolve({ requestId: item.requestId, decision, alwaysAllow: false }); }
+    try { await onResolve({ requestId: item.requestId, decision, alwaysAllow: false, optionId, cancelled }); }
     catch { /* The caller reports errors; keep the card available for retry. */ }
     finally { setPending(false); }
   }
@@ -118,10 +118,19 @@ export function ToolApprovalCard({ item, onResolve }: {
         </Disclosure>
       </div>
     ) : null}
-    <div className="flex items-center gap-2 pt-0.5">
+    {item.childSessionId && <p className="text-xs break-all text-muted-foreground">子会话 {item.childSessionId}</p>}
+    <div className="flex flex-wrap items-center gap-2 pt-0.5">
       {seconds !== null ? <span className="mr-auto text-[11px] tabular-nums text-muted-foreground">{seconds < 60 ? `${seconds} 秒` : `${Math.ceil(seconds / 60)} 分钟`}后超时</span> : <span className="mr-auto" />}
-      <Button size="compact" variant="ghost" disabled={pending} onClick={() => void resolve("denied")}>拒绝</Button>
-      <Button size="compact" variant="primary" loading={pending} onClick={() => void resolve("approved")}>批准</Button>
+      {item.acpOptions?.length ? <>
+        {item.acpOptions.map(o => <Button key={o.optionId} size="compact" variant={o.kind === "allow_once" ? "primary" : "secondary"} className="h-auto whitespace-normal break-all" disabled={pending}
+          onClick={() => void resolve(o.kind.startsWith("allow_") ? "approved" : "denied", o.optionId)}>
+          {o.name}{o.kind.endsWith("_always") ? (o.kind === "allow_always" ? "（记住允许）" : "（记住拒绝）") : ""}
+        </Button>)}
+        <Button size="compact" variant="ghost" disabled={pending} onClick={() => void resolve("denied", undefined, true)}>取消</Button>
+      </> : <>
+        <Button size="compact" variant="ghost" disabled={pending} onClick={() => void resolve("denied")}>拒绝</Button>
+        <Button size="compact" variant="primary" loading={pending} onClick={() => void resolve("approved")}>批准</Button>
+      </>}
     </div>
   </div>;
 }

@@ -67,7 +67,7 @@ func (h *handler) switchACPProject(ctx context.Context, tenant, agent string, se
 	if err := h.deps.Gorm.WithContext(ctx).Table("cloud_agent_runs").Where("session_id=?", sess.ID).Count(&runs).Error; err != nil {
 		return Session{}, true, err
 	}
-	if runs == 0 {
+	if runs == 0 && len(readACPSetup(sess).Projects) == 0 {
 		return Session{}, false, nil // unused draft: today's restart-in-place path
 	}
 	if sess.ActiveRunID != nil {
@@ -83,7 +83,7 @@ func (h *handler) switchACPProject(ctx context.Context, tenant, agent string, se
 	rt := m.runtimes[key]
 	if rt != nil {
 		rt.mu.Lock()
-		busy := rt.currentRunID != "" || rt.leases != 0
+		busy := !rt.isClosed() && !rt.quietLocked()
 		rt.mu.Unlock()
 		if busy {
 			m.mu.Unlock()
@@ -99,7 +99,7 @@ func (h *handler) switchACPProject(ctx context.Context, tenant, agent string, se
 	}
 	updated, err := h.store.UpdateSession(ctx, tenant, agent, sess.ID, map[string]any{"project": project})
 	if err == nil {
-		err = h.markACPProjectSwitch(ctx, tenant, agent, sess.ID, acpProjectSwitch{From: from, To: to, Pending: true})
+		err = h.markACPProjectSwitch(ctx, tenant, agent, sess.ID, acpProjectSwitch{From: from, To: to, Pending: runs > 0})
 	}
 	if err != nil {
 		if rt != nil {
@@ -137,8 +137,11 @@ func (h *handler) markACPProjectSwitch(ctx context.Context, tenant, agent, sid s
 	origin := map[string]any{}
 	_ = json.Unmarshal(sess.Origin, &origin)
 	delete(origin, "acpSessionId")
+	delete(origin, "acpAdditionalProjects")
+	delete(origin, "acpInitialOptions")
 	if state, _ := origin["acpRuntimeState"].(map[string]any); state != nil {
 		delete(state, "acpSessionId")
+		delete(state, "additionalDirectories")
 	}
 	if marker.Pending {
 		origin["acpProjectSwitch"] = marker

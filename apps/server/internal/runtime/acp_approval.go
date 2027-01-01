@@ -102,7 +102,7 @@ func (rt *acpLiveRuntime) approveCallback(ctx context.Context, method string, id
 		return errors.New("tool approval unavailable")
 	}
 	rt.mu.Lock()
-	run := rt.currentRunID
+	_, run := rt.requestOwnerLocked(params)
 	rt.mu.Unlock()
 	// Protocol toolCall descriptions are not necessarily the command/content of
 	// this callback. Never reuse a descriptive grant for different parameters.
@@ -112,7 +112,7 @@ func (rt *acpLiveRuntime) approveCallback(ctx context.Context, method string, id
 	}
 	delete(args, "computerId") // infrastructure always belongs to the Space
 	args["acpMethod"], args["workspaceNodeId"] = method, rt.runner.nodeID
-	return h.service.approveTool(ctx, rt.tenantID, rt.agentID, rt.sid, run, "acp-callback:"+rpcIDDisplay(id), method, rawJSON(args), fallback, "acp_callback", rpcIDDisplay(id))
+	return h.service.approveTool(ctx, rt.tenantID, rt.agentID, rt.sid, run, "acp-callback:"+rpcIDDisplay(id), method, rawJSON(args), fallback, "acp_callback", rpcIDKey(id))
 }
 
 func (rt *acpLiveRuntime) gatePermission(ctx context.Context, id json.RawMessage, params map[string]any, options map[string]string) {
@@ -129,23 +129,25 @@ func (rt *acpLiveRuntime) gatePermission(ctx context.Context, id json.RawMessage
 		return
 	default:
 	}
-	rt.inbound[key] = acpInbound{method: "session/request_permission", id: append(json.RawMessage(nil), id...), options: options}
-	run := rt.currentRunID
+	child, run := rt.requestOwnerLocked(params)
+	rt.inbound[key] = acpInbound{method: "session/request_permission", id: append(json.RawMessage(nil), id...), options: options, child: child, run: run}
 	rt.mu.Unlock()
 	defer func() { rt.mu.Lock(); delete(rt.inbound, key); rt.mu.Unlock() }()
 	allow, deny := "", ""
-	for id, kind := range options {
-		if kind == "allow_once" {
+	list, _ := params["options"].([]any)
+	for _, raw := range list {
+		option, _ := raw.(map[string]any)
+		id := acpText(option["optionId"])
+		kind := options[id]
+		if kind == "allow_once" && allow == "" {
 			allow = id
 		}
-		if kind == "reject_once" {
+		if kind == "reject_once" && deny == "" {
 			deny = id
 		}
 	}
-	if allow == "" {
-		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP adapter must support single-call approval"})
-		return
-	}
+	choice := &acpPermissionChoice{Options: list, Child: child, Manual: allow == ""}
+	ctx = context.WithValue(ctx, acpPermissionKey{}, choice)
 	tool, _ := params["toolCall"].(map[string]any)
 	name := builtinStringArg(tool, "kind")
 	if name == "" {
@@ -165,17 +167,33 @@ func (rt *acpLiveRuntime) gatePermission(ctx context.Context, id json.RawMessage
 		if service == nil {
 			err = errors.New("tool approval unavailable")
 		} else {
-			err = service.approveTool(ctx, rt.tenantID, rt.agentID, rt.sid, run, call, name, args, fallback, "acp", key)
+			err = service.approveTool(ctx, rt.tenantID, rt.agentID, rt.sid, run, call, name, args, fallback, "acp", rpcIDKey(id))
 		}
 	}
 	if err == nil {
 		_, err = rt.approvalContext(ctx)
 	}
 	outcome := map[string]any{"outcome": "cancelled"}
-	if err == nil {
+	if chosen := choice.Selected; chosen != "" {
+		if strings.HasPrefix(options[chosen], "allow_") {
+			allow = chosen
+		} else if strings.HasPrefix(options[chosen], "reject_") {
+			deny = chosen
+		}
+	}
+	if err == nil && allow != "" && ctx.Err() == nil {
 		outcome = map[string]any{"outcome": "selected", "optionId": allow}
-	} else if deny != "" && ctx.Err() == nil {
+	} else if deny != "" && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		outcome = map[string]any{"outcome": "selected", "optionId": deny}
 	}
 	_ = rt.respond(id, map[string]any{"outcome": outcome}, nil)
 }
+
+type acpPermissionKey struct{}
+type acpPermissionChoice struct {
+	Options  []any  `json:"options"`
+	Child    string `json:"childSessionId,omitempty"`
+	Selected string `json:"selected,omitempty"`
+	Manual   bool   `json:"-"`
+}
+type acpSelectedOptionKey struct{}

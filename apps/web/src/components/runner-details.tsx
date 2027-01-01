@@ -19,7 +19,8 @@ import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
 import { runnerNeedsReinstall } from "@/lib/runner-updates";
 import {
-  deleteRuntimeNode, fetchRunnerInstall, listRuntimeNodes, patchRuntimeNode, pickInstallPackage, runnerErrorMessage,
+  deleteRuntimeNode, devRunnerReissueRevision, fetchRunnerInstall, listRuntimeNodes, patchRuntimeNode, pickInstallPackage,
+  reissueRunnerInstall, runnerErrorMessage,
   type RunnerInstallBundle, type RuntimeNode,
 } from "@/lib/runners";
 
@@ -99,10 +100,8 @@ function DevicePage({ node, reload }: { node: RuntimeNode; reload: () => Promise
       )}
 
       {canInstall && (reinstall || (!online && !node.executable)) && (
-        <SettingsSection title="安装" description={reinstall
-          ? "这台设备需要重新安装代理。在设备上运行下面的命令，完成后会自动连接。"
-          : "在设备上运行下面的命令，设备会自动连接并保持更新。"}>
-          <RunnerInstall node={node} />
+        <SettingsSection title={reinstall ? "重新安装代理" : node.lastSeenAt ? "重新连接" : "安装"}>
+          <RunnerInstall node={node} onChanged={reload} />
         </SettingsSection>
       )}
 
@@ -175,45 +174,53 @@ function ManageSection({ node, reload }: { node: RuntimeNode; reload: () => Prom
 
 type InstallState =
   | { kind: "loading" }
+  | { kind: "reconnect"; revision: string }
   | { kind: "error"; message: string; retry: boolean }
   | { kind: "ready"; bundle: RunnerInstallBundle };
 
 /** The install command for a device, with the Tailscale choice when the mesh can provide it. */
-export function RunnerInstall({ node, initial, mesh }: {
+export function RunnerInstall({ node, initial, mesh, onChanged }: {
   node: RuntimeNode;
   initial?: RunnerInstallBundle;
   mesh?: boolean;
+  onChanged?: () => Promise<void>;
   /** @deprecated The install block has one layout. */
   compact?: boolean;
 }) {
+  const { confirm } = useConfirmDialog();
   const [state, setState] = useState<InstallState>(initial ? { kind: "ready", bundle: initial } : { kind: "loading" });
   const [tailscale, setTailscale] = useState(mesh ?? Boolean(node.labels?.enableTailscale));
   const pending = useRef(false);
-  const request = useCallback(async () => {
+  const request = useCallback(async (revision?: string) => {
     if (pending.current) return;
     pending.current = true;
     setState({ kind: "loading" });
     try {
-      const bundle = await fetchRunnerInstall(node.id);
+      const bundle = revision ? await reissueRunnerInstall(node.id, revision) : await fetchRunnerInstall(node.id);
       if (bundle.node?.id !== node.id || !bundle.install) throw new Error("Invalid install response");
       setState({ kind: "ready", bundle });
     } catch (err) {
       const failure = err instanceof ApiError ? err : null;
       const code = failure?.body.code;
-      if (failure?.status === 403 || failure?.status === 404) {
+      const current = devRunnerReissueRevision(err);
+      if (current) {
+        setState({ kind: "reconnect", revision: current });
+      } else if (failure?.status === 403 || failure?.status === 404) {
         const message = code === "permission_denied" ? failure.message : code === "runner_install_disabled" ? "此设备已禁用或凭据已撤销，请联系管理员。" :
           code === "runner_install_managed" ? "请通过原 Compose 部署重新连接此设备。" : "设备不存在或无权管理此设备。";
         setState({ kind: "error", message, retry: false });
       } else {
+        if (code === "runner_install_changed") void onChanged?.();
         const message = code === "runner_install_unconfigured" || code === "runner_install_dev_reconnect" ? runnerErrorMessage(failure) :
-          failure?.status === 409 ? "设备状态已变化，请重新获取安装命令。" :
+          failure?.status === 409 ? "设备连接状态已变化，请刷新后查看最新命令。" :
+          revision ? "未能确认新命令是否生成，请重试获取当前命令。" :
           "未能获取安装命令，请检查网络后重试。";
         setState({ kind: "error", message, retry: true });
       }
     } finally {
       pending.current = false;
     }
-  }, [node.id]);
+  }, [node.id, onChanged]);
   const load = useCallback(() => { void request(); }, [request]);
   useEffect(() => { if (!initial) load(); }, [initial, load]);
   const expires = state.kind === "ready" ? state.bundle.install.installExpires : undefined;
@@ -229,6 +236,20 @@ export function RunnerInstall({ node, initial, mesh }: {
     return () => window.clearTimeout(timer);
   }, [expires, load]);
   if (state.kind === "loading") return <div className="min-h-24"><PageLoading /></div>;
+  if (state.kind === "reconnect") {
+    const regenerate = async () => {
+      if (!await confirm({
+        title: `为「${node.name}」生成新启动命令？`,
+        description: "原命令会立即失效。请在原设备上运行新命令，已有工作区和设备绑定会保留。",
+        confirmLabel: "生成新命令",
+      })) return;
+      await request(state.revision);
+    };
+    return <div className="flex flex-wrap items-center gap-3 text-body">
+      <p className="min-w-0 flex-1 basis-64 text-muted-foreground">请在本机用原命令重新启动代理。如果找不到原命令，可以生成新命令。</p>
+      <Button variant="secondary" size="compact" onClick={() => void regenerate()}>生成新启动命令</Button>
+    </div>;
+  }
   if (state.kind === "error") {
     return state.retry
       ? <RunnerError error={state.message} retry={load} />

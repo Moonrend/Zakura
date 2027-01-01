@@ -103,89 +103,105 @@ func acpAuthRequired(err error) bool {
 }
 
 type acpInbound struct {
-	method  string
-	id      json.RawMessage
-	options map[string]string
+	method                                     string
+	id                                         json.RawMessage
+	options                                    map[string]string
+	interaction, child, run, mode, elicitation string
+	schema                                     map[string]any
 }
 
 type acpLiveRuntime struct {
-	homePublished, homeAttempted atomic.Bool
-	homeBinding                  *acpHomeBinding
-	shell                        *acpShell
-	idleTimer                    *time.Timer
-	manager                      *acpRuntimeManager
-	tenantID, agentID, sid       string
-	profileID, acpSessionID      string
-	adapterImage                 string
-	runner                       *runnerSession
-	remote                       *remoteWorkspace
-	streamOwner                  string
-	processID                    string
-	containerID                  string
-	workspaceContainerID         string // borrowed custom command target, never remove it
-	computerID                   string
-	writeMethod, closeMethod     string
-	detach                       func()
-	seq                          atomic.Uint64
-	mu                           sync.Mutex
-	pending                      map[string]chan acpRPCReply
-	inbound                      map[string]acpInbound
-	buffer                       []byte
-	done                         chan struct{}
-	closeOne                     sync.Once
-	closeErr                     error
-	state                        map[string]any
-	currentRunID                 string
-	turnDone                     <-chan struct{} // cancels callbacks without destroying the transport
-	firstUpdate                  func()
-	retired                      atomic.Bool // no new work, active operations may finish
-	retiring                     atomic.Bool // transport is closing, discard late frames
-	leases                       int
-	launchFingerprint            string
-	assistant                    strings.Builder
-	assistantID, thoughtID       string
-	userID                       string
-	toolStarted                  map[string]time.Time
-	toolRecorded                 map[string]bool
-	spaceID, workingDir          string
-	previousSessionID            string
-	preferredModel               string
-	loadSupported                bool
-	resumeSupported              bool
-	closeSupported               bool                      // sessionCapabilities.close
-	systemPromptSupported        bool                      // sessionCapabilities.systemPrompt (append mode)
-	authStatusSupported          bool                      // agentCapabilities.auth.status
-	authStatusUpdates            uint64                    // notifications received under mu
-	titleSupported               bool                      // sessionCapabilities.title
-	optionsSupported             bool                      // sessionCapabilities.options
-	urlElicitations              map[string]string         // elicitationId -> request id of a URL card
-	subagents                    map[string]*acpSubagent   // announced child sessions
-	projectSwitching             atomic.Bool               // detached by a project switch; ensure waits for close
-	standby                      atomic.Bool               // preloaded for the Space default, not bound to a conversation
-	adopted                      atomic.Bool               // a conversation adopted this runtime from the standby pool
-	prompted                     atomic.Bool               // at least one prompt was sent (a draft is never prompted)
-	pendingSwitch                *acpProjectSwitch         // first prompt carries the transcript excerpt
-	agentMessageID               string                    // last ContentChunk messageId of the agent's reply
-	plans                        map[string]bool           // identified plans shown by acp_plan (plan_update)
-	compactions                  map[string]*acpCompaction // compaction_update entities of the current turn
-	toolTerminals                map[string][]string       // toolCallId -> embedded terminal IDs
-	callbackCancels              map[string]*acpCallbackCancel
-	authMu                       sync.Mutex
-	approvalMu                   sync.Mutex
-	approvalUpdatePending        atomic.Bool
-	terminals                    map[string]*acpTerminal
-	callbackSlots                chan struct{}
-	snapshotMu                   sync.Mutex
-	mcpHTTP                      bool
-	mcpSkipped                   bool
-	mcpWarning                   string // Zakura MCP not attached (gateway unreachable)
-	previousMCPWarning           string
-	mcpActor                     *httpx.Principal
-	mcpGrantHash                 string
-	stderr                       acpStderrTail
-	loginPrompt                  *acpLoginPrompt // transient, only during authenticate
-	zakuraRouted                 bool
-	initialAccount               *bool // explicit initialize hint, never saved to session history
+	homePublished, homeAttempted                         atomic.Bool
+	homeBinding                                          *acpHomeBinding
+	shell                                                *acpShell
+	idleTimer                                            *time.Timer
+	manager                                              *acpRuntimeManager
+	tenantID, agentID, sid                               string
+	profileID, acpSessionID                              string
+	adapterImage                                         string
+	runner                                               *runnerSession
+	remote                                               *remoteWorkspace
+	streamOwner                                          string
+	processID                                            string
+	containerID                                          string
+	workspaceContainerID                                 string // borrowed custom command target, never remove it
+	computerID                                           string
+	writeMethod, closeMethod                             string
+	detach                                               func()
+	seq                                                  atomic.Uint64
+	mu                                                   sync.Mutex
+	pending                                              map[string]chan acpRPCReply
+	inbound                                              map[string]acpInbound
+	buffer                                               []byte
+	done                                                 chan struct{}
+	closeOne                                             sync.Once
+	closeErr                                             error
+	state                                                map[string]any
+	currentRunID                                         string
+	turnDone                                             <-chan struct{} // cancels callbacks without destroying the transport
+	firstUpdate                                          func()
+	retired                                              atomic.Bool // no new work, active operations may finish
+	retiring                                             atomic.Bool // transport is closing, discard late frames
+	leases                                               int
+	launchFingerprint                                    string
+	assistant                                            strings.Builder
+	assistantID, thoughtID                               string
+	userID                                               string
+	toolStarted                                          map[string]time.Time
+	toolRecorded                                         map[string]bool
+	spaceID, workingDir                                  string
+	previousSessionID                                    string
+	preferredModel                                       string
+	loadSupported                                        bool
+	resumeSupported                                      bool
+	closeSupported                                       bool   // sessionCapabilities.close
+	systemPromptSupported                                bool   // sessionCapabilities.systemPrompt (append mode)
+	authStatusSupported                                  bool   // agentCapabilities.auth.status
+	authStatusUpdates                                    uint64 // notifications received under mu
+	titleSupported                                       bool   // sessionCapabilities.title
+	optionsSupported                                     bool   // sessionCapabilities.options
+	listSupported, deleteSupported, directoriesSupported bool
+	additionalDirectories                                []string
+	initialOptions                                       map[string]any
+	remoteSessions                                       map[string]acpRemoteRef
+	legacyModes                                          map[string]any
+	configRevision                                       uint64
+	loadingID, loadRPC, promptRPC, newRPC                string
+	replaying, promptEnded                               bool
+	replayFrames                                         []map[string]any
+	replayBytes                                          int
+	backgroundID, backgroundMessage                      string
+	toolState                                            map[string]map[string]any
+	releasedOutput                                       map[string]string
+	titleRevision                                        atomic.Uint64
+	urlElicitations                                      map[string]acpURLCard
+	subagents                                            map[string]*acpSubagent   // announced child sessions
+	projectSwitching                                     atomic.Bool               // detached by a project switch; ensure waits for close
+	standby                                              atomic.Bool               // preloaded for the Space default, not bound to a conversation
+	adopted                                              atomic.Bool               // a conversation adopted this runtime from the standby pool
+	prompted                                             atomic.Bool               // at least one prompt was sent (a draft is never prompted)
+	pendingSwitch                                        *acpProjectSwitch         // first prompt carries the transcript excerpt
+	agentMessageID                                       string                    // last ContentChunk messageId of the agent's reply
+	plans                                                map[string]bool           // identified plans shown by acp_plan (plan_update)
+	compactions                                          map[string]*acpCompaction // compaction_update entities of the current turn
+	toolTerminals                                        map[string][]string       // toolCallId -> embedded terminal IDs
+	callbackCancels                                      map[string]*acpCallbackCancel
+	authMu                                               sync.Mutex
+	approvalMu                                           sync.Mutex
+	approvalUpdatePending                                atomic.Bool
+	terminals                                            map[string]*acpTerminal
+	callbackSlots                                        chan struct{}
+	snapshotMu                                           sync.Mutex
+	mcpHTTP                                              bool
+	mcpSkipped                                           bool
+	mcpWarning                                           string // Zakura MCP not attached (gateway unreachable)
+	previousMCPWarning                                   string
+	mcpActor                                             *httpx.Principal
+	mcpGrantHash                                         string
+	stderr                                               acpStderrTail
+	loginPrompt                                          *acpLoginPrompt // transient, only during authenticate
+	zakuraRouted                                         bool
+	initialAccount                                       *bool // explicit initialize hint, never saved to session history
 }
 
 func newACPRuntimeManager(h *handler) *acpRuntimeManager {
@@ -700,6 +716,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	defer lease.release()
 	ctx = context.WithValue(ctx, workspaceRequestTargetKey{}, lease.Space)
 	standbyStart := ctx.Value(acpStandbyStartKey{}) != nil
+	setupOpts := readACPSetup(sess)
+	directories, err := m.h.acpAdditionalRoots(ctx, tenantID, agent.SpaceID, acpSessionProject(sess), setupOpts.Projects)
+	if err != nil {
+		return nil, err
+	}
 	hostSession := sid
 	if standbyStart {
 		hostSession = "" // no conversation row yet
@@ -828,6 +849,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	if err != nil {
 		return nil, err
 	}
+	for _, project := range setupOpts.Projects {
+		if _, err := prepareACPProjectDir(ctx, remote, project); err != nil {
+			return nil, err
+		}
+	}
 	if image != "" && imageID == "" {
 		if err := lease.check(ctx); err != nil {
 			return nil, err
@@ -864,6 +890,9 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		project := acpSessionProject(sess)
 		if project != "" && binding.fs.projectMount {
 			subpaths = acpWorkspaceSubpaths(project, binding.fs.home)
+			for _, dir := range directories {
+				subpaths = append(subpaths, strings.TrimPrefix(dir, "/workspace/"))
+			}
 		} else if project != "" && binding.fs.projectMountReported {
 			unconfined = acpUnconfinedDocker
 		} else if project != "" {
@@ -976,6 +1005,8 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	}
 	rt := &acpLiveRuntime{manager: m, tenantID: tenantID, agentID: agentID, sid: sid, profileID: profileID, runner: runner, processID: started.ID, containerID: containerID, computerID: resolvedHost, writeMethod: writeMethod, closeMethod: closeMethod, pending: map[string]chan acpRPCReply{}, inbound: map[string]acpInbound{}, done: make(chan struct{}), state: map[string]any{"runtimeId": started.ID, "sessionId": sid, "profileId": profileID, "state": "starting"}, userID: userID, toolStarted: map[string]time.Time{}, toolRecorded: map[string]bool{}}
 	rt.shell = shell
+	rt.additionalDirectories, rt.initialOptions = directories, setupOpts.Initial
+	rt.state["additionalDirectories"] = directories
 	if image == "" && startMethod == "docker.exec.start" {
 		rt.workspaceContainerID, _ = params["id"].(string)
 	}
@@ -1057,13 +1088,8 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 	rt.state["terminalAuthSupported"] = canLoginInTerminal
 	rt.state["authMethods"] = normalizeACPAuthMethods(acpAdapterID(profileID), rt.adapterImage, initialized["authMethods"])
 	rt.state["authRequired"], rt.state["authenticated"] = false, false
-	forceHTTPMCP, _ := profile["forceHttpMcp"].(bool)
-	if !forceHTTPMCP {
-		if builtin, ok := acpBuiltinProfile(profileID); ok && builtin.ForceHTTPMcp {
-			forceHTTPMCP = true
-		}
-	}
-	rt.mcpHTTP = forceHTTPMCP
+	// Transport preferences cannot grant a capability omitted by the agent.
+	rt.mcpHTTP = false
 	if caps, _ := initialized["agentCapabilities"].(map[string]any); caps != nil {
 		rt.loadSupported, _ = caps["loadSession"].(bool)
 		if !rt.loadSupported {
@@ -1082,6 +1108,10 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		_, rt.systemPromptSupported = sessionCaps["systemPrompt"].(map[string]any)
 		_, rt.titleSupported = sessionCaps["title"].(map[string]any)
 		_, rt.optionsSupported = sessionCaps["options"].(map[string]any)
+		_, rt.listSupported = sessionCaps["list"].(map[string]any)
+		_, rt.deleteSupported = sessionCaps["delete"].(map[string]any)
+		_, rt.directoriesSupported = sessionCaps["additionalDirectories"].(map[string]any)
+		rt.state["sessionCapabilities"] = map[string]bool{"list": rt.listSupported, "delete": rt.deleteSupported, "additionalDirectories": rt.directoriesSupported, "options": rt.optionsSupported}
 		rt.state["promptCapabilities"] = caps["promptCapabilities"]
 		auth, _ := caps["auth"].(map[string]any)
 		_, logoutSupported := auth["logout"].(map[string]any)
@@ -1178,18 +1208,33 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 		}
 	}()
 	params := map[string]any{"cwd": rt.workingDir, "mcpServers": servers}
+	if len(rt.additionalDirectories) > 0 {
+		if !rt.directoriesSupported {
+			return errors.New("ACP agent does not support additional directories")
+		}
+		params["additionalDirectories"] = rt.additionalDirectories
+	}
+	rt.mu.Lock()
+	delete(rt.state, "initialConfig")
+	rt.mu.Unlock()
+	if rt.optionsSupported {
+		rt.setupConfigOptions(ctx, params, rt.previousSessionID)
+	}
 	if rt.systemPromptSupported {
 		rt.mu.Lock()
 		confined, _ := rt.state["confined"].(bool)
 		rt.mu.Unlock()
-		params["systemPrompt"] = map[string]any{"mode": "append", "content": []any{map[string]any{"type": "text", "text": acpSystemPrompt(rt.workingDir, confined, len(servers) > 0)}}}
+		prompt := acpSystemPrompt(rt.workingDir, confined && len(rt.additionalDirectories) == 0, len(servers) > 0)
+		if len(rt.additionalDirectories) > 0 {
+			prompt += "\nAdditional authorized project directories: " + strings.Join(rt.additionalDirectories, ", ")
+		}
+		params["systemPrompt"] = map[string]any{"mode": "append", "content": []any{map[string]any{"type": "text", "text": prompt}}}
 	}
 	var opened map[string]any
 	restorable := rt.loadSupported || rt.resumeSupported
 	if rt.previousSessionID != "" && restorable {
 		params["sessionId"] = rt.previousSessionID
-		// Zakura keeps its own timeline and discards replayed history, so
-		// session/resume (no replay) is preferred whenever it is advertised.
+		// Prefer resume. A load replay is reconciled with the local timeline.
 		if rt.resumeSupported {
 			err = rt.call(ctx, "session/resume", params, &opened)
 			if rt.loadSupported && ctx.Err() == nil && acpMethodNotFound(err) {
@@ -1210,6 +1255,13 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 			return ctx.Err()
 		}
 		delete(params, "sessionId")
+		if rt.optionsSupported && restorable && rt.previousSessionID != "" {
+			delete(params, "configOptions")
+			rt.mu.Lock()
+			delete(rt.state, "initialConfig")
+			rt.mu.Unlock()
+			rt.setupConfigOptions(ctx, params, "")
+		}
 		opened = nil
 		err = rt.call(ctx, "session/new", params, &opened)
 	}
@@ -1434,6 +1486,10 @@ func (rt *acpLiveRuntime) logout(ctx context.Context) error {
 	}
 	rt.mu.Lock()
 	rt.acpSessionID = ""
+	rt.subagents, rt.remoteSessions, rt.urlElicitations = nil, nil, nil
+	rt.authStatusUpdates++
+	rt.toolState, rt.releasedOutput, rt.toolTerminals, rt.plans, rt.compactions = nil, nil, nil, nil, nil
+	delete(rt.state, "usage")
 	rt.mcpSkipped = false
 	rt.state["acpSessionId"] = ""
 	delete(rt.state, "authStatus")
@@ -1484,10 +1540,13 @@ func rpcIDKey(raw json.RawMessage) string { return string(bytes.TrimSpace(raw)) 
 
 func rpcIDDisplay(raw json.RawMessage) string {
 	var text string
-	if json.Unmarshal(raw, &text) == nil {
+	if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
+		if text == "" || strings.HasPrefix(text, "#") {
+			return "#s" + text
+		}
 		return text
 	}
-	return rpcIDKey(raw)
+	return "#n" + rpcIDKey(raw)
 }
 
 func (rt *acpLiveRuntime) handleLine(line []byte) {
@@ -1514,6 +1573,37 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 		}
 		rt.mu.Lock()
 		pending := rt.pending[key]
+		if pending != nil && key == rt.newRPC && message.Error == nil {
+			var created struct {
+				Session string `json:"sessionId"`
+			}
+			if json.Unmarshal(message.Result, &created) == nil {
+				rt.acpSessionID = created.Session
+			}
+		}
+		if pending != nil && key == rt.loadRPC && message.Error == nil && rt.replaying {
+			rt.acpSessionID = rt.loadingID
+			root, frames := rt.loadingID, rt.replayFrames
+			rt.replayFrames = nil
+			rt.mu.Unlock()
+			rt.applyReplay(root, frames)
+			rt.mu.Lock()
+			pending = rt.pending[key]
+		}
+		if key == rt.loadRPC && pending != nil {
+			rt.replaying = false
+			rt.loadRPC = ""
+			if message.Error != nil {
+				rt.subagents = nil
+				rt.acpSessionID = ""
+			}
+			rt.loadingID = ""
+			rt.replayFrames = nil
+			rt.replayBytes = 0
+		}
+		if key == rt.promptRPC && pending != nil {
+			rt.promptEnded = true
+		}
 		delete(rt.pending, key)
 		rt.mu.Unlock()
 		if pending != nil {
@@ -1527,16 +1617,45 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 	}
 	var params map[string]any
 	_ = json.Unmarshal(message.Params, &params)
-	if len(message.ID) == 0 || string(message.ID) == "null" {
+	if message.Method == "$/cancel_request" || message.Method == "elicitation/create" {
+		var scope struct {
+			ID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(message.Params, &scope) == nil && len(scope.ID) > 0 && string(scope.ID) != "null" {
+			params["requestId"] = scope.ID
+		}
+	}
+	if len(message.ID) == 0 {
 		switch message.Method {
 		case "session/update":
+			rt.mu.Lock()
+			if rt.replaying {
+				rt.replayBytes += len(line)
+				if rt.replayBytes <= 32<<20 && len(rt.replayFrames) < 50000 {
+					rt.replayFrames = append(rt.replayFrames, params)
+					// Requests during load are live. Register only the association
+					// now, keeping historical state and capabilities out of it.
+					if u, _ := params["update"].(map[string]any); u["sessionUpdate"] == "subagent_update" {
+						rt.mu.Unlock()
+						rt.handleSubagentUpdate(acpText(params["sessionId"]), map[string]any{"sessionId": u["sessionId"]})
+						return
+					}
+				} else {
+					rt.mu.Unlock()
+					go rt.close(errors.New("ACP history exceeds replay limit"))
+					return
+				}
+				rt.mu.Unlock()
+				return
+			}
+			rt.mu.Unlock()
 			rt.handleUpdate(params)
 		case "$/cancel_request":
 			rt.cancelInboundRequest(params)
 		case "auth/status_update":
 			rt.handleAuthStatusUpdate(params)
 		case "elicitation/complete":
-			go rt.handleElicitationComplete(params)
+			rt.handleElicitationComplete(params)
 		}
 		return
 	}
@@ -1555,10 +1674,11 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 	}
 	select {
 	case <-rt.turnDone:
-		// Never start another tool after Stop. The adapter must acknowledge
-		// the pending cancellation or the entire transport is discarded.
-		rt.mu.Unlock()
-		return
+		if rt.subagents[acpText(params["sessionId"])] == nil && message.Method != "terminal/release" && message.Method != "terminal/kill" {
+			rt.mu.Unlock()
+			go rt.answerCancelled(id, message.Method)
+			return
+		}
 	default:
 	}
 	if rt.callbackSlots != nil {
@@ -1571,6 +1691,7 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 			return
 		}
 	}
+	callback := rt.registerCallbackLocked(id, params)
 	rt.mu.Unlock()
 	go func() {
 		if rt.callbackSlots != nil {
@@ -1581,7 +1702,7 @@ func (rt *acpLiveRuntime) handleLine(line []byte) {
 				}
 			}()
 		}
-		rt.handleCallback(message.Method, id, params)
+		rt.runCallback(message.Method, id, params, callback)
 	}()
 }
 
@@ -1605,17 +1726,22 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	}
 	rt.mu.Lock()
 	run := rt.currentRunID
+	kind := acpText(update["sessionUpdate"])
+	if rt.promptEnded {
+		run = ""
+	}
 	select {
 	case <-rt.done:
 		rt.mu.Unlock()
 		return
 	case <-rt.turnDone:
-		rt.mu.Unlock()
-		return
+		if kind != "tool_call_update" {
+			rt.mu.Unlock()
+			return
+		}
 	default:
 	}
-	kind := acpText(update["sessionUpdate"])
-	if run == "" && !acpStateOnlyUpdate(kind) || kind == "user_message_chunk" || kind == "user_message" {
+	if kind == "user_message_chunk" || kind == "user_message" || run == "" && !acpStateOnlyUpdate(kind) && (rt.acpSessionID == "" || strings.HasPrefix(rt.sid, acpTaskPrefix)) {
 		rt.mu.Unlock()
 		return
 	}
@@ -1625,7 +1751,7 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	}
 	// A changed ContentChunk messageId starts a new agent message.
 	var flushed []acpTimelineEvent
-	if kind == "agent_message_chunk" {
+	if kind == "agent_message_chunk" && run != "" {
 		if id := acpText(update["messageId"]); id != "" {
 			if rt.agentMessageID != "" && id != rt.agentMessageID && rt.assistant.Len() > 0 && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
 				flushed = append(flushed, acpTimelineEvent{Type: "assistant_message", Payload: map[string]any{"messageId": rt.assistantID, "content": rt.assistant.String(), "provider": "acp"}})
@@ -1636,11 +1762,19 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 		}
 	}
 	if kind == "tool_call" || kind == "tool_call_update" {
-		update = rt.embedTerminalOutputLocked(update)
+		update = rt.mergeToolLocked("", update)
+		update = rt.embedTerminalOutputLocked("", update)
 	}
 	// Use the same timeline vocabulary for live delivery and history. Finish
 	// the current text segment before a tool so the final answer cannot repeat it.
-	effect := translateACPUpdate(update, rt.assistantID, rt.thoughtID)
+	assistant, thought := rt.assistantID, rt.thoughtID
+	if run == "" {
+		if mid := acpText(update["messageId"]); rt.backgroundID == "" || mid != rt.backgroundMessage {
+			rt.backgroundID, rt.backgroundMessage = newEventID(), mid
+		}
+		assistant, thought = rt.backgroundID, rt.backgroundID+"-thought"
+	}
+	effect := translateACPUpdate(update, assistant, thought)
 	effect.events = append(flushed, effect.events...)
 	switch kind {
 	case "plan_update":
@@ -1664,14 +1798,14 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	case "compaction_update", "compaction_summary_chunk":
 		effect.events = rt.applyCompactionLocked(kind, update)
 	}
-	if effect.rotateAssistant && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
+	if run != "" && effect.rotateAssistant && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
 		if rt.assistant.Len() > 0 {
 			effect.events = append([]acpTimelineEvent{{Type: "assistant_message", Payload: map[string]any{"messageId": rt.assistantID, "content": rt.assistant.String(), "provider": "acp"}}}, effect.events...)
 			rt.assistant.Reset()
 		}
 		rt.assistantID, rt.thoughtID = newEventID(), newEventID()
 	}
-	if effect.assistantText != "" {
+	if run != "" && effect.assistantText != "" {
 		rt.assistant.WriteString(effect.assistantText)
 		rt.thoughtID = newEventID()
 	}
@@ -1690,11 +1824,21 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 		}
 	case kind == "available_commands_update":
 		rt.state["availableCommands"] = effect.commands
+	case kind == "usage_update":
+		usage, _ := rt.state["usage"].(map[string]any)
+		if usage == nil {
+			usage = map[string]any{}
+		}
+		usage["used"], usage["size"] = update["used"], update["size"]
+		if cost, ok := update["cost"]; ok {
+			usage["cost"] = cost
+		}
+		rt.state["usage"] = usage
 	case kind == "tool_call":
 		if id := fmt.Sprint(update["toolCallId"]); id != "" {
 			rt.toolStarted[id] = rt.manager.h.store.now()
 		}
-	case kind == "tool_call_update":
+	case kind == "tool_call_update" && !rt.replaying:
 		id, status := fmt.Sprint(update["toolCallId"]), fmt.Sprint(update["status"])
 		if id != "" && (status == "completed" || status == "failed") && !rt.toolRecorded[id] && rt.userID != "" {
 			rt.toolRecorded[id] = true
@@ -1713,6 +1857,9 @@ func (rt *acpLiveRuntime) handleUpdate(params map[string]any) {
 	eventCtx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), 5*time.Second)
 	defer cancel()
 	for _, event := range effect.events {
+		if run == "" {
+			event.Payload["acpBackground"] = true
+		}
 		if event.Type == "run_status" {
 			event.Payload["runId"] = run
 		}
@@ -1759,10 +1906,36 @@ func (rt *acpLiveRuntime) call(ctx context.Context, method string, params any, o
 		return errors.New("ACP adapter closed")
 	}
 	rt.pending[id] = result
+	if method == "authenticate" && rt.loginPrompt != nil {
+		rt.loginPrompt.request = id
+	}
+	if method == "session/new" {
+		rt.newRPC = id
+	}
+	if method == "session/load" || method == "session/resume" {
+		rt.loadRPC = id
+		rt.loadingID = rt.previousSessionID
+		rt.replaying = method == "session/load"
+		rt.subagents = nil
+		if !rt.replaying {
+			rt.acpSessionID = rt.loadingID
+		}
+	}
+	if method == "session/prompt" {
+		rt.promptRPC = id
+		rt.promptEnded = false
+	}
 	rt.mu.Unlock()
 	defer func() {
 		rt.mu.Lock()
 		delete(rt.pending, id)
+		if rt.loadRPC == id {
+			rt.loadRPC, rt.loadingID, rt.acpSessionID = "", "", ""
+			rt.replaying = false
+			rt.subagents = nil
+			rt.replayFrames = nil
+			rt.replayBytes = 0
+		}
 		rt.mu.Unlock()
 	}()
 	if err := rt.writeContext(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
@@ -1793,6 +1966,11 @@ func (rt *acpLiveRuntime) call(ctx context.Context, method string, params any, o
 	case <-ctx.Done():
 		if method == "session/prompt" && rt.cancelTurn(result) {
 			return errACPStopConfirmed
+		}
+		if method != "session/prompt" && !rt.isClosed() {
+			cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer stop()
+			_ = rt.notify(cancelCtx, "$/cancel_request", map[string]any{"requestId": id})
 		}
 		return ctx.Err()
 	case <-rt.done:
@@ -1848,6 +2026,7 @@ func (rt *acpLiveRuntime) writeContext(ctx context.Context, message any) error {
 
 func (rt *acpLiveRuntime) applySessionState(response map[string]any) {
 	if modes := parseACPModes(response["modes"]); modes != nil {
+		rt.legacyModes = modes
 		rt.state["modes"] = modes
 	}
 	parsed := parseACPSessionModelState(response)
@@ -1874,6 +2053,7 @@ func (rt *acpLiveRuntime) applySessionState(response map[string]any) {
 }
 
 func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
+	rt.configRevision++
 	config := map[string]any{}
 	var modeOption map[string]any
 	for _, raw := range options {
@@ -1889,7 +2069,7 @@ func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 			}
 			config[id] = current
 		}
-		if acpText(option["category"]) == "mode" {
+		if modeOption == nil && acpText(option["category"]) == "mode" {
 			if available := flattenACPOptions(option["options"]); len(available) > 0 {
 				current := acpText(option["currentValue"])
 				if current == "" {
@@ -1912,6 +2092,8 @@ func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 	parsed := parseACPConfigOptions(options)
 	if parsed.models != nil {
 		rt.state["models"] = parsed.models
+	} else if old, _ := rt.state["models"].(map[string]any); old["configId"] != nil && old["configId"] != acpUnstableModelConfigID {
+		rt.state["models"] = map[string]any{"currentId": nil, "available": []any{}}
 	}
 	if parsed.reasoning != nil {
 		rt.state["reasoning"] = parsed.reasoning
@@ -1919,11 +2101,12 @@ func (rt *acpLiveRuntime) applyConfigOptionsLocked(options []any) {
 		delete(rt.state, "reasoning")
 	}
 	if modeOption != nil {
-		existing, _ := rt.state["modes"].(map[string]any)
-		if existing == nil || len(flattenACPOptions(existing["available"])) == 0 {
-			rt.state["modes"] = modeOption
-		} else if cur := acpText(modeOption["currentId"]); cur != "" {
-			existing["currentId"] = cur
+		rt.state["modes"] = modeOption
+	} else if old, _ := rt.state["modes"].(map[string]any); old["configId"] != nil {
+		if rt.legacyModes != nil {
+			rt.state["modes"] = rt.legacyModes
+		} else {
+			rt.state["modes"] = map[string]any{"currentId": "default", "available": []any{}}
 		}
 	}
 }
@@ -2069,6 +2252,9 @@ func (rt *acpLiveRuntime) persistSnapshot(ctx context.Context) error {
 	origin["acpProfileId"] = rt.profileID
 	origin["acpRuntimeId"] = rt.processID
 	origin["acpRuntimeState"] = state
+	if state["acpSessionId"] != nil {
+		delete(origin, "acpInitialOptions")
+	}
 	if sessionID, exists := state["acpSessionId"]; exists && !rt.projectSwitching.Load() {
 		origin["acpSessionId"] = sessionID
 	}
@@ -2091,6 +2277,11 @@ func (rt *acpLiveRuntime) restorePreferredModel(ctx context.Context) {
 	}
 	rt.mu.Lock()
 	models, _ := rt.state["models"].(map[string]any)
+	sent, _ := rt.state["initialConfig"].(map[string]any)
+	if sent["model"] != nil || sent[acpText(models["configId"])] != nil {
+		rt.mu.Unlock()
+		return
+	}
 	var current string
 	var available []acpOption
 	if models != nil {
@@ -2146,7 +2337,9 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 			modelConfigID = cid
 		}
 	}
-	if options, ok := rt.state["configOptions"].([]any); ok {
+	options, declared := rt.state["configOptions"].([]any)
+	revision := rt.configRevision
+	if declared {
 		for _, raw := range options {
 			option, _ := raw.(map[string]any)
 			if option == nil {
@@ -2157,15 +2350,15 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 				continue
 			}
 			category := acpText(option["category"])
-			if acpIsModelOption(id, category, acpText(option["name"])) {
+			if (option["type"] == nil || option["type"] == "select") && acpIsModelOption(id, category, acpText(option["name"])) {
 				if modelConfigID == "" {
 					modelConfigID = id
 				}
-				if category == "model" {
+				if id == modelConfigID && (category == "model" || option["type"] == "select") {
 					preferModelConfigOption = true
 				}
 			}
-			if modeConfigID == "" && category == "mode" {
+			if modeConfigID == "" && category == "mode" && (option["type"] == nil || option["type"] == "select") {
 				modeConfigID = id
 			}
 		}
@@ -2197,6 +2390,30 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 	if method == "" {
 		return errors.New("modeId, modelId, or configId required")
 	}
+	if method == "session/set_config_option" && declared {
+		// Older adapters may omit types and only publish some of their settings.
+		legacy, found := false, false
+		for _, raw := range options {
+			opt, _ := raw.(map[string]any)
+			legacy = legacy || opt["type"] == nil
+			if opt["id"] != params["configId"] {
+				continue
+			}
+			found = true
+			if opt["type"] != nil && !acpValidConfigValue(opt, params["value"]) {
+				return errors.New("invalid value for ACP config option")
+			}
+			if opt["category"] == "mode" {
+				if err := rt.checkApprovalModePatch(ctx, map[string]any{"modeId": params["value"]}); err != nil {
+					return err
+				}
+			}
+			break
+		}
+		if !found && !legacy {
+			return errors.New("ACP config option no longer available")
+		}
+	}
 	var result map[string]any
 	if err := rt.call(ctx, method, params, &result); err != nil {
 		if !acpMethodRejected(err) {
@@ -2225,48 +2442,69 @@ func (rt *acpLiveRuntime) applyPatchLocked(ctx context.Context, patch map[string
 		}
 	}
 	rt.mu.Lock()
-	if returned, ok := result["configOptions"].([]any); ok {
+	returned, complete := result["configOptions"].([]any)
+	if !complete {
+		returned, complete = result["config_options"].([]any)
+	}
+	if complete {
 		rt.applyConfigOptionsLocked(returned)
-	} else if returned, ok := result["config_options"].([]any); ok {
-		rt.applyConfigOptionsLocked(returned)
-	}
-	if mode, ok := patch["modeId"].(string); ok && mode != "" {
-		modes, _ := rt.state["modes"].(map[string]any)
-		if modes == nil {
-			modes = map[string]any{"available": []any{}}
-			rt.state["modes"] = modes
-		}
-		modes["currentId"] = mode
-	}
-	if model, ok := patch["modelId"].(string); ok && model != "" {
-		models, _ := rt.state["models"].(map[string]any)
-		if models == nil {
-			models = map[string]any{"available": []any{}}
-			rt.state["models"] = models
-		}
-		models["currentId"] = model
-	}
-	if config, ok := patch["configId"].(string); ok && config != "" {
-		options, _ := rt.state["config"].(map[string]any)
-		if options == nil {
-			options = map[string]any{}
-			rt.state["config"] = options
-		}
-		options[config] = patch["value"]
-		if val, ok := patch["value"].(string); ok && val != "" {
-			if reasoning, _ := rt.state["reasoning"].(map[string]any); reasoning != nil && acpText(reasoning["configId"]) == config {
-				reasoning["current"] = val
+	} else if revision == rt.configRevision {
+		// Some older agents acknowledge a change with {}. Keep the full list
+		// and shortcuts consistent, without overwriting an intervening update.
+		if config, ok := params["configId"].(string); ok {
+			for i, raw := range options {
+				option, _ := raw.(map[string]any)
+				if option["id"] == config {
+					next := append([]any(nil), options...)
+					changed := make(map[string]any, len(option))
+					for k, v := range option {
+						changed[k] = v
+					}
+					changed["currentValue"] = params["value"]
+					next[i] = changed
+					rt.applyConfigOptionsLocked(next)
+					break
+				}
 			}
-			if models, _ := rt.state["models"].(map[string]any); models != nil && acpText(models["configId"]) == config {
-				models["currentId"] = val
+		}
+		if mode, ok := patch["modeId"].(string); ok && mode != "" {
+			modes, _ := rt.state["modes"].(map[string]any)
+			if modes == nil {
+				modes = map[string]any{"available": []any{}}
+				rt.state["modes"] = modes
 			}
-			if modes, _ := rt.state["modes"].(map[string]any); modes != nil && acpText(modes["configId"]) == config {
-				modes["currentId"] = val
+			modes["currentId"] = mode
+		}
+		if model, ok := patch["modelId"].(string); ok && model != "" {
+			models, _ := rt.state["models"].(map[string]any)
+			if models == nil {
+				models = map[string]any{"available": []any{}}
+				rt.state["models"] = models
+			}
+			models["currentId"] = model
+		}
+		if config, ok := patch["configId"].(string); ok && config != "" {
+			options, _ := rt.state["config"].(map[string]any)
+			if options == nil {
+				options = map[string]any{}
+				rt.state["config"] = options
+			}
+			options[config] = patch["value"]
+			if val, ok := patch["value"].(string); ok && val != "" {
+				if reasoning, _ := rt.state["reasoning"].(map[string]any); reasoning != nil && acpText(reasoning["configId"]) == config {
+					reasoning["current"] = val
+				}
+				if models, _ := rt.state["models"].(map[string]any); models != nil && acpText(models["configId"]) == config {
+					models["currentId"] = val
+				}
+				if modes, _ := rt.state["modes"].(map[string]any); modes != nil && acpText(modes["configId"]) == config {
+					modes["currentId"] = val
+				}
 			}
 		}
 	}
 	if model, ok := patch["modelId"].(string); ok && strings.TrimSpace(model) != "" {
-		rt.preferredModel = strings.TrimSpace(model)
+		rt.preferredModel = acpSnapshotSelectedModel(rt.state)
 	}
 	delete(rt.state, "error")
 	if rt.state["state"] == "error" && rt.currentRunID == "" && rt.state["authRequired"] != true {
@@ -2282,7 +2520,15 @@ func (rt *acpLiveRuntime) resolveDecision(body map[string]any, permission bool) 
 		return errors.New("requestId required")
 	}
 	rt.mu.Lock()
-	pending, ok := rt.inbound[requestID]
+	key := ""
+	var pending acpInbound
+	for k, p := range rt.inbound {
+		if p.interaction == requestID {
+			key, pending = k, p
+			break
+		}
+	}
+	ok = key != ""
 	if ok && pending.method == "session/request_permission" {
 		rt.mu.Unlock()
 		return errors.New("use the shared tool approval request")
@@ -2325,17 +2571,39 @@ func (rt *acpLiveRuntime) resolveDecision(body map[string]any, permission bool) 
 			return errors.New("invalid ACP elicitation action")
 		}
 		result = map[string]any{"action": action}
-		if action == "accept" {
+		if action == "accept" && pending.mode != "url" {
+			if pending.schema != nil {
+				values, valid := body["content"].(map[string]any)
+				if !valid && body["content"] != nil {
+					rt.mu.Unlock()
+					return errors.New("form content must be an object")
+				}
+				if err := validateACPForm(pending.schema, values); err != nil {
+					rt.mu.Unlock()
+					return err
+				}
+			}
 			result.(map[string]any)["content"] = body["content"]
 		}
+		if pending.mode == "url" {
+			if action != "accept" {
+				delete(rt.urlElicitations, pending.elicitation)
+			} else {
+				rt.urlElicitations[pending.elicitation] = acpURLCard{interaction: pending.interaction, run: pending.run, accepted: true}
+			}
+		}
+	}
+	turn := rt.turnDone
+	if pending.child != "" {
+		turn = nil
 	}
 	select {
-	case <-rt.turnDone:
+	case <-turn:
 		rt.mu.Unlock()
 		return errors.New("ACP turn cancelled")
 	default:
 	}
-	delete(rt.inbound, requestID)
+	delete(rt.inbound, key)
 	rt.leases++ // a concurrent stop must join the decision write as well
 	rt.mu.Unlock()
 	defer rt.releaseLease()
@@ -2399,7 +2667,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	rt.firstUpdate = acpPhase(ctx, "prompt.first_update")
 	rt.assistant.Reset()
 	rt.assistantID, rt.thoughtID = newEventID(), newEventID()
-	rt.agentMessageID, rt.compactions, rt.toolTerminals = "", nil, nil
+	rt.agentMessageID, rt.backgroundID, rt.promptEnded = "", "", false
 	rt.state["state"] = "active"
 	delete(rt.state, "error")
 	warning, _ := rt.state["historyWarning"].(string)
@@ -2446,6 +2714,7 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 		}
 	}
 	blocks := []any{map[string]any{"type": "text", "text": content}, map[string]any{"type": "text", "text": "Zakura host rendering capabilities (platform context, not a user request):\n" + generativeUIPrompt}}
+	blocks = append(blocks, rt.attachmentBlocks(ctx)...)
 	rt.mu.Lock()
 	pendingSwitch := rt.pendingSwitch
 	rt.mu.Unlock()
@@ -2512,6 +2781,13 @@ func (rt *acpLiveRuntime) prompt(ctx context.Context, runID, content string) err
 	if strings.HasPrefix(rt.sid, acpTaskPrefix) && result["stopReason"] != "end_turn" {
 		return fmt.Errorf("ACP stopped: %v", result["stopReason"])
 	}
+	if result["stopReason"] == "max_tokens" || result["stopReason"] == "max_turn_requests" {
+		msg := "已达到本轮输出长度限制"
+		if result["stopReason"] == "max_turn_requests" {
+			msg = "已达到本轮请求次数限制"
+		}
+		_, _ = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "run_log", &runID, map[string]any{"level": "warn", "message": msg, "data": map[string]any{"source": "acp-notice", "severity": "warning"}})
+	}
 	if text != "" || strings.HasPrefix(rt.sid, acpTaskPrefix) {
 		_, err = rt.manager.h.store.AppendEvent(context.WithoutCancel(ctx), rt.tenantID, rt.agentID, rt.sid, "assistant_message", &runID, map[string]any{"messageId": messageID, "content": text, "provider": "acp", "stopReason": result["stopReason"]})
 	}
@@ -2551,7 +2827,7 @@ func (rt *acpLiveRuntime) closeWithLoginContext(login context.Context, reason er
 		isServerShutdown := reason.Error() == "server shutting down"
 		rt.mu.Lock()
 		prevState, _ := rt.state["state"].(string)
-		allowWarm = allowWarm && (prevState == "idle" || prevState == "auth_required") && rt.currentRunID == "" && len(rt.pending) == 0 && len(rt.inbound) == 0 && len(rt.terminals) == 0 && len(rt.callbackSlots) == 0
+		allowWarm = allowWarm && (prevState == "idle" || prevState == "auth_required") && rt.noWorkLocked()
 		preserveResumableOnShutdown := isServerShutdown && (prevState == "idle" || prevState == "active") && rt.acpSessionID != ""
 		rt.state["state"] = "closed"
 		rt.state["error"] = reason.Error()
@@ -2573,13 +2849,26 @@ func (rt *acpLiveRuntime) closeWithLoginContext(login context.Context, reason er
 			default:
 			}
 		}
+		abandoned := rt.inbound
 		rt.inbound = map[string]acpInbound{}
+		var disconnected []string
+		for id := range rt.subagents {
+			disconnected = append(disconnected, id)
+		}
 		terminals := rt.terminals
 		rt.terminals = map[string]*acpTerminal{}
 		rt.mu.Unlock()
 		if rt.manager.h.store != nil {
 			settle, cancel := context.WithTimeout(cleanupCtx, 3*time.Second)
 			_ = rt.manager.h.store.cancelApprovals(settle, rt.tenantID, rt.agentID, rt.sid, "")
+			for _, p := range abandoned {
+				if p.method == "elicitation/create" {
+					_, _ = rt.manager.h.store.AppendEvent(settle, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", optionalString(p.run), map[string]any{"requestId": p.interaction, "action": "cancel", "cancelled": true})
+				}
+			}
+			for _, id := range disconnected {
+				_, _ = rt.manager.h.store.AppendEvent(settle, rt.tenantID, rt.agentID, rt.sid, "acp_subagent", nil, map[string]any{"childSessionId": id, "acpBackground": true, "canCancel": false, "disconnected": true})
+			}
 			cancel()
 		}
 		if rt.detach != nil {

@@ -326,6 +326,9 @@ func (s *Service) executeTurn(ctx context.Context, live *liveRun, req TurnReques
 			execCtx, cancel = context.WithTimeout(ctx, acpTaskTimeout)
 			defer cancel()
 		}
+		if hasAttachments(req.Attachments) {
+			execCtx = context.WithValue(execCtx, acpAttachmentsKey{}, req.Attachments)
+		}
 		turnErr = s.acpRunner(execCtx, req.Tenant, req.Agent, req.Session, live.id, req.Context.render(req.Content))
 		return
 	}

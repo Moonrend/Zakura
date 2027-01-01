@@ -167,6 +167,13 @@ export async function fetchRunnerInstall(id: string): Promise<RunnerInstallBundl
   return api(`/api/runtime-nodes/${encodeURIComponent(id)}/install`, { cacheTtlMs: false, cache: "no-store", timeoutMs: 15000 });
 }
 
+/** Only this response represents an offline development node eligible for a reset. */
+export function devRunnerReissueRevision(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.body.code !== "runner_install_dev_reconnect") return null;
+  const revision = err.body.revision;
+  return typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision) ? revision : null;
+}
+
 /** Only an explicit user action may invalidate the previous device credential. */
 export function reissueRunnerInstall(id: string, revision: string): Promise<RunnerInstallBundle> {
   return api(`/api/runtime-nodes/${encodeURIComponent(id)}/install/reissue`, {
@@ -445,7 +452,7 @@ const RUNNER_ERROR_MESSAGES: Record<string, string> = {
   runtime_node_install_failed: "无法生成设备安装授权，请稍后重试。",
   runner_listener_unconfigured: "服务器未配置设备接入地址，请管理员设置 ZAKURA_RUNNER_URL 和 ZAKURA_RUNNER_CA_FILE 后重启服务器。",
   runner_install_unconfigured: "服务器未启用设备证书签发，请管理员配置 ZAKURA_RUNNER_ISSUER_FILE 和 HTTPS 的 PUBLIC_BASE_URL。",
-  runner_install_dev_reconnect: "这台设备已连接过，请用原命令重新启动本地代理，或删除后重新添加。",
+  runner_install_dev_reconnect: "这台设备已连接过，请用原命令重新启动本地代理。",
   runtime_node_bound: "这台设备上还有工作区，请先删除或迁移这些工作区。",
   runtime_node_has_computers: "还有电脑绑定在这台设备上，请先在空间设置中移除这些电脑。",
 };

@@ -52,7 +52,7 @@ type acpLoginSession struct {
 	revoked  <-chan struct{}
 	done     chan struct{}
 	urlReady chan struct{}
-	accepted chan struct{}   // only while an elicitation is awaiting user consent
+	accepted chan string     // only while an elicitation is awaiting user consent
 	view     acpDevicePublic // guarded by the registry mutex
 }
 

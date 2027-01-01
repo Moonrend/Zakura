@@ -25,7 +25,7 @@ func acpBrowserURL(raw string) bool {
 	return strings.Contains(host, ".") && !strings.HasSuffix(host, ".localhost") && net.ParseIP(host) == nil
 }
 
-func (reg *acpLoginRegistry) offerLoginLink(ctx context.Context, s *acpLoginSession, uri, code, challenge string, accepted chan struct{}) bool {
+func (reg *acpLoginRegistry) offerLoginLink(ctx context.Context, s *acpLoginSession, uri, code, challenge string, accepted chan string) bool {
 	if !acpBrowserURL(uri) {
 		return false
 	}
@@ -53,8 +53,8 @@ func (h *handler) openACPLoginChallenge(w http.ResponseWriter, r *http.Request) 
 		statusErr(w, err)
 		return
 	}
-	var body struct{ AttemptID, ChallengeID string }
-	if httpx.DecodeJSON(r, &body) != nil || body.ChallengeID == "" {
+	var body struct{ AttemptID, ChallengeID, Action string }
+	if httpx.DecodeJSON(r, &body) != nil || body.ChallengeID == "" || body.Action != "" && body.Action != "accept" && body.Action != "decline" && body.Action != "cancel" {
 		httpx.Error(w, 400, "challengeId required")
 		return
 	}
@@ -62,7 +62,13 @@ func (h *handler) openACPLoginChallenge(w http.ResponseWriter, r *http.Request) 
 	s := h.logins.items[key]
 	ok := s != nil && s.view.AttemptID == body.AttemptID && s.public().ChallengeID == body.ChallengeID && s.accepted != nil
 	if ok {
-		close(s.accepted)
+		if body.Action == "" {
+			body.Action = "accept"
+		}
+		s.accepted <- body.Action
+		if body.Action != "accept" {
+			s.view.VerificationURI = ""
+		}
 		s.accepted = nil
 		s.view.ChallengeID = ""
 	}
@@ -78,13 +84,12 @@ func (h *handler) openACPLoginChallenge(w http.ResponseWriter, r *http.Request) 
 // to the user who initiated this login, never to a shared timeline card.
 func (rt *acpLiveRuntime) elicitLoginLink(ctx context.Context, s *acpLoginSession, id json.RawMessage, params map[string]any) {
 	h := rt.manager.h
-	accepted := make(chan struct{})
+	accepted := make(chan string, 1)
 	uri, _ := params["url"].(string)
 	action := "cancel"
 	if h.logins.offerLoginLink(ctx, s, uri, "", h.store.id(), accepted) {
 		select {
-		case <-accepted:
-			action = "accept"
+		case action = <-accepted:
 		case <-ctx.Done():
 		case <-s.done:
 		}
@@ -123,6 +128,7 @@ func (rt *acpLiveRuntime) authenticateRPC(ctx context.Context, method string, s 
 }
 
 type acpLoginPrompt struct {
+	request string
 	session *acpLoginSession
 	ctx     context.Context
 	line    string

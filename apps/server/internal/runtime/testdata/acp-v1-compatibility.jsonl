@@ -1,0 +1,17 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"subagent_update","sessionId":"worker","cwd":"/workspace/src","state":{"state":"running"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"worker","update":{"sessionUpdate":"session_message","messageId":"m","senderSessionId":"acp-session-1","recipientSessionId":"worker","content":[{"type":"text","text":"hello"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"worker","update":{"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":" world"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"worker","update":{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p","content":"# Child plan"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p","content":"# Review","path":"/workspace/PLAN.md"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"tool_call","toolCallId":"t","title":"Wait for worker","status":"completed","content":[{"type":"session","sessionId":"worker"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"idle","stopReason":"end_turn"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"notice","severity":"info","title":"Background task finished"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"background-1","content":{"type":"text","text":"Worker finished"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"a","options":[{"value":"a","name":"A"}]}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session-1","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}
+{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"sessionId":"acp-session-1","mode":"form","message":"Select the number of results","requestedSchema":{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":10,"default":3}},"required":["count"]}}}
+{"jsonrpc":"2.0","id":"7","method":"elicitation/create","params":{"sessionId":"worker","mode":"form","message":"Select the sections","requestedSchema":{"type":"object","properties":{"sections":{"type":"array","items":{"type":"string","enum":["summary","details"]},"minItems":1}},"required":["sections"]}}}
+{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":7}}
+{"jsonrpc":"2.0","id":"approval","method":"elicitation/create","params":{"requestId":"auth-1","mode":"url","message":"Authorize this device","elicitationId":"link-1","url":"https://id.example.test/authorize?challenge=sample"}}
+{"jsonrpc":"2.0","method":"elicitation/complete","params":{"elicitationId":"link-1"}}
+{"jsonrpc":"2.0","method":"auth/status_update","params":{"state":"unauthenticated","accounts":[]}}

@@ -234,6 +234,7 @@ export function parseCloudAgentSessionOrigin(raw: unknown): CloudAgentSessionOri
 
 /** 用户消息附件（已上传至 Agent 工作区） */
 export type CloudAgentAttachment = {
+  id?: string;
   /** 原始文件名 */
   name: string;
   /** 工作区内路径（如 /uploads/xxx.png） */

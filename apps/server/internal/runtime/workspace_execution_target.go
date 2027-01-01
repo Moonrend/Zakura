@@ -128,5 +128,15 @@ func (h *handler) remotePinnedWorkspace(ctx context.Context, exec *resolvedExecu
 	if err != nil {
 		return nil, err
 	}
-	return &remoteWorkspace{runner: runner, spaceID: exec.spaceID, workspace: exec.workspace, validate: func(ctx context.Context) error { return h.validateWorkspaceExecution(ctx, exec) }}, nil
+	return &remoteWorkspace{runner: runner, spaceID: exec.spaceID, workspace: exec.workspace, validate: func(ctx context.Context) error { return h.validateWorkspaceExecution(ctx, exec) }, storageLimit: func(ctx context.Context) (int64, error) {
+		i, _, err := h.workspaceStore().Resolve(ctx, exec.workspace.Target)
+		if err != nil {
+			return 0, err
+		}
+		limits, err := instanceResources(i)
+		if err != nil || limits == nil {
+			return 0, err
+		}
+		return int64(limits.Storage) << 30, nil
+	}}, nil
 }

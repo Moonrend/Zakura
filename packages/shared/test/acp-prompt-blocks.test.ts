@@ -129,7 +129,7 @@ describe("planAcpPromptBlocks", () => {
     assert.equal(item.action === "inline" && item.blockType, "audio");
   });
 
-  it("普通文件恒为链接，且不标降级原因（并非降级）", () => {
+  it("只有声明 embeddedContext 才内联普通文件", () => {
     const plan = planAcpPromptBlocks({
       text: "",
       attachments: [
@@ -139,8 +139,17 @@ describe("planAcpPromptBlocks", () => {
       workspaceRoot: ROOT,
     });
     const item = plan.items[0]!;
-    assert.equal(item.action, "link");
-    assert.equal(item.action === "link" && item.reason, undefined);
+    assert.equal(item.action, "inline");
+    assert.equal(item.blockType, "resource");
+    const link = planAcpPromptBlocks({ text: "", attachments: [item.attachment], workspaceRoot: ROOT });
+    assert.equal(link.items[0]?.action, "link");
+  });
+
+  it("按整轮限制内联大小并转义资源地址", () => {
+    const plan = planAcpPromptBlocks({ text: "", workspaceRoot: ROOT, capabilities: { image: true },
+      attachments: [img({ path: "../private" }), img({ size: ACP_INLINE_ATTACHMENT_MAX_BYTES }), img({ path: "/uploads/a #b.png" })] });
+    assert.deepEqual(plan.items.map(item => item.action), ["inline", "link"]);
+    assert.equal(plan.items[1]?.uri, "file:///workspace/uploads/a%20%23b.png");
   });
 
   it("kind=image 但 mime 缺失时仍按图片处理", () => {

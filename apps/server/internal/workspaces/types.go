@@ -21,6 +21,7 @@ var (
 type Locator = protocol.Locator
 
 type Target = protocol.Target
+type Resources = protocol.Resources
 
 type Disk struct {
 	ID                 string  `json:"id"`

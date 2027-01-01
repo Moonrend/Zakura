@@ -10,9 +10,10 @@ import (
 )
 
 type Config struct {
-	Kind           string `json:"workspaceKind"`
-	Image          string `json:"workspaceImage"`
-	EnableComputer bool   `json:"enableComputer"`
+	Resources      *Resources `json:"resources,omitempty"`
+	Kind           string     `json:"workspaceKind"`
+	Image          string     `json:"workspaceImage"`
+	EnableComputer bool       `json:"enableComputer"`
 }
 
 // RegisterDisk persists an allocation intent. It is not available until the

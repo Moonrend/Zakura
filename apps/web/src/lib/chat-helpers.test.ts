@@ -327,6 +327,23 @@ test("the ACP composer bar stays hidden unless the user must sign in or retry", 
   assert.equal(acpComposerBar({ state: "idle" }, { ...opts, detail: "排队中的消息已失效，请删除后重新发送。" })?.text, "排队中的消息已失效，请删除后重新发送。");
 });
 
+test("disconnects take precedence over stale login state and clear on recovery", () => {
+  const opts = { label: "Agent" };
+  const stale = mergeAcpRuntime(null, { state: "auth_required", authRequired: true });
+  for (const error of [
+    { code: "node_offline", error: "运行设备离线" },
+    { code: "acp_start_failed", error: "启动失败", errorDetail: "runtime node agent is offline" },
+    { error: "ACP runner disconnected" },
+  ]) {
+    const offline = mergeAcpRuntime(stale, { state: "error", ...error }, { authoritative: true });
+    const bar = acpComposerBar(offline, opts);
+    assert.equal(bar?.text, "运行设备离线");
+    assert.equal(bar?.action, "devices");
+    assert.equal(bar?.needsLogin, false);
+    assert.equal(acpComposerBar(mergeAcpRuntime(offline, { state: "idle", authRequired: false }), opts), null);
+  }
+});
+
 test("a degraded ACP start keeps its MCP warning until MCP is attached", () => {
   const degraded = mergeAcpRuntime(null, { state: "idle", mcpWarning: "MCP 工具暂不可用", mcpAttached: false }, { authoritative: true });
   assert.equal(degraded.mcpWarning, "MCP 工具暂不可用");

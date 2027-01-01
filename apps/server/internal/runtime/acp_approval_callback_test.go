@@ -115,12 +115,8 @@ func TestACPPermissionNeverSubstitutesPermanentOptions(t *testing.T) {
 			rt.queueDecision(context.Background(), "session/request_permission", json.RawMessage(`73`), map[string]any{"sessionId": "acp-session-1", "options": options, "toolCall": map[string]any{"kind": tool}})
 			select {
 			case reply := <-replies:
-				if scenario == "no-single-allow" {
-					if reply["error"] == nil {
-						t.Fatal("permanent authorization substituted for absent single-use option")
-					}
-					return
-				}
+				// A valid options list may contain only persistent choices.
+				// Policy rejection must cancel without storing either choice.
 				result, _ := reply["result"].(map[string]any)
 				outcome, _ := result["outcome"].(map[string]any)
 				if scenario == "single-allow" {

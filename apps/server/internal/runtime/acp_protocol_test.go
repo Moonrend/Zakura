@@ -296,14 +296,14 @@ func TestACPUpdatesMessageIDsCompactionPlansAndUnknownKinds(t *testing.T) {
 
 	compactions := eventsOfType(all, "context_compacting", "context_compacted")
 	// A single terminal compaction_update is a complete compaction.
-	if len(compactions) != 3 {
+	if len(compactions) != 6 {
 		t.Fatalf("compaction events: %#v", compactions)
 	}
-	if compactions[0]["@type"] != "context_compacting" || compactions[1]["@type"] != "context_compacted" || compactions[1]["summary"] != "## Retained context" || compactions[1]["failed"] != false {
-		t.Fatalf("completed compaction: %#v", compactions[:2])
+	if compactions[0]["@type"] != "context_compacting" || compactions[1]["delta"] != "## Retained" || compactions[2]["delta"] != " context" || compactions[3]["@type"] != "context_compacted" || compactions[3]["summary"] != "## Retained context" || compactions[3]["failed"] != false || compactions[4]["summary"] != "late" {
+		t.Fatalf("completed compaction: %#v", compactions[:5])
 	}
-	if compactions[2]["@type"] != "context_compacted" || compactions[2]["failed"] != true || compactions[2]["error"] != "context too large" || compactions[2]["summary"] != "" {
-		t.Fatalf("failed compaction: %#v", compactions[2])
+	if compactions[5]["@type"] != "context_compacted" || compactions[5]["failed"] != true || compactions[5]["error"] != "context too large" || compactions[5]["summary"] != "" {
+		t.Fatalf("failed compaction: %#v", compactions[5])
 	}
 
 	plans := eventsOfType(all, "acp_plan")
@@ -376,7 +376,7 @@ func TestACPCancelRequestAndUnknownMethods(t *testing.T) {
 		t.Fatalf("extension request: %#v", reply)
 	}
 
-	rt.queueDecision(context.Background(), "elicitation/create", json.RawMessage(`7`), map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Name?"})
+	rt.queueDecision(context.Background(), "elicitation/create", json.RawMessage(`7`), map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Name?", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}}})
 	rt.handleLine([]byte(`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":7}}`))
 	if reply := next(); reply["id"] != float64(7) || reply["result"].(map[string]any)["action"] != "cancel" {
 		t.Fatalf("cancelled elicitation: %#v", reply)

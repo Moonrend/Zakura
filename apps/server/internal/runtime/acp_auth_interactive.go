@@ -86,6 +86,7 @@ func acpAuthNodeOffline(err error) bool {
 	}
 	message := err.Error()
 	return strings.Contains(message, "runtime node agent is offline") ||
+		strings.HasSuffix(message, "runner disconnected") ||
 		strings.Contains(message, "Space infrastructure is not available")
 }
 

@@ -18,6 +18,7 @@ import {
   type ElicitationValues,
 } from "@/lib/mcp-elicitation";
 import { cn } from "@/lib/utils";
+import { resolveAcpElicitation } from "@/lib/acp";
 
 type Item = Extract<TimelineItem, { kind: "elicitation" }>;
 
@@ -53,7 +54,8 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
     setBusy(action);
     setError("");
     try {
-      await resolveMcpElicitation(agentId, sessionId, { requestId: item.requestId, action, ...(content ? { content } : {}) });
+      const submit = item.source === "acp" ? resolveAcpElicitation : resolveMcpElicitation;
+      await submit(agentId, sessionId, { requestId: item.requestId, action, ...(content ? { content } : {}) });
       setAnswered(action);
     } catch (err) {
       setError(elicitationAnswerError(err));
@@ -84,7 +86,7 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
       <div className="my-2 w-full space-y-2 rounded-lg border border-border/50 px-3 py-2.5 text-sm">
         {header}
         {/* Plain text, never a link: the address opens only through the button below. */}
-        <p className="font-mono text-xs break-all text-muted-foreground">
+        <p dir="ltr" className="font-mono text-xs break-all text-muted-foreground">
           {view.before}
           <span className="font-medium text-foreground">{view.host}</span>
           {view.after}
@@ -103,7 +105,7 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
             size="compact"
             variant="primary"
             leadingIcon={ExternalLink}
-            disabled={!view.valid || Boolean(busy)}
+            disabled={!view.valid || !agentId || !sessionId || Boolean(busy)}
             loading={busy === "accept"}
             onClick={() => {
               // Opened only on this click, without giving the page a handle back.
@@ -151,7 +153,16 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
                 {f.title}
                 {f.required ? " *" : ""}
               </label>
-              {f.options ? (
+              {f.type === "array" ? (
+                <div className="flex flex-wrap gap-3">{f.options?.map(o => {
+                  const value = values[f.id];
+                  const current = Array.isArray(value) ? value : [];
+                  return <label key={o.value} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={current.includes(o.value)} onChange={e => {
+                    const next = e.target.checked ? [...current, o.value] : current.filter(v => v !== o.value);
+                    setValues(prev => ({ ...prev, [f.id]: next }));
+                  }} />{o.label}</label>;
+                })}</div>
+              ) : f.options ? (
                 <Select
                   size="compact"
                   value={typeof values[f.id] === "string" ? (values[f.id] as string) : ""}
@@ -169,6 +180,7 @@ export function McpElicitationCard({ item, agentId, sessionId }: { item: Item; a
                   id={`${item.requestId}-${f.id}`}
                   size="compact"
                   type={f.type === "string" ? (f.format === "email" ? "email" : "text") : "number"}
+                  step={f.type === "number" ? "any" : undefined}
                   className="max-w-72"
                   aria-invalid={errors[f.id] ? true : undefined}
                   value={typeof values[f.id] === "string" ? (values[f.id] as string) : ""}

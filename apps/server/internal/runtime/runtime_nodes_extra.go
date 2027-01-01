@@ -261,17 +261,23 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	var revision string
 	token := h.installCredential(r.Context(), chi.URLParam(r, "id"))
-	if _, dev := h.devRunnerControlURL(); token == "" && dev {
-		rotated, err := h.rotateDevRunnerToken(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
-		if errors.Is(err, errDevRunnerConnected) {
-			installFailure(w, http.StatusConflict, codeRunnerDevReconnect, "这台设备已连接过，请用原命令重新启动本地代理，或删除后重新添加")
+	if _, dev := h.devRunnerControlURL(); dev {
+		s, ok := h.installSnapshot(w, r)
+		if !ok {
 			return
 		}
-		if err != nil {
-			installFailure(w, http.StatusConflict, "runner_install_changed", "device or installation changed; reload installation information")
+		sum := sha256.Sum256([]byte(token))
+		if token == "" || hex.EncodeToString(sum[:]) != s.TokenHash {
+			if s.mayHaveManualInstall() {
+				httpx.JSON(w, http.StatusConflict, map[string]string{
+					"code": codeRunnerDevReconnect, "revision": h.installRevision(principal(r), s),
+					"error": "请用原命令重新启动本地代理，或确认生成新命令。",
+				})
+				return
+			}
+			h.issueDevRunnerInstall(w, r, node, s, false)
 			return
 		}
-		token = rotated
 	}
 	if token == "" {
 		s, ok := h.installSnapshot(w, r)
@@ -283,9 +289,26 @@ func (h *handler) runtimeInstallInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	h.writeRunnerInstallInfo(w, r, node, token, revision)
 }
+
+func (h *handler) issueDevRunnerInstall(w http.ResponseWriter, r *http.Request, node map[string]any, s runnerInstallSnapshot, confirmed bool) {
+	token, err := h.rotateDevRunnerToken(r.Context(), s, confirmed)
+	if errors.Is(err, ErrConflict) {
+		installChanged(w)
+		return
+	}
+	if err != nil {
+		httpx.Error(w, http.StatusInternalServerError, "cannot prepare local device installation")
+		return
+	}
+	h.writeRunnerInstallInfo(w, r, node, token, "")
+}
+
 func (h *handler) writeRunnerInstallInfo(w http.ResponseWriter, r *http.Request, node map[string]any, token, revision string) {
 	loginServer, tsAvailable := h.runnerTailscaleMeta(r.Context(), principal(r).TenantID)
 	install := h.runnerInstallPackage(node, token, "")
+	if install["mode"] == "dev" {
+		tsAvailable = false
+	}
 	installTailscale := any(nil)
 	if tsAvailable {
 		installTailscale = h.runnerInstallPackage(node, token, loginServer)

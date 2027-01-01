@@ -29,6 +29,8 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	containers := map[string]computerContainer{}
 	receipts := map[string]computerContainer{}
 	imageID := "sha256:before"
+	used := int64(2 << 30)
+	updates := 0
 	creates := 0
 	loseAttach := true
 	h := builtinToolHarness(t, d, "rnr_instance_lifecycle", func(method string, p map[string]any) (any, error) {
@@ -49,6 +51,17 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 			return map[string]any{"version": 1, "incarnation": "incarnation"}, nil
 		case "workspace.disk.allocate":
 			return map[string]any{"disk": p, "usedBytes": 0}, nil
+		case "workspace.disk.usage":
+			return map[string]any{"disk": p, "usedBytes": used}, nil
+		case "workspace.resources.validate":
+			return p, nil
+		case "docker.resources":
+			b, err := binding()
+			if err != nil || containers[b.Target.InstanceID].DockerID != p["id"] {
+				return nil, errors.New("wrong resize target")
+			}
+			updates++
+			return p, nil
 		case "workspace.attach":
 			if loseAttach {
 				loseAttach = false
@@ -85,6 +98,12 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 				return nil, errors.New("unbound create operation")
 			}
 			creates++
+			if creates >= 2 {
+				limits, ok := p["resources"].(map[string]any)
+				if !ok || limits["storageGiB"] != float64(map[int]int{2: 5, 3: 10}[creates]) {
+					return nil, fmt.Errorf("wrong creation limits: %v", limits)
+				}
+			}
 			c := workspaceReceiptFixture(p, fmt.Sprintf("docker-%d", creates))
 			c.ImageID = imageID
 			receipts[c.Labels["zakura.create-operation"]] = c
@@ -182,7 +201,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatalf("reused unreleased disk: %d %s", w.Code, w.Body)
 	}
 	secondDisk := allocate()
-	if w := call(http.MethodPut, "/computer/config", fmt.Sprintf(`{"diskId":%q}`, secondDisk)); w.Code != 200 {
+	if w := call(http.MethodPut, "/computer/config", fmt.Sprintf(`{"diskId":%q,"resources":{"cpuMillis":1000,"memoryMiB":2048,"storageGiB":5}}`, secondDisk)); w.Code != 200 {
 		t.Fatalf("rebuild config: %d %s", w.Code, w.Body)
 	}
 	if w := call(http.MethodPost, "/computer/start", `{}`); w.Code != 200 {
@@ -192,6 +211,44 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	if err != nil || second.InstanceID == first.InstanceID || second.Generation <= first.Generation || second.DiskID != secondDisk {
 		t.Fatalf("replacement: %+v %v", second, err)
 	}
+	resize := func(instance string, storage, status int) {
+		t.Helper()
+		w := call(http.MethodPut, "/computer/resources", fmt.Sprintf(`{"expectedInstanceId":%q,"resources":{"cpuMillis":1500,"memoryMiB":3072,"storageGiB":%d}}`, instance, storage))
+		if w.Code != status {
+			t.Fatalf("resize: %d %s", w.Code, w.Body)
+		}
+	}
+	resize(first.InstanceID, 5, 409)
+	resize(second.InstanceID, 1, 409)
+	if _, err = d.DB.Exec(`UPDATE runtime_nodes SET is_shared=TRUE WHERE id='node'`); err != nil {
+		t.Fatal(err)
+	}
+	resize(second.InstanceID, 0, 409)
+	resize(second.InstanceID, 100, 409)
+	if _, err = d.DB.Exec(`UPDATE runtime_nodes SET is_shared=FALSE WHERE id='node'`); err != nil {
+		t.Fatal(err)
+	}
+	resize(second.InstanceID, 20, 200)
+	resize(second.InstanceID, 10, 200)
+	mu.Lock()
+	used = 11 << 30
+	mu.Unlock()
+	h.sampleWorkspaceStorage(ctx)
+	stopped, err := h.store.GetSpace(ctx, "tenant", space.ID)
+	if err != nil || stopped.WorkspaceStatus != "stopped" {
+		t.Fatalf("storage monitor failed to stop workspace: %s %v", stopped.WorkspaceStatus, err)
+	}
+	if w := call(http.MethodPost, "/computer/start", `{}`); w.Code == 200 || !strings.Contains(w.Body.String(), "数据盘用量超过限制") {
+		t.Fatalf("over quota start: %d %s", w.Code, w.Body)
+	}
+	resize(second.InstanceID, 20, 200)
+	if w := call(http.MethodPost, "/computer/start", `{}`); w.Code != 200 {
+		t.Fatalf("expanded start: %d %s", w.Code, w.Body)
+	}
+	mu.Lock()
+	used = 2 << 30
+	mu.Unlock()
+	resize(second.InstanceID, 10, 200)
 	var count int
 	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM workspace_create_operations WHERE space_id=? AND identity_version=2`, space.ID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("creation intents lost: %d %v", count, err)
@@ -200,7 +257,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatalf("old metadata overwritten: %d %v", count, err)
 	}
 	mu.Lock()
-	if creates != 2 || len(containers) != 2 {
+	if creates != 2 || len(containers) != 2 || updates != 4 {
 		mu.Unlock()
 		t.Fatalf("old container interfered: %d %d", creates, len(containers))
 	}

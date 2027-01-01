@@ -56,6 +56,11 @@ func (h *handler) serverComputerState(ctx context.Context, tenant, spaceID strin
 			return nil, err
 		}
 		state["workspaceInstance"], state["workspaceDisk"] = instance, disk
+		limits, err := instanceResources(instance)
+		if err != nil {
+			return nil, err
+		}
+		state["resources"] = limits
 	}
 	cleanups, err := h.workspaceStore().Cleanups(ctx, tenant, spaceID)
 	if err != nil {
@@ -360,6 +365,7 @@ func (h *handler) startSpaceWorkspaceWithLease(ctx context.Context, lease *works
 	}
 	var remote *remoteWorkspace
 	var mount workspaceMount
+	var limits *protocol.Resources
 	if space.CurrentWorkspaceInstanceID != nil {
 		remote, err = lease.remoteWorkspace(ctx)
 		if err != nil {
@@ -368,6 +374,19 @@ func (h *handler) startSpaceWorkspaceWithLease(ctx context.Context, lease *works
 		mount, err = remote.mount(ctx)
 		if err != nil {
 			return workspaceRunnerError{err}
+		}
+		instance, disk, e := h.workspaceStore().Resolve(ctx, remote.workspace.Target)
+		if e != nil {
+			return e
+		}
+		limits, e = instanceResources(instance)
+		if e != nil {
+			return e
+		}
+		if limits != nil {
+			if e = h.checkResources(ctx, runner, disk, *limits); e != nil {
+				return workspaceRunnerError{e}
+			}
 		}
 	} else {
 		var mkdir struct {
@@ -434,12 +453,16 @@ func (h *handler) startSpaceWorkspaceWithLease(ctx context.Context, lease *works
 				return err
 			}
 			lease.retained = true
-			if err = call(ctx, "docker.create", map[string]any{
+			params := map[string]any{
 				"name": op.Name, "image": image, "operation": op.wire(),
 				"env":     map[string]string{"ZAKURA_SPACE_ID": space.ID, "ZAKURA_ENABLE_COMPUTER": display, "ZAKURA_ENABLE_BROWSER": display},
 				"labels":  op.labels(),
 				"volumes": []workspaceMount{mount}, "ports": []any{}, "workingDir": "/workspace", "restart": "unless-stopped",
-			}, nil); err != nil {
+			}
+			if limits != nil {
+				params["resources"] = limits
+			}
+			if err = call(ctx, "docker.create", params, nil); err != nil {
 				return lease.uncertain(err)
 			}
 		}

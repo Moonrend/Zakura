@@ -24,6 +24,8 @@ func (h *handler) reconnectACPRuntime(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, httpx.ErrResourceScope) {
 			httpx.Error(w, http.StatusNotFound, "resource not found")
+		} else if acpAuthNodeOffline(err) {
+			writeACPStartError(w, err)
 		} else {
 			httpx.Error(w, http.StatusConflict, err.Error())
 		}
@@ -53,6 +55,9 @@ func (h *handler) reconnectACP(ctx context.Context, p httpx.Principal, agent, si
 	}
 	if sess.Kind != "acp" || sess.ActiveRunID != nil {
 		return nil, errors.New("ACP reconnection requires an idle ACP session")
+	}
+	if err := h.checkACPNode(ctx, p.TenantID, agent, sid); err != nil {
+		return nil, err
 	}
 	a, err := h.store.GetAgent(ctx, p.TenantID, agent)
 	if err != nil {

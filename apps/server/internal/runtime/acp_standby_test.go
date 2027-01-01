@@ -405,6 +405,25 @@ func TestACPStandbyEndpointAndDraftAdoption(t *testing.T) {
 	}
 }
 
+func TestACPStandbyFirstViewWhileOffline(t *testing.T) {
+	r := newStandbyRig(t, &fakeACPAdapter{})
+	runner, err := r.h.hub.get("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.close(errors.New("runner disconnected"))
+	r.setDefault(t, "codex", nil)
+	router := chi.NewRouter()
+	r.h.registerACP(router)
+	req := httptest.NewRequest(http.MethodPost, "/agents/"+r.agent.ID+"/acp/standby", strings.NewReader(`{"project":"fresh"}`))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req.WithContext(httpx.WithPrincipal(req.Context(), acpMCPUser(t, r.h))))
+	var view map[string]any
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view["state"] != "unavailable" || view["reason"] != "node_offline" {
+		t.Fatalf("first standby view: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestACPStandbyViewCanManageCapacityAndNoLockWait(t *testing.T) {
 	r := newStandbyRig(t, &fakeACPAdapter{})
 	alice := acpMCPUser(t, r.h)

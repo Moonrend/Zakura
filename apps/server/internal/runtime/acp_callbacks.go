@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 const acpCallbackFileLimit = 1 << 20
 
 type acpTerminal struct {
+	child           string
 	mu              sync.Mutex
 	id, closeMethod string
 	job             bool
@@ -53,7 +55,20 @@ func (rt *acpLiveRuntime) validSession(params map[string]any) bool {
 }
 
 func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, params map[string]any) {
-	ctx := rt.manager.h.deps.RunContext()
+	rt.mu.Lock()
+	entry := rt.registerCallbackLocked(id, params)
+	rt.mu.Unlock()
+	rt.runCallback(method, id, params, entry)
+}
+
+func (rt *acpLiveRuntime) runCallback(method string, id json.RawMessage, params map[string]any, entry *acpCallbackCancel) {
+	if entry == nil {
+		_ = rt.respond(id, nil, &map[string]any{"code": -32600, "message": "duplicate ACP request id"})
+		return
+	}
+	key := rpcIDDisplay(id)
+	defer rt.finishCallback(key, entry)
+	ctx := entry.ctx
 	var cancel context.CancelFunc
 	if method == "terminal/wait_for_exit" || method == "session/request_permission" || method == "fs/read_text_file" || method == "fs/write_text_file" || method == "terminal/create" || method == "elicitation/create" {
 		ctx, cancel = context.WithCancel(ctx)
@@ -66,10 +81,11 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		_ = rt.respond(id, nil, &map[string]any{"code": -32601, "message": "Method not supported by Zakura ACP client"})
 		return
 	}
-	key := rpcIDDisplay(id)
-	defer rt.trackCallback(key, cancel)()
 	rt.mu.Lock()
-	sessionID, turnDone := rt.acpSessionID, rt.turnDone
+	sessionID, turnDone := rt.acpSessionID, entry.turn
+	if method == "terminal/release" || method == "terminal/kill" {
+		turnDone = nil
+	}
 	rt.mu.Unlock()
 	cancelled := ctx.Done()
 	go func() {
@@ -84,10 +100,18 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 	rt.mu.Lock()
 	requested, _ := params["sessionId"].(string)
 	login := rt.loginPrompt
-	known := requested != "" && (sessionID == "" || requested == sessionID || rt.subagents[requested] != nil)
+	known := requested != "" && (requested == sessionID || requested == rt.loadingID || entry.child != "" && rt.subagents[entry.child] != nil)
+	scope, _ := params["requestId"].(json.RawMessage)
+	var request string
+	matched := len(scope) > 0 && json.Unmarshal(scope, &request) == nil && request != "" && rt.pending[request] != nil
+	loginMatch := login != nil && matched && request == login.request
 	rt.mu.Unlock()
+	if ctx.Err() != nil {
+		rt.answerCancelled(id, method)
+		return
+	}
 	if method == "elicitation/create" && login != nil {
-		if params["mode"] != "url" || requested != "" && requested != sessionID {
+		if params["mode"] != "url" || requested != "" || !loginMatch || acpText(params["elicitationId"]) == "" {
 			_ = rt.respond(id, map[string]any{"action": "cancel"}, nil)
 			return
 		}
@@ -95,12 +119,16 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		rt.elicitLoginLink(ctx, login.session, id, params)
 		return
 	}
-	if !known {
+	if !known && !(method == "elicitation/create" && matched && requested == "") || method == "elicitation/create" && requested != "" && len(scope) > 0 {
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP sessionId mismatch"})
 		return
 	}
 	var actorErr error
 	ctx, actorErr = rt.approvalContext(ctx)
+	if ctx.Err() != nil {
+		rt.answerCancelled(id, method)
+		return
+	}
 	if actorErr != nil {
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": actorErr.Error()})
 		return
@@ -112,6 +140,10 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 		}
 	}
 	if method == "session/request_permission" || method == "elicitation/create" {
+		if method == "elicitation/create" && (params["mode"] == nil || params["mode"] == "form" && params["requestedSchema"] == nil) {
+			_ = rt.respond(id, map[string]any{"action": "decline"}, nil)
+			return
+		}
 		rt.queueDecision(ctx, method, id, params)
 		return
 	}
@@ -120,7 +152,7 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 	switch method {
 	case "fs/read_text_file", "fs/write_text_file":
 		var target string
-		target, err = rt.acpCallbackPath(builtinStringArg(params, "path"))
+		target, err = rt.sessionPath(requested, builtinStringArg(params, "path"))
 		if err != nil {
 			break
 		}
@@ -128,9 +160,7 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 			err = errors.New("ACP Space workspace unavailable")
 			break
 		}
-		if strings.HasPrefix(rt.sid, acpTaskPrefix) {
-			params["path"] = target
-		}
+		params["path"] = target
 		// Deliberately do not use remoteWorkspace(ctx,agent) or pinnedExecution:
 		// callbacks always use the server workspace captured at adapter launch.
 		remote := rt.workspaceRemote()
@@ -142,6 +172,9 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 				break
 			}
 			var data []byte
+			if _, err = rt.sessionPath(requested, target); err != nil {
+				break
+			}
 			data, _, err = remote.read(ctx, target, acpCallbackFileLimit+1)
 			if err == nil && len(data) > acpCallbackFileLimit {
 				err = errors.New("ACP file exceeds text limit")
@@ -175,19 +208,16 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 			if _, err = rt.approvalContext(ctx); err != nil {
 				break
 			}
+			if _, err = rt.sessionPath(requested, target); err != nil {
+				break
+			}
 			_, err = remote.write(ctx, target, []byte(content))
 			result = map[string]any{}
 		}
 	case "terminal/create":
-		if strings.HasPrefix(rt.sid, acpTaskPrefix) {
-			cwd := builtinStringArg(params, "cwd")
-			if cwd == "" {
-				cwd = rt.workingDir
-			}
-			params["cwd"], err = rt.acpCallbackPath(cwd)
-			if err != nil {
-				break
-			}
+		params["cwd"], err = rt.sessionPath(requested, builtinStringArg(params, "cwd"))
+		if err != nil {
+			break
 		}
 		if err = rt.approveCallback(ctx, method, id, params); err != nil {
 			break
@@ -208,6 +238,8 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 			_ = rt.respond(id, nil, &map[string]any{"code": -32800, "message": "Request cancelled"})
 		case errors.Is(err, errACPUnknownTerminal):
 			_ = rt.respond(id, nil, &map[string]any{"code": -32002, "message": "Resource not found", "data": map[string]any{"terminalId": builtinStringArg(params, "terminalId")}})
+		case method == "fs/read_text_file" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrNotFound) || strings.Contains(strings.ToLower(err.Error()), "no such file or directory") || strings.Contains(strings.ToLower(err.Error()), "file not found")):
+			_ = rt.respond(id, nil, &map[string]any{"code": -32002, "message": "File not found", "data": map[string]any{"path": params["path"]}})
 		default:
 			_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": err.Error()})
 		}
@@ -264,13 +296,41 @@ func (rt *acpLiveRuntime) queueDecision(ctx context.Context, method string, id j
 		return
 	default:
 	}
-	rt.inbound[requestID] = acpInbound{method: method, id: append(json.RawMessage(nil), id...), options: options}
-	run := rt.currentRunID
+	schema, _ := params["requestedSchema"].(map[string]any)
+	mode := acpText(params["mode"])
+	_, safe := mcpSafeElicitationURL(acpText(params["url"]))
+	if mode == "url" && (!safe || acpText(params["elicitationId"]) == "") || mode == "form" && !mcpValidFormSchema(schema) || mode != "form" && mode != "url" {
+		rt.mu.Unlock()
+		_ = rt.respond(id, map[string]any{"action": "decline"}, nil)
+		return
+	}
+	child, run := rt.requestOwnerLocked(params)
+	interaction := newEventID()
+	if mode == "url" {
+		uid := acpText(params["elicitationId"])
+		if rt.urlElicitations == nil {
+			rt.urlElicitations = map[string]acpURLCard{}
+		}
+		if _, duplicate := rt.urlElicitations[uid]; duplicate || len(rt.urlElicitations) >= 128 {
+			rt.mu.Unlock()
+			_ = rt.respond(id, map[string]any{"action": "decline"}, nil)
+			return
+		}
+		rt.urlElicitations[uid] = acpURLCard{interaction: interaction, run: run}
+	}
+	rt.inbound[requestID] = acpInbound{method: method, id: append(json.RawMessage(nil), id...), options: options, interaction: interaction, run: run, child: child, schema: schema, mode: mode, elicitation: acpText(params["elicitationId"])}
 	rt.mu.Unlock()
-	params["requestId"] = requestID
+	params["requestId"] = interaction
+	params["source"] = "acp"
+	if mode != "url" {
+		delete(params, "url")
+	}
+	params["requester"] = rt.profileID
+	if child != "" {
+		params["childSessionId"] = child
+	}
 	event := "permission_request"
 	if method == "elicitation/create" {
-		rt.rememberURLElicitation(requestID, params)
 		event = "elicitation_request"
 		if fields := acpElicitationFields(params); len(fields) > 0 {
 			params["fields"] = fields
@@ -279,7 +339,14 @@ func (rt *acpLiveRuntime) queueDecision(ctx context.Context, method string, id j
 	if _, err := rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, event, optionalString(run), params); err != nil {
 		rt.mu.Lock()
 		delete(rt.inbound, requestID)
+		if mode == "url" {
+			delete(rt.urlElicitations, acpText(params["elicitationId"]))
+		}
 		rt.mu.Unlock()
+		if ctx.Err() != nil {
+			rt.answerCancelled(id, method)
+			return
+		}
 		_ = rt.respond(id, nil, &map[string]any{"code": -32603, "message": "ACP request could not be persisted"})
 	}
 }
@@ -328,11 +395,7 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 	if command == "" || strings.ContainsRune(command, 0) {
 		return nil, errors.New("ACP terminal command required")
 	}
-	cwd := builtinStringArg(params, "cwd")
-	if cwd == "" {
-		cwd = rt.workingDir
-	}
-	cwd, err := rt.acpCallbackPath(cwd)
+	cwd, err := rt.sessionPath(acpText(params["sessionId"]), builtinStringArg(params, "cwd"))
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +452,9 @@ func (rt *acpLiveRuntime) createTerminal(ctx context.Context, params map[string]
 		return nil, errors.New("runner returned no ACP terminal id")
 	}
 	terminal := &acpTerminal{id: started.ID, closeMethod: closeMethod, job: method == "host.exec.start", limit: limit, done: make(chan struct{}), program: argv[0]}
+	rt.mu.Lock()
+	terminal.child, _ = rt.requestOwnerLocked(params)
+	rt.mu.Unlock()
 	if !terminal.job {
 		terminal.detach = rt.runner.onStream(started.ID, func(channel string, data []byte) {
 			terminal.mu.Lock()
@@ -478,8 +544,9 @@ func (rt *acpLiveRuntime) terminalCallback(ctx context.Context, method string, p
 	id := builtinStringArg(params, "terminalId")
 	rt.mu.Lock()
 	terminal := rt.terminals[id]
+	child, _ := rt.requestOwnerLocked(params)
 	rt.mu.Unlock()
-	if terminal == nil {
+	if terminal == nil || terminal.child != child {
 		return nil, errACPUnknownTerminal
 	}
 	if method == "terminal/kill" || method == "terminal/release" {
@@ -488,6 +555,7 @@ func (rt *acpLiveRuntime) terminalCallback(ctx context.Context, method string, p
 		}
 		if method == "terminal/release" {
 			rt.mu.Lock()
+			rt.retainTerminalLocked(terminal)
 			delete(rt.terminals, id)
 			rt.mu.Unlock()
 			if terminal.detach != nil {

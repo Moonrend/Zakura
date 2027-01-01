@@ -85,6 +85,11 @@ func (rt *acpLiveRuntime) quietLocked() bool {
 }
 
 func (rt *acpLiveRuntime) noWorkLocked() bool {
+	for _, child := range rt.subagents {
+		if child.active() {
+			return false
+		}
+	}
 	return rt.currentRunID == "" && len(rt.pending) == 0 && len(rt.inbound) == 0 && len(rt.terminals) == 0 && len(rt.callbackSlots) == 0
 }
 
@@ -128,9 +133,11 @@ func (m *acpRuntimeManager) closeAndForget(rt *acpLiveRuntime, reason error) {
 }
 
 func (rt *acpLiveRuntime) streamEnded(channel string) {
-	reason := errors.New("ACP runner disconnected")
+	reason := errors.New("ACP adapter stream failed")
 	if channel == "exit" {
 		reason = errors.New("ACP adapter exited")
+	} else if !rt.runner.online() {
+		reason = errors.New("ACP runner disconnected")
 	}
 	if tail := rt.stderr.summary(); tail != "" && !rt.retiring.Load() {
 		slog.Warn("ACP stream ended", "session", rt.sid, "profile", rt.profileID, "reason", reason, "stderr", tail)

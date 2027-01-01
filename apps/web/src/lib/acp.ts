@@ -165,7 +165,7 @@ export async function closeAcpRuntime(agentId: string, sessionId: string) {
  * resend: the same id (same user, agent and profile, within 10 minutes)
  * returns the same session instead of a second one.
  */
-export async function prepareAcpDraft(agentId: string, profileId: string, project?: string | null, requestId?: string) {
+export async function prepareAcpDraft(agentId: string, profileId: string, project?: string | null, requestId?: string, setup?: { additionalProjects?: string[]; initialOptions?: Record<string, unknown> }) {
   return api<{
     session: import("./cloud-agent").CloudSession;
     runtime: AcpRuntimeStatus;
@@ -174,7 +174,7 @@ export async function prepareAcpDraft(agentId: string, profileId: string, projec
   }>(`/api/agents/${agentId}/acp/draft`, {
     timeoutMs: 30000,
     method: "POST",
-    json: { profileId, ...(project !== undefined ? { project } : {}), ...(requestId ? { requestId } : {}) },
+    json: { profileId, ...(project !== undefined ? { project } : {}), ...(requestId ? { requestId } : {}), ...setup },
   });
 }
 
@@ -192,7 +192,7 @@ export async function resolveAcpPermission(
 export async function resolveAcpElicitation(
   agentId: string,
   sessionId: string,
-  body: { requestId: string; cancelled?: boolean; content?: unknown },
+  body: { requestId: string; action?: "accept" | "decline" | "cancel"; cancelled?: boolean; content?: unknown },
 ) {
   return api(`/api/agents/${agentId}/sessions/${sessionId}/acp/elicitation`, {
     method: "POST",
@@ -233,9 +233,9 @@ export function startAcpLogin(agentId: string, sessionId: string, methodId: stri
   });
 }
 
-export function acceptAcpLoginLink(agentId: string, sessionId: string, attemptId: string, challengeId: string) {
+export function acceptAcpLoginLink(agentId: string, sessionId: string, attemptId: string, challengeId: string, action: "accept" | "decline" = "accept") {
   return api<void>(`${acpSessionPath(agentId, sessionId)}/login/open`, {
-    method: "POST", json: { attemptId, challengeId }, timeoutMs: 10_000,
+    method: "POST", json: { attemptId, challengeId, action }, timeoutMs: 10_000,
   });
 }
 

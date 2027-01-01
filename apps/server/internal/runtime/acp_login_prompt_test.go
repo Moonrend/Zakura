@@ -20,7 +20,7 @@ func TestACPLoginURLElicitationBeforeSession(t *testing.T) {
 			send(acpInitializeReply(rpc, map[string]any{"authMethods": []any{map[string]any{"id": "other-sso", "name": "Example SSO"}}}))
 		case "authenticate":
 			authID = rpc["id"]
-			send(map[string]any{"jsonrpc": "2.0", "id": "approval", "method": "elicitation/create", "params": map[string]any{"mode": "url", "url": uri, "message": "Sign in", "elicitationId": "first"}})
+			send(map[string]any{"jsonrpc": "2.0", "id": "approval", "method": "elicitation/create", "params": map[string]any{"requestId": authID, "mode": "url", "url": uri, "message": "Sign in", "elicitationId": "first"}})
 		case nil:
 			if rpc["id"] != "approval" {
 				return false

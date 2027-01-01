@@ -13,9 +13,9 @@ import (
 )
 
 var defaultAllowedWorkspaceImages = map[string]bool{
-	serverComputerImage:                          true,
-	"sunwuyuan/zakura-workspace:latest":          true,
-	"ghcr.io/moonrend/zakura-workspace:latest":   true,
+	serverComputerImage:                            true,
+	"sunwuyuan/zakura-workspace:latest":            true,
+	"ghcr.io/moonrend/zakura-workspace:latest":     true,
 	"ghcr.io/moonrend/zakura-workspace-dev:latest": true,
 }
 
@@ -187,7 +187,23 @@ func (h *handler) configureWorkspaceInstance(w http.ResponseWriter, r *http.Requ
 		}
 		image = candidate
 	}
-	config := workspaces.Config{Kind: "container", Image: image, EnableComputer: in.EnableComputer}
+	if in.Resources == nil {
+		var shared bool
+		if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT is_shared FROM runtime_nodes WHERE id=?`), disk.NodeID).Scan(&shared); err != nil {
+			workspaceStatusError(w, err)
+			return
+		}
+		if shared {
+			in.Resources = &protocol.Resources{CPU: 2000, Memory: 4096, Storage: 20}
+		}
+	}
+	if in.Resources != nil {
+		if err := h.checkResources(ctx, runner, disk, *in.Resources); err != nil {
+			httpx.Error(w, 409, err.Error())
+			return
+		}
+	}
+	config := workspaces.Config{Kind: "container", Image: image, EnableComputer: in.EnableComputer, Resources: in.Resources}
 	in.RuntimeNodeID, in.WorkspaceKind, in.WorkspaceImage = &disk.NodeID, config.Kind, &image
 	lease, err := h.acquireSpaceWorkspace(ctx, space.TenantID, space.ID, "configuring", true, &in)
 	if err != nil {

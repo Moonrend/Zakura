@@ -83,7 +83,7 @@ export type ActivityStep =
       progress?: number;
       failed?: boolean;
       provider?: "acp";
-      status?: "completed" | "failed" | "cancelled";
+      status?: string;
       error?: string;
     };
 import {
@@ -1528,7 +1528,7 @@ function CompactionStepRow({
       ? "已取消压缩"
       : step.status === "failed"
         ? "压缩失败"
-        : "已压缩上下文"
+        : step.status && step.status !== "completed" ? `上下文压缩 · ${step.status}` : "已压缩上下文"
     : failed
       ? "压缩已降级"
       : "已压缩上下文";

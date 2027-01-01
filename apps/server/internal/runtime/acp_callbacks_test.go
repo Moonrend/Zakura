@@ -60,6 +60,9 @@ func TestACPCallbacksFSAndTerminalLifecycle(t *testing.T) {
 				return nil, fmt.Errorf("callback escaped Space server: %#v", params)
 			}
 			if method == "host.fs.read" {
+				if strings.HasSuffix(fmt.Sprint(params["path"]), "/missing.txt") {
+					return nil, fmt.Errorf("no such file or directory")
+				}
 				return map[string]any{"content": content}, nil
 			}
 			if method == "host.fs.write" {
@@ -115,6 +118,10 @@ func TestACPCallbacksFSAndTerminalLifecycle(t *testing.T) {
 	rt.handleCallback("fs/read_text_file", json.RawMessage("4"), map[string]any{"sessionId": "acp-1", "path": "/workspace/../secret"})
 	if reply := <-replies; reply["error"] == nil {
 		t.Fatal("traversal accepted")
+	}
+	rt.handleCallback("fs/read_text_file", json.RawMessage("10"), map[string]any{"sessionId": "acp-1", "path": "/workspace/missing.txt"})
+	if reply := <-replies; reply["error"].(map[string]any)["code"] != float64(-32002) {
+		t.Fatal(reply)
 	}
 	created := callback(5, "terminal/create", map[string]any{"command": "printf", "args": []any{"hello"}, "outputByteLimit": 3.0})
 	id := created["terminalId"].(string)
@@ -196,8 +203,11 @@ func TestACPDecisionsValidateTypeOptionsAndFrontendElicitation(t *testing.T) {
 	if err := rt.resolveDecision(map[string]any{"requestId": "42", "optionId": "once"}, true); err == nil {
 		t.Fatal("replay accepted")
 	}
-	rt.queueDecision(context.Background(), "elicitation/create", json.RawMessage(`"form"`), map[string]any{"sessionId": "acp-session-1"})
-	if err := rt.resolveDecision(map[string]any{"requestId": "form", "cancelled": false, "content": map[string]any{"name": "Zakura"}}, false); err != nil {
+	rt.queueDecision(context.Background(), "elicitation/create", json.RawMessage(`"form"`), map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Name?", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}}})
+	rt.mu.Lock()
+	interaction := rt.inbound["form"].interaction
+	rt.mu.Unlock()
+	if err := rt.resolveDecision(map[string]any{"requestId": interaction, "cancelled": false, "content": map[string]any{"name": "Zakura"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	response = <-replies

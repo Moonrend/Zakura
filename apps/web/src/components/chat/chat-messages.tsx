@@ -38,11 +38,12 @@ import type {
 } from "@/lib/cloud-agent";
 import { AcpTaskRecords } from "./acp-task-records";
 import type { acpTasksByMessage } from "@/lib/acp-tasks";
-import { collectTurnSharedFiles, collectTurnSources } from "@/lib/cloud-agent";
+import { collectTurnSharedFiles, collectTurnSources, placeRunlessItems } from "@/lib/cloud-agent";
 import { GeneratedUIContent, type UIContinue } from "./generative-ui/content";
 import { ToolActivity, type ActivityStep } from "./tool-activity";
 import { McpElicitationCard } from "./mcp-elicitation-card";
 import { AcpSubagentRow } from "./acp-subagent-row";
+import { ChatMarkdown } from "@/components/markdown/chat-markdown";
 import { AnswerSourcesSheet, AnswerSourcesTrigger } from "./answer-sources";
 import { useMeOptional } from "@/components/me-context";
 import { AgentCharacter } from "./agent-character";
@@ -724,6 +725,11 @@ function renderRunItems(
           {it.refused ? <RefusalLine /> : null}
         </div>,
       );
+    } else if (it.kind === "session_message") {
+      if (it.text) blocks.push(<div key={it.id} className="my-1 text-sm text-muted-foreground">
+        <span className="text-xs">会话间消息</span>
+        <p className="whitespace-pre-wrap wrap-anywhere">{it.text}</p>
+      </div>);
     } else if (it.kind === "terminal") {
       blocks.push(<details key={`terminal-${it.id}`} className="my-1 w-full min-w-0 text-xs text-muted-foreground">
         <summary className="cursor-pointer">终端输出</summary>
@@ -744,7 +750,7 @@ function renderRunItems(
         </p>,
       );
     } else if (it.kind === "subagent") {
-      blocks.push(<AcpSubagentRow key={`subagent-${it.childSessionId}`} item={it} />);
+      blocks.push(<AcpSubagentRow key={`subagent-${it.childSessionId}`} item={it} agentId={opts.readOnly ? null : opts.agentId} sessionId={opts.sessionId} />);
     } else if (it.kind === "project_switch") {
       // Static row: where the conversation moved to another project directory.
       blocks.push(
@@ -755,6 +761,13 @@ function renderRunItems(
     } else if (it.kind === "refusal") {
       blocks.push(<RefusalLine key={`refusal-${it.id}`} />);
     } else if (it.kind === "plan") {
+      if (it.content !== undefined) {
+        blocks.push(<div key={`plan-${it.id}`} className="my-2 space-y-1 border-l-2 border-border pl-3">
+          <ChatMarkdown content={it.content} final fade={false} variant="compact" />
+          {it.path && <button type="button" className="break-all text-left text-xs text-muted-foreground hover:underline" onClick={() => opts.onOpenFile?.(it.path!)}>{it.path}</button>}
+        </div>);
+        continue;
+      }
       blocks.push(
         <ol
           key={`plan-${it.id}`}
@@ -787,9 +800,9 @@ function renderRunItems(
           )}
         </div>,
       );
-    } else if (it.kind === "elicitation" && it.source === "mcp") {
+    } else if (it.kind === "elicitation" && it.source) {
       blocks.push(
-        <McpElicitationCard key={`elic-${it.id}`} item={it} agentId={opts.agentId} sessionId={opts.sessionId} />,
+        <McpElicitationCard key={`elic-${it.id}`} item={it} agentId={opts.readOnly ? null : opts.agentId} sessionId={opts.sessionId} />,
       );
     } else if (it.kind === "elicitation") {
       blocks.push(
@@ -930,7 +943,7 @@ export function ChatMessages({
   readOnly?: boolean;
   /** Agent notices that arrived live in this view (history never replays them). */
   liveNoticeIds?: ReadonlySet<string>;
-  /** Run-less interactive requests, shown after the last turn. */
+  /** Background messages and interactive requests without a run. */
   trailingItems?: TimelineItem[];
   /** 正在下方 Composer 编辑的消息 id */
   editingMessageId?: string | null;
@@ -963,6 +976,16 @@ export function ChatMessages({
   const activeSources = useMemo(() => sourcesFor?.items ?? [], [sourcesFor]);
 
   if (turns.length === 0 && !trailingItems?.length) return null;
+
+  const between = placeRunlessItems(turns, trailingItems ?? []);
+  function renderBetween(index: number) {
+    const items = between[index];
+    if (!items?.length) return null;
+    return renderRunItems(items, {
+      showStatus: false, canAct, onRetry: () => {}, onOpenFile, agentId, sessionId, isBotGroup,
+      botProfiles, onPermission, onElicitation, onAskUser, onUIContinue, readOnly, liveNoticeIds,
+    });
+  }
 
   return (
     <>
@@ -1019,6 +1042,7 @@ export function ChatMessages({
               className="relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] gap-y-3 [&>*]:col-start-2 [&>[data-tool-activity]]:col-span-full"
               style={{ contentVisibility: "auto", containIntrinsicSize: "auto 200px" }}
             >
+              {renderBetween(ti)}
               {turn.message.continue ? null : (
                 <div
                   className={cn(
@@ -1127,25 +1151,9 @@ export function ChatMessages({
             </div>
           );
         })}
-        {/* Requests without a run (MCP elicitations in ACP or run-less contexts) come last. */}
-        {trailingItems?.length ? (
+        {between[turns.length]?.length ? (
           <div className="relative grid grid-cols-[minmax(0,1fr)_min(100%,45.5rem)_minmax(0,1fr)] [&>*]:col-start-2">
-            {renderRunItems(trailingItems, {
-              showStatus: false,
-              canAct,
-              onRetry: () => {},
-              onOpenFile,
-              agentId,
-              sessionId,
-              isBotGroup,
-              botProfiles,
-              onPermission,
-              onElicitation,
-              onAskUser,
-              onUIContinue,
-              readOnly,
-              liveNoticeIds,
-            })}
+            {renderBetween(turns.length)}
           </div>
         ) : null}
       </div>

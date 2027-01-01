@@ -455,7 +455,7 @@ func TestACPProtocolFeatures(t *testing.T) {
 	mu.Unlock()
 
 	// Options for a draft come from a live adapter without starting one.
-	if out, ok := m.liveOptions(ctx, "tenant", a.SpaceID, "codex", "/workspace"); !ok || out["source"] != "agent" || out["models"].(map[string]any)["currentId"] != "m2" {
+	if out, ok := m.liveOptions(ctx, "tenant", a.SpaceID, "codex", "/workspace", acpOptionsQuery{agent: a.ID}); !ok || out["source"] != "agent" || out["models"].(map[string]any)["currentId"] != "m2" {
 		t.Fatalf("options %#v", out)
 	}
 
@@ -490,6 +490,12 @@ func TestACPProtocolFeatures(t *testing.T) {
 
 	// URL elicitation completes from elicitation/complete.
 	rt.queueDecision(ctx, "elicitation/create", json.RawMessage(`"url-1"`), map[string]any{"sessionId": "child-1", "mode": "url", "elicitationId": "e-1", "url": "https://example.test/login", "message": "Sign in"})
+	rt.mu.Lock()
+	interaction := rt.inbound["url-1"].interaction
+	rt.mu.Unlock()
+	if err := rt.resolveDecision(map[string]any{"requestId": interaction, "action": "accept"}, false); err != nil {
+		t.Fatal(err)
+	}
 	rt.handleLine([]byte(`{"jsonrpc":"2.0","method":"elicitation/complete","params":{"elicitationId":"e-1"}}`))
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		events, _ = m.h.store.ListEvents(ctx, "tenant", a.ID, s.ID, 0, 500)

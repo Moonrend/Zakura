@@ -8,6 +8,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { spring } from "@/lib/springs";
 import Link from "next/link";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
+import { AcpSessionDialog } from "./acp-session-dialog";
 import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import { ComputerSelector } from "@/components/computer-selector";
 import { ComputerSessionApproval } from "@/components/computer-session-approval";
@@ -106,6 +107,7 @@ import { apiErrorCode, isSessionResourceEvent } from "@/lib/session-resources";
 import {
   ACP_START_ACTION_LABELS,
   acpAgentSettingsHref,
+  acpDeviceHref,
   classifyAcpDraftError,
   describeAcpRuntimeFailure,
   describeStandbyReason,
@@ -445,6 +447,7 @@ export function ChatApp() {
   ]);
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
   const [draftProject, setDraftProject] = useState<string | null>(null);
+  const [acpSessionPanel, setAcpSessionPanel] = useState<"remote" | "projects" | "options" | null>(null);
   const [preparingDraft, setPreparingDraft] = useState(false);
   const [acpPreparingProfileId, setAcpPreparingProfileId] = useState<string | null>(null);
   /** A failed ACP preparation, shown next to the runtime selector until retried or changed. */
@@ -545,8 +548,15 @@ export function ChatApp() {
           if (shouldReportAcpStartupError(status) && isLikelyAcpImageUpgradeError(status.error)) notifyAcpStartFailed();
           return;
         }
-      } catch {
-        if (cancelled || revision !== acpRevision.current || attempt >= 3) return;
+      } catch (error) {
+        if (cancelled || sessionIdRef.current !== sessionId || revision !== acpRevision.current) return;
+        if (apiErrorCode(error) === "node_offline") {
+          setAcpPreparingProfileId(null);
+          setAcpReconnectError(null);
+          setAcpRuntime(prev => mergeAcpRuntime(prev, { state: "error", code: "node_offline", error: "运行设备离线" }));
+          return;
+        }
+        if (attempt >= 3) return;
       }
       timer = window.setTimeout(() => void poll(attempt + 1), Math.min(15000, 1200 * 2 ** attempt));
     };
@@ -642,7 +652,10 @@ export function ChatApp() {
         }
         return true;
       } catch (error) {
-        if (current()) setAcpReconnectError(describeAcpAuthError(error));
+        if (current() && apiErrorCode(error) === "node_offline") {
+          acpRevision.current++;
+          setAcpRuntime(prev => mergeAcpRuntime(prev, { state: "error", code: "node_offline", error: "运行设备离线" }));
+        } else if (current()) setAcpReconnectError(describeAcpAuthError(error));
         return false;
       } finally {
         if (acpReconnectRef.current === entry) {
@@ -1074,7 +1087,7 @@ export function ChatApp() {
   );
   const acpTasks = useMemo(() => acpTasksByMessage(visibleEvents), [visibleEvents]);
   const pendingApprovals = useMemo(() => pendingToolApprovals(visibleEvents), [visibleEvents]);
-  // Run-less MCP elicitations (ACP and other run-less contexts) go after the last turn.
+  // Keep background output and interactions separate from foreground replies.
   const trailingItems = useMemo(() => runlessInteractiveItems(visibleEvents), [visibleEvents]);
   const displayRouteId = modelRouteId || (!model ? spaceRouteId : null);
   const currentModelItem = useMemo(() => {
@@ -1361,17 +1374,20 @@ export function ChatApp() {
     agentId,
     profileId: isAcpConversation && draftRuntimeId !== ZAKURA_RUNTIME_ID ? draftRuntimeId : null,
     project: sessionProject ?? null,
-    enabled: isAcpConversation && !acpReady && (!sessionId || isNewSession),
+    sessionId: isNewSession ? null : sessionId,
+    enabled: isAcpConversation && !acpReady,
   });
   // Sign-in state: the runtime's once it runs, before that the Space standby's.
   const acpAuthStatus = acpRuntime?.authStatus ?? (acpReady ? undefined : acpDraftOptions?.standby?.authStatus);
   const standbyOutcome = isAcpConversation && !sessionId && acpDraftOptions?.standby?.state === "unavailable"
     ? describeStandbyReason(acpDraftOptions.standby.reason)
     : null;
-  const acpNeedsLogin = isAcpConversation && (acpAuthStatus?.state === "unauthenticated" || standbyOutcome?.kind === "login");
+  const acpOffline = acpBar?.action === "devices" || (standbyOutcome?.kind === "failure" && standbyOutcome.failure.action === "devices");
+  const acpNeedsLogin = isAcpConversation && !acpOffline && (acpAuthStatus?.state === "unauthenticated" || standbyOutcome?.kind === "login");
   // Subscription logins belong to the Space: only members who may manage Agents sign in.
   const meInfo = useMeOptional();
   const { can: canPermission } = usePermissions();
+  const acpDeviceLink = acpDeviceHref(Boolean(meInfo?.isPlatformAdmin) || canPermission("devices.manage"), agent?.runtimeNodeId);
   const canManageAcpLogin = acpDraftOptions?.standby?.canManage
     ?? (Boolean(meInfo?.isPlatformAdmin) || canPermission("agents.manage"));
   // The standby couldn't start the default Agent: say so before anything is sent.
@@ -1413,25 +1429,26 @@ export function ChatApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per typing start
   }, [draftHasText, draftRuntimeId, isAcpConversation]);
 
-  // Once the runtime is ready, apply what was picked before (initial options
-  // on setup aren't supported yet), then show the Agent's answer.
+  // Fall back to live setters for agents without session/options and picks
+  // made after draft creation started.
   useEffect(() => {
     if (!acpReady || !picks || !agentId || !sessionId) return;
     const sid = sessionId;
     const p = picks;
     const runtime = acpRuntime;
+    const sent = runtime?.initialConfig;
     setAcpPicks(null);
     void (async () => {
       let status: AcpRuntimeStatus | null = null;
       try {
-        if (p.mode && p.mode !== runtime?.modes?.currentId) status = await setAcpMode(agentId, sid, p.mode);
-        if (p.model && p.model !== runtime?.models?.currentId) status = await setAcpModel(agentId, sid, p.model);
+        if (p.mode && p.mode !== sent?.mode && p.mode !== runtime?.modes?.currentId) status = await setAcpMode(agentId, sid, p.mode);
+        if (p.model && p.model !== sent?.model && p.model !== runtime?.models?.currentId) status = await setAcpModel(agentId, sid, p.model);
         const configs: Array<[string | undefined, string | boolean | undefined, unknown]> = [
           [runtime?.reasoning?.configId, p.reasoning, runtime?.reasoning?.current],
           [runtime?.speed?.configId, p.speed, runtime?.speed?.type === "boolean" ? runtime.speed.current : runtime?.speed?.currentId],
         ];
         for (const [configId, value, current] of configs) {
-          if (configId && value !== undefined && value !== current) status = await setAcpConfigOption(agentId, sid, configId, value);
+          if (configId && value !== undefined && value !== sent?.[configId] && value !== current) status = await setAcpConfigOption(agentId, sid, configId, value);
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -3293,7 +3310,8 @@ export function ChatApp() {
     const startedAt = Date.now();
     const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     // The request is idempotent per requestId, so resending can't make a second draft.
-    const request = () => prepareAcpDraft(aid, profileId, draftProject, requestId);
+    const initial = picks?.profileId === profileId ? { model: picks.model, reasoning: picks.reasoning, mode: picks.mode, speed: picks.speed } : undefined;
+    const request = () => prepareAcpDraft(aid, profileId, draftProject, requestId, { initialOptions: initial });
     try {
       if (discard) {
         await discardUnusedAcpDraft(aid, discard);
@@ -3333,7 +3351,7 @@ export function ChatApp() {
       setSessionAgentId(aid);
       sessionIdRef.current = created.id;
       carryDraftTo(created.id);
-      setAcpRuntime(prepared.runtime);
+      setAcpRuntime(prepared.runtime && mergeAcpRuntime(null, prepared.runtime, { authoritative: true }));
       resetConversationEvents();
       // 新会话 seq 从 1 开始；游标不重置会让订阅按旧 seq 续传，
       // 服务端回放会跳过新会话的首批事件（首条消息不显示）。
@@ -3613,7 +3631,7 @@ export function ChatApp() {
         setSessionAgentId(agentId);
         sessionIdRef.current = created.id;
         carryDraftTo(created.id);
-        setAcpRuntime(prepared.runtime);
+        setAcpRuntime(mergeAcpRuntime(null, prepared.runtime, { authoritative: true }));
         resetConversationEvents();
         seqRef.current = 0;
         queueSeqRef.current = 0;
@@ -3623,7 +3641,9 @@ export function ChatApp() {
         }
       } catch (err) {
         if (selection !== pendingSessionRequestRef.current) return;
-        toast.error(err instanceof Error ? err.message : String(err));
+        const failure = classifyAcpDraftError(err);
+        if (failure.action === "devices") setAcpPrepareFailure({ agentId, profileId: draftRuntimeId, failure, requestId: newAcpDraftRequestId() });
+        else toast.error(err instanceof Error ? err.message : String(err));
         setAcpPreparingProfileId(null);
         draftKeyRef.current = "__new__";
         setSessionId(null);
@@ -3939,6 +3959,7 @@ export function ChatApp() {
       setAttachments((prev) => [
         ...prev,
         {
+          id,
           name: file.name,
           path: res.path,
           mime: file.type || "application/octet-stream",
@@ -5042,12 +5063,15 @@ export function ChatApp() {
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => setLogOpen(true)}><FileClock />运行日志</DropdownMenuItem>
               <DropdownMenuItem disabled={!settingsKey} onClick={() => setSettingsTarget(settingsKey)}><Settings2 />设置</DropdownMenuItem>
-              {agentId && sessionId && !isNewSession && draftRuntimeId !== ZAKURA_RUNTIME_ID && (
+              {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="min-h-11 md:min-h-9"><Bot />Agent 进程</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-40 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
                     {acpRouteWarning && <DropdownMenuLabel className="max-w-72 whitespace-normal break-words text-xs font-normal text-foreground">{acpRouteWarning}</DropdownMenuLabel>}
                     <DropdownMenuItem disabled={acpAuthPending} onClick={() => setAcpCheck(n => n + 1)}>刷新进程状态</DropdownMenuItem>
+                    {!!acpRuntime?.options?.length && <DropdownMenuItem disabled={!acpReady} onClick={() => setAcpSessionPanel("options")}>会话选项</DropdownMenuItem>}
+                    {canManageAcpLogin && acpRuntime?.sessionCapabilities?.list && <DropdownMenuItem disabled={!acpReady || runActive} onClick={() => setAcpSessionPanel("remote")}>远端会话</DropdownMenuItem>}
+                    {acpRuntime?.sessionCapabilities?.additionalDirectories && projects.length > 1 && <DropdownMenuItem disabled={runActive || sending} onClick={() => setAcpSessionPanel("projects")}>新建多项目对话</DropdownMenuItem>}
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>重新检查登录</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpReconnect()}>重新连接</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"} onClick={() => void handleAcpClose()}>关闭进程</DropdownMenuItem>
@@ -5277,21 +5301,27 @@ export function ChatApp() {
             <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="text-muted-foreground" role="status" title={acpBar.detail}>{acpBar.text}</span>
-                {acpLogin ? <>
-                  {!acpLogin.cancelling && acpLoginLink && <a className="break-all underline" href={acpLoginLink.href} target="_blank" rel="noopener noreferrer" onClick={() => {
+                {acpBar.action === "devices" && acpDeviceLink && (
+                  <Button type="button" variant="ghost" size="compact" render={<Link href={acpDeviceLink} />}>
+                    {ACP_START_ACTION_LABELS.devices}
+                  </Button>
+                )}
+                {acpLogin && !acpOffline ? <>
+                  {!acpLogin.cancelling && acpLoginLink && <span className="flex min-w-0 flex-col gap-1"><span className="break-all font-mono text-xs" dir="ltr">{acpLoginLink.href}</span><a className="break-all underline" href={acpLoginLink.href} target="_blank" rel="noopener noreferrer" onClick={() => {
                     const { attemptId, challengeId } = acpLogin.attempt;
                     const generation = acpAuthRefreshRef.current;
                     if (challengeId) void acceptAcpLoginLink(agentId, sessionId, attemptId, challengeId).catch(error => {
                       if (acpAuthRefreshRef.current === generation) toast.error(describeAcpAuthError(error));
                     });
-                  }}>打开登录页面 · {acpLoginLink.hostname}</a>}
+                  }}>打开登录页面 · {acpLoginLink.hostname}</a></span>}
+                  {!acpLogin.cancelling && acpLogin.attempt.challengeId && <Button type="button" variant="ghost" size="compact" onClick={() => void acceptAcpLoginLink(agentId, sessionId, acpLogin.attempt.attemptId, acpLogin.attempt.challengeId!, "decline").then(() => handleAcpAuthentication(acpLogin.method, "poll")).catch(e => toast.error(describeAcpAuthError(e)))}>拒绝打开</Button>}
                   {!acpLogin.cancelling && acpLogin.attempt.userCode && <span>设备码 <code className="select-all">{acpLogin.attempt.userCode}</code></span>}
                   {!acpAuthPending && <Button type="button" variant="secondary" size="compact" onClick={() => void handleAcpAuthentication(acpLogin.method, "poll")}>重试查询</Button>}
                   <Button type="button" variant="secondary" size="compact" disabled={acpLogin.cancelling || runActive || sending}
                     onClick={() => void handleAcpAuthentication(acpLogin.method)}>重新登录</Button>
                   <Button type="button" variant="ghost" size="compact" disabled={acpLogin.cancelling}
                     onClick={() => void handleAcpAuthentication(acpLogin.method, "cancel")}>取消登录</Button>
-                </> : acpBar.needsLogin || (acpRetry?.methodId && acpRuntime?.authMethods?.length) ? (acpRuntime?.authMethods ?? [])
+                </> : acpBar.needsLogin || (!acpOffline && acpRetry?.methodId && acpRuntime?.authMethods?.length) ? (acpRuntime?.authMethods ?? [])
                   .filter((method) => !method.type || method.type === "agent")
                   .map((method) => (
                     <Button key={method.id} type="button" variant="ghost" size="compact"
@@ -5319,7 +5349,7 @@ export function ChatApp() {
                     </Button>
                   )
                 ) : null}
-                {(acpBar.needsLogin || acpLogin || acpRetry?.methodId) && !acpLogin?.cancelling && (
+                {!acpOffline && (acpBar.needsLogin || acpLogin || acpRetry?.methodId) && !acpLogin?.cancelling && (
                   acpTerminalMethods.length ? acpTerminalMethods.map(method => (
                     <Button key={method.id} type="button" variant="secondary" size="compact" leadingIcon={SquareTerminal}
                       title={method.description} disabled={runActive || sending || (acpAuthPending && !acpLogin)}
@@ -5329,7 +5359,7 @@ export function ChatApp() {
                     onClick={() => void openAcpTerminal()}>打开终端</Button>
                 )}
               </div>
-              {acpAdapterId(draftRuntimeId) === "codex"
+              {!acpOffline && acpAdapterId(draftRuntimeId) === "codex"
                 && (acpRuntime?.authRequired
                   || acpRuntime?.state === "auth_required"
                   || (acpRuntime?.state === "error" && acpRuntime?.error?.includes("another profile authentication is active"))) ? (
@@ -5395,13 +5425,14 @@ export function ChatApp() {
                 settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
                 busy={preparingDraft}
                 onRetry={() => void ensureAcpDraft()}
-                canManage={canManageAcpLogin}
+                deviceHref={acpDeviceLink}
               />
             ) : !activePrepareFailure && defaultFallback && !sessionId && draftRuntimeId === ZAKURA_RUNTIME_ID ? (
               <span className="text-caption text-muted-foreground">默认执行方已不可用，已改用 Zakura</span>
             ) : activePrepareFailure ? (
               <AcpPrepareNotice
                 failure={activePrepareFailure.failure}
+                deviceHref={acpDeviceLink}
                 settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, activePrepareFailure.profileId) : null}
                 busy={preparingDraft}
                 onRetry={() => {
@@ -5818,6 +5849,17 @@ export function ChatApp() {
           }
         />
       ) : null}
+      {acpSessionPanel && agentId && sessionId && <AcpSessionDialog key={sessionId} mode={acpSessionPanel} agentId={agentId} sessionId={sessionId} profile={draftRuntimeId} projects={projects} primary={sessionProject ?? null} deviceHref={acpDeviceLink}
+        options={acpRuntime?.options} readOnly={!acpReady || runActive || sending || !!acpControlPending || acpAuthPending}
+        onOptionChange={async (id, value) => {
+          const selection = pendingSessionRequestRef.current;
+          const status = await setAcpConfigOption(agentId, sessionId, id, value);
+          if (selection !== pendingSessionRequestRef.current || sessionIdRef.current !== sessionId) return;
+          setAcpRuntime(prev => mergeAcpRuntime(prev, status, { authoritative: true }));
+        }} onClose={() => setAcpSessionPanel(null)} onCreated={async (created) => {
+        setSessions(prev => [created, ...prev.filter(s => s.id !== created.id)]);
+        await openConversation(agentId, created.id, created.project);
+      }} />}
       <Dialog open={newProjectOpen} onOpenChange={setNewProjectOpen}>
         <DialogContent size="sm" className={cn(chatDialogViewportClass, "overflow-y-auto")}>
           <DialogHeader>

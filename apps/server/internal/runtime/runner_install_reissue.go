@@ -135,7 +135,19 @@ func (h *handler) installSnapshot(w http.ResponseWriter, r *http.Request) (runne
 		installFailure(w, http.StatusForbidden, "runner_install_disabled", "device installation disabled or revoked")
 		return s, false
 	}
-	if r.Method == http.MethodPost && s.Status != "offline" || h.hub.current(id, s.ConnectionGeneration) != nil || (s.InstallNonce != "" && s.InstallExpires > h.store.now().Unix()) {
+	if h.hub.current(id, s.ConnectionGeneration) != nil {
+		installChanged(w)
+		return s, false
+	}
+	if _, dev := h.devRunnerControlURL(); dev {
+		// The hub is authoritative on loopback. A crash can leave status=online.
+		if s.Status == "draining" || s.DeviceCertificate != "" || s.InstallNonce != "" {
+			installFailure(w, http.StatusForbidden, "runner_install_disabled", "device is not eligible for local installation")
+			return s, false
+		}
+		return s, true
+	}
+	if r.Method == http.MethodPost && s.Status != "offline" || (s.InstallNonce != "" && s.InstallExpires > h.store.now().Unix()) {
 		installChanged(w)
 		return s, false
 	}
@@ -162,6 +174,15 @@ func (h *handler) reissueRuntimeNodeInstall(w http.ResponseWriter, r *http.Reque
 	}
 	if !hmac.Equal([]byte(body.Revision), []byte(h.installRevision(principal(r), s))) {
 		installChanged(w)
+		return
+	}
+	if _, dev := h.devRunnerControlURL(); dev {
+		node, err := h.getRuntimeNodeMap(r)
+		if err != nil || node["executable"] == true {
+			installChanged(w)
+			return
+		}
+		h.issueDevRunnerInstall(w, r, node, s, true)
 		return
 	}
 	// Invalidate the old device token without revealing a new runtime credential.

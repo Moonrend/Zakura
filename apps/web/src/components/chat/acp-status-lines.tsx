@@ -26,9 +26,11 @@ export function AcpStatusLines({ runtime, project }: { runtime: ChatAcpRuntimeVi
   const accounts = runtime.authStatus?.state === "authenticated" ? runtime.authStatus.accounts : [];
   const active = accounts.find((a) => a.active) ?? accounts[0];
   const others = accounts.filter((a) => a !== active).map((a) => a.label);
-  if (!reason && !runtime.mcpWarning && !active) return null;
+  const directories = runtime.additionalDirectories?.map(dir => dir.replace(/^\/workspace\/projects\//, ""));
+  if (!reason && !runtime.mcpWarning && !active && !directories?.length) return null;
   return (
     <div className="mx-auto mb-2 flex max-w-3xl flex-col gap-0.5 text-xs text-muted-foreground">
+      {directories?.length ? <p className="break-all">额外授权项目 · {directories.join("、")}</p> : null}
       {reason ? (
         <p role="status" className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span>{CONFINED_TEXT[reason]}</span>

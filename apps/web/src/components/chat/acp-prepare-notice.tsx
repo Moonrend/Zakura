@@ -15,15 +15,14 @@ export function AcpPrepareNotice({
   settingsHref,
   busy,
   onRetry,
-  canManage = false,
+  deviceHref,
 }: {
   failure: AcpStartFailure;
   /** The ACP Agent's detail page (login, settings); null when the Space is unknown. */
   settingsHref: string | null;
   busy: boolean;
   onRetry: () => void;
-  /** May manage devices (the device link is for managers only). */
-  canManage?: boolean;
+  deviceHref?: string | null;
 }) {
   const action = failure.action;
   return (
@@ -31,17 +30,18 @@ export function AcpPrepareNotice({
       <span className="min-w-0 truncate text-destructive" title={failure.detail}>
         {failure.message}
       </span>
-      {action === "retry" ? (
+      {action === "devices" && deviceHref && (
+        <Button size="compact" variant="ghost" render={<Link href={deviceHref} />}>
+          {ACP_START_ACTION_LABELS.devices}
+        </Button>
+      )}
+      {action === "retry" || action === "devices" ? (
         <Button size="compact" variant="ghost" loading={busy} onClick={onRetry}>
           {ACP_START_ACTION_LABELS.retry}
         </Button>
       ) : (action === "login" || action === "settings") && settingsHref ? (
         <Button size="compact" variant="ghost" render={<Link href={settingsHref} />}>
           {ACP_START_ACTION_LABELS[action]}
-        </Button>
-      ) : action === "devices" && canManage ? (
-        <Button size="compact" variant="ghost" render={<Link href="/dashboard/runners" />}>
-          {ACP_START_ACTION_LABELS.devices}
         </Button>
       ) : action === "prepare_image" ? (
         <Button size="compact" variant="ghost" onClick={() => notifyAcpStartFailed()}>

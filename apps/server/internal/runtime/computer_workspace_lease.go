@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 	"gorm.io/gorm"
 )
 
@@ -17,11 +18,12 @@ const workspaceLeaseDuration = 20 * time.Minute
 var errWorkspaceLeaseLost = errors.New("workspace operation lease was replaced or expired")
 
 type workspaceConfig struct {
-	DiskID         string  `json:"diskId,omitempty"`
-	RuntimeNodeID  *string `json:"runtimeNodeId"`
-	WorkspaceKind  string  `json:"workspaceKind"`
-	WorkspaceImage *string `json:"workspaceImage"`
-	EnableComputer bool    `json:"enableComputer"`
+	Resources      *protocol.Resources `json:"resources,omitempty"`
+	DiskID         string              `json:"diskId,omitempty"`
+	RuntimeNodeID  *string             `json:"runtimeNodeId"`
+	WorkspaceKind  string              `json:"workspaceKind"`
+	WorkspaceImage *string             `json:"workspaceImage"`
+	EnableComputer bool                `json:"enableComputer"`
 }
 type workspaceIntent struct {
 	PreviousStatus        string           `json:"previousStatus"`

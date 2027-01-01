@@ -29,8 +29,12 @@ type Me = {
 };
 
 export default function OauthAuthorizePage() {
-  const router = useRouter();
   const params = useSearchParams();
+  return <AuthorizeRequest key={params.toString()} params={params} />;
+}
+
+function AuthorizeRequest({ params }: { params: ReturnType<typeof useSearchParams> }) {
+  const router = useRouter();
   const [info, setInfo] = useState<AuthorizeInfo | null>(null);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [me, setMe] = useState<Me | null>(null);
@@ -85,6 +89,7 @@ export default function OauthAuthorizePage() {
   }, [query]);
 
   async function approve() {
+    if (!info || infoError) return;
     setBusy(true);
     setApproveError(null);
     try {
@@ -95,7 +100,8 @@ export default function OauthAuthorizePage() {
           redirect_uri: query.redirect_uri,
           code_challenge: query.code_challenge,
           code_challenge_method: query.code_challenge_method,
-          scope: query.scope,
+          // Submit exactly the permissions displayed on the consent screen.
+          scope: info.scope,
           resource: query.resource || null,
           agent: query.agent || null,
           spaceId: chooseSpace ? spaceId : undefined,

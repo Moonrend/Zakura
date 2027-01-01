@@ -156,6 +156,8 @@ func TestACPStartErrorClassification(t *testing.T) {
 		{errACPProfileDisabled, acpCodeDisabled},
 		{acpProfileInvalidError{"ACP profile requires API key"}, acpCodeProfileInvalid},
 		{acpStartStoppedError{acpImageError{errors.New("manifest unknown")}}, acpCodeImageNotReady},
+		{acpStartStoppedError{acpImageError{errors.New("runtime node agent is offline")}}, acpAuthCodeNodeOffline},
+		{errors.New("ACP adapter exited"), acpCodeStartFailed},
 		{&acpRPCError{Code: -32000, Message: "Authentication required"}, acpCodeLoginRequired},
 		{errACPCredentialBusy, acpCodeBusy},
 		{acpMCPUnavailableError{errors.New("actor changed")}, acpCodeMCPUnavailable},
@@ -172,6 +174,38 @@ func TestACPStartErrorClassification(t *testing.T) {
 	}
 	if _, coded := classifyACPStartError(errors.New("ACP prompt interrupted")); coded {
 		t.Fatal("a later runtime error must keep its plain text")
+	}
+}
+
+func TestACPOfflineDraftStartAndReconnect(t *testing.T) {
+	rig := newLoginSessionRig(t, &fakeACPAdapter{})
+	h := rig.h
+	runner, err := h.hub.get("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.close(errors.New("runner disconnected"))
+	router := chi.NewRouter()
+	h.registerACP(router)
+	base := "/agents/" + rig.key.agent
+	for _, path := range []string{base + "/acp/draft", base + "/sessions/" + rig.key.sid + "/acp-runtime/reconnect"} {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"profileId":"codex","requestId":"offline"}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r.WithContext(httpx.WithPrincipal(r.Context(), rig.actor)))
+		var body map[string]any
+		if w.Code != 503 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["code"] != "node_offline" {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	ctx := context.Background()
+	if draft, err := h.findACPDraft(ctx, "tenant", rig.actor.UserID, rig.key.agent, "codex", "offline"); err != nil || draft != nil {
+		t.Fatalf("offline draft was created: %v %v", draft, err)
+	}
+	if _, err := h.acp.ensure(ctx, "tenant", rig.key.agent, rig.key.sid); !acpAuthNodeOffline(err) {
+		t.Fatalf("background start: %v", err)
+	}
+	if state, err := h.acp.snapshot(ctx, "tenant", rig.key.agent, rig.key.sid); err != nil || state["code"] != "node_offline" || state["state"] != "error" {
+		t.Fatalf("background failure lost: %#v %v", state, err)
 	}
 }
 

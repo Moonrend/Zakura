@@ -2,6 +2,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -61,6 +62,18 @@ type acpErrorClass struct {
 	code, message string
 }
 
+// Fail before creating a draft or disturbing a reconnecting session. Only
+// diagnose a disconnect when the authorized execution target is known. Other
+// resolution errors are handled by the normal start under its workspace lease.
+func (h *handler) checkACPNode(ctx context.Context, tenant, agent, sid string) error {
+	exec, err := resolveACPHost(ctx, h, tenant, agent, sid)
+	if err != nil {
+		return nil
+	}
+	_, err = h.hub.get(exec.nodeID)
+	return err
+}
+
 // classifyACPStartError returns ok=false for errors that are not startup
 // failures, so later runtime errors keep their plain text.
 func classifyACPStartError(err error) (acpErrorClass, bool) {
@@ -77,6 +90,8 @@ func classifyACPStartError(err error) (acpErrorClass, bool) {
 		return acpErrorClass{http.StatusNotFound, acpCodeProfileNotFound, "找不到此 Agent 的配置，请在空间设置中添加。"}, true
 	case errors.As(err, &invalid):
 		return acpErrorClass{http.StatusBadRequest, acpCodeProfileInvalid, "此 Agent 的配置不完整，请在空间设置中检查登录方式和必填项。"}, true
+	case acpAuthNodeOffline(err):
+		return acpErrorClass{http.StatusServiceUnavailable, acpAuthCodeNodeOffline, acpTextNodeOffline}, true
 	case errors.As(err, &image):
 		return acpErrorClass{http.StatusServiceUnavailable, acpCodeImageNotReady, "Agent 镜像尚未就绪，请在空间设置中下载镜像后重试。"}, true
 	case acpAuthRequired(err):

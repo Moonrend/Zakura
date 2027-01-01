@@ -121,10 +121,20 @@ func (s *Store) CreateApproval(ctx context.Context, tenant, agent, session, runI
 				return ErrConflict
 			}
 		}
-		if err := tx.Table("agent_tool_approvals").Create(map[string]any{"id": id, "tenant_id": tenant, "agent_id": agent, "session_id": session, "run_id": nullString(runID), "tool_call_id": nullString(toolCallID), "tool_name": in.ToolName, "qualified_name": in.QualifiedName, "args_json": validJSON(in.Args, "{}"), "reason": in.Reason, "ai_json": validJSON(in.AI, "{}"), "status": "pending", "always_allow": false, "expires_at": expires, "created_at": runtimeTimeString(s.now()), "space_id": nullString(in.SpaceID), "target_digest": in.TargetDigest, "source": in.Source, "protocol_request_id": in.ProtocolRequestID}).Error; err != nil {
+		choice, _ := ctx.Value(acpPermissionKey{}).(*acpPermissionChoice)
+		stored := in.Args
+		if choice != nil && in.Source == "acp" {
+			stored = rawJSON(map[string]any{"toolCall": in.Args, "_acpPermission": choice})
+		}
+		if err := tx.Table("agent_tool_approvals").Create(map[string]any{"id": id, "tenant_id": tenant, "agent_id": agent, "session_id": session, "run_id": nullString(runID), "tool_call_id": nullString(toolCallID), "tool_name": in.ToolName, "qualified_name": in.QualifiedName, "args_json": validJSON(stored, "{}"), "reason": in.Reason, "ai_json": validJSON(in.AI, "{}"), "status": "pending", "always_allow": false, "expires_at": expires, "created_at": runtimeTimeString(s.now()), "space_id": nullString(in.SpaceID), "target_digest": in.TargetDigest, "source": in.Source, "protocol_request_id": in.ProtocolRequestID}).Error; err != nil {
 			return err
 		}
 		payload := map[string]any{"requestId": id, "toolCallId": toolCallID, "toolName": in.ToolName, "qualifiedName": in.QualifiedName, "title": in.ToolName, "argumentsJson": string(in.Args), "reason": in.Reason, "ai": json.RawMessage(in.AI), "expiresAt": expires, "options": []map[string]any{{"optionId": "allow", "name": "允许", "kind": "allow_once"}, {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}}}
+		if choice != nil && in.Source == "acp" {
+			payload["options"] = choice.Options
+			payload["acpPermission"] = true
+			payload["childSessionId"] = choice.Child
+		}
 		if in.Provider != "" {
 			payload["provider"] = in.Provider
 		}
@@ -216,6 +226,7 @@ func (h *handler) resolveApproval(w http.ResponseWriter, r *http.Request) {
 		RequestID   string `json:"requestId"`
 		Decision    string `json:"decision"`
 		AlwaysAllow bool   `json:"alwaysAllow"`
+		OptionID    string `json:"optionId"`
 		Cancelled   bool   `json:"cancelled"`
 	}
 	if httpx.DecodeJSON(r, &b) != nil || b.RequestID == "" {
@@ -234,7 +245,7 @@ func (h *handler) resolveApproval(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid approval decision")
 		return
 	}
-	if err := h.store.settleApproval(r.Context(), p.TenantID, agent, session, b.RequestID, b.Decision, by, false); err != nil {
+	if err := h.store.settleApproval(context.WithValue(r.Context(), acpSelectedOptionKey{}, b.OptionID), p.TenantID, agent, session, b.RequestID, b.Decision, by, false); err != nil {
 		statusErr(w, err)
 		return
 	}

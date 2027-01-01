@@ -59,12 +59,23 @@ func (s *Service) oauthMetadata(w http.ResponseWriter, r *http.Request) {
 		"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "access_token_signing_alg_values_supported": []string{"RS256"}, "claim_types_supported": []string{"normal"}, "claims_supported": []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "email", "email_verified", "name", "preferred_username"}, "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true,
 	})
 }
+func (s *Service) isMCPResource(resource string) bool {
+	root := strings.TrimRight(s.deps.PublicURL, "/") + "/mcp"
+	return resource == root || strings.HasPrefix(resource, root+"/spaces/") || strings.HasPrefix(resource, root+"/agents/")
+}
+
 func (s *Service) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	resource := s.deps.PublicURL
 	if strings.HasPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/") {
 		resource += "/" + strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/")
 	}
-	httpx.JSON(w, 200, map[string]any{"resource": resource, "authorization_servers": []string{s.deps.PublicURL}, "bearer_methods_supported": []string{"header"}, "scopes_supported": []string{"mcp", "api", "openid", "email", "profile"}, "resource_documentation": s.deps.PublicURL + "/"})
+	// Clients may request every advertised scope. Match the MCP bearer
+	// challenge, including when discovery falls back to the origin document.
+	scopes := []string{"mcp", "api", "openid", "email", "profile"}
+	if resource == s.deps.PublicURL || s.isMCPResource(resource) {
+		scopes = []string{"mcp"}
+	}
+	httpx.JSON(w, 200, map[string]any{"resource": resource, "authorization_servers": []string{s.deps.PublicURL}, "bearer_methods_supported": []string{"header"}, "scopes_supported": scopes, "resource_documentation": s.deps.PublicURL + "/"})
 }
 func (s *Service) jwks(w http.ResponseWriter, r *http.Request) {
 	key, err := s.signingKey(r.Context())
@@ -185,8 +196,13 @@ func (s *Service) authorizeInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	requestedScope := r.URL.Query().Get("scope")
 	if scopeContains(requestedScope, "api") && !scopeContains(c.Scope, "api") {
-		oauthError(w, 400, "invalid_scope", "client is not authorized for api scope")
-		return
+		// Older MCP discovery documents advertised api. Preview only the
+		// normalized subset for those clients. Consent still rejects an
+		// unregistered api scope and verifies the precise resource binding.
+		if !scopeContains(c.Scope, "mcp") || !scopeContains(requestedScope, "mcp") || !s.isMCPResource(r.URL.Query().Get("resource")) {
+			oauthError(w, 400, "invalid_scope", "client is not authorized for api scope")
+			return
+		}
 	}
 	var registered []string
 	_ = json.Unmarshal([]byte(c.Redirects), &registered)

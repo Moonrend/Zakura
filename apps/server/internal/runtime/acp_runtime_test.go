@@ -179,7 +179,7 @@ func startACPRunner(t *testing.T, serverURL, token string, fake *fakeACPAdapter)
 						sendStream(process, map[string]any{"jsonrpc": "2.0", "id": "permission-1", "method": "session/request_permission", "params": map[string]any{"sessionId": "acp-session-1", "toolCall": map[string]any{"toolCallId": "tool-1", "title": "Write file"}, "options": []any{map[string]any{"optionId": "once", "name": "Allow", "kind": "allow_once"}}}})
 					default:
 						if method == "" && hasID && fmt.Sprint(id) == "permission-1" {
-							sendStream(process, map[string]any{"jsonrpc": "2.0", "id": "elicitation-1", "method": "elicitation/create", "params": map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Name?", "requestedSchema": map[string]any{"type": "object"}}})
+							sendStream(process, map[string]any{"jsonrpc": "2.0", "id": "elicitation-1", "method": "elicitation/create", "params": map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Name?", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}}}})
 						}
 						if method == "" && hasID && fmt.Sprint(id) == "elicitation-1" {
 							fake.mu.Lock()
@@ -284,7 +284,7 @@ func TestACPPersistentRuntimeNegotiatesUpdatesDecisionsAndRecovery(t *testing.T)
 	if code != http.StatusAccepted {
 		t.Fatalf("prompt: %d %#v", code, out)
 	}
-	approvalID := ""
+	approvalID, interaction := "", ""
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		events, _ := store.ListEvents(context.Background(), "tenant", agent.ID, sid, 0, 100)
@@ -309,6 +309,12 @@ permissionReady:
 		events, _ := store.ListEvents(context.Background(), "tenant", agent.ID, sid, 0, 100)
 		for _, event := range events {
 			if event.Type == "elicitation_request" {
+				var payload map[string]any
+				_ = json.Unmarshal(event.Payload, &payload)
+				interaction = acpText(payload["requestId"])
+				if interaction == "" || interaction == "elicitation-1" {
+					t.Fatal("missing isolated interaction id")
+				}
 				goto elicitationReady
 			}
 		}
@@ -317,7 +323,7 @@ permissionReady:
 	t.Fatal("adapter elicitation request was not surfaced")
 
 elicitationReady:
-	code, out = doJSON(t, server.Client(), http.MethodPost, server.URL+"/api/agents/"+agent.ID+"/sessions/"+sid+"/acp/elicitation", token, map[string]any{"requestId": "elicitation-1", "action": "accept", "content": map[string]any{"name": "Zakura"}})
+	code, out = doJSON(t, server.Client(), http.MethodPost, server.URL+"/api/agents/"+agent.ID+"/sessions/"+sid+"/acp/elicitation", token, map[string]any{"requestId": interaction, "action": "accept", "content": map[string]any{"name": "Zakura"}})
 	if code != 200 {
 		t.Fatalf("elicitation resolution: %d %#v", code, out)
 	}

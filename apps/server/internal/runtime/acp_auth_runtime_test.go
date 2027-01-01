@@ -90,7 +90,7 @@ func TestACPRunnerDisconnectPersistsErrorLifecycle(t *testing.T) {
 		t.Fatal("runner disconnect left idle runtime cached")
 	}
 	state, err := manager.snapshot(context.Background(), "tenant", agent.ID, session.ID)
-	if err != nil || state["state"] != "error" {
+	if err != nil || state["state"] != "error" || state["code"] != acpAuthCodeNodeOffline {
 		t.Fatalf("disconnect state %#v %v", state, err)
 	}
 }

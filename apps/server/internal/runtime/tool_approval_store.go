@@ -3,7 +3,9 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -29,6 +31,7 @@ func signalApprovalSettled(id string) {
 }
 
 type approvalRecord struct {
+	ArgsJSON          string  `gorm:"column:args_json"`
 	ID                string  `gorm:"column:id"`
 	RunID             *string `gorm:"column:run_id"`
 	ToolCallID        *string `gorm:"column:tool_call_id"`
@@ -79,7 +82,30 @@ func (s *Store) settleScopedApprovalTx(ctx context.Context, tx *gorm.DB, tenant,
 			query = query.Where("EXISTS (SELECT 1 FROM cloud_agent_runs r WHERE r.id=agent_tool_approvals.run_id AND r.session_id=agent_tool_approvals.session_id AND r.status='running' AND r.cancel_requested=FALSE)")
 		}
 	}
-	res := query.Updates(map[string]any{"status": decision, "decided_by": by, "always_allow": remember, "resolved_at": runtimeTimeString(s.now())})
+	updates := map[string]any{"status": decision, "decided_by": by, "always_allow": remember, "resolved_at": runtimeTimeString(s.now())}
+	selected, _ := ctx.Value(acpSelectedOptionKey{}).(string)
+	if row.Source == "acp" && by == "user" && decision != "cancelled" {
+		var saved struct {
+			Tool   json.RawMessage     `json:"toolCall"`
+			Choice acpPermissionChoice `json:"_acpPermission"`
+		}
+		if json.Unmarshal([]byte(row.ArgsJSON), &saved) != nil {
+			return ErrConflict
+		}
+		for _, raw := range saved.Choice.Options {
+			o, _ := raw.(map[string]any)
+			kind, id := acpText(o["kind"]), acpText(o["optionId"])
+			if (decision == "approved") == strings.HasPrefix(kind, "allow_") && (selected == id || selected == "" && strings.HasSuffix(kind, "_once")) {
+				saved.Choice.Selected = id
+				break
+			}
+		}
+		if saved.Choice.Selected == "" && (decision == "approved" || selected != "") {
+			return ErrConflict
+		}
+		updates["args_json"] = string(rawJSON(saved))
+	}
+	res := query.Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}

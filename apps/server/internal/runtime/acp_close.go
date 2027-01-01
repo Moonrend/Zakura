@@ -155,6 +155,9 @@ func (h *handler) closeACPIfIdle(ctx context.Context, p httpx.Principal, agent, 
 		}
 		return nil, errors.New("ACP session became active before closing")
 	}
+	if !quarantined {
+		rt.closeACPSession(ctx)
+	}
 	if err = rt.close(nil); err != nil {
 		_ = lease.uncertain(err)
 		return nil, err

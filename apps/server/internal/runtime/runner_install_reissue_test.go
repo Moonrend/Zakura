@@ -190,6 +190,70 @@ func TestRunnerInstallReissueConcurrent(t *testing.T) {
 	}
 }
 
+func TestDevRunnerReissueAfterDisconnect(t *testing.T) {
+	testDevRunnerReissue(t, newReissueFixture(t))
+}
+
+func TestPostgresDevRunnerReissueAfterDisconnect(t *testing.T) {
+	testDevRunnerReissue(t, reissueFixtureWithDB(t, runtimePostgresDeps(t)))
+}
+
+func testDevRunnerReissue(t *testing.T, f *reissueFixture) {
+	t.Helper()
+	f.h.deps.DevHTTP, f.h.deps.RunnerURL, f.h.deps.DeviceIssuer = true, "", nil
+	f.h.deps.PublicURL = "http://localhost:8787"
+	t.Cleanup(func() { runnerTokenCache.Delete("original") })
+	// A terminated dev server never got to checkpoint the disconnect.
+	if _, err := f.h.deps.DB.Exec(`UPDATE runtime_nodes SET status='online' WHERE id='original'`); err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		t.Helper()
+		w := f.request(f.owner, "")
+		var out struct{ Code, Revision string }
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Code != codeRunnerDevReconnect || len(out.Revision) != 64 || strings.Contains(w.Body.String(), "rnr_") {
+			t.Fatalf("missing dev confirmation: %d", w.Code)
+		}
+		return `{"confirm":true,"revision":"` + out.Revision + `"}`
+	}
+	body := read()
+	other := f.owner
+	other.UserID = "another"
+	if f.request(other, body).Code != 409 || read() != body {
+		t.Fatal("reading or using someone else's confirmation rotated credentials")
+	}
+	s := &runnerSession{nodeID: "original", generation: 7, done: make(chan struct{})}
+	s.ready.Store(true)
+	s.lastSeen.Store(time.Now().UnixMilli())
+	f.h.hub.install(s)
+	if f.request(f.owner, body).Code != 409 || f.request(f.owner, "").Code != 409 {
+		t.Fatal("live node allowed reissue")
+	}
+	s.ready.Store(false)
+	if _, err := f.h.deps.DB.Exec(`UPDATE runtime_nodes SET connection_generation=8 WHERE id='original'`); err != nil {
+		t.Fatal(err)
+	}
+	if f.request(f.owner, body).Code != 409 {
+		t.Fatal("stale confirmation survived reconnect")
+	}
+	body = read()
+	command := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		var out struct {
+			Install struct{ Mode, DevToken, DevCommand string }
+		}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Install.Mode != "dev" ||
+			!strings.HasPrefix(out.Install.DevToken, "rnr_") || out.Install.DevToken == f.oldToken || !strings.Contains(out.Install.DevCommand, out.Install.DevToken) || !strings.Contains(out.Install.DevCommand, "'original'") {
+			t.Fatalf("invalid new dev command: %d", w.Code)
+		}
+		return out.Install.DevCommand
+	}
+	issued := command(f.request(f.owner, body))
+	if f.request(f.owner, body).Code != 409 || command(f.request(f.owner, "")) != issued {
+		t.Fatal("repeated confirmation rotated a pending command")
+	}
+}
+
 func TestOfflineGrantTracksActualConnection(t *testing.T) {
 	f := newReissueFixture(t)
 	for _, status := range []string{"online", "offline", "draining"} {

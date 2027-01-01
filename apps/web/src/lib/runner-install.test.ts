@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiError } from "./api.ts";
-import { fetchRunnerInstall, reissueRunnerInstall } from "./runners.ts";
+import { devRunnerReissueRevision, fetchRunnerInstall, reissueRunnerInstall } from "./runners.ts";
+
+test("only an offline local agent with a current revision can offer explicit reissue", () => {
+  const revision = "1a".repeat(32);
+  const body = { code: "runner_install_dev_reconnect", revision };
+  assert.equal(devRunnerReissueRevision(new ApiError("", 409, body)), revision);
+  assert.equal(devRunnerReissueRevision(new ApiError("", 403, body)), null);
+  assert.equal(devRunnerReissueRevision(new ApiError("", 409, { ...body, code: "runner_install_changed" })), null);
+  assert.equal(devRunnerReissueRevision(new ApiError("", 409, { ...body, revision: "" })), null);
+});
 
 test("installation reads do not rotate or cache grants; a lost response is recovered by reading", async (t) => {
   const requests: string[] = [];

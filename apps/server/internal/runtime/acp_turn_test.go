@@ -141,7 +141,7 @@ func TestACPStopAcknowledgedAfterFormCancellationReusesProcess(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("first prompt not sent")
 	}
-	rt.queueDecision(ctx, "elicitation/create", json.RawMessage(`"open-form"`), map[string]any{"message": "Confirm?"})
+	rt.queueDecision(ctx, "elicitation/create", json.RawMessage(`"open-form"`), map[string]any{"sessionId": "acp-session-1", "mode": "form", "message": "Confirm?", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}}})
 	stop()
 	select {
 	case err := <-done:

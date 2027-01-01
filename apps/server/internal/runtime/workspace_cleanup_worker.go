@@ -38,6 +38,7 @@ func (h *handler) syncWorkspaceRevocations(ctx context.Context, runner *runnerSe
 }
 
 func (h *handler) startWorkspaceCleanup(ctx context.Context) {
+	go h.monitorStorage(ctx)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()

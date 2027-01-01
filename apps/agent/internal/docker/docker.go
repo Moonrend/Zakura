@@ -13,6 +13,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 )
 
 // ErrUnavailable 本机没有可用的 Docker Engine / Desktop。
@@ -82,19 +84,20 @@ func Require() error {
 }
 
 type RunSpec struct {
-	ACPShell   bool              `json:"acpShell,omitempty"`
-	Name       string            `json:"name"`
-	Image      string            `json:"image"`
-	Command    []string          `json:"command"`
-	Env        map[string]string `json:"env"`
-	Labels     map[string]string `json:"labels"`
-	Ports      []Port            `json:"ports"`
-	Volumes    []Volume          `json:"volumes"`
-	Network    string            `json:"network"`
-	WorkingDir string            `json:"workingDir"`
-	Restart    string            `json:"restart"`
-	Privileged bool              `json:"privileged"`
-	StdinOpen  bool              `json:"stdinOpen"`
+	Resources  *protocol.Resources `json:"resources,omitempty"`
+	ACPShell   bool                `json:"acpShell,omitempty"`
+	Name       string              `json:"name"`
+	Image      string              `json:"image"`
+	Command    []string            `json:"command"`
+	Env        map[string]string   `json:"env"`
+	Labels     map[string]string   `json:"labels"`
+	Ports      []Port              `json:"ports"`
+	Volumes    []Volume            `json:"volumes"`
+	Network    string              `json:"network"`
+	WorkingDir string              `json:"workingDir"`
+	Restart    string              `json:"restart"`
+	Privileged bool                `json:"privileged"`
+	StdinOpen  bool                `json:"stdinOpen"`
 }
 
 type Port struct {
@@ -173,6 +176,9 @@ func Pull(ctx context.Context, image string) error {
 }
 
 func Run(ctx context.Context, spec RunSpec) (ContainerInfo, error) {
+	if spec.Resources != nil {
+		return ContainerInfo{}, errors.New("resources require pinned workspace creation")
+	}
 	return run(ctx, spec, true)
 }
 
@@ -255,6 +261,14 @@ func acpShellVolumes(volumes []Volume) bool {
 }
 
 func validateRunSpec(spec RunSpec) error {
+	if spec.Resources != nil {
+		if spec.Labels["zakura.purpose"] != "workspace" || spec.Labels["zakura.workspace-instance"] == "" {
+			return errors.New("resources require a managed workspace")
+		}
+		if err := ValidateResources(*spec.Resources); err != nil {
+			return err
+		}
+	}
 	if !ValidateArgToken(spec.Image) {
 		return fmt.Errorf("invalid container image")
 	}
@@ -339,10 +353,9 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		"--security-opt=no-new-privileges:true",
 		"--ipc=none",
 		"--pids-limit", containerLimitEnv("ZAKURA_CONTAINER_PIDS_LIMIT", defaultContainerPidsLimit),
-		"--memory", containerLimitEnv("ZAKURA_CONTAINER_MEMORY", defaultContainerMemory),
-		"--cpus", containerLimitEnv("ZAKURA_CONTAINER_CPUS", defaultContainerCPUs),
 		"--log-opt", "max-size=" + containerLimitEnv("ZAKURA_CONTAINER_LOG_MAX_SIZE", defaultContainerLogSize),
 	}
+	args = append(args, resourceArgs(spec.Resources)...)
 	if spec.ACPShell {
 		// PID 1 never sees adapter credentials. Restart between exclusive leases
 		// kills every exec descendant and discards both private writable mounts.

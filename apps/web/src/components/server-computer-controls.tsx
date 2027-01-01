@@ -20,8 +20,10 @@ import { listRuntimeNodes, workspaceNodeUnavailableReason, type RuntimeNode } fr
 import { WorkspaceDesktop } from "@/components/workspace-desktop";
 import { FilePanel } from "@/components/chat/file-panel";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
+import { WorkspaceResources, availableResources, resourceSummary, standardResources, type Resources } from "@/components/workspace-resources";
 
 type ServerState = {
+  resources?: Resources | null;
   computer: { id: string };
   legacyDeletionTarget?: string;
   workspaceOperation?: { operation: string };
@@ -43,6 +45,10 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
   const [state, setState] = useState<ServerState | null>(null);
   const [nodes, setNodes] = useState<RuntimeNode[]>([]);
   const [nodeId, setNodeId] = useState("");
+  const [resources, setResources] = useState(standardResources);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [resizeError, setResizeError] = useState("");
+  useEffect(() => { setEditing(null); setResources(standardResources); }, [spaceId]);
   const [disks, setDisks] = useState<WorkspaceDisk[]>([]);
   const search = useSearchParams();
   const [diskId, setDiskId] = useState(search.get("disk") ?? "new");
@@ -111,6 +117,17 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
   const selectedDisk = disks.find(disk => disk.id === diskId);
   const canCreate = diskId === "new" ? online.some(node => node.id === nodeId) : Boolean(selectedDisk && !diskUnavailableReason(selectedDisk, nodes.find(node => node.id === selectedDisk.nodeId)));
   const currentNode = nodes.find(node => node.id === state?.space.runtimeNodeId);
+  const resourceNode = initialized ? currentNode : nodes.find(node => node.id === (selectedDisk?.nodeId ?? nodeId));
+  const limits = availableResources(resources, resourceNode) ? resources : standardResources;
+  async function resize() {
+    if (!editing || lock.current || pending || editing !== state?.workspaceInstance?.instanceId) return;
+    lock.current = true; setBusy(true); setResizeError("");
+    try {
+      await api(`${base}/computer/resources`, { method: "PUT", json: { expectedInstanceId: editing, resources: limits } });
+      await load(); setEditing(null); setError("");
+    } catch (err) { setResizeError(err instanceof Error ? safeConnectionText(err) : "调整资源失败"); }
+    finally { lock.current = false; setBusy(false); }
+  }
   const nodeIssue = initialized && currentNode ? workspaceNodeUnavailableReason(currentNode) : null;
   const diskOptions = useMemo(
     () => [
@@ -138,7 +155,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
           setDiskId(selected.id);
         }
         if (!selected || selected.state !== "available") throw new Error("数据盘尚未确认创建完成，请到数据盘页面刷新后重试。");
-        await api(`${base}/computer/config`, { method: "PUT", json: { diskId: selected.id, workspaceKind: "container", enableComputer: true } });
+        await api(`${base}/computer/config`, { method: "PUT", json: { diskId: selected.id, workspaceKind: "container", enableComputer: true, resources: limits } });
       }
       await api(`${base}/computer/${kind === "create" ? "start" : kind}`, { method: "POST", json: {} });
       await load(); await onChanged?.();
@@ -207,6 +224,14 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
           {state.workspaceDisk ? (
             <SettingsRow label="数据盘" description={`${state.workspaceDisk.name}，${diskStateText[state.workspaceDisk.state] ?? "状态待确认"}`} />
           ) : null}
+          {state.workspaceInstance && state.space.workspaceKind === "container" ? (
+            <SettingsRow label="资源限制" description={state.resources ? resourceSummary(state.resources) : "使用节点默认配置"}>
+              <Button size="compact" variant="secondary" disabled={!canManage || busy || loading} onClick={() => {
+                setResources(state.resources ?? { ...standardResources, storageGiB: 0 });
+                setResizeError(""); setEditing(state.workspaceInstance!.instanceId);
+              }}>调整资源</Button>
+            </SettingsRow>
+          ) : null}
           {migration ? (
             <SettingsRow
               label="迁移"
@@ -272,6 +297,7 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
               </Select>
             </SettingsRow>
           ) : null}
+          <WorkspaceResources value={limits} onChange={setResources} node={resourceNode} disabled={busy || !canManage} usedBytes={selectedDisk?.usedBytes} />
           {unavailable.length > 0 ? (
             <div className="flex flex-col gap-1 text-caption text-muted-foreground">
               <ul className="flex flex-col gap-1">
@@ -302,6 +328,18 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
         </>
       )}
       {state && shownError ? <p role="alert" className="text-caption text-destructive wrap-anywhere">{shownError}</p> : null}
+      <Dialog open={!!editing && editing === state?.workspaceInstance?.instanceId} onOpenChange={open => { if (!open && !busy) setEditing(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>调整工作区资源</DialogTitle><DialogDescription>保留当前容器和数据盘。降低内存可能中断进程，数据盘不能缩至已用空间以下。</DialogDescription></DialogHeader>
+          <WorkspaceResources value={limits} onChange={setResources} node={resourceNode} disabled={busy} usedBytes={state?.workspaceDisk?.usedBytes} />
+          {(pending || nodeIssue) && <p className="text-caption text-muted-foreground">{nodeIssue || "工作区正在使用中，操作结束后可保存更改。"}</p>}
+          {resizeError && <p role="alert" className="text-caption text-destructive wrap-anywhere">{resizeError}</p>}
+          <DialogFooter>
+            <Button variant="ghost" disabled={busy} onClick={() => setEditing(null)}>取消</Button>
+            <Button loading={busy} disabled={!canManage || pending || !!nodeIssue} onClick={() => void resize()}>保存更改</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {deletionTarget ? (
         <SettingsRow label="删除工作区" description="停止平台访问，可选择保留数据盘以便重建。">
           <Button

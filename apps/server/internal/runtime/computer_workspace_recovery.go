@@ -119,6 +119,10 @@ func (h *handler) recoverSpaceWorkspace(ctx context.Context, l *workspaceLease) 
 		return l.uncertain(errors.New("profile authentication outcome requires explicit profile recovery"))
 	}
 	if l.Space.CurrentWorkspaceInstanceID != nil {
+		if l.Operation == "configuring" && l.Intent.DesiredConfig != nil && l.Intent.DesiredConfig.DiskID == "" && l.Intent.DesiredConfig.Resources != nil {
+			// Reapplying a Docker limit to this exact instance is idempotent.
+			return h.applyResources(ctx, l, *l.Intent.DesiredConfig.Resources)
+		}
 		if l.Operation == "migrating" || l.Operation == "deleting" {
 			return l.uncertain(errors.New("managed workspace operation requires instance recovery"))
 		}

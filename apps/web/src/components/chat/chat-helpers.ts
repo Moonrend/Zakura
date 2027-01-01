@@ -5,6 +5,7 @@
  * 从 chat-app.tsx 拆出以便单测与复用。行为保持不变。
  */
 import {
+  acpSessionOptions,
   estimateEventPayloadTokens,
   estimateTextTokens,
   estimateTokensFromChars,
@@ -334,7 +335,7 @@ export function latestMeasuredPromptTokens(events: CloudAgentEvent[]): number | 
         : typeof data.calibratedPromptTokens === "number"
           ? data.calibratedPromptTokens
           : null;
-    if (n != null && n > 0) return n;
+    if (n != null && (n > 0 || n === 0 && (ev.payload as { message?: string }).message === "ACP 用量")) return n;
   }
   return null;
 }
@@ -343,7 +344,7 @@ export function buildContextWindowInfo(
   events: CloudAgentEvent[],
   modelItem: ChatModelOption | undefined,
 ): ContextWindowInfo {
-  const compaction = latestCompaction(events);
+  const compaction = [...events].reverse().find(ev => successfulCompaction(ev) && (ev.payload as { provider?: string }).provider !== "acp");
   const compactionSeq = compaction?.seq ?? 0;
   const compactionPayload = (compaction?.payload ?? {}) as Record<string, unknown>;
   const summary =
@@ -375,9 +376,7 @@ export function buildContextWindowInfo(
   const usedTokens = baseline + growth;
 
   const limitTokens =
-    modelItem?.contextLimit && modelItem.contextLimit > 0
-      ? modelItem.contextLimit
-      : reportedLimit;
+    reportedLimit || modelItem?.contextLimit || 0;
 
   const beforeTokens =
     typeof compactionPayload.beforeTokens === "number"
@@ -482,6 +481,10 @@ export function parseAcpSpeed(raw: unknown): AcpSpeed | undefined {
 }
 
 export type ChatAcpRuntimeView = {
+  options?: ReturnType<typeof acpSessionOptions>;
+  initialConfig?: Record<string, string | boolean>;
+  sessionCapabilities?: { list?: boolean; delete?: boolean; additionalDirectories?: boolean; options?: boolean };
+  additionalDirectories?: string[];
   state?: ChatAcpAuthStatus["state"];
   authMethods?: ChatAcpAuthMethod[];
   authRequired?: boolean;
@@ -503,7 +506,7 @@ export type ChatAcpRuntimeView = {
   authStatus?: AcpAuthStatus;
   /** The Agent's speed option: a select or a 快速 toggle. */
   speed?: AcpSpeed;
-  modes?: { currentId?: string; available: Array<{ id: string; name: string }> };
+  modes?: { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
   availableCommands?: ChatAcpCommand[];
   models?: {
     currentId?: string;
@@ -565,6 +568,9 @@ export function mergeAcpRuntime(
   prev: ChatAcpRuntimeView | null,
   next: Partial<ChatAcpAuthStatus> & {
     configOptions?: unknown;
+    initialConfig?: Record<string, string | boolean>;
+    sessionCapabilities?: ChatAcpRuntimeView["sessionCapabilities"];
+    additionalDirectories?: string[];
     code?: unknown;
     errorDetail?: unknown;
     mcpWarning?: unknown;
@@ -577,49 +583,47 @@ export function mergeAcpRuntime(
   },
   opts?: { authoritative?: boolean },
 ): ChatAcpRuntimeView {
+  const complete = Array.isArray(next.configOptions);
   const nextModesAvail = normalizeAcpOptionList(next.modes?.available);
   const modes = next.modes
     ? {
-        currentId: next.modes.currentId ?? prev?.modes?.currentId,
+        currentId: next.modes.currentId ?? (complete ? undefined : prev?.modes?.currentId),
+        configId: next.modes.configId ?? (complete ? undefined : prev?.modes?.configId),
         available:
-          nextModesAvail.length > 0 ? nextModesAvail : (prev?.modes?.available ?? []),
+          complete || nextModesAvail.length > 0 ? nextModesAvail : (prev?.modes?.available ?? []),
       }
-    : prev?.modes;
+    : complete && prev?.modes?.configId ? undefined : prev?.modes;
 
   const nextModelsAvail = normalizeAcpOptionList(next.models?.available);
   const models = next.models
     ? {
-        currentId: next.models.currentId ?? prev?.models?.currentId,
+        currentId: next.models.currentId ?? (complete ? undefined : prev?.models?.currentId),
         available:
-          nextModelsAvail.length > 0
+          complete || nextModelsAvail.length > 0
             ? nextModelsAvail
             : (prev?.models?.available ?? []),
-        configId: next.models.configId ?? prev?.models?.configId,
+        configId: next.models.configId ?? (complete ? undefined : prev?.models?.configId),
       }
-    : prev?.models;
+    : complete && prev?.models?.configId ? undefined : prev?.models;
 
   const nextReasoningAvail = normalizeAcpOptionList(next.reasoning?.available);
   const hasExplicitEmptyReasoning =
-    opts?.authoritative && !next.reasoning && Array.isArray(next.configOptions);
+    !next.reasoning && complete;
   const reasoning = next.reasoning
     ? {
-        current: next.reasoning.current ?? prev?.reasoning?.current,
+        current: next.reasoning.current ?? (complete ? undefined : prev?.reasoning?.current),
         available:
-          nextReasoningAvail.length > 0
+          complete || nextReasoningAvail.length > 0
             ? nextReasoningAvail
             : (prev?.reasoning?.available ?? []),
-        configId: next.reasoning.configId ?? prev?.reasoning?.configId,
+        configId: next.reasoning.configId ?? (complete ? undefined : prev?.reasoning?.configId),
       }
     : hasExplicitEmptyReasoning
       ? undefined
       : prev?.reasoning;
 
   const parsedCommands = normalizeAcpCommands(next.availableCommands);
-  const availableCommands =
-    parsedCommands &&
-    (parsedCommands.length > 0 || !prev?.availableCommands?.length)
-      ? parsedCommands
-      : prev?.availableCommands;
+  const availableCommands = parsedCommands ?? prev?.availableCommands;
 
   // A close for a project switch is planned: not an error, not a disconnect.
   const nextIsHealthy = next.state === "idle" || next.state === "active" || Boolean(next.projectSwitch);
@@ -658,6 +662,10 @@ export function mergeAcpRuntime(
 
   return {
     ...prev,
+    options: complete ? acpSessionOptions(next.configOptions) : opts?.authoritative ? undefined : prev?.options,
+    initialConfig: next.initialConfig ?? (opts?.authoritative ? undefined : prev?.initialConfig),
+    sessionCapabilities: next.sessionCapabilities ?? (opts?.authoritative ? undefined : prev?.sessionCapabilities),
+    additionalDirectories: next.additionalDirectories ?? (opts?.authoritative ? undefined : prev?.additionalDirectories),
     ...(next.state !== undefined ? { state: next.state } : {}),
     error,
     errorCode,
@@ -672,7 +680,7 @@ export function mergeAcpRuntime(
       : prev?.confinedReason,
     authStatus: next.authStatus !== undefined ? parseAcpAuthStatus(next.authStatus) : opts?.authoritative ? undefined : prev?.authStatus,
     // A snapshot without speed (authoritative) means the Agent has none.
-    speed: next.speed !== undefined ? parseAcpSpeed(next.speed) : opts?.authoritative && next.state !== undefined ? undefined : prev?.speed,
+    speed: next.speed !== undefined ? parseAcpSpeed(next.speed) : complete || (opts?.authoritative && next.state !== undefined) ? undefined : prev?.speed,
     ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
     ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
     routeWarning: next.routeWarning !== undefined || opts?.authoritative
@@ -684,8 +692,8 @@ export function mergeAcpRuntime(
           mcpGrantExpired: next.mcpReconnectRequired && next.mcpGrantExpired === true,
         }
       : {}),
-    ...(modes ? { modes } : {}),
-    ...(models ? { models } : {}),
+    modes,
+    models,
     reasoning,
     ...(availableCommands ? { availableCommands } : {}),
   };
@@ -710,6 +718,13 @@ export function acpComposerBar(
   runtime: ChatAcpRuntimeView | null,
   opts: { label: string; detail?: string | null; signingIn?: boolean; reconnectError?: string | null },
 ): AcpComposerBar | null {
+  const mapped = runtime?.state === "error"
+    ? describeAcpRuntimeFailure({ code: runtime.errorCode, error: runtime.error, errorDetail: runtime.errorDetail })
+    : null;
+  // An old login status cannot be acted on until the runtime device returns.
+  if (mapped?.action === "devices" && !opts.reconnectError) {
+    return { text: mapped.message, needsLogin: false, failed: true, action: mapped.action, detail: mapped.detail };
+  }
   const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required" || runtime?.authStatus?.state === "unauthenticated");
   const startFailed = runtime?.state === "error" && !needsLogin;
   // A coded failure gets its mapped sentence. Without a code, only errors we
@@ -721,8 +736,7 @@ export function acpComposerBar(
     failure = `Agent 启动失败：${opts.reconnectError}`;
   } else if (startFailed) {
     const raw = runtime?.error?.trim() ?? "";
-    if (runtime?.errorCode) {
-      const mapped = describeAcpRuntimeFailure({ code: runtime.errorCode, error: raw, errorDetail: runtime.errorDetail });
+    if (mapped && runtime?.errorCode) {
       failure = mapped.message;
       detail = mapped.detail;
       action = mapped.action;

@@ -260,6 +260,10 @@ export type AcpAvailableCommand = {
 };
 
 export type AcpRuntimeStatus = {
+  configOptions?: unknown[];
+  initialConfig?: Record<string, string | boolean>;
+  sessionCapabilities?: { list?: boolean; delete?: boolean; additionalDirectories?: boolean; options?: boolean };
+  additionalDirectories?: string[];
   runtimeId: string;
   sessionId?: string;
   profileId: string;
@@ -281,6 +285,7 @@ export type AcpRuntimeStatus = {
     configId?: string;
   };
   modes?: {
+    configId?: string;
     currentId?: string;
     available: AcpOptionInfo[];
   };
@@ -1548,9 +1553,44 @@ export function flattenAcpSelectOptions(raw: unknown): AcpOptionInfo[] {
   return out;
 }
 
+export type AcpSessionOption = { id: string; name: string; description?: string } & (
+  | { type: "boolean"; currentValue: boolean }
+  | { type: "select"; currentValue: string; groups: Array<{ name: string; options: AcpOptionInfo[] }> }
+);
+
+/** Keep Agent ordering and group labels even for options without a known category. */
+export function acpSessionOptions(raw: unknown): AcpSessionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const options: AcpSessionOption[] = [];
+  const seen = new Set<string>();
+  for (const option of raw) {
+    if (typeof option?.id !== "string" || !option.id || seen.has(option.id)) continue;
+    const { id, type, currentValue } = option;
+    const name = typeof option.name === "string" && option.name ? option.name : id;
+    const description = typeof option.description === "string" ? option.description : undefined;
+    if (type === "boolean" && typeof currentValue === "boolean") {
+      options.push({ id, name, description, type, currentValue });
+    } else if (type === "select" && typeof currentValue === "string" && Array.isArray(option.options)) {
+      const groups: Array<{ name: string; options: AcpOptionInfo[] }> = [];
+      for (const entry of option.options) {
+        const nested = Array.isArray(entry?.options);
+        const choices = flattenAcpSelectOptions(nested ? entry.options : [entry]);
+        if (!choices.length) continue;
+        const last = groups.at(-1);
+        if (!nested && last?.name === "") last.options.push(...choices);
+        else groups.push({ name: nested && typeof entry.name === "string" ? entry.name : "", options: choices });
+      }
+      if (!groups.length) continue;
+      options.push({ id, name, description, type, currentValue, groups });
+    } else continue;
+    seen.add(id);
+  }
+  return options;
+}
+
 function isAcpModelOption(id: string, category: string, name = ""): boolean {
   if (category === "model") return true;
-  if (category === "mode" || category === "thought_level" || category === "model_config") return false;
+  if (category) return false;
   const n = id.toLowerCase();
   if (n === "model" || n.endsWith("-model") || n.endsWith("_model") || n.endsWith(".model")) return true;
   return name.trim().toLowerCase() === "model";
@@ -1558,7 +1598,7 @@ function isAcpModelOption(id: string, category: string, name = ""): boolean {
 
 function isAcpThoughtOption(id: string, category: string): boolean {
   if (category === "thought_level") return true;
-  return /thought|reason/.test(id.toLowerCase());
+  return !category && /thought|reason/.test(id.toLowerCase());
 }
 
 /** 从 session/new 或 config_option_update 抽出模型 / 思考强度。 */
@@ -1569,7 +1609,6 @@ export function parseAcpConfigOptions(raw: unknown): {
   if (!Array.isArray(raw)) return {};
   let models: NonNullable<AcpRuntimeStatus["models"]> | undefined;
   let reasoning: NonNullable<AcpRuntimeStatus["reasoning"]> | undefined;
-  let fallback: NonNullable<AcpRuntimeStatus["models"]> | undefined;
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const o = item as Record<string, unknown>;
@@ -1584,18 +1623,11 @@ export function parseAcpConfigOptions(raw: unknown): {
     const category = typeof o.category === "string" ? o.category : "";
     const label = typeof o.name === "string" ? o.name : "";
     if (isAcpModelOption(o.id, category, label)) {
-      models = { currentId: current, available, configId: o.id };
+      models ??= { currentId: current, available, configId: o.id };
     } else if (isAcpThoughtOption(o.id, category)) {
-      reasoning = { current, available, configId: o.id };
-    } else if (
-      !fallback &&
-      category !== "mode" &&
-      !/mode|thought|reason/i.test(`${o.id} ${label}`)
-    ) {
-      fallback = { currentId: current, available, configId: o.id };
+      reasoning ??= { current, available, configId: o.id };
     }
   }
-  if (!models && fallback) models = fallback;
   return { ...(models ? { models } : {}), ...(reasoning ? { reasoning } : {}) };
 }
 
@@ -1695,7 +1727,7 @@ export type AcpPromptBlockPlanItem =
   | {
       /** 需要 server 读取文件并 base64 内联 */
       action: "inline";
-      blockType: "image" | "audio";
+      blockType: "image" | "audio" | "resource";
       attachment: AcpPromptAttachment;
       uri: string;
     }
@@ -1725,7 +1757,7 @@ function isAudioMime(mime: string): boolean {
 export function acpAttachmentUri(workspaceRoot: string, path: string): string {
   const root = workspaceRoot.replace(/\/+$/, "");
   const rel = path.startsWith("/") ? path : `/${path}`;
-  return `file://${root}${rel}`;
+  return `file://${root}${rel.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 /**
@@ -1741,33 +1773,36 @@ export function planAcpPromptBlocks(input: {
 }): AcpPromptPlan {
   const caps = input.capabilities ?? {};
   const items: AcpPromptBlockPlanItem[] = [];
+  let remaining = ACP_INLINE_ATTACHMENT_MAX_BYTES;
 
   for (const att of input.attachments ?? []) {
     if (!att || typeof att.path !== "string" || !att.path) continue;
+    if (/[\\\0]/.test(att.path) || att.path.split("/").some(p => p === "." || p === "..")) continue;
     const uri = acpAttachmentUri(input.workspaceRoot, att.path);
     const mime = typeof att.mime === "string" ? att.mime : "";
     const wantsImage = isImageMime(mime) || att.kind === "image";
     const wantsAudio = isAudioMime(mime);
 
-    if (!wantsImage && !wantsAudio) {
+    if (!wantsImage && !wantsAudio && !caps.embeddedContext) {
       items.push({ action: "link", attachment: att, uri });
       continue;
     }
 
-    const supported = wantsImage ? caps.image === true : caps.audio === true;
+    const supported = wantsImage ? caps.image === true : wantsAudio ? caps.audio === true : caps.embeddedContext === true;
     if (!supported) {
       items.push({ action: "link", attachment: att, uri, reason: "capability" });
       continue;
     }
 
-    if (typeof att.size === "number" && att.size > ACP_INLINE_ATTACHMENT_MAX_BYTES) {
+    if (typeof att.size === "number" && att.size > remaining) {
       items.push({ action: "link", attachment: att, uri, reason: "too-large" });
       continue;
     }
 
+    if (Number.isFinite(att.size) && att.size > 0) remaining -= att.size;
     items.push({
       action: "inline",
-      blockType: wantsImage ? "image" : "audio",
+      blockType: wantsImage ? "image" : wantsAudio ? "audio" : "resource",
       attachment: att,
       uri,
     });

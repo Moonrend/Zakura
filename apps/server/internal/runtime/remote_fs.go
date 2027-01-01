@@ -31,6 +31,7 @@ type remoteWorkspace struct {
 	root          string
 	privateWrites bool
 	workspace     *protocol.Binding
+	storageLimit  func(context.Context) (int64, error)
 	validate      func(context.Context) error
 }
 
@@ -198,6 +199,15 @@ func (r *remoteWorkspace) call(ctx context.Context, method string, params map[st
 			copyParams[key] = value
 		}
 		copyParams["workspace"] = *r.workspace
+		if r.storageLimit != nil && (method == "host.fs.write" || method == "host.fs.privateCreate") {
+			limit, err := r.storageLimit(ctx)
+			if err != nil {
+				return err
+			}
+			if limit > 0 {
+				copyParams["storageLimitBytes"] = limit
+			}
+		}
 		params = copyParams
 	}
 	return r.runner.call(ctx, method, params, out)

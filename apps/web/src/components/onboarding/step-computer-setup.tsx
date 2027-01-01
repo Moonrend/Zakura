@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceResources, availableResources, standardResources } from "@/components/workspace-resources";
+
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Cloud,
@@ -170,6 +172,8 @@ export function StepComputerSetup({
   const [disks, setDisks] = useState<WorkspaceDisk[]>([]);
   const [attached, setAttached] = useState<AttachedComputerRow[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState("");
+  const [resources, setResources] = useState(standardResources);
+  const limitsFor = (id: string) => availableResources(resources, nodes.find(node => node.id === id)) ? resources : standardResources;
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -324,6 +328,7 @@ export function StepComputerSetup({
         method: "PUT",
         json: {
           diskId: disk.id,
+          resources: limitsFor(targetNodeId),
           workspaceKind: "container",
           enableComputer: true,
         },
@@ -554,6 +559,7 @@ export function StepComputerSetup({
                           : "专属在线节点，容器隔离",
                     }))}
                   />
+                  <WorkspaceResources node={onlineWorkspaceNodes.find(n => n.id === selectedNodeId)} value={limitsFor(selectedNodeId)} onChange={setResources} disabled={disabled} />
                   <div className="flex flex-col items-start gap-2">
                     <Button
                       type="button"
@@ -772,6 +778,7 @@ export function StepComputerSetup({
             ) : (
               <div className="flex flex-col gap-4">
                 <SettingsSection title="远程节点">
+                  {createdRunnerNode?.status === "online" && <WorkspaceResources node={createdRunnerNode} value={limitsFor(createdRunnerNode.id)} onChange={setResources} disabled={disabled} />}
                   <SettingsRow
                     label={createdRunner.node.name}
                     description={

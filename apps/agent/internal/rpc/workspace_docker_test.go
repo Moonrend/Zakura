@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,11 +10,75 @@ import (
 	"testing"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
+	protocol "github.com/Moonrend/Zakura/apps/agent/workspace"
 )
+
+func TestWorkspaceResourceRPCDocker(t *testing.T) {
+	image := os.Getenv("ZAKURA_TEST_RESOURCE_IMAGE")
+	if image == "" {
+		t.Skip("set ZAKURA_TEST_RESOURCE_IMAGE for Docker integration")
+	}
+	h, b := workspaceRPCFixture(t)
+	ctx := context.Background()
+	target := b.Target
+	mount, err := h.workspaceState.Mount(b.Disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := protocol.Resources{CPU: 500, Memory: 1024, Storage: 5}
+	invoke := func(method string, params any) json.RawMessage {
+		t.Helper()
+		res := createReceiptRPCCall(t, h, method, params)
+		if res.Error != "" {
+			t.Fatalf("%s: %s", method, res.Error)
+		}
+		return res.Result
+	}
+	invoke("workspace.resources.validate", spec)
+	name := "zakura-resource-test-" + strings.ToLower(target.NodeIncarnation)
+	op := docker.CreateOperation{ID: "resources-test", TenantID: target.TenantID, SpaceID: target.SpaceID, ComputerID: "computer", InstanceID: target.InstanceID, Generation: target.Generation, DiskID: target.DiskID, LocatorVersion: target.LocatorVersion, NodeIncarnation: target.NodeIncarnation}
+	labels := map[string]string{"zakura.tenant": target.TenantID, "zakura.space": target.SpaceID, "zakura.computer": "computer", "zakura.purpose": "workspace", "zakura.workspace-instance": target.InstanceID, "zakura.workspace-generation": "1", "zakura.disk": target.DiskID, "zakura.disk-version": "1", "zakura.node-incarnation": target.NodeIncarnation}
+	result := invoke("docker.create", map[string]any{"workspace": b, "operation": op, "name": name, "image": image, "volumes": []docker.Volume{mount}, "labels": labels, "network": "none", "resources": spec})
+	var c docker.ContainerInfo
+	if json.Unmarshal(result, &c) != nil || c.DockerID == "" {
+		t.Fatal("missing container ID")
+	}
+	defer docker.CommandContext(ctx, "rm", "-f", c.DockerID).Run()
+	check := func(want string) {
+		t.Helper()
+		out, err := docker.CommandContext(ctx, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.State.Running}}", c.DockerID).Output()
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("%s %v", out, err)
+		}
+	}
+	check("500000000 1073741824 true")
+	spec.CPU, spec.Memory = 1000, 2048
+	invoke("docker.resources", map[string]any{"id": c.DockerID, "workspace": b, "resources": spec})
+	check("1000000000 2147483648 true")
+	invoke("docker.stop", map[string]any{"id": c.DockerID, "workspace": b, "remove": false})
+	spec.CPU, spec.Memory = 500, 1024
+	invoke("docker.resources", map[string]any{"id": c.DockerID, "workspace": b, "resources": spec})
+	check("500000000 1073741824 false")
+	invoke("docker.start", map[string]any{"id": c.DockerID, "workspace": b})
+	check("500000000 1073741824 true")
+}
 
 func TestWorkspaceContainerReleaseAndDiskReuse(t *testing.T) {
 	for _, purpose := range []string{"", "acp-adapter", "acp-login", "component"} {
 		t.Run("purpose="+purpose, func(t *testing.T) { testWorkspaceContainerRelease(t, purpose) })
+	}
+}
+
+func TestPinnedStorageWrites(t *testing.T) {
+	h, b := workspaceRPCFixture(t)
+	for _, test := range []struct {
+		path, content string
+		reject        bool
+	}{{"keep", "abcd", false}, {"other", "x", true}, {"keep", "abcdx", true}, {"keep", "ab", false}, {"other", "cd", false}} {
+		response := createReceiptRPCCall(t, h, "host.fs.write", map[string]any{"workspace": b, "path": test.path, "content": test.content, "storageLimitBytes": 4})
+		if (response.Error != "") != test.reject {
+			t.Fatalf("%+v: %s", test, response.Error)
+		}
 	}
 }
 
@@ -64,6 +129,10 @@ func testWorkspaceContainerRelease(t *testing.T, purpose string) {
 		}
 	}
 	for _, id := range []string{"instance-workspace", "receipt", "other-container"} {
+		limits := map[string]any{"cpuMillis": 1000, "memoryMiB": 1024, "storageGiB": 5}
+		if response := createReceiptRPCCall(t, h, "docker.resources", map[string]any{"workspace": b, "id": id, "resources": limits}); response.Error == "" {
+			t.Fatal("unverified resize accepted")
+		}
 		response := createReceiptRPCCall(t, h, "docker.exec", map[string]any{"workspace": b, "id": id, "command": []string{"true"}})
 		if response.Error == "" {
 			t.Fatal("non-exact container accepted")

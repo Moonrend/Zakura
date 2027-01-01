@@ -6,7 +6,9 @@ import { api } from "@/lib/api";
 
 export type ElicitationField = {
   id: string;
-  type: "string" | "number" | "integer" | "boolean";
+  type: "string" | "number" | "integer" | "boolean" | "array";
+  minItems?: number;
+  maxItems?: number;
   title: string;
   description?: string;
   required: boolean;
@@ -17,7 +19,7 @@ export type ElicitationField = {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
-  default?: string | number | boolean;
+  default?: string | number | boolean | string[];
 };
 
 type Schema = Record<string, unknown>;
@@ -38,6 +40,18 @@ export function elicitationFields(schema: unknown): ElicitationField[] {
     const prop = object(raw);
     if (!prop) continue;
     const type = prop.type;
+    if (type === "array") {
+      const items = object(prop.items);
+      const options = Array.isArray(items?.enum) ? items.enum.flatMap(value => typeof value === "string" ? [{ value, label: value }] : [])
+        : Array.isArray(items?.anyOf) ? items.anyOf.flatMap(raw => {
+          const o = object(raw);
+          return typeof o?.const === "string" ? [{ value: o.const, label: typeof o.title === "string" ? o.title : o.const }] : [];
+        }) : [];
+      if (options.length) fields.push({ id, type, options, required: required.has(id), title: typeof prop.title === "string" ? prop.title : id,
+        description: typeof prop.description === "string" ? prop.description : undefined,
+        minItems: num(prop.minItems), maxItems: num(prop.maxItems), default: Array.isArray(prop.default) ? prop.default.filter((v): v is string => typeof v === "string") : [] });
+      continue;
+    }
     if (type !== "string" && type !== "number" && type !== "integer" && type !== "boolean") continue;
     const title = typeof prop.title === "string" && prop.title.trim() ? prop.title.trim() : id;
     const field: ElicitationField = { id, type, title, required: required.has(id) };
@@ -65,12 +79,13 @@ export function elicitationFields(schema: unknown): ElicitationField[] {
 }
 
 /** Form values as typed: strings from inputs, booleans from switches. */
-export type ElicitationValues = Record<string, string | boolean | undefined>;
+export type ElicitationValues = Record<string, string | boolean | string[] | undefined>;
 
 export function initialElicitationValues(fields: ElicitationField[]): ElicitationValues {
   const values: ElicitationValues = {};
   for (const f of fields) {
-    if (f.default === undefined) values[f.id] = f.type === "boolean" ? false : "";
+    if (Array.isArray(f.default)) values[f.id] = f.default;
+    else if (f.default === undefined) values[f.id] = f.type === "boolean" ? false : "";
     else values[f.id] = f.type === "boolean" ? Boolean(f.default) : String(f.default);
   }
   return values;
@@ -81,13 +96,22 @@ export function initialElicitationValues(fields: ElicitationField[]): Elicitatio
  * to the field. Returns the typed content and one Chinese sentence per field.
  */
 export function validateElicitation(fields: ElicitationField[], values: ElicitationValues): {
-  content: Record<string, string | number | boolean>;
+  content: Record<string, string | number | boolean | string[]>;
   errors: Record<string, string>;
 } {
-  const content: Record<string, string | number | boolean> = {};
+  const content: Record<string, string | number | boolean | string[]> = {};
   const errors: Record<string, string> = {};
   for (const f of fields) {
     const raw = values[f.id];
+    if (f.type === "array") {
+      const selected = Array.isArray(raw) ? raw : [];
+      if (!f.required && !selected.length) continue;
+      if (selected.some(v => !f.options?.some(o => o.value === v))) errors[f.id] = "请从选项中选择";
+      else if (selected.length < (f.minItems ?? 0)) errors[f.id] = `至少选择 ${f.minItems} 项`;
+      else if (f.maxItems !== undefined && selected.length > f.maxItems) errors[f.id] = `最多选择 ${f.maxItems} 项`;
+      else content[f.id] = selected;
+      continue;
+    }
     if (f.type === "boolean") {
       content[f.id] = raw === true;
       continue;
@@ -107,11 +131,12 @@ export function validateElicitation(fields: ElicitationField[], values: Elicitat
       continue;
     }
     if (f.options && !f.options.some((o) => o.value === text)) errors[f.id] = "请从选项中选择";
-    else if (f.minLength !== undefined && text.length < f.minLength) errors[f.id] = `至少 ${f.minLength} 个字符`;
-    else if (f.maxLength !== undefined && text.length > f.maxLength) errors[f.id] = `最多 ${f.maxLength} 个字符`;
+    else if (f.minLength !== undefined && Array.from(text).length < f.minLength) errors[f.id] = `至少 ${f.minLength} 个字符`;
+    else if (f.maxLength !== undefined && Array.from(text).length > f.maxLength) errors[f.id] = `最多 ${f.maxLength} 个字符`;
     else if (f.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) errors[f.id] = "请输入有效的邮箱地址";
     else if (f.format === "uri" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(text)) errors[f.id] = "请输入有效的网址";
-    else if (f.format === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(text)) errors[f.id] = "请输入日期（YYYY-MM-DD）";
+    else if (f.format === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(text) || !Number.isFinite(Date.parse(text)) || new Date(text).toISOString().slice(0, 10) !== text)) errors[f.id] = "请输入日期（YYYY-MM-DD）";
+    else if (f.format === "date-time" && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(text) || !Number.isFinite(Date.parse(text)))) errors[f.id] = "请输入带时区的日期和时间";
     else content[f.id] = text;
   }
   return { content, errors };
@@ -136,13 +161,12 @@ export function elicitationUrlView(url: string, serverHost?: string): {
   } catch {
     return { valid: false, before: "", host: "", after: url, punycode: false, https: false };
   }
-  // The server's urlHost is authoritative when given; the URL parser gives the ASCII form.
-  const host = (serverHost || parsed.hostname).toLowerCase();
-  const index = url.toLowerCase().indexOf(parsed.hostname.toLowerCase());
-  const before = index >= 0 ? url.slice(0, index) : `${parsed.protocol}//`;
-  const after = index >= 0 ? url.slice(index + parsed.hostname.length) : url.slice(before.length);
-  const punycode = host.split(".").some((label) => label.startsWith("xn--")) || /[^\x00-\x7f]/.test(url);
-  return { valid: parsed.protocol === "https:" || parsed.protocol === "http:", before, host: index >= 0 ? url.slice(index, index + parsed.hostname.length) : host, after, punycode, https: parsed.protocol === "https:" };
+  // Keep the original representation, including IDNs, ports and query escapes.
+  const parts = /^(https?:\/\/)(\[[^\]]+\]|[^\s:/?#@\\]+)(.*)$/i.exec(url);
+  const valid = !!parts && !parsed.username && !parsed.password && !/[\s\\]/.test(url);
+  const host = valid ? parts![2]! : "";
+  const punycode = [parsed.hostname, serverHost ?? ""].some(h => /(^|\.)xn--/i.test(h)) || /[^\x00-\x7f]/.test(host);
+  return { valid, before: valid ? parts![1]! : "", host, after: valid ? parts![3]! : url, punycode, https: parsed.protocol === "https:" };
 }
 
 /**

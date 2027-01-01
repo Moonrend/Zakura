@@ -270,6 +270,14 @@ func acpToolResult(update map[string]any, toolCallID string) acpTimelineEvent {
 		}
 		result = strings.Join(parts, "\n\n")
 	}
+	if blocks, ok := contentBlocks.([]any); ok {
+		for _, raw := range blocks {
+			b, _ := raw.(map[string]any)
+			if b["type"] == "session" && acpText(b["sessionId"]) != "" {
+				result += "\n子会话 " + acpText(b["sessionId"])
+			}
+		}
+	}
 	if result == "" {
 		result = acpText(update["title"])
 	}
@@ -570,13 +578,12 @@ func flattenACPOptions(raw any) []acpOption {
 }
 
 var acpReasonPattern = regexp.MustCompile(`(?i)thought|reason`)
-var acpModeLike = regexp.MustCompile(`(?i)mode|thought|reason`)
 
 func acpIsModelOption(id, category, name string) bool {
 	if category == "model" {
 		return true
 	}
-	if category == "mode" || category == "thought_level" || category == "model_config" {
+	if category != "" {
 		return false
 	}
 	lower := strings.ToLower(id)
@@ -596,7 +603,6 @@ type acpModelState struct {
 func parseACPConfigOptions(raw any) acpModelState {
 	list, _ := raw.([]any)
 	state := acpModelState{}
-	var fallback map[string]any
 	for _, item := range list {
 		option, _ := item.(map[string]any)
 		id := strings.TrimSpace(acpText(option["id"]))
@@ -620,15 +626,14 @@ func parseACPConfigOptions(raw any) acpModelState {
 		category, label := acpText(option["category"]), acpText(option["name"])
 		switch {
 		case acpIsModelOption(id, category, label):
-			state.models = map[string]any{"currentId": current, "available": available, "configId": id}
-		case category == "thought_level" || acpReasonPattern.MatchString(id):
-			state.reasoning = map[string]any{"current": current, "available": available, "configId": id}
-		case fallback == nil && category != "mode" && category != "speed" && category != "model_config" && !acpModeLike.MatchString(id+" "+label):
-			fallback = map[string]any{"currentId": current, "available": available, "configId": id}
+			if state.models == nil {
+				state.models = map[string]any{"currentId": current, "available": available, "configId": id}
+			}
+		case category == "thought_level" || category == "" && acpReasonPattern.MatchString(id):
+			if state.reasoning == nil {
+				state.reasoning = map[string]any{"current": current, "available": available, "configId": id}
+			}
 		}
-	}
-	if state.models == nil && fallback != nil {
-		state.models = fallback
 	}
 	return state
 }
@@ -764,9 +769,6 @@ func acpElicitationFields(params map[string]any) []map[string]any {
 	sortStrings(ids)
 	fields := []map[string]any{}
 	for _, id := range ids {
-		if len(fields) >= 16 {
-			break
-		}
 		property, _ := properties[id].(map[string]any)
 		typ := acpText(property["type"])
 		if typ == "" {

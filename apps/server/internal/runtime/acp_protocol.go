@@ -84,10 +84,12 @@ func acpTerminalItems(content any) ([]any, bool) {
 // finished tool call to the output of the Client terminal it names, so the
 // tool result shows what the command printed. The terminal can be released
 // before the final update, so remember which terminals each tool embedded.
-func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[string]any {
-	toolCallID := acpText(update["toolCallId"])
+func acpScopedID(session, id string) string { return string(rawJSON([]string{session, id})) }
+
+func (rt *acpLiveRuntime) embedTerminalOutputLocked(session string, update map[string]any) map[string]any {
+	toolCallID := acpScopedID(session, acpText(update["toolCallId"]))
 	list, hasTerminal := acpTerminalItems(update["content"])
-	if hasTerminal && toolCallID != "" {
+	if hasTerminal && acpText(update["toolCallId"]) != "" {
 		if rt.toolTerminals == nil {
 			rt.toolTerminals = map[string][]string{}
 		}
@@ -96,7 +98,7 @@ func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[s
 			for _, raw := range list {
 				if item, _ := raw.(map[string]any); item["type"] == "terminal" {
 					if id := acpText(item["terminalId"]); id != "" {
-						ids = append(ids, id)
+						ids = append(ids, acpScopedID(session, id))
 					}
 				}
 			}
@@ -109,6 +111,11 @@ func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[s
 	}
 	ids := rt.toolTerminals[toolCallID]
 	delete(rt.toolTerminals, toolCallID)
+	defer func() {
+		for _, key := range ids {
+			rt.forgetTerminalLocked(key)
+		}
+	}()
 	if _, explicit := update["content"]; explicit && !hasTerminal {
 		return update
 	}
@@ -118,6 +125,10 @@ func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[s
 	output := func(id string) (string, bool) {
 		terminal := rt.terminals[id]
 		if terminal == nil {
+			v, ok := rt.releasedOutput[acpScopedID(session, id)]
+			return v, ok
+		}
+		if terminal.child != session {
 			return "", false
 		}
 		terminal.mu.Lock()
@@ -138,14 +149,7 @@ func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[s
 			}
 		}
 	} else {
-		for _, id := range ids {
-			if value, ok := output(id); ok && value != "" {
-				resolved = append(resolved, text(value))
-			}
-		}
-		if len(resolved) == 0 {
-			return update
-		}
+		return update
 	}
 	out := make(map[string]any, len(update))
 	for key, value := range update {
@@ -156,14 +160,14 @@ func (rt *acpLiveRuntime) embedTerminalOutputLocked(update map[string]any) map[s
 }
 
 type acpCompaction struct {
-	summary   string
-	announced bool
-	finished  bool
+	summary         string
+	status, message string
+	finished        bool
 }
 
 // applyCompactionLocked maps the ID-addressed compaction entity onto the
-// timeline's context_compacting / context_compacted pair. Updates after the
-// terminal status cannot patch the persisted event and are dropped.
+// timeline's context_compacting / context_compacted pair. Chunks only store
+// their delta, keeping event storage linear in the streamed summary size.
 func (rt *acpLiveRuntime) applyCompactionLocked(kind string, update map[string]any) []acpTimelineEvent {
 	id := acpText(update["compactionId"])
 	if id == "" {
@@ -175,59 +179,98 @@ func (rt *acpLiveRuntime) applyCompactionLocked(kind string, update map[string]a
 	entry := rt.compactions[id]
 	if entry == nil {
 		if len(rt.compactions) >= 64 {
-			return nil
+			for key, v := range rt.compactions {
+				if v.finished {
+					delete(rt.compactions, key)
+					break
+				}
+			}
+			if len(rt.compactions) >= 64 {
+				return nil
+			}
 		}
-		entry = &acpCompaction{}
+		entry = &acpCompaction{status: "in_progress"}
 		rt.compactions[id] = entry
 	}
-	if entry.finished {
-		return nil
-	}
+	payload := map[string]any{"source": "auto", "provider": "acp", "compactionId": id}
 	if kind == "compaction_summary_chunk" {
 		block, _ := update["content"].(map[string]any)
-		entry.summary = acpTruncate(entry.summary+acpRenderBlock(block), 20_000)
-	} else if raw, present := update["summary"]; present {
-		entry.summary = acpTruncate(acpRenderContent(raw), 20_000) // null and [] clear it
-	}
-	events := []acpTimelineEvent{}
-	status := acpText(update["status"])
-	if kind == "compaction_update" && (status == "completed" || status == "failed" || status == "cancelled") {
-		entry.finished = true
-		payload := map[string]any{"source": "auto", "provider": "acp", "compactionId": id, "status": status, "failed": status != "completed", "summary": entry.summary}
-		if message := strings.TrimSpace(acpText(update["error"])); message != "" {
-			payload["error"] = acpTruncate(message, 2000)
+		delta := acpTruncate(acpRenderBlock(block), 20_000)
+		entry.summary = acpTruncate(entry.summary+delta, 20_000)
+		payload["delta"] = delta
+	} else {
+		if raw, present := update["summary"]; present {
+			entry.summary = acpTruncate(acpRenderContent(raw), 20_000)
+			payload["summary"] = entry.summary
 		}
-		return append(events, acpTimelineEvent{Type: "context_compacted", Payload: payload})
+		if raw, present := update["error"]; present {
+			entry.message = acpTruncate(acpText(raw), 2000)
+			payload["error"] = entry.message
+		}
+		if status := acpText(update["status"]); status != "" {
+			entry.status = status
+		}
 	}
-	if !entry.announced {
-		entry.announced = true
-		events = append(events, acpTimelineEvent{Type: "context_compacting", Payload: map[string]any{"phase": "summarizing", "source": "auto", "provider": "acp", "compactionId": id}})
+	payload["status"] = entry.status
+	// Only an explicit replacement may overwrite a previous connection's
+	// summary. The final snapshot is also useful to truncated history windows.
+	_, replacement := update["summary"]
+	payload["retainSummary"] = !replacement
+	entry.finished = entry.status == "completed" || entry.status == "failed" || entry.status == "cancelled"
+	if entry.finished && kind != "compaction_summary_chunk" {
+		payload["summary"], payload["failed"] = entry.summary, entry.status != "completed"
+		return []acpTimelineEvent{{Type: "context_compacted", Payload: payload}}
 	}
-	return events
+	payload["phase"] = "summarizing"
+	return []acpTimelineEvent{{Type: "context_compacting", Payload: payload}}
 }
 
 type acpCallbackCancel struct {
+	ctx       context.Context
+	child     string
+	turn      <-chan struct{}
 	cancel    context.CancelFunc
 	requested bool
 }
 
-func (rt *acpLiveRuntime) trackCallback(key string, cancel context.CancelFunc) func() {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if key == "" || rt.callbackCancels[key] != nil {
-		return func() {}
+func (rt *acpLiveRuntime) registerCallbackLocked(id json.RawMessage, params map[string]any) *acpCallbackCancel {
+	key := rpcIDDisplay(id)
+	if _, exists := rt.inbound[key]; exists || rt.callbackCancels[key] != nil {
+		return nil
 	}
 	if rt.callbackCancels == nil {
 		rt.callbackCancels = map[string]*acpCallbackCancel{}
 	}
-	entry := &acpCallbackCancel{cancel: cancel}
+	ctx, cancel := context.WithCancel(rt.manager.h.deps.RunContext())
+	entry := &acpCallbackCancel{ctx: ctx, cancel: cancel, turn: rt.turnDone}
+	if session := acpText(params["sessionId"]); rt.subagents[session] != nil {
+		entry.child = session
+		entry.turn = nil
+	}
 	rt.callbackCancels[key] = entry
-	return func() {
-		rt.mu.Lock()
-		if rt.callbackCancels[key] == entry {
-			delete(rt.callbackCancels, key)
-		}
-		rt.mu.Unlock()
+	return entry
+}
+
+func (rt *acpLiveRuntime) finishCallback(key string, entry *acpCallbackCancel) {
+	rt.mu.Lock()
+	delete(rt.callbackCancels, key)
+	var pending acpInbound
+	if entry.requested {
+		pending = rt.takeFormLocked(key)
+	}
+	rt.mu.Unlock()
+	entry.cancel()
+	rt.cancelForm(pending)
+}
+
+func (rt *acpLiveRuntime) answerCancelled(id json.RawMessage, method string) {
+	switch method {
+	case "session/request_permission":
+		_ = rt.respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+	case "elicitation/create":
+		_ = rt.respond(id, map[string]any{"action": "cancel"}, nil)
+	default:
+		_ = rt.respond(id, nil, &map[string]any{"code": -32800, "message": "Request cancelled"})
 	}
 }
 
@@ -258,20 +301,31 @@ func (rt *acpLiveRuntime) cancelInboundRequest(params map[string]any) {
 		entry.cancel()
 		return
 	}
-	pending, waiting := rt.inbound[key]
-	if !waiting || pending.method != "elicitation/create" {
-		rt.mu.Unlock()
-		return
+	pending := rt.takeFormLocked(key)
+	rt.mu.Unlock()
+	rt.cancelForm(pending)
+}
+
+func (rt *acpLiveRuntime) takeFormLocked(key string) acpInbound {
+	pending := rt.inbound[key]
+	if pending.method != "elicitation/create" {
+		return acpInbound{}
 	}
 	delete(rt.inbound, key)
-	run := rt.currentRunID
+	delete(rt.urlElicitations, pending.elicitation)
 	rt.leases++
-	rt.mu.Unlock()
+	return pending
+}
+
+func (rt *acpLiveRuntime) cancelForm(pending acpInbound) {
+	if pending.method == "" {
+		return
+	}
 	defer rt.releaseLease()
 	if rt.respond(pending.id, map[string]any{"action": "cancel"}, nil) != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), 5*time.Second)
 	defer cancel()
-	_, _ = rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", optionalString(run), map[string]any{"requestId": key, "cancelled": true})
+	_, _ = rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", optionalString(pending.run), map[string]any{"requestId": pending.interaction, "cancelled": true})
 }

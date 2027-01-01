@@ -145,6 +145,7 @@ func (h *handler) userRenamedACPSession(ctx context.Context, tenant, agent, sid,
 	if rt == nil || !rt.titleSupported || title == "" {
 		return
 	}
+	revision := rt.titleRevision.Add(1)
 	go func() {
 		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acpRPCShortTimeout)
 		defer cancel()
@@ -154,8 +155,13 @@ func (h *handler) userRenamedACPSession(ctx context.Context, tenant, agent, sid,
 		if session == "" || rt.isClosed() {
 			return
 		}
-		if err := rt.call(callCtx, "session/set_title", map[string]any{"sessionId": session, "title": acpTruncate(title, 200)}, nil); err != nil {
+		var result struct {
+			Title string `json:"title"`
+		}
+		if err := rt.call(callCtx, "session/set_title", map[string]any{"sessionId": session, "title": acpTruncate(title, 200)}, &result); err != nil {
 			slog.Debug("ACP session/set_title failed", "session", sid, "error", err)
+		} else if normalized := strings.TrimSpace(result.Title); normalized != "" && normalized != title && !rt.isClosed() && rt.titleRevision.Load() == revision {
+			h.deps.Gorm.WithContext(callCtx).Table("cloud_agent_sessions").Where("tenant_id=? AND agent_id=? AND id=? AND title=?", tenant, agent, sid, title).Update("title", acpTruncate(normalized, 200))
 		}
 	}()
 }
@@ -212,19 +218,54 @@ func (h *handler) getACPOptions(w http.ResponseWriter, r *http.Request) {
 		}
 		cwd = acpProjectDir(project)
 	}
+	query := acpOptionsQuery{agent: agentID}
+	var existing map[string]any
+	if sid := r.URL.Query().Get("sessionId"); sid != "" {
+		s, e := h.store.GetSession(r.Context(), p.TenantID, agentID, sid)
+		var origin struct {
+			Profile string         `json:"acpProfileId"`
+			ID      string         `json:"acpSessionId"`
+			State   map[string]any `json:"acpRuntimeState"`
+		}
+		_ = json.Unmarshal(s.Origin, &origin)
+		if e != nil || !canAccessSession(p, string(s.Origin)) || origin.Profile != profileID || s.Kind != "acp" || strings.HasPrefix(sid, acpTaskPrefix) {
+			statusErr(w, ErrNotFound)
+			return
+		}
+		query.session = origin.ID
+		existing = acpSnapshotOptionsView(origin.State)
+		cwd = acpProjectDir(acpSessionProject(s))
+		query.dirs, e = h.acpAdditionalRoots(r.Context(), p.TenantID, agent.SpaceID, acpSessionProject(s), readACPSetup(s).Projects)
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
+	}
 	if h.acp != nil {
-		if out, ok := h.acp.liveOptions(r.Context(), p.TenantID, agent.SpaceID, profileID, cwd); ok {
+		if out, ok := h.acp.liveOptions(r.Context(), p.TenantID, agent.SpaceID, profileID, cwd, query); ok {
 			httpx.JSON(w, 200, out)
 			return
 		}
 	}
+	if existing != nil {
+		httpx.JSON(w, 200, existing)
+		return
+	}
 	httpx.JSON(w, 200, h.snapshotOptions(r.Context(), p, agentID, profileID))
 }
 
-func (m *acpRuntimeManager) liveOptions(ctx context.Context, tenant, space, profile, cwd string) (map[string]any, bool) {
+type acpOptionsQuery struct {
+	agent, session string
+	dirs           []string
+}
+
+func (m *acpRuntimeManager) liveOptions(ctx context.Context, tenant, space, profile, cwd string, query acpOptionsQuery) (map[string]any, bool) {
 	m.mu.Lock()
 	var candidate *acpLiveRuntime
 	for _, rt := range m.runtimes {
+		if rt.agentID != query.agent || query.session != "" && !rt.restorable() || len(query.dirs) > 0 && !rt.directoriesSupported {
+			continue
+		}
 		if rt.tenantID == tenant && rt.spaceID == space && rt.profileID == profile && rt.optionsSupported && !rt.isClosed() && !strings.HasPrefix(rt.sid, acpTaskPrefix) {
 			candidate = rt
 			break
@@ -237,22 +278,37 @@ func (m *acpRuntimeManager) liveOptions(ctx context.Context, tenant, space, prof
 	ctx, cancel := context.WithTimeout(ctx, acpRPCShortTimeout)
 	defer cancel()
 	var out map[string]any
-	if err := candidate.call(ctx, "session/options", map[string]any{"cwd": cwd}, &out); err != nil || out == nil {
+	params := map[string]any{"cwd": cwd}
+	if query.session != "" {
+		params["sessionId"] = query.session
+	}
+	if len(query.dirs) > 0 {
+		params["additionalDirectories"] = query.dirs
+	}
+	if err := candidate.call(ctx, "session/options", params, &out); err != nil || out == nil {
 		return nil, false
 	}
 	options, _ := out["configOptions"].([]any)
 	result := map[string]any{"source": "agent", "configOptions": options}
-	if parsed := parseACPConfigOptions(options); parsed.models != nil {
+	parsed := parseACPConfigOptions(options)
+	if parsed.models != nil {
 		result["models"] = parsed.models
-		if parsed.reasoning != nil {
-			result["reasoning"] = parsed.reasoning
-		}
+	}
+	if parsed.reasoning != nil {
+		result["reasoning"] = parsed.reasoning
 	}
 	if speed := acpSpeedOption(options); speed != nil {
 		result["speed"] = speed
 	}
 	if modes := parseACPModes(out["modes"]); modes != nil {
 		result["modes"] = modes
+	}
+	for _, raw := range options {
+		opt, _ := raw.(map[string]any)
+		if opt["category"] == "mode" && opt["type"] == "select" {
+			result["modes"] = map[string]any{"available": flattenACPOptions(opt["options"]), "currentId": opt["currentValue"], "configId": opt["id"]}
+			break
+		}
 	}
 	return result, true
 }
@@ -274,59 +330,55 @@ func (h *handler) snapshotOptions(ctx context.Context, p httpx.Principal, agentI
 		if json.Unmarshal([]byte(row.Raw), &origin) != nil || origin.ProfileID != profileID || origin.State == nil {
 			continue
 		}
-		options, _ := origin.State["configOptions"].([]any)
-		if len(options) == 0 && origin.State["models"] == nil {
+		out := acpSnapshotOptionsView(origin.State)
+		if len(out) == 1 {
 			continue
-		}
-		out := map[string]any{"source": "snapshot", "configOptions": options}
-		for _, key := range []string{"models", "reasoning", "speed", "modes"} {
-			if value, ok := origin.State[key]; ok {
-				out[key] = value
-			}
 		}
 		return out
 	}
 	return map[string]any{"source": "none", "configOptions": []any{}}
 }
 
+func acpSnapshotOptionsView(state map[string]any) map[string]any {
+	out := map[string]any{"source": "snapshot"}
+	for _, key := range []string{"configOptions", "models", "reasoning", "speed", "modes"} {
+		if v, ok := state[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
+}
+
 // --- elicitation/complete --------------------------------------------------
 
 // handleElicitationComplete closes a URL elicitation card once the agent
 // reports the out-of-band interaction finished.
+type acpURLCard struct {
+	interaction, run string
+	accepted         bool
+}
+
 func (rt *acpLiveRuntime) handleElicitationComplete(params map[string]any) {
 	id := acpText(params["elicitationId"])
 	if id == "" {
 		return
 	}
 	rt.mu.Lock()
-	requestID := rt.urlElicitations[id]
-	delete(rt.urlElicitations, id)
-	run := rt.currentRunID
+	card := rt.urlElicitations[id]
+	if card.accepted {
+		delete(rt.urlElicitations, id)
+	}
 	rt.mu.Unlock()
-	if requestID == "" {
+	if !card.accepted {
 		return
 	}
 	ctx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), acpRPCShortTimeout)
 	defer cancel()
-	_, _ = rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", optionalString(run), map[string]any{"requestId": requestID, "completed": true, "cancelled": false})
+	_, _ = rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", optionalString(card.run), map[string]any{"requestId": card.interaction, "completed": true, "cancelled": false})
 }
 
-func (rt *acpLiveRuntime) rememberURLElicitation(requestID string, params map[string]any) {
-	if acpText(params["mode"]) != "url" {
-		return
-	}
-	id := acpText(params["elicitationId"])
-	if id == "" {
-		return
-	}
-	rt.mu.Lock()
-	if rt.urlElicitations == nil {
-		rt.urlElicitations = map[string]string{}
-	}
-	if len(rt.urlElicitations) < 64 {
-		rt.urlElicitations[id] = requestID
-	}
-	rt.mu.Unlock()
+func (c *acpSubagent) active() bool {
+	return c != nil && (c.state == "running" || c.state == "requires_action")
 }
 
 // --- subagents -------------------------------------------------------------
@@ -334,8 +386,12 @@ func (rt *acpLiveRuntime) rememberURLElicitation(requestID string, params map[st
 const acpMaxSubagents = 64
 
 type acpSubagent struct {
-	parent string
-	title  string
+	parent      string
+	title       string
+	cwd         string
+	directories []string
+	cancel      bool
+	state       string
 }
 
 // isKnownSession reports whether an ACP session id is this conversation's
@@ -356,7 +412,7 @@ func (rt *acpLiveRuntime) isKnownSessionLocked(id string) bool {
 func (rt *acpLiveRuntime) handleSubagentUpdate(parent string, update map[string]any) []acpTimelineEvent {
 	child := acpText(update["sessionId"])
 	rt.mu.Lock()
-	if child == "" || child == parent || child == rt.acpSessionID || !rt.isKnownSessionLocked(parent) {
+	if child == "" || child == parent || child == rt.acpSessionID || child == rt.loadingID || !rt.isKnownSessionLocked(parent) && !(rt.replaying && parent == rt.loadingID) {
 		rt.mu.Unlock()
 		return nil
 	}
@@ -376,7 +432,8 @@ func (rt *acpLiveRuntime) handleSubagentUpdate(parent string, update map[string]
 		return nil // a child never moves to another parent
 	}
 	payload := map[string]any{"childSessionId": child, "parentSessionId": parent}
-	if parent == rt.acpSessionID {
+	payload["runtimeId"] = rt.processID
+	if parent == rt.acpSessionID || parent == rt.loadingID {
 		payload["parentSessionId"] = nil // the conversation itself
 	}
 	for _, key := range []string{"title", "description", "cwd"} {
@@ -388,19 +445,68 @@ func (rt *acpLiveRuntime) handleSubagentUpdate(parent string, update map[string]
 			}
 		}
 	}
-	if state, present := update["state"]; present {
-		payload["state"] = acpChildState(state)
+	if cwd, ok := update["cwd"]; ok && !rt.replaying {
+		entry.cwd = acpText(cwd)
+	}
+	if dirs, ok := update["additionalDirectories"]; ok && !rt.replaying {
+		entry.directories = stringSlice(dirs)
+		if dirs == nil {
+			entry.directories = nil
+		}
+		payload["additionalDirectories"] = entry.directories
+	}
+	if caps, ok := update["capabilities"]; ok && !rt.replaying {
+		c, _ := caps.(map[string]any)
+		_, entry.cancel = c["cancel"].(map[string]any)
+	}
+	payload["canCancel"] = entry.cancel
+	var forms []acpInbound
+	if rt.replaying {
+		payload["historical"] = true
+		payload["state"] = map[string]any{"status": "unknown"}
+	} else if raw, present := update["state"]; present {
+		state := acpChildState(raw)
+		payload["state"] = state
+		entry.state = acpText(state["status"])
+		if entry.state == "idle" && state["stopReason"] == "cancelled" {
+			for _, cb := range rt.callbackCancels {
+				if cb.child == child {
+					cb.requested = true
+					cb.cancel()
+				}
+			}
+			for key, p := range rt.inbound {
+				if p.child == child && rt.callbackCancels[key] == nil {
+					forms = append(forms, rt.takeFormLocked(key))
+				}
+			}
+		}
 	}
 	rt.mu.Unlock()
+	for _, p := range forms {
+		go rt.cancelForm(p)
+	}
 	return []acpTimelineEvent{{Type: "acp_subagent", Payload: payload}}
 }
 
-func acpChildState(raw any) any {
+func acpChildState(raw any) map[string]any {
 	state, _ := raw.(map[string]any)
 	if state == nil {
-		return nil
+		return map[string]any{"status": "unknown"}
 	}
-	return map[string]any{"status": acpText(state["status"])}
+	status := acpText(state["state"])
+	if status == "" {
+		status = acpText(state["status"])
+	}
+	if status == "" {
+		status = "unknown"
+	}
+	out := map[string]any{}
+	for k, v := range state {
+		out[k] = v
+	}
+	out["status"] = status
+	return out
 }
 
 // childUpdateEvents records a child session's own updates in the parent
@@ -420,6 +526,9 @@ func childUpdateEvents(child string, update map[string]any) []acpTimelineEvent {
 		}
 	case "tool_call", "tool_call_update":
 		payload["toolCallId"] = acpText(update["toolCallId"])
+		if update["status"] == "completed" || update["status"] == "failed" {
+			payload["resultText"] = acpToolResult(update, acpText(update["toolCallId"])).Payload["resultText"]
+		}
 		for _, key := range []string{"title", "status", "kind"} {
 			if value := acpText(update[key]); value != "" {
 				payload[key] = acpTruncate(value, 300)
@@ -427,6 +536,12 @@ func childUpdateEvents(child string, update map[string]any) []acpTimelineEvent {
 		}
 	case "plan":
 		payload["entries"] = update["entries"]
+	case "plan_update", "plan_removed", "config_option_update", "usage_update", "notice", "compaction_update", "compaction_summary_chunk", "current_mode_update", "session_info_update":
+		for _, k := range []string{"plan", "planId", "configOptions", "used", "size", "cost", "severity", "title", "description", "compactionId", "summary", "status", "error", "content", "currentModeId"} {
+			if v, ok := update[k]; ok {
+				payload[k] = v
+			}
+		}
 	default:
 		return nil
 	}
@@ -467,9 +582,13 @@ func (rt *acpLiveRuntime) handleSessionScopedUpdate(params, update map[string]an
 	session := acpText(params["sessionId"])
 	kind := acpText(update["sessionUpdate"])
 	rt.mu.Lock()
-	own := rt.acpSessionID == "" || session == rt.acpSessionID
+	own := rt.acpSessionID != "" && session == rt.acpSessionID
 	_, child := rt.subagents[session]
+	replay := rt.replaying
 	run := rt.currentRunID
+	if rt.promptEnded {
+		run = ""
+	}
 	rt.mu.Unlock()
 	var events []acpTimelineEvent
 	switch {
@@ -481,6 +600,14 @@ func (rt *acpLiveRuntime) handleSessionScopedUpdate(params, update map[string]an
 		}
 		events = sessionMessageEvents(session, update)
 	case child:
+		if replay && (kind == "config_option_update" || kind == "current_mode_update") {
+			return true
+		}
+		if kind == "tool_call" || kind == "tool_call_update" {
+			rt.mu.Lock()
+			update = rt.embedTerminalOutputLocked(session, rt.mergeToolLocked(session, update))
+			rt.mu.Unlock()
+		}
 		events = childUpdateEvents(session, update)
 	default:
 		return false
@@ -491,6 +618,9 @@ func (rt *acpLiveRuntime) handleSessionScopedUpdate(params, update map[string]an
 	ctx, cancel := context.WithTimeout(rt.manager.h.deps.RunContext(), acpRPCShortTimeout)
 	defer cancel()
 	for _, event := range events {
+		if run == "" {
+			event.Payload["acpBackground"] = true
+		}
 		if _, err := rt.manager.h.store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, event.Type, optionalString(run), event.Payload); err != nil {
 			return true
 		}

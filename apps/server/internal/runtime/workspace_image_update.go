@@ -145,6 +145,19 @@ func (h *handler) upgradeWorkspace(ctx context.Context, runner *runnerSession, t
 		if remote.runner != runner {
 			return computerContainer{}, workspaces.ErrUnverified
 		}
+		i, d, e := h.workspaceStore().Resolve(ctx, remote.workspace.Target)
+		if e != nil {
+			return computerContainer{}, e
+		}
+		limits, e := instanceResources(i)
+		if e != nil {
+			return computerContainer{}, e
+		}
+		if limits != nil {
+			if e = h.checkResources(ctx, runner, d, *limits); e != nil {
+				return computerContainer{}, e
+			}
+		}
 		if _, e = remote.mount(ctx); e != nil {
 			return computerContainer{}, e
 		}

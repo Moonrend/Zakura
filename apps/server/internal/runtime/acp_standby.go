@@ -344,6 +344,8 @@ func (p *acpStandbyPool) run(ctx context.Context, cancel context.CancelFunc, e *
 		}
 		reason := acpStandbyStartFailed
 		switch acpStartFailure(err).code {
+		case acpAuthCodeNodeOffline:
+			reason = acpStandbyNodeOffline
 		case acpCodeImageNotReady:
 			reason = acpStandbyImageNotReady
 		case acpCodeProfileInvalid, acpCodeDisabled, acpCodeProfileNotFound:
@@ -423,6 +425,9 @@ func (p *acpStandbyPool) watch(e *acpStandby, rt *acpLiveRuntime, gen int, agent
 		e.failures = 1
 	}
 	e.state, e.reason = "starting", ""
+	if !rt.runner.online() {
+		e.state, e.reason = "unavailable", acpStandbyNodeOffline
+	}
 	delay := acpStandbyBackoff(e.failures)
 	slog.Warn("ACP standby exited; restarting", "space", e.key.space, "profile", e.key.profile, "failures", e.failures, "after", delay)
 	e.timer = time.AfterFunc(delay, func() {
@@ -774,6 +779,10 @@ func (p *acpStandbyPool) runnerConnected(runner *runnerSession) {
 // session/new with the MCP grant, actor and system prompt of this user and
 // session). It returns (nil, nil) when there is nothing to adopt.
 func (m *acpRuntimeManager) adoptStandby(ctx context.Context, tenantID, agentID, sid, profileID, previous string, sess Session, profile map[string]any) (*acpLiveRuntime, error) {
+	setupOpts := readACPSetup(sess)
+	if len(setupOpts.Projects) > 0 {
+		return nil, nil
+	}
 	if strings.HasPrefix(sid, acpTaskPrefix) || strings.HasPrefix(sid, acpStandbySessionPrefix) {
 		return nil, nil
 	}
@@ -865,6 +874,7 @@ func (m *acpRuntimeManager) adoptStandby(ctx context.Context, tenantID, agentID,
 		rt.userID = *sess.CreatedByUserID
 	}
 	rt.previousSessionID, rt.preferredModel = previous, acpSessionPreferredModel(sess)
+	rt.initialOptions = setupOpts.Initial
 	rt.pendingSwitch = acpPendingProjectSwitch(sess)
 	rt.previousMCPWarning = saved.Runtime.MCPWarning
 	if saved.Runtime.HistoryWarning == acpHistoryLostNotice {
@@ -921,9 +931,9 @@ func (m *acpRuntimeManager) reclaimDraft(tenant, sid string) bool {
 		return false
 	}
 	rt.mu.Lock()
-	idle := rt.currentRunID == "" && rt.leases == 0 && len(rt.inbound) == 0 && len(rt.terminals) == 0 && len(rt.callbackSlots) == 0
+	idle := rt.quietLocked() && len(rt.subagents) == 0
 	rt.mu.Unlock()
-	if !idle || !rt.closeSupported || rt.prompted.Load() || rt.retiring.Load() || rt.isClosed() || rt.projectSwitching.Load() || strings.HasPrefix(sid, acpTaskPrefix) {
+	if !idle || len(rt.additionalDirectories) > 0 || !rt.closeSupported || rt.prompted.Load() || rt.retiring.Load() || rt.isClosed() || rt.projectSwitching.Load() || strings.HasPrefix(sid, acpTaskPrefix) {
 		m.mu.Unlock()
 		return false
 	}
@@ -964,6 +974,10 @@ func (m *acpRuntimeManager) reclaimDraft(tenant, sid string) bool {
 	rt.mu.Lock()
 	rt.sid = acpStandbySessionPrefix + m.h.store.id()
 	rt.acpSessionID, rt.mcpActor, rt.pendingSwitch = "", nil, nil
+	rt.initialOptions, rt.remoteSessions, rt.urlElicitations = nil, nil, nil
+	rt.toolState, rt.releasedOutput, rt.toolTerminals, rt.plans, rt.compactions = nil, nil, nil, nil, nil
+	delete(rt.state, "usage")
+	delete(rt.state, "initialConfig")
 	rt.state["sessionId"], rt.state["state"] = rt.sid, "standby"
 	for _, k := range []string{"acpSessionId", "historyWarning", "mcpWarning", "mcpWarningCode", "error"} {
 		delete(rt.state, k)
@@ -1006,6 +1020,11 @@ func (h *handler) postACPStandby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := h.acp.standbys().ensure(r.Context(), p.TenantID, agent.SpaceID, project)
+	// The first response can race the asynchronous startup probe. Report a
+	// known disconnect immediately, even before the standby has backed off.
+	if view["state"] == "starting" && h.checkACPNode(r.Context(), p.TenantID, agentID, "") != nil {
+		view["state"], view["reason"] = "unavailable", acpStandbyNodeOffline
+	}
 	view["canManage"] = canManageSpaceACP(p)
 	httpx.JSON(w, 200, view)
 }

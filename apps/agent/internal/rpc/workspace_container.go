@@ -66,19 +66,20 @@ func (h *Handler) workspaceDocker(ctx context.Context, b protocol.Binding, metho
 		return nil, fmt.Errorf("workspace container execution is unavailable in sandbox mode")
 	}
 	var p struct {
-		Workspace      protocol.Binding  `json:"workspace"`
-		ID             string            `json:"id"`
-		Command        []string          `json:"command"`
-		WorkingDir     string            `json:"workingDir"`
-		Env            map[string]string `json:"env"`
-		TTY            bool              `json:"tty"`
-		Cols           int               `json:"cols"`
-		Rows           int               `json:"rows"`
-		Remove         bool              `json:"remove"`
-		Tail           int               `json:"tail"`
-		TimeoutMS      int64             `json:"timeoutMs"`
-		Stdin          string            `json:"stdin"`
-		MaxOutputBytes int               `json:"maxOutputBytes"`
+		Workspace      protocol.Binding    `json:"workspace"`
+		Resources      *protocol.Resources `json:"resources"`
+		ID             string              `json:"id"`
+		Command        []string            `json:"command"`
+		WorkingDir     string              `json:"workingDir"`
+		Env            map[string]string   `json:"env"`
+		TTY            bool                `json:"tty"`
+		Cols           int                 `json:"cols"`
+		Rows           int                 `json:"rows"`
+		Remove         bool                `json:"remove"`
+		Tail           int                 `json:"tail"`
+		TimeoutMS      int64               `json:"timeoutMs"`
+		Stdin          string              `json:"stdin"`
+		MaxOutputBytes int                 `json:"maxOutputBytes"`
 	}
 	if err := decodeDockerCreate(raw, &p); err != nil {
 		return nil, err
@@ -111,6 +112,14 @@ func (h *Handler) workspaceDocker(ctx context.Context, b protocol.Binding, metho
 		return nil, err
 	}
 	switch method {
+	case "docker.resources":
+		if p.Resources == nil || container.Labels["zakura.purpose"] != "workspace" {
+			return nil, workspacestate.ErrConflict
+		}
+		if err := docker.UpdateResources(ctx, p.ID, *p.Resources); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": p.ID, "resources": p.Resources}, nil
 	case "docker.inspect":
 		return container, nil
 	case "docker.logs":

@@ -51,21 +51,38 @@ func (rt *acpLiveRuntime) cancelTurn(reply <-chan acpRPCReply) bool {
 		// Do not race a form being persisted or a decision being written.
 		// Permission callbacks unwind themselves when turnDone closes.
 		var forms []acpInbound
-		if len(rt.callbackSlots) == 0 {
+		active := len(rt.callbackSlots)
+		for _, entry := range rt.callbackCancels {
+			if entry.child != "" {
+				active--
+			}
+		}
+		if active <= 0 {
 			for key, request := range rt.inbound {
-				if request.method == "elicitation/create" {
+				if request.child == "" && request.method == "elicitation/create" {
 					delete(rt.inbound, key)
+					delete(rt.urlElicitations, request.elicitation)
 					forms = append(forms, request)
 				}
 			}
 		}
-		idle := rt.leases == 1 && len(rt.callbackSlots) == 0 && len(rt.inbound) == 0 && len(rt.terminals) == 0
+		idle := rt.leases == 1 && active <= 0
+		for _, request := range rt.inbound {
+			if request.child == "" {
+				idle = false
+			}
+		}
+		for _, terminal := range rt.terminals {
+			if terminal.child == "" {
+				idle = false
+			}
+		}
 		rt.mu.Unlock()
 		for _, form := range forms {
 			if err := rt.writeContext(ctx, map[string]any{"jsonrpc": "2.0", "id": form.id, "result": map[string]any{"action": "cancel"}}); err != nil {
 				return false
 			}
-			if _, err := store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", &run, map[string]any{"requestId": rpcIDDisplay(form.id), "cancelled": true}); err != nil {
+			if _, err := store.AppendEvent(ctx, rt.tenantID, rt.agentID, rt.sid, "elicitation_resolved", &run, map[string]any{"requestId": form.interaction, "cancelled": true}); err != nil {
 				return false
 			}
 		}

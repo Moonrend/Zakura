@@ -32,6 +32,9 @@ func (h *Handler) dockerCreate(ctx context.Context, raw json.RawMessage) (docker
 	if err := decodeDockerCreate(raw, &request); err != nil {
 		return docker.ContainerInfo{}, err
 	}
+	if request.Resources != nil {
+		return docker.ContainerInfo{}, fmt.Errorf("resources require a pinned workspace binding")
+	}
 	if len(request.WorkspaceSubpaths) > 0 {
 		if request.Operation != nil {
 			return docker.ContainerInfo{}, fmt.Errorf("workspace subpaths require a workspace binding")

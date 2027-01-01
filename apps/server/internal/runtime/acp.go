@@ -53,6 +53,9 @@ func (h *handler) registerACP(r chi.Router) {
 	r.Patch("/agents/{id}/sessions/{sid}/acp-runtime/config", h.patchACPRuntime)
 	r.Post("/agents/{id}/sessions/{sid}/acp/permission", h.resolveACPDecision)
 	r.Post("/agents/{id}/sessions/{sid}/acp/elicitation", h.resolveACPDecision)
+	r.Post("/agents/{id}/sessions/{sid}/acp/remote/list", h.acpRemoteSessions)
+	r.Post("/agents/{id}/sessions/{sid}/acp/remote/delete", h.acpRemoteSessions)
+	r.Post("/agents/{id}/sessions/{sid}/acp/child/cancel", h.acpCancelChild)
 	r.Post("/agents/{id}/sessions/{sid}/acp/authenticate", h.acpAuthenticate)
 	r.Post("/agents/{id}/sessions/{sid}/acp/terminal-ticket", h.acpTerminalAuthTicket)
 	r.Post("/agents/{id}/sessions/{sid}/acp/terminal-ticket/cancel", h.acpTerminalAuthTicketCancel)
@@ -720,10 +723,15 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	var b struct {
 		Title, ProfileID, Model string
-		Project                 *string `json:"project"`
-		RequestID               string  `json:"requestId"`
+		AdditionalProjects      []string       `json:"additionalProjects"`
+		Initial                 map[string]any `json:"initialOptions"`
+		Project                 *string        `json:"project"`
+		RequestID               string         `json:"requestId"`
 	}
-	_ = httpx.DecodeJSON(r, &b)
+	if httpx.DecodeJSON(r, &b) != nil {
+		writeACPBadRequest(w, errors.New("invalid ACP draft"))
+		return
+	}
 	if b.ProfileID == "" {
 		writeACPBadRequest(w, errors.New("profileId required"))
 		return
@@ -737,6 +745,21 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	originFields := map[string]any{"runtime": "acp", "acpProfileId": b.ProfileID}
+	if len(b.AdditionalProjects) > 0 {
+		a, e := h.store.GetAgent(r.Context(), p.TenantID, chi.URLParam(r, "id"))
+		if e != nil {
+			statusErr(w, e)
+			return
+		}
+		if _, e = h.acpAdditionalRoots(r.Context(), p.TenantID, a.SpaceID, acpSessionProject(Session{Project: b.Project}), b.AdditionalProjects); e != nil {
+			writeACPBadRequest(w, e)
+			return
+		}
+		originFields["acpAdditionalProjects"] = b.AdditionalProjects
+	}
+	if len(b.Initial) > 0 {
+		originFields["acpInitialOptions"] = b.Initial
+	}
 	model := &b.Model
 	if b.Model == "" {
 		model = nil
@@ -762,6 +785,10 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 		}
 		originFields["acpDraftRequestId"] = b.RequestID
 	}
+	if err := h.checkACPNode(r.Context(), p.TenantID, chi.URLParam(r, "id"), ""); err != nil {
+		writeACPStartError(w, err)
+		return
+	}
 	origin, _ := json.Marshal(originFields)
 	sess, e := h.store.CreateSession(r.Context(), p.TenantID, user, chi.URLParam(r, "id"), Session{Title: b.Title, Kind: "acp", Origin: origin, Model: model, Project: b.Project})
 	if e != nil {
@@ -770,7 +797,7 @@ func (h *handler) acpDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	// A live standby makes the conversation ready in about one session/new:
 	// adopt it within the request and answer with the ready runtime.
-	if h.acp != nil {
+	if h.acp != nil && len(b.AdditionalProjects) == 0 {
 		if agent, err := h.store.GetAgent(r.Context(), p.TenantID, sess.AgentID); err == nil {
 			slot := acpStandbyKey{tenant: p.TenantID, space: agent.SpaceID, profile: b.ProfileID, actor: acpSpaceHomeActor(agent.SpaceID), project: acpSessionProject(sess)}
 			if h.acp.standbys().hasLive(slot) {
@@ -823,6 +850,10 @@ func (h *handler) getACPRuntime(w http.ResponseWriter, r *http.Request) {
 			httpx.JSON(w, http.StatusOK, state)
 			return
 		}
+		if acpAuthNodeOffline(err) {
+			writeACPStartError(w, err)
+			return
+		}
 		httpx.Error(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -867,20 +898,26 @@ func (h *handler) resolveACPDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A stale decision must never start an adapter or wait through a pull.
-	ctx := context.WithValue(r.Context(), acpExistingOnlyKey{}, true)
-	live, e := h.acp.ensure(ctx, p.TenantID, agent, sid)
+	live, e := h.acpSessionControl(r)
 	if e != nil {
 		statusErr(w, e)
 		return
 	}
 	permission := strings.Contains(r.URL.Path, "/permission")
 	live.mu.Lock()
-	run := live.currentRunID
+	run := ""
+	for _, request := range live.inbound {
+		if request.interaction == body["requestId"] {
+			run = request.run
+			break
+		}
+	}
 	live.mu.Unlock()
 	if e = live.resolveDecision(body, permission); e != nil {
 		httpx.Error(w, http.StatusConflict, e.Error())
 		return
 	}
+	body = map[string]any{"requestId": body["requestId"], "action": body["action"], "cancelled": body["cancelled"]}
 	ev, e := h.store.AppendEvent(r.Context(), p.TenantID, agent, sid, "acp.decision", nil, body)
 	if e != nil {
 		statusErr(w, e)

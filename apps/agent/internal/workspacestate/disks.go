@@ -203,8 +203,12 @@ func (s Store) Usage(ctx context.Context, d protocol.Disk) (int64, error) {
 		return 0, err
 	}
 	defer root.Close()
+	return diskUsage(ctx, root)
+}
+
+func diskUsage(ctx context.Context, root *os.Root) (int64, error) {
 	var bytes int64
-	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -216,11 +220,33 @@ func (s Store) Usage(ctx context.Context, d protocol.Disk) (int64, error) {
 			return err
 		}
 		if info.Mode().IsRegular() {
+			if info.Size() > 1<<63-1-bytes {
+				return errors.New("workspace disk usage overflow")
+			}
 			bytes += info.Size()
 		}
 		return nil
 	})
 	return bytes, err
+}
+
+// The instance guard serializes file API writes. Direct processes in a
+// bind-mounted workspace can still race this check and are sampled separately.
+func (g *Guard) CheckWrite(ctx context.Context, path string, size, limit int64) error {
+	if limit == 0 {
+		return nil
+	}
+	used, err := diskUsage(ctx, g.Root)
+	if err != nil {
+		return err
+	}
+	if info, err := g.Root.Lstat(strings.TrimPrefix(path, "/")); err == nil && info.Mode().IsRegular() {
+		used -= info.Size()
+	}
+	if size > limit-used {
+		return errors.New("数据盘空间不足，请扩容或清理文件")
+	}
+	return nil
 }
 
 // Mount describes the Docker daemon's source, not the node container's path.

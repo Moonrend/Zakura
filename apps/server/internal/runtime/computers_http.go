@@ -31,6 +31,7 @@ func (h *handler) registerComputers(r chi.Router) {
 	r.Get("/spaces/{id}/computer", h.getServerComputer)
 	r.Delete("/spaces/{id}/computer", h.deleteServerComputer)
 	r.Put("/spaces/{id}/computer/config", h.configureServerComputer)
+	r.Put("/spaces/{id}/computer/resources", h.resizeWorkspace)
 	r.Post("/spaces/{id}/computer/start", h.startServerComputer)
 	r.Post("/spaces/{id}/computer/stop", h.stopServerComputer)
 	r.Post("/spaces/{id}/computer/recovery/acknowledge", h.acknowledgeWorkspaceRecovery)

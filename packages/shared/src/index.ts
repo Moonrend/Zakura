@@ -782,6 +782,7 @@ export {
   acpConfigToJson,
   flattenAcpSelectOptions,
   parseAcpConfigOptions,
+  acpSessionOptions,
   parseAcpModelsBlock,
   parseAcpSessionModelState,
   planAcpPromptBlocks,
@@ -828,6 +829,7 @@ export type {
   AcpCommandInput,
   AcpAvailableCommand,
   AcpRuntimeStatus,
+  AcpSessionOption,
   AcpPermissionOption,
 } from "./acp.js";
 

@@ -14,8 +14,8 @@ import {
 /**
  * The options an ACP executor would start with (GET …/acp/options, which never
  * starts an adapter), so model, reasoning, speed and mode show as soon as the
- * executor is picked. Cached per Agent, profile and project for the page
- * session: switching back and forth never refetches.
+ * executor is picked. Only static options are cached across selections. A
+ * standby or live session may disconnect or recover between two selections.
  */
 
 type OptionList = { currentId?: string; available: Array<{ id: string; name: string }>; configId?: string };
@@ -39,8 +39,8 @@ const cache = new Map<string, Promise<AcpDraftOptions | null>>();
  * The standby answers with the options and sign-in state at once; without a
  * standby endpoint (404) the read-only options endpoint is the fallback.
  */
-async function loadDraftOptions(agentId: string, profileId: string, project: string | null): Promise<AcpDraftOptions | null> {
-  const standby = await acpStandby(agentId, project).catch(() => undefined);
+async function loadDraftOptions(agentId: string, profileId: string, project: string | null, sessionId: string | null): Promise<AcpDraftOptions | null> {
+  const standby = sessionId ? undefined : await acpStandby(agentId, project).catch(() => undefined);
   // state "none": no standby for this executor; the options endpoint answers.
   if (standby && standby.state !== "none" && standby.profileId === profileId) {
     const options = parseAcpDraftOptions(standby);
@@ -55,7 +55,7 @@ async function loadDraftOptions(agentId: string, profileId: string, project: str
       },
     };
   }
-  const params = new URLSearchParams({ profileId, ...(project ? { project } : {}) });
+  const params = new URLSearchParams({ profileId, ...(sessionId ? { sessionId } : project ? { project } : {}) });
   return api(`/api/agents/${encodeURIComponent(agentId)}/acp/options?${params}`, { cacheTtlMs: false, timeoutMs: 8000 })
     .then(parseAcpDraftOptions);
 }
@@ -93,14 +93,16 @@ export function useAcpDraftOptions({
   agentId,
   profileId,
   project,
+  sessionId = null,
   enabled,
 }: {
   agentId: string | null;
   profileId: string | null;
   project: string | null;
+  sessionId?: string | null;
   enabled: boolean;
 }): AcpDraftOptions | null {
-  const key = enabled && agentId && profileId ? `${agentId}\u0000${profileId}\u0000${project ?? ""}` : "";
+  const key = enabled && agentId && profileId ? JSON.stringify([agentId, profileId, project, sessionId]) : "";
   const [value, setValue] = useState<{ key: string; options: AcpDraftOptions | null }>(() => ({ key, options: (key && resolved.get(key)) || null }));
   useEffect(() => {
     if (!key || !agentId || !profileId) return;
@@ -110,7 +112,7 @@ export function useAcpDraftOptions({
     }
     let promise = cache.get(key);
     if (!promise) {
-      promise = loadDraftOptions(agentId, profileId, project)
+      promise = loadDraftOptions(agentId, profileId, project, sessionId)
         .catch(() => {
           cache.delete(key); // a failed read may be retried on a later pick
           return null;
@@ -119,12 +121,15 @@ export function useAcpDraftOptions({
     }
     let alive = true;
     void promise.then((options) => {
-      if (cache.get(key) === promise) resolved.set(key, options);
+      if (cache.get(key) === promise) {
+        if (sessionId || options?.standby) cache.delete(key);
+        else resolved.set(key, options);
+      }
       if (alive) setValue({ key, options });
     });
     return () => {
       alive = false;
     };
-  }, [key, agentId, profileId, project]);
+  }, [key, agentId, profileId, project, sessionId]);
   return value.key === key ? value.options : (key && resolved.get(key)) || null;
 }

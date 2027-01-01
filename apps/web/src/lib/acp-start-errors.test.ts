@@ -3,6 +3,7 @@ import test from "node:test";
 import { ApiError } from "./api";
 import {
   acpAgentSettingsHref,
+  acpDeviceHref,
   classifyAcpDraftError,
   describeAcpRuntimeFailure,
   describeAcpStartCode,
@@ -18,6 +19,17 @@ test("coded draft failures are known, in Chinese, with their one action", () => 
   assert.equal(classifyAcpDraftError(new ApiError("x", 409, { code: "acp_image_not_ready" })).action, "prepare_image");
   assert.equal(classifyAcpDraftError(new ApiError("x", 409, { code: "acp_disabled" })).action, "settings");
   assert.equal(classifyAcpDraftError(new ApiError("x", 404, { code: "acp_profile_not_found" })).action, null);
+});
+
+test("offline drafts and live starts link device managers to the bound runner", () => {
+  const failure = classifyAcpDraftError(new ApiError("offline", 503, { code: "node_offline" }));
+  assert.equal(failure.kind, "known");
+  assert.equal(failure.action, "devices");
+  assert.equal(failure.message, "运行设备离线");
+  assert.equal(describeAcpRuntimeFailure({ code: "node_offline" }).action, "devices");
+  assert.equal(acpDeviceHref(true, "node/1"), "/dashboard/runners/node%2F1");
+  assert.equal(acpDeviceHref(true), "/dashboard/runners");
+  assert.equal(acpDeviceHref(false, "node"), null);
 });
 
 test("the draft endpoint's own codes and the raw errorDetail", () => {

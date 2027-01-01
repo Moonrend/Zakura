@@ -111,6 +111,21 @@ func TestCreateRuntimeNodeLocalDevelopmentCommand(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("used dev token was rotated by a read: %d %#v", code, out)
 	}
+	code, info = doJSON(t, server.Client(), "GET", server.URL+"/api/runtime-nodes/"+node+"/install", token, nil)
+	if code != 409 || info["revision"] == nil {
+		t.Fatal("missing dev reissue confirmation")
+	}
+	code, out = doJSON(t, server.Client(), "POST", server.URL+"/api/runtime-nodes/"+node+"/install/reissue", token, map[string]any{"confirm": true, "revision": info["revision"]})
+	if code != 200 {
+		t.Fatalf("confirmed local reissue: %d", code)
+	}
+	replacement := out["install"].(map[string]any)["devToken"].(string)
+	for candidate, want := range map[string]int{again["devToken"].(string): 401, replacement: 200} {
+		code, _ = doJSON(t, server.Client(), "POST", server.URL+"/api/runtime-nodes/register", candidate, map[string]any{"id": node, "endpoint": "https://127.0.0.1:9000"})
+		if code != want {
+			t.Fatalf("registration after reissue: got %d, want %d", code, want)
+		}
+	}
 }
 
 // Without a node listener a device can never connect. Do not create an

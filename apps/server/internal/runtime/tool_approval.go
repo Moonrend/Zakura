@@ -276,6 +276,10 @@ func (s *Service) approveTool(ctx context.Context, tenant, agent, session, run, 
 		return err
 	}
 	decision := cfg.decision(name, args)
+	choice, _ := ctx.Value(acpPermissionKey{}).(*acpPermissionChoice)
+	if choice != nil && choice.Manual && (decision == "allow" || decision == "ai") {
+		decision = "ask"
+	}
 	if decision == "deny" {
 		return errors.New("tool call denied by approval policy")
 	}
@@ -395,6 +399,16 @@ func (s *Service) approveTool(ctx context.Context, tenant, agent, session, run, 
 			return err
 		}
 		if row.Status != "pending" {
+			if choice != nil && row.Source == "acp" {
+				var saved struct {
+					Choice acpPermissionChoice `json:"_acpPermission"`
+				}
+				_ = json.Unmarshal([]byte(row.ArgsJSON), &saved)
+				choice.Selected = saved.Choice.Selected
+			}
+			if row.Status == "cancelled" && choice != nil {
+				return context.Canceled
+			}
 			if row.Status != "approved" {
 				return fmt.Errorf("tool approval %s", row.Status)
 			}
