@@ -35,6 +35,11 @@ export const KIND_FILTER_KEY = "zakura_chat_session_kinds";
 export const REASONING_KEY = "zakura_chat_reasoning";
 export const DRAFT_KEY_PREFIX = "zakura_chat_draft";
 
+/** Keep the original unbound draft key for previously saved text. */
+export function newDraftKey(project: string | null) {
+  return project ? `__new__:${project}` : "__new__";
+}
+
 /** 默认展示的对话类型：日常对话 + ACP 对话（均为用户主动发起的会话） */
 export const DEFAULT_VISIBLE_KINDS: readonly CloudAgentSessionKind[] = ["chat", "acp"];
 
@@ -274,14 +279,16 @@ export function syncChatUrl(
   if (next !== current) window.history.replaceState({}, "", next);
 }
 
-/** 正在看的会话即使被移出当前文件夹也钉在列表里，避免行卸载打断重命名。 */
-export function pinViewingSession<T extends { id: string }>(
-  listed: T[],
-  viewing: T | null | undefined,
+/** 当前对话可以绕过类型筛选，但始终遵守侧栏的项目范围。 */
+export function sessionsForSidebar<T extends Pick<CloudSession, "id" | "project" | "kind">>(
+  sessions: readonly T[],
+  project: string | null,
+  viewingId: string | null,
+  visibleKinds: readonly CloudAgentSessionKind[],
+  gateway: boolean,
 ): T[] {
-  if (!viewing) return listed;
-  if (listed.some((s) => s.id === viewing.id)) return listed;
-  return [viewing, ...listed];
+  return sessions.filter((s) => (s.project || null) === project &&
+    (gateway || s.id === viewingId || matchesVisibleKinds(s, visibleKinds)));
 }
 
 export function groupSessions(
@@ -681,8 +688,8 @@ export function mergeAcpRuntime(
     authStatus: next.authStatus !== undefined ? parseAcpAuthStatus(next.authStatus) : opts?.authoritative ? undefined : prev?.authStatus,
     // A snapshot without speed (authoritative) means the Agent has none.
     speed: next.speed !== undefined ? parseAcpSpeed(next.speed) : complete || (opts?.authoritative && next.state !== undefined) ? undefined : prev?.speed,
-    ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
-    ...(next.authRequired !== undefined ? { authRequired: next.authRequired } : {}),
+    authMethods: next.authMethods ?? (opts?.authoritative && next.state !== undefined ? undefined : prev?.authMethods),
+    authRequired: next.authRequired ?? (opts?.authoritative && next.state !== undefined ? undefined : prev?.authRequired),
     routeWarning: next.routeWarning !== undefined || opts?.authoritative
       ? next.routeWarning?.trim() || undefined
       : prev?.routeWarning,
@@ -703,15 +710,15 @@ export type AcpComposerBar = {
   text: string;
   needsLogin: boolean;
   failed: boolean;
-  /** Server text behind a failure, for a tooltip; never the visible sentence. */
+  /** Server text behind a failure, shown only in the expanded details. */
   detail?: string;
   /** The one action a coded failure offers besides 重试 (acp-start-errors). */
   action?: AcpStartAction | null;
 };
 
 /**
- * The bar above the composer only asks for what the user must do: sign in, or
- * retry after a failure. Starting, closed and reconnecting Agents stay silent,
+ * Only prompt when the user needs to sign in or recover from a failure.
+ * Starting, closed and reconnecting Agents stay silent,
  * because sending a message starts or takes over the Agent by itself.
  */
 export function acpComposerBar(
@@ -728,7 +735,7 @@ export function acpComposerBar(
   const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required" || runtime?.authStatus?.state === "unauthenticated");
   const startFailed = runtime?.state === "error" && !needsLogin;
   // A coded failure gets its mapped sentence. Without a code, only errors we
-  // recognize are spelled out; other server text stays in the tooltip.
+  // recognize are spelled out. Other server text stays in the details.
   let failure: string | null = null;
   let detail: string | undefined;
   let action: AcpStartAction | null | undefined;

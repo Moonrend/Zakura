@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -191,14 +192,26 @@ func (h *handler) workspaceProxy(w http.ResponseWriter, r *http.Request, kind st
 	h.spaceWorkspaceProxy(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route)), kind)
 }
 
+// Revocation must also stop outstanding input without waiting for the browser
+// to acknowledge a WebSocket close handshake.
+type desktopConn struct {
+	net.Conn
+	ws     *websocket.Conn
+	cancel context.CancelFunc
+}
+
+func (c *desktopConn) Close() error {
+	c.cancel()
+	return c.ws.CloseNow()
+}
+
 func (h *handler) bridgeDesktopContainer(ctx context.Context, bridge *workspaceBridge, session *runnerSession, dockerID string) {
 	var started struct {
 		ID string `json:"id"`
 	}
-	err := bridge.call(ctx, session, "docker.exec.start", map[string]any{"id": dockerID, "command": []string{"socat", "STDIO", "TCP:127.0.0.1:5900,connect-timeout=5"}, "workingDir": "/workspace"}, &started)
+	err := bridge.call(ctx, session, "docker.exec.start", map[string]any{"id": dockerID, "command": []string{"socat", "-b", "32768", "STDIO", "TCP:127.0.0.1:5900,connect-timeout=5,nodelay"}, "workingDir": "/workspace"}, &started)
 	if err != nil || started.ID == "" {
 		bridge.cleanupErr = errors.New("desktop stream allocation could not be confirmed")
-		_ = bridge.write(0x8, []byte{0x03, 0xf3})
 		return
 	}
 	defer func() {
@@ -208,41 +221,71 @@ func (h *handler) bridgeDesktopContainer(ctx context.Context, bridge *workspaceB
 		bridge.cleanupErr = err
 		return
 	}
-	streamDone := make(chan struct{})
-	var once sync.Once
-	unsubscribe := session.onStream(started.ID, func(channel string, data []byte) {
+	disconnect := func() { _ = bridge.conn.Close() }
+	unsubscribe := session.onStreamWithOverflow(started.ID, func(channel string, data []byte) {
 		if channel == "stdout" && len(data) > 0 {
-			if bridge.write(0x2, data) != nil {
-				_ = bridge.conn.Close()
+			if err := bridge.conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				disconnect()
+				return
+			}
+			if _, err := bridge.conn.Write(data); err != nil {
+				disconnect()
 			}
 		} else if channel == "exit" || channel == "error" {
-			once.Do(func() { close(streamDone) })
-			_ = bridge.conn.Close()
+			disconnect()
 		}
-	})
+	}, disconnect)
 	defer unsubscribe()
-	for {
-		opcode, payload, err := readWSFrameSized(bridge.rw.Reader, 1<<20)
-		if err != nil {
-			return
-		}
-		if opcode == 0x8 {
-			return
-		}
-		if opcode == 0x9 {
-			_ = bridge.write(0xA, payload)
-			continue
-		}
-		if opcode == 0x1 || opcode == 0x2 {
-			encoded := base64.StdEncoding.EncodeToString(payload)
-			if bridge.call(ctx, session, "docker.exec.write", map[string]any{"id": started.ID, "base64": encoded}, nil) != nil {
+	forwardDesktopInput(ctx, bridge.conn, func(ctx context.Context, payload []byte) error {
+		return bridge.call(ctx, session, "docker.exec.write", map[string]any{"id": started.ID, "base64": base64.StdEncoding.EncodeToString(payload)}, nil)
+	})
+}
+
+// RFB is a byte stream. Send the first input immediately, then combine bytes
+// that arrived during the previous RPC. Keep one ordered writer, even for a
+// clipboard paste split across messages. Never retry a partial write.
+func forwardDesktopInput(ctx context.Context, conn net.Conn, write func(context.Context, []byte) error) {
+	ctx, cancel := context.WithCancel(ctx)
+	input := make(chan []byte, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		var buf [8192]byte
+		for {
+			n, err := conn.Read(buf[:])
+			if err != nil {
+				return
+			}
+			select {
+			case input <- append([]byte(nil), buf[:n]...):
+			case <-ctx.Done():
 				return
 			}
 		}
+	}()
+	defer func() {
+		cancel()
+		_ = conn.Close()
+		<-done
+	}()
+	for {
 		select {
-		case <-streamDone:
+		case <-ctx.Done():
 			return
-		default:
+		case payload := <-input:
+			if ctx.Err() != nil {
+				return
+			}
+			for pending := len(input); pending > 0; pending-- {
+				payload = append(payload, (<-input)...)
+			}
+			batch, stop := context.WithTimeout(ctx, 5*time.Second)
+			err := write(batch, payload)
+			stop()
+			if err != nil {
+				return
+			}
 		}
 	}
 }

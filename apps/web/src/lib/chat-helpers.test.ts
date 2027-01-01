@@ -11,13 +11,39 @@ import {
   kindsForSidebar,
   matchesVisibleKinds,
   mergeAcpRuntime,
+  newDraftKey,
   normalizeVisibleKinds,
   resolveInitialBotMode,
   resolveSessionKindBadge,
+  sessionsForSidebar,
   shouldReportAcpStartupError,
   syncChatUrl,
   toggleVisibleKind,
 } from "@/components/chat/chat-helpers";
+
+test("new conversation text stays in its project until a session is created", () => {
+  assert.equal(newDraftKey(null), "__new__");
+  assert.notEqual(newDraftKey("a"), newDraftKey(null));
+  assert.notEqual(newDraftKey("a"), newDraftKey("b"));
+});
+
+test("sidebar keeps current and Gateway conversations within the selected project", () => {
+  const sessions = [
+    { id: "root", project: null, kind: "chat" },
+    { id: "legacy", project: "", kind: "acp" },
+    { id: "alpha", project: "a", kind: "acp" },
+    { id: "child", project: "a", kind: "subagent" },
+    { id: "beta", project: "b", kind: "chat" },
+  ] as const;
+  const ids = (project: string | null, viewing: string | null, gateway = false) =>
+    sessionsForSidebar(sessions, project, viewing, DEFAULT_VISIBLE_KINDS, gateway).map(s => s.id);
+  assert.deepEqual(ids(null, "alpha"), ["root", "legacy"]);
+  assert.deepEqual(ids(null, "child", true), ["root", "legacy"]);
+  assert.deepEqual(ids("a", "root"), ["alpha"]);
+  assert.deepEqual(ids("a", "beta"), ["alpha"]);
+  assert.deepEqual(ids("a", "child"), ["alpha", "child"]);
+  assert.deepEqual(ids("a", null, true), ["alpha", "child"]);
+});
 
 test("resolveInitialBotMode preserves bot mode on refresh and bare /chat reopen", () => {
   // Refreshing a Bot mode URL with mode=bot keeps Bot mode even if savedMode differs

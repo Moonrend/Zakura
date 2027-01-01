@@ -122,7 +122,7 @@ RUN set -eux; \
     xfce4-panel xfdesktop4 xfce4-settings xfce4-terminal thunar mousepad adwaita-icon-theme \
     dbus dbus-x11 at-spi2-core libatk-adaptor python3-dbus python3-gi gir1.2-atspi-2.0 \
     fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fontconfig \
-    x11vnc novnc websockify \
+    tigervnc-standalone-server tigervnc-tools novnc websockify \
     chromium; \
   fc-cache -f; \
   rm -rf /var/lib/apt/lists/*; \

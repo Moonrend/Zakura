@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/executor"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/go-chi/chi/v5"
 )
@@ -36,7 +37,10 @@ func TestWorkspaceDesktopBrowserIntegration(t *testing.T) {
 	defer cancel()
 	docker := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "docker", args...)
-		out, err := cmd.CombinedOutput()
+		out, err := cmd.Output() // Platform warnings on stderr are not container IDs.
+		if exit, ok := err.(*exec.ExitError); ok {
+			out = append(out, exit.Stderr...)
+		}
 		return strings.TrimSpace(string(out)), err
 	}
 	imageID, err := docker("image", "inspect", image, "--format", "{{.Id}}")
@@ -93,12 +97,37 @@ func TestWorkspaceDesktopBrowserIntegration(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 	}
 	if !ready {
-		out, _ := docker("exec", id, "sh", "-c", "cat /var/log/zakura/workspace.log /var/log/zakura/chrome.log /var/log/zakura/x11vnc.log")
+		out, _ := docker("exec", id, "sh", "-c", "cat /var/log/zakura/workspace.log /var/log/zakura/chrome.log /var/log/zakura/*vnc.log")
 		t.Fatalf("desktop did not become ready: %s", out)
 	}
 	// A local page records real X11 keyboard input delivered through VNC.
-	fixtureJS := `const http=require('http');let value='';http.createServer((q,s)=>{const u=new URL(q.url,'http://fixture');if(u.pathname==='/value'){s.end(value);return}if(u.pathname==='/input'){value=u.searchParams.get('value')||'';s.end('ok');return}s.setHeader('Content-Type','text/html');s.end('<!doctype html><body style="background:#f8f8f8"><h1>Desktop input fixture</h1><input autofocus style="font-size:32px" oninput="fetch(\'/input?value=\'+encodeURIComponent(this.value))"></body>')}).listen(8789,'127.0.0.1')`
-	if out, err := docker("exec", "-d", id, "node", "-e", fixtureJS); err != nil {
+	fixtureJS := `let value = '';
+require('http').createServer((req, res) => {
+ const url = new URL(req.url, 'http://fixture');
+ if (url.pathname === '/value') return res.end(value);
+ if (url.pathname === '/input') {
+  value = url.searchParams.get('value');
+  return res.end('ok');
+ }
+ res.setHeader('Content-Type', 'text/html');
+ res.end(process.argv[1]);
+}).listen(8789, '127.0.0.1')`
+	fixtureHTML := `<!doctype html><body><h1>Desktop input fixture</h1>
+<input autofocus style="font-size:32px"><div style="position:fixed;inset:34vh 20vw 20vh"></div>
+<script>
+ const input = document.querySelector('input'), tile = document.querySelector('div');
+ input.oninput = () => {
+  if (input.value.length === 6) fetch('/input?value=' + encodeURIComponent(input.value));
+ };
+ // Red marks the last key. Green changes every paint. Blue identifies the tile.
+ let tick = 0;
+ function paint() {
+  tile.style.background = 'rgb(' + (input.value === 'zakura' ? 220 : 20) + ',' + (tick++ * 17 % 256) + ',80)';
+  requestAnimationFrame(paint);
+ }
+ paint();
+</script>`
+	if out, err := docker("exec", "-d", id, "node", "-e", fixtureJS, fixtureHTML); err != nil {
 		t.Fatalf("fixture page: %s %v", out, err)
 	}
 	for until := time.Now().Add(5 * time.Second); ; {
@@ -117,7 +146,14 @@ func TestWorkspaceDesktopBrowserIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: store, hub: newRunnerHub(d)}
-	startTestExecutorSession(t, h.hub, node, t.TempDir(), nil, nil)
+	// Model a slow runner acknowledgement without delaying the independent
+	// framebuffer stream. The desktop test below reports actual canvas changes.
+	startTestExecutorSession(t, h.hub, node, t.TempDir(), nil, func(req, res executor.Message) error {
+		if req.Method == "docker.exec.write" && res.Type == "res" {
+			time.Sleep(60 * time.Millisecond)
+		}
+		return nil
+	})
 	t.Run("interactive-terminal", func(t *testing.T) {
 		output := make(chan string, 128)
 		stream, err := h.startRunnerComputerPTY(ctx, &resolvedExecution{nodeID: node, containerID: id}, 100, 40, func(channel string, data []byte) {
@@ -196,6 +232,12 @@ func TestWorkspaceDesktopBrowserIntegration(t *testing.T) {
 		t.Fatalf("noVNC browser: %s %v", out, err)
 	}
 	t.Logf("noVNC browser: %s", out)
+	if _, err := docker("exec", id, "pgrep", "-x", "Xtigervnc"); err == nil {
+		var result struct{ Motion struct{ Continuous bool } }
+		if json.Unmarshal(out, &result) != nil || !result.Motion.Continuous {
+			t.Fatal("noVNC did not negotiate continuous updates with TigerVNC")
+		}
+	}
 	value, err := docker("exec", id, "curl", "-fsS", "http://127.0.0.1:8789/value")
 	if err != nil || value != "zakura" {
 		t.Fatalf("VNC keyboard input=%q err=%v", value, err)
@@ -235,12 +277,25 @@ async function connect() {
 window.verifyDesktop = async () => {
  const first = await connect();
  await sleep(800);
+ const canvas = document.querySelector('canvas').getContext('2d');
+ const sample = () => canvas.getImageData(first.width / 2, first.height * 0.62, 1, 1).data;
+ const start = performance.now();
+ let changes = 0, last = sample()[1], inputMs;
  for (const key of 'zakura') first.rfb.sendKey(key.charCodeAt(0));
- await sleep(500);
+ while (performance.now() - start < 3000) {
+  await new Promise(requestAnimationFrame);
+  const [r,g,b] = sample();
+  if (Math.abs(b-80)>15) continue;
+  if (r>180 && inputMs===undefined) inputMs = Math.round(performance.now()-start);
+  if (g!==last) changes++;
+  last = g;
+ }
+ if (inputMs===undefined || changes<2) throw new Error('no animated keyboard feedback');
+ const motion = {changes, inputMs, continuous:first.rfb._enabledContinuousUpdates};
  const closed = new Promise(resolve => first.rfb.addEventListener('disconnect',resolve,{once:true}));
  first.rfb.disconnect(); await closed;
  const second = await connect();
- const result = {first:{width:first.width,height:first.height,colors:first.colors},reconnect:{width:second.width,height:second.height,colors:second.colors}};
+ const result = {motion,first:{width:first.width,height:first.height,colors:first.colors},reconnect:{width:second.width,height:second.height,colors:second.colors}};
  const closedAgain = new Promise(resolve => second.rfb.addEventListener('disconnect',resolve,{once:true}));
  second.rfb.disconnect(); await closedAgain;
  return result;

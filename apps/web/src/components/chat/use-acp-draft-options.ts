@@ -101,15 +101,15 @@ export function useAcpDraftOptions({
   project: string | null;
   sessionId?: string | null;
   enabled: boolean;
-}): AcpDraftOptions | null {
+}): AcpDraftOptions | null | undefined {
   const key = enabled && agentId && profileId ? JSON.stringify([agentId, profileId, project, sessionId]) : "";
-  const [value, setValue] = useState<{ key: string; options: AcpDraftOptions | null }>(() => ({ key, options: (key && resolved.get(key)) || null }));
+  const [value, setValue] = useState<{ key: string; options: AcpDraftOptions | null } | null>(null);
   useEffect(() => {
-    if (!key || !agentId || !profileId) return;
-    if (resolved.has(key)) {
-      setValue({ key, options: resolved.get(key) ?? null });
+    if (!key || !agentId || !profileId || resolved.has(key)) {
+      setValue(null);
       return;
     }
+    setValue(null);
     let promise = cache.get(key);
     if (!promise) {
       promise = loadDraftOptions(agentId, profileId, project, sessionId)
@@ -131,5 +131,6 @@ export function useAcpDraftOptions({
       alive = false;
     };
   }, [key, agentId, profileId, project, sessionId]);
-  return value.key === key ? value.options : (key && resolved.get(key)) || null;
+  // undefined means the standby check is pending. A completed check with no options is null.
+  return !key ? null : value?.key === key ? value.options : resolved.get(key);
 }

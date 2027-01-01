@@ -77,10 +77,11 @@ type runnerStreamEvent struct {
 }
 
 type runnerStream struct {
-	callback func(string, []byte)
-	events   []runnerStreamEvent
-	bytes    int
-	draining bool
+	callback   func(string, []byte)
+	onOverflow func()
+	events     []runnerStreamEvent
+	bytes      int
+	draining   bool
 }
 
 type runnerSession struct {
@@ -576,6 +577,14 @@ func (s *runnerSession) queueStream(id, channel string, data []byte) {
 	// loss of a short-lived process's exit. Include event overhead in the bound.
 	size := len(data) + 32
 	if q.bytes+size > runnerStreamMaxBytes || s.streamBytes+size > runnerStreamMaxPendingBytes {
+		// A slow desktop viewer can reconnect for a fresh framebuffer. Retire
+		// that stream before closing it so late chunks cannot fill a new queue.
+		if abort := q.onOverflow; abort != nil {
+			s.retireStreamLocked(id, q)
+			s.mu.Unlock()
+			go abort()
+			return
+		}
 		s.mu.Unlock()
 		s.close(errors.New("runner stream backlog exhausted"))
 		return
@@ -614,6 +623,10 @@ func (s *runnerSession) drainStream(id string, q *runnerStream) {
 }
 
 func (s *runnerSession) onStream(id string, callback func(string, []byte)) func() {
+	return s.onStreamWithOverflow(id, callback, nil)
+}
+
+func (s *runnerSession) onStreamWithOverflow(id string, callback func(string, []byte), onOverflow func()) func() {
 	s.mu.Lock()
 	select {
 	case <-s.done:
@@ -632,30 +645,36 @@ func (s *runnerSession) onStream(id string, callback func(string, []byte)) func(
 		s.streamQueues[id] = q
 	}
 	q.callback = callback
+	q.onOverflow = onOverflow
 	s.startStreamLocked(id, q)
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		if s.streamQueues[id] == q {
-			s.streamBytes -= q.bytes
-			delete(s.streamQueues, id)
-			// Exit often races explicit detach. Do not turn late frames back into
-			// never-subscribed startup queues, which eventually disconnect the node.
-			if s.retiredStreams == nil {
-				s.retiredStreams = make(map[string]uint64)
-			}
-			seq := s.retiredSeq
-			slot := seq % uint64(len(s.retiredIDs))
-			old := s.retiredIDs[slot]
-			if n, ok := s.retiredStreams[old]; ok && n+uint64(len(s.retiredIDs)) == seq {
-				delete(s.retiredStreams, old)
-			}
-			s.retiredStreams[id] = seq
-			s.retiredIDs[slot] = id
-			s.retiredSeq++
-		}
+		s.retireStreamLocked(id, q)
 		s.mu.Unlock()
 	}
+}
+
+func (s *runnerSession) retireStreamLocked(id string, q *runnerStream) {
+	if s.streamQueues[id] != q {
+		return
+	}
+	s.streamBytes -= q.bytes
+	delete(s.streamQueues, id)
+	// Exit often races explicit detach. Do not turn late frames back into
+	// never-subscribed startup queues, which eventually disconnect the node.
+	if s.retiredStreams == nil {
+		s.retiredStreams = make(map[string]uint64)
+	}
+	seq := s.retiredSeq
+	slot := seq % uint64(len(s.retiredIDs))
+	old := s.retiredIDs[slot]
+	if n, ok := s.retiredStreams[old]; ok && n+uint64(len(s.retiredIDs)) == seq {
+		delete(s.retiredStreams, old)
+	}
+	s.retiredStreams[id] = seq
+	s.retiredIDs[slot] = id
+	s.retiredSeq++
 }
 
 func readWSFrameSized(r *bufio.Reader, limit uint64) (byte, []byte, error) {

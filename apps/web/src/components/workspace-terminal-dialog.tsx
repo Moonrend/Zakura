@@ -1,7 +1,6 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 
 export type WorkspaceTerminalRequest = {
   profileId?: string;
@@ -12,7 +11,8 @@ export type WorkspaceTerminalDialogProps = {
   agentId?: string;
   open: boolean;
   request?: WorkspaceTerminalRequest;
-  loginWindow?: ReturnType<typeof useTerminalLoginWindow>;
+  /** Offer the detected sign-in URL, only navigate on an explicit click. */
+  loginMode?: boolean;
   ticketPath?: string;
   ticketBody?: { methodId: string };
   /** JSON body for the ticket request (e.g. { sessionId } for a conversation's computer). */

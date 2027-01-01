@@ -99,13 +99,18 @@ fi
 log "display mode browser=$BROWSER computer=$COMPUTER ${W}x${H}"
 
 start_display() {
+  ensure_vnc_auth || { log "ERROR: VNC credentials unavailable"; return 1; }
   rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
-  Xvfb :99 -screen 0 "${W}x${H}x24" -ac -nolisten tcp >>/var/log/zakura/xvfb.log 2>&1 &
+  # The X server tracks damage directly. ContinuousUpdates lets noVNC receive
+  # changes without a new control-plane round trip per framebuffer update.
+  Xtigervnc :99 -geometry "${W}x${H}" -depth 24 -ac -nolisten tcp -noreset \
+    -localhost -UseIPv6=0 -rfbport 5900 -SecurityTypes VncAuth -PasswordFile "$VNC_AUTH_FILE" \
+    -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 40 >>/var/log/zakura/tigervnc.log 2>&1 &
   for i in $(seq 1 80); do
     if DISPLAY=:99 xdotool getdisplaygeometry >/dev/null 2>&1; then return 0; fi
     sleep 0.1
   done
-  log "ERROR: Xvfb not ready on DISPLAY=:99"
+  log "ERROR: Xtigervnc not ready on DISPLAY=:99"
   return 1
 }
 
@@ -120,17 +125,11 @@ ensure_vnc_auth() {
     pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
     (
       umask 077
-      printf '%s' "$pw" >"$VNC_PASS_FILE"
-      x11vnc -storepasswd "$pw" "$VNC_AUTH_FILE" >/dev/null 2>&1
-    )
-    chmod 600 "$VNC_PASS_FILE" "$VNC_AUTH_FILE" 2>/dev/null || true
+      [ "${#pw}" -eq 8 ] && printf '%s' "$pw" >"$VNC_PASS_FILE" &&
+        printf '%s\n' "$pw" | tigervncpasswd -f >"$VNC_AUTH_FILE"
+    ) || return 1
+    chmod 600 "$VNC_PASS_FILE" "$VNC_AUTH_FILE" || return 1
   fi
-}
-
-start_vnc() {
-  ensure_vnc_auth
-  x11vnc -display :99 -forever -shared -rfbport 5900 -rfbauth "$VNC_AUTH_FILE" -listen 127.0.0.1 -xkb \
-    >>/var/log/zakura/x11vnc.log 2>&1 &
 }
 
 session_bus_ready() {
@@ -186,7 +185,7 @@ update_display_readiness() {
     rm -f /var/lib/zakura-features/.display-error
   else
     rm -f /var/lib/zakura-features/.display-ready /var/lib/zakura-features/.ready
-    echo 'Display not ready: check Xvfb :99, VNC :5900 and Chrome :9222 logs in /var/log/zakura.' >/var/lib/zakura-features/.display-error
+    echo 'Display not ready: check Xtigervnc :99/:5900 and Chrome :9222 logs in /var/log/zakura.' >/var/lib/zakura-features/.display-error
   fi
 }
 
@@ -208,7 +207,6 @@ ensure_desktop
 sleep 0.5
 
 if [ "$COMPUTER" = "1" ] || [ "$COMPUTER" = "true" ]; then
-  start_vnc
   # Desktop access flows through the authenticated control-plane WebSocket proxy
   # (socat -> 127.0.0.1:5900). Keep standalone websockify disabled by default.
   if [ "${ZAKURA_ENABLE_LOCAL_NOVNC:-0}" = "1" ] && [ -d /usr/share/novnc ]; then
@@ -228,8 +226,8 @@ update_display_readiness
 (
   while true; do
     sleep 5
-    if ! pgrep -x Xvfb >/dev/null; then
-      log "Xvfb down — restarting display"
+    if ! pgrep -x Xtigervnc >/dev/null; then
+      log "Xtigervnc down — restarting display"
       start_display || true
     fi
     if ! DISPLAY=:99 xdotool getdisplaygeometry >/dev/null 2>&1; then
@@ -241,12 +239,6 @@ update_display_readiness
       start_accessibility || true
     fi
     ensure_desktop
-    if [ "$COMPUTER" = "1" ] || [ "$COMPUTER" = "true" ]; then
-      if ! pgrep -x x11vnc >/dev/null; then
-        log "VNC down — restarting x11vnc"
-        start_vnc
-      fi
-    fi
     if [ "$BROWSER" = "1" ] || [ "$BROWSER" = "true" ]; then
       if ! curl -sf -m 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1; then
         log "CDP down — restarting chrome"

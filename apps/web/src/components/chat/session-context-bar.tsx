@@ -111,7 +111,7 @@ export function SessionContextBar({
             <DropdownMenuGroup>
               <DropdownMenuLabel>执行 Agent</DropdownMenuLabel>
               {Array.from(groups, ([adapterId, members]) => {
-                const adapter = acpAgentByProfile(adapterId);
+                const adapter = members.length > 1 ? acpAgentByProfile(adapterId) : undefined;
                 const entries = members.map(r => (
                   <DropdownMenuItem key={r.id} onClick={() => onRuntimeChange(r.id)}>
                     {!adapter && <RuntimeIcon id={r.id} />}

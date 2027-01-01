@@ -9,7 +9,6 @@ import { spring } from "@/lib/springs";
 import Link from "next/link";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import { AcpSessionDialog } from "./acp-session-dialog";
-import { useTerminalLoginWindow } from "@/hooks/use-terminal-login-window";
 import { ComputerSelector } from "@/components/computer-selector";
 import { ComputerSessionApproval } from "@/components/computer-session-approval";
 import { useRouter } from "next/navigation";
@@ -54,7 +53,6 @@ import {
 } from "@zakura/shared";
 import { Button } from "@/components/ui/button";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
-import { notifyAcpStartFailed } from "@/components/workspace-image-upgrade-dialog";
 import { PageLoading } from "@/components/ui/progress-linear";
 import {
   DropdownMenu,
@@ -86,9 +84,10 @@ import { SelectionGlide } from "./selection-glide";
 import { SessionResourceBar } from "./session-resource-bar";
 import { EditableSessionTitle } from "./editable-session-title";
 import { OpenConversationContext } from "./chat-navigation";
-import { AcpPrepareNotice } from "./acp-prepare-notice";
+import { AcpAccessPrompt } from "./acp-access-prompt";
+import { acpAccessIssue, acpLoginChoices, legacyAcpState } from "@/lib/acp-access";
 import { AcpStatusLines } from "./acp-status-lines";
-import { useMeOptional } from "@/components/me-context";
+import { useMeOptional, type MeInfo } from "@/components/me-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useAcpDraftOptions } from "./use-acp-draft-options";
 import { useConversationComputer } from "./use-conversation-computer";
@@ -105,11 +104,9 @@ import {
 import { Tooltip, TooltipGroup } from "@/components/ui/tooltip";
 import { apiErrorCode, isSessionResourceEvent } from "@/lib/session-resources";
 import {
-  ACP_START_ACTION_LABELS,
   acpAgentSettingsHref,
   acpDeviceHref,
   classifyAcpDraftError,
-  describeAcpRuntimeFailure,
   describeStandbyReason,
   isAcpStartFailure,
   newAcpDraftRequestId,
@@ -149,7 +146,7 @@ import { CodexDevicePanel } from "@/components/space-acp-panel";
 import { acpAdapterId } from "@zakura/shared";
 import { replayACPHistory } from "@/lib/acp-history";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning } from "@/lib/acp-auth-errors";
-import { acpLoginProgress, acpVerificationLink, loginFailure, watchAcpLogin } from "@/lib/acp-login";
+import { acpLoginProgress, loginFailure, watchAcpLogin } from "@/lib/acp-login";
 import {
   buildConversationTurns,
   runlessInteractiveItems,
@@ -231,6 +228,7 @@ import {
   KIND_FILTER_KEY,
   REASONING_KEY,
   DRAFT_KEY_PREFIX,
+  newDraftKey,
   DEFAULT_VISIBLE_KINDS,
   ALL_SESSION_KINDS,
   KIND_FILTER_ITEMS,
@@ -243,14 +241,13 @@ import {
   kindsForSidebar,
   syncChatUrl,
   groupSessions,
-  pinViewingSession,
+  sessionsForSidebar,
   latestCompaction,
   latestMeasuredPromptTokens,
   buildContextWindowInfo,
   acpComposerBar,
   newConversationRuntime,
   mergeAcpRuntime,
-  shouldReportAcpStartupError,
   isLikelyAcpImageUpgradeError,
   displaySessionTitle,
   type ChatAcpAuthMethod,
@@ -263,14 +260,12 @@ const SIDEBAR_RECENT_PROJECTS = 3;
 
 /** A default changed elsewhere is picked up on focus after this long. */
 const ACP_CONFIG_STALE_MS = 60_000;
-const ACP_LOGIN_REQUIRED: AcpStartFailure = { kind: "known", code: "acp_login_required", message: "需要先登录这个 Agent", action: "login" };
-const ACP_LOGIN_BY_MANAGER: AcpStartFailure = { kind: "known", code: "acp_login_required", message: "需要有「管理 Agent」权限的成员先登录这个 Agent", action: null };
-const noop = () => {};
 
 export function ChatApp() {
   const { confirm } = useConfirmDialog();
   const router = useRouter();
   const [authed, setAuthed] = useState(false);
+  const [chatViewer, setChatViewer] = useState<Pick<MeInfo, "role" | "permissions" | "isPlatformAdmin"> | null>(null);
   const [meUser, setMeUser] = useState<{
     id: string;
     name: string;
@@ -447,10 +442,12 @@ export function ChatApp() {
   ]);
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
   const [draftProject, setDraftProject] = useState<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const unusedAcpDraft = useRef<{ agentId: string; id: string } | null>(null);
   const [acpSessionPanel, setAcpSessionPanel] = useState<"remote" | "projects" | "options" | null>(null);
   const [preparingDraft, setPreparingDraft] = useState(false);
   const [acpPreparingProfileId, setAcpPreparingProfileId] = useState<string | null>(null);
-  /** A failed ACP preparation, shown next to the runtime selector until retried or changed. */
+  /** Retain the attempt id for safe retries from the Agent dialog. */
   const [acpPrepareFailure, setAcpPrepareFailure] = useState<{ agentId: string; profileId: string; failure: AcpStartFailure; requestId: string } | null>(null);
   const [acpControlPending, setAcpControlPending] = useState<
     "mode" | "model" | "reasoning" | "speed" | null
@@ -474,7 +471,6 @@ export function ChatApp() {
     profileId?: string;
     methodName: string;
   } | null>(null);
-  const terminalLoginWindow = useTerminalLoginWindow(!!acpAuthTerminal);
   const acpAuthRefreshRef = useRef(0);
   const acpAuthRequest = useRef<AbortController | null>(null);
   const [acpLogin, setAcpLogin] = useState<{
@@ -482,12 +478,15 @@ export function ChatApp() {
     attempt: AcpDeviceAttempt;
     cancelling: boolean;
   } | null>(null);
-  const [acpRetry, setAcpRetry] = useState<{ methodId?: string; allowed: boolean } | null>(null);
+  const [challengeError, setChallengeError] = useState<{ attemptId: string; challengeId: string; message: string } | null>(null);
+  const [acpRetry, setAcpRetry] = useState<{ methodId?: string; allowed: boolean; detail?: string; cancelUnconfirmed?: boolean } | null>(null);
   const [acpReconnecting, setAcpReconnecting] = useState(false);
   const [acpReconnectError, setAcpReconnectError] = useState<string | null>(null);
   const acpReconnectRef = useRef<{ sid: string; done: Promise<boolean> } | null>(null);
   const acpRouteWarning = describeAcpRouteWarning(acpRuntime?.routeWarning);
-  const acpLoginLink = acpVerificationLink(acpLogin?.attempt.verificationUri);
+  const [deviceLoginTarget, setDeviceLoginTarget] = useState<string | null>(null);
+  const accessTarget = JSON.stringify([agentId, sessionId, draftRuntimeId]);
+  const acpDeviceLogin = deviceLoginTarget === accessTarget;
   const acpProfile = acpRuntimes.find(r => r.id === draftRuntimeId);
   const acpTerminalMethods = acpRuntime?.authMethods?.filter(method => method.type === "terminal") ?? [];
   const activePrepareFailure = acpPrepareFailure
@@ -511,6 +510,7 @@ export function ChatApp() {
 
   useEffect(() => {
     acpAuthRefreshRef.current += 1;
+    setDeviceLoginTarget(null);
     setAcpAuthTerminal(null);
     setAcpAuthDetail(null);
     setAcpAuthPending(false);
@@ -524,7 +524,7 @@ export function ChatApp() {
       acpAuthRequest.current?.abort();
       acpAuthRequest.current = null;
     };
-  }, [agentId, sessionId]);
+  }, [agentId, sessionId, draftRuntimeId]);
 
   const [acpCheck, setAcpCheck] = useState(0);
   const acpRevision = useRef(0);
@@ -542,18 +542,16 @@ export function ChatApp() {
       try {
         const status = await fetchAcpRuntime(agentId, sessionId, controller.signal);
         if (cancelled || sessionIdRef.current !== sessionId || revision !== acpRevision.current) return;
+        setAcpReconnectError(null);
         setAcpRuntime(prev => mergeAcpRuntime(prev, status, { authoritative: true }));
         if (status.state !== "starting") {
           setAcpPreparingProfileId(null);
-          if (shouldReportAcpStartupError(status) && isLikelyAcpImageUpgradeError(status.error)) notifyAcpStartFailed();
           return;
         }
       } catch (error) {
         if (cancelled || sessionIdRef.current !== sessionId || revision !== acpRevision.current) return;
         if (apiErrorCode(error) === "node_offline") {
-          setAcpPreparingProfileId(null);
-          setAcpReconnectError(null);
-          setAcpRuntime(prev => mergeAcpRuntime(prev, { state: "error", code: "node_offline", error: "运行设备离线" }));
+          reportAcpOffline();
           return;
         }
         if (attempt >= 3) return;
@@ -568,12 +566,23 @@ export function ChatApp() {
     };
   }, [agentId, sessionId, sessionAgentId, draftRuntimeId, acpCheck]);
 
+  function reportAcpOffline() {
+    acpRevision.current++;
+    setAcpLogin(null);
+    setAcpRetry(null);
+    setAcpReconnectError(null);
+    setAcpAuthDetail(null);
+    setAcpPreparingProfileId(null);
+    setAcpRuntime(prev => mergeAcpRuntime(prev, { state: "error", code: "node_offline", error: "运行设备离线" }));
+  }
+
   async function handleAcpLoginSaved(aid: string, sid: string, reconnect = false) {
     if (acpAuthAgentRef.current !== aid || sessionIdRef.current !== sid) return;
     setAcpLogin(null);
     setAcpAuthTerminal(null);
     setAcpRetry(null);
     setAcpAuthDetail(null);
+    setDeviceLoginTarget(null);
     toast.success("登录配置已保存");
     // Device login retires the old process. Terminal and protocol logins
     // already have a live session, so only refresh its runtime snapshot.
@@ -606,13 +615,14 @@ export function ChatApp() {
         setAcpAuthDetail(null);
         toast.success("Agent 已登录");
       } else if (signedIn === false) {
-        setAcpAuthDetail("Agent 未登录，请重新登录。");
+        setAcpAuthDetail("当前空间还没有登录这个 Agent。");
       } else {
-        setAcpAuthDetail("Agent 未提供账号状态，无法确认是否已登录。可以重试登录或稍后重新检查。");
+        setAcpAuthDetail("这个 Agent 未提供账号状态，暂时无法确认登录结果。");
       }
     } catch (error) {
       if (!current()) return;
       const failure = classifyAcpAuthError(error);
+      if (failure.kind === "node_offline") return reportAcpOffline();
       if (!failure.retryable) setAcpRetry({ allowed: false });
       setAcpAuthDetail(`未能确认登录。${failure.message}`);
     } finally {
@@ -634,6 +644,8 @@ export function ChatApp() {
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     setAcpAuthPending(true);
     setAcpReconnecting(true);
+    setAcpAuthDetail(null);
+    setAcpRetry(null);
     setAcpReconnectError(null);
     const entry = { sid, done: Promise.resolve(false) };
     entry.done = (async () => {
@@ -653,8 +665,7 @@ export function ChatApp() {
         return true;
       } catch (error) {
         if (current() && apiErrorCode(error) === "node_offline") {
-          acpRevision.current++;
-          setAcpRuntime(prev => mergeAcpRuntime(prev, { state: "error", code: "node_offline", error: "运行设备离线" }));
+          reportAcpOffline();
         } else if (current()) setAcpReconnectError(describeAcpAuthError(error));
         return false;
       } finally {
@@ -729,10 +740,24 @@ export function ChatApp() {
     setAcpLogin(null);
     setAcpRetry(null);
     setAcpAuthDetail(null);
-    terminalLoginWindow.prepare(Boolean(method));
     setAcpAuthTerminal({ agentId: aid, sessionId: sid, methodId: method?.id,
       profileId: method || workspace ? undefined : draftRuntimeId,
-      methodName: method?.name ?? acpProfile?.label ?? "Agent" });
+      methodName: acpProfile?.label ?? draftRuntimeId });
+  }
+
+  function answerAcpChallenge(action: "accept" | "decline") {
+    if (!agentId || !sessionId || !acpLogin?.attempt.challengeId) return;
+    const { attemptId, challengeId } = acpLogin.attempt;
+    const generation = acpAuthRefreshRef.current;
+    setChallengeError(null);
+    void acceptAcpLoginLink(agentId, sessionId, attemptId, challengeId, action).then(() => {
+      if (generation !== acpAuthRefreshRef.current) return;
+      setAcpLogin(current => current?.attempt.challengeId === challengeId && current.attempt.attemptId === attemptId
+        ? { ...current, attempt: { ...current.attempt, challengeId: undefined, verificationUri: action === "accept" ? current.attempt.verificationUri : undefined } }
+        : current);
+    }).catch(error => {
+      if (generation === acpAuthRefreshRef.current) setChallengeError({ attemptId, challengeId, message: describeAcpAuthError(error) });
+    });
   }
 
   async function handleAcpAuthentication(method: ChatAcpAuthMethod, action: "start" | "poll" | "cancel" = "start") {
@@ -754,6 +779,7 @@ export function ChatApp() {
     const current = () => generation === acpAuthRefreshRef.current && !controller.signal.aborted
       && acpAuthAgentRef.current === aid && sessionIdRef.current === sid;
     const cancelling = action === "cancel";
+    setChallengeError(null);
     setAcpAuthPending(true);
     setAcpRetry(null);
     if (action === "start") setAcpLogin(null);
@@ -774,17 +800,21 @@ export function ChatApp() {
       setAcpLogin(null);
       if (result.status === "success") {
         await handleAcpLoginSaved(aid, sid, result.reconnect === true);
+      } else if (cancelling && result.code === "auth_cancelled") {
+        setAcpAuthDetail(null);
       } else {
         const failure = loginFailure(result);
-        setAcpRetry({ methodId: method.id, allowed: failure.retryable });
+        if (failure.kind === "node_offline") return reportAcpOffline();
+        setAcpRetry({ methodId: method.id, allowed: failure.retryable, detail: failure.detail });
         setAcpAuthDetail(failure.message);
       }
     } catch (error) {
       if (!current()) return;
       const failure = classifyAcpAuthError(error);
-      setAcpLogin(prev => prev && { ...prev, cancelling: false });
-      setAcpAuthDetail(`${cancelling ? "取消未确认。" : ""}${failure.message}`);
-      setAcpRetry({ methodId: method.id, allowed: failure.retryable });
+      if (failure.kind === "node_offline") return reportAcpOffline();
+      setAcpLogin(prev => prev && failure.retryable ? { ...prev, cancelling: false } : null);
+      setAcpAuthDetail(cancelling ? "尚未确认取消结果。" : failure.message);
+      setAcpRetry({ methodId: method.id, allowed: failure.retryable, detail: failure.detail, cancelUnconfirmed: cancelling });
     } finally {
       if (acpAuthRequest.current === controller) acpAuthRequest.current = null;
       if (current()) setAcpAuthPending(false);
@@ -800,11 +830,11 @@ export function ChatApp() {
       if (code === 0) {
         setAcpAuthTerminal(null);
         void handleAcpReconnect(true);
-      } else setAcpAuthDetail("终端已断开，可重新连接检查登录状态。");
+      } else setAcpAuthDetail("终端已断开，请重新打开终端完成登录。");
     } else if (code === 0) {
       void handleAcpLoginSaved(terminal.agentId, terminal.sessionId);
     } else {
-      setAcpAuthDetail(code === null ? "终端连接已关闭，未收到退出状态；认证未确认，可重新打开终端重试。" : `登录命令退出（code ${code}），认证未完成，可重试。`);
+      setAcpAuthDetail(code === null ? "终端已断开，未能确认登录结果。" : `登录命令已退出（退出码 ${code}），请重试。`);
     }
   }
 
@@ -844,7 +874,8 @@ export function ChatApp() {
   const fileNonceRef = useRef(1);
   /** 每个会话各自的输入草稿；切换会话不丢已敲的字 */
   const draftsRef = useRef<Map<string, string>>(new Map());
-  const draftKeyRef = useRef<string>("__new__");
+  const draftKey = sessionId ?? newDraftKey(draftProject);
+  const draftKeyRef = useRef<string>(draftKey);
   const draftAgentRef = useRef<string | null>(null);
   const latestInputRef = useRef("");
   const agentDefaultsRef = useRef<{ model: string; modelRouteId: string | null }>({
@@ -901,9 +932,10 @@ export function ChatApp() {
 
   function carryDraftTo(sid: string) {
     createdDraftRef.current = sid;
-    if (agentId && draftKeyRef.current === "__new__") {
-      draftsRef.current.delete(`${agentId}:__new__`);
-      try { localStorage.removeItem(`${DRAFT_KEY_PREFIX}:${agentId}:__new__`); } catch { /* storage unavailable */ }
+    if (agentId && draftKeyRef.current.startsWith("__new__")) {
+      const slot = `${agentId}:${draftKeyRef.current}`;
+      draftsRef.current.delete(slot);
+      try { localStorage.removeItem(`${DRAFT_KEY_PREFIX}:${slot}`); } catch { /* storage unavailable */ }
     }
     draftKeyRef.current = sid;
   }
@@ -1053,9 +1085,8 @@ export function ChatApp() {
   // Coming back to the chat rereads the runtime. The server renews the tool
   // grant for the original login, and a grant held elsewhere is known before
   // the next send takes it over.
-  const acpLive = acpRuntime?.state === "idle" || acpRuntime?.state === "active";
   useEffect(() => {
-    if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || !acpLive) return;
+    if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || acpAuthPending || acpDeviceLogin || acpAuthTerminal) return;
     const refresh = () => {
       if (document.visibilityState === "visible") setAcpCheck(n => n + 1);
     };
@@ -1065,7 +1096,19 @@ export function ChatApp() {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [agentId, sessionId, draftRuntimeId, acpLive]);
+  }, [agentId, sessionId, draftRuntimeId, acpAuthPending, acpDeviceLogin, acpAuthTerminal]);
+
+  // A later snapshot can confirm sign-in even after this tab lost its poll.
+  useEffect(() => {
+    const state = acpRuntime?.authStatus?.state;
+    if (acpRuntime?.state !== "idle" && acpRuntime?.state !== "active") return;
+    if (acpAuthPending || acpRuntime.authRequired || (state !== "authenticated" && state !== "not_required")) return;
+    if (acpRetry) {
+      setAcpLogin(null);
+      setAcpRetry(null);
+      setAcpAuthDetail(null);
+    }
+  }, [acpRuntime, acpAuthPending, acpRetry]);
 
   // A lapsed grant reconnects once on the user's behalf. A grant held by another
   // login waits for a send from this one, so an idle tab never evicts a device
@@ -1077,10 +1120,10 @@ export function ChatApp() {
       return;
     }
     if (!agentId || !sessionId || draftRuntimeId === ZAKURA_RUNTIME_ID || acpAutoReconnectRef.current === sessionId) return;
-    if (acpAuthPending || acpLogin || acpAuthTerminal || runActive || sending) return;
+    if (acpAuthPending || acpLogin || acpAuthTerminal || acpDeviceLogin || runActive || sending) return;
     acpAutoReconnectRef.current = sessionId;
     void handleAcpReconnect();
-  }, [acpRuntime?.mcpGrantExpired, agentId, sessionId, draftRuntimeId, acpAuthPending, acpLogin, acpAuthTerminal, runActive, sending]);
+  }, [acpRuntime?.mcpGrantExpired, agentId, sessionId, draftRuntimeId, acpAuthPending, acpLogin, acpAuthTerminal, acpDeviceLogin, runActive, sending]);
   const turns = useMemo(
     () => isGatewaySession ? buildGatewayConversationTurns(visibleEvents) : buildConversationTurns(visibleEvents, { variantByMessage, branchByParent }),
     [visibleEvents, variantByMessage, branchByParent, isGatewaySession],
@@ -1231,18 +1274,10 @@ export function ChatApp() {
       return changed ? next : prev;
     });
   }, []);
-  const listedForSidebar = useMemo(() => {
-    const matchesKind = (s: CloudSession) =>
-      isGatewaySession || matchesVisibleKinds(s, visibleKinds);
-    const raw = activeProject
-      ? sessions.filter((s) => s.project === activeProject && matchesKind(s))
-      : sessions.filter((s) => !s.project && matchesKind(s));
-    const viewing = sessionId ? sessions.find((s) => s.id === sessionId) : null;
-    return pinViewingSession(
-      raw,
-      viewing && (matchesKind(viewing) || viewing.id === sessionId) ? viewing : null,
-    );
-  }, [activeProject, sessions, visibleKinds, sessionId, isGatewaySession]);
+  const listedForSidebar = useMemo(
+    () => sessionsForSidebar(sessions, activeProject, sessionId, visibleKinds, isGatewaySession),
+    [activeProject, sessions, visibleKinds, sessionId, isGatewaySession],
+  );
   const projectRows = useMemo(() => {
     const by = new Map<string, CloudSession[]>();
     for (const s of sessions) {
@@ -1383,15 +1418,38 @@ export function ChatApp() {
     ? describeStandbyReason(acpDraftOptions.standby.reason)
     : null;
   const acpOffline = acpBar?.action === "devices" || (standbyOutcome?.kind === "failure" && standbyOutcome.failure.action === "devices");
-  const acpNeedsLogin = isAcpConversation && !acpOffline && (acpAuthStatus?.state === "unauthenticated" || standbyOutcome?.kind === "login");
+  const acpNeedsLogin = isAcpConversation && !acpOffline && (
+    !!acpBar?.needsLogin || !!acpLogin || acpDeviceLogin ||
+    (!sessionId && (acpAuthStatus?.state === "unauthenticated" || standbyOutcome?.kind === "login"))
+  );
   // Subscription logins belong to the Space: only members who may manage Agents sign in.
-  const meInfo = useMeOptional();
-  const { can: canPermission } = usePermissions();
+  const meInfo = useMeOptional() ?? chatViewer;
+  const { can: canPermission } = usePermissions(chatViewer);
   const acpDeviceLink = acpDeviceHref(Boolean(meInfo?.isPlatformAdmin) || canPermission("devices.manage"), agent?.runtimeNodeId);
-  const canManageAcpLogin = acpDraftOptions?.standby?.canManage
+  const canManageAcpLogin = (sessionId ? undefined : acpDraftOptions?.standby?.canManage)
     ?? (Boolean(meInfo?.isPlatformAdmin) || canPermission("agents.manage"));
   // The standby couldn't start the default Agent: say so before anything is sent.
   const standbyFailure: AcpStartFailure | null = standbyOutcome?.kind === "failure" ? standbyOutcome.failure : null;
+  const acpLabel = acpProfile?.label || draftRuntimeId || "Agent";
+  const acpIssue = acpAccessIssue({
+    draft: activePrepareFailure?.failure,
+    standby: standbyFailure,
+    bar: sessionId && (!acpAuthPending || acpBar?.failed || acpNeedsLogin) ? acpBar : null,
+    needsLogin: acpNeedsLogin, canManage: canManageAcpLogin,
+    retryLogin: !!acpRetry?.methodId || !!acpRuntime?.error?.includes("another profile authentication is active"),
+    imageMissing: isLikelyAcpImageUpgradeError(acpRuntime?.error),
+  });
+  const acpChoices = acpLoginChoices(sessionId ? acpRuntime?.authMethods ?? [] : [],
+    acpAdapterId(draftRuntimeId) === "codex", !!sessionId && !!acpProfile && (!acpProfile.custom || terminalAvailable));
+
+  function retryAcpAccess() {
+    if (!agentId) return;
+    if (sessionId) { void handleAcpReconnect(); return; }
+    if (!activePrepareFailure) { void ensureAcpDraft(false); return; }
+    // Replay an uncertain draft with its original id, never create a duplicate.
+    const requestId = activePrepareFailure.failure.kind === "unknown_outcome" ? activePrepareFailure.requestId : undefined;
+    void prepareAcpRuntimeDraft(agentId, activePrepareFailure.profileId, pendingSessionRequestRef.current, { requestId });
+  }
   // The default profile is gone or disabled: this new conversation uses Zakura, said quietly.
   const standbyFallback = standbyOutcome?.kind === "fallback" && !userPickedRuntimeRef.current;
   useEffect(() => {
@@ -1420,14 +1478,18 @@ export function ChatApp() {
   // Only a new conversation defers picks; an existing one whose Agent is
   // closed applies them through the runtime as before.
   const acpPicksDeferred = isAcpConversation && !acpReady && (!sessionId || isNewSession);
-  // A new ACP conversation prepares its draft when the user starts typing (once).
-  const draftHasText = input.trim().length > 0;
+  // Let standby report login, fallback or startup problems before creating a session.
+  // History, automatic prompts and explicit picker changes own their own requests.
+  const loadingDefaultAcp = agentReady && mainPane === "chat" && isAcpConversation && !isGatewaySession
+    && !sessionId && !pendingSessionId && !historyError && !sending && !preparingDraft
+    && draftRuntimeId !== ZAKURA_RUNTIME_ID && draftRuntimeId === defaultRuntimeRef.current && !userPickedRuntimeRef.current
+    && !activePrepareFailure && !acpNeedsLogin && !standbyFailure && !standbyFallback;
+  const prepareDefaultAcp = loadingDefaultAcp && acpDraftOptions !== undefined;
   useEffect(() => {
-    if (!draftHasText || sessionIdRef.current || !isAcpConversation || draftRuntimeId === ZAKURA_RUNTIME_ID) return;
-    if (acpPrepareFailure || acpNeedsLogin) return;
+    if (!prepareDefaultAcp || pendingPromptRef.current) return;
     void ensureAcpDraft();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per typing start
-  }, [draftHasText, draftRuntimeId, isAcpConversation]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- share the request with send, once per draft
+  }, [prepareDefaultAcp, agentId, draftRuntimeId, draftProject, draftRevision]);
 
   // Fall back to live setters for agents without session/options and picks
   // made after draft creation started.
@@ -1540,11 +1602,12 @@ export function ChatApp() {
     (async () => {
       try {
         setBootError(null);
-        const me = await api<{
+        const me = await api<Pick<MeInfo, "role" | "permissions" | "isPlatformAdmin"> & {
           user: { id: string; name?: string | null; email: string; avatarRev?: number };
           tenant?: { onboardingSteps?: Record<string, unknown> | string };
         }>("/api/me", { timeoutMs: 12000 });
         if (cancelled) return;
+        setChatViewer({ role: me.role, permissions: me.permissions, isPlatformAdmin: me.isPlatformAdmin });
         const preferredDefaultMode = resolveStoredDefaultChatMode(
           me.tenant?.onboardingSteps ?? null,
         );
@@ -1964,8 +2027,7 @@ export function ChatApp() {
         ) {
           setAcpRuntime((prev) =>
             mergeAcpRuntime(prev, {
-              ...(p.acpState ? { state: p.acpState } : {}),
-              ...(p.acpError ? { error: p.acpError, state: "closed" as const } : {}),
+              ...legacyAcpState(prev, p.acpState, p.acpError),
               ...(p.acpCommands ? { availableCommands: p.acpCommands } : {}),
               ...(p.acpModes
                 ? { modes: p.acpModes }
@@ -2006,10 +2068,6 @@ export function ChatApp() {
         }
         if (p.acpError) {
           setAcpPreparingProfileId(null);
-          // Codes arrive on acp.runtime.updated; this legacy field carries none,
-          // so only the mapped sentence shows (the text stays in the tooltip).
-          toast.error(describeAcpRuntimeFailure({ error: p.acpError }).message);
-          if (isLikelyAcpImageUpgradeError(p.acpError)) notifyAcpStartFailed();
         } else if (p.acpState === "idle" || p.acpState === "active") {
           if (acpPreparingProfileIdRef.current) toast.success("Agent 已就绪");
           setAcpPreparingProfileId(null);
@@ -2087,6 +2145,8 @@ export function ChatApp() {
       setBotGroupReactions({});
       setBotReplyTarget(null);
       const isZakuraBot = res.session.origin?.platform === "zakurabot";
+      // A deep link may not carry the project's slug. Open its sidebar with the transcript.
+      if (!isZakuraBot && !botTabRef.current) setActiveProject(res.session.project || null);
       setBotThreadId(isZakuraBot ? sid : null);
       setBotProject(isZakuraBot ? res.session.project || null : null);
       if (autoBotFromInitialSessionRef.current) {
@@ -2178,8 +2238,7 @@ export function ChatApp() {
             acpReasoning?: ChatAcpRuntimeView["reasoning"];
           };
           hydrated = mergeAcpRuntime(hydrated, {
-            ...(p.acpState ? { state: p.acpState } : {}),
-            ...(p.acpError ? { error: p.acpError, state: "closed" as const } : {}),
+            ...legacyAcpState(hydrated, p.acpState, p.acpError),
             ...(p.acpCommands ? { availableCommands: p.acpCommands } : {}),
             ...(p.acpModes
               ? { modes: p.acpModes }
@@ -2654,7 +2713,7 @@ export function ChatApp() {
         let sid: string;
         const def = defaultRuntimeRef.current;
         if (def !== ZAKURA_RUNTIME_ID && !userPickedRuntimeRef.current) {
-          const prepared = await prepareAcpRuntimeDraft(agentId, def, selection, null, undefined, true);
+          const prepared = await prepareAcpRuntimeDraft(agentId, def, selection, { quiet: true });
           if (!prepared || selection !== pendingSessionRequestRef.current) return;
           sid = prepared;
         } else {
@@ -2912,9 +2971,8 @@ export function ChatApp() {
   // 草稿即时落本地，随后同步到服务端，保证刷新和多设备打开都能恢复。
   useEffect(() => {
     if (!agentId || isGatewaySession) return;
-    const expectedKey = sessionId ?? "__new__";
     // 会话或 Agent 刚切换但恢复 effect 尚未执行时，不能把旧会话的输入写到新 key 或发到新 Agent。
-    if (draftKeyRef.current !== expectedKey || draftAgentRef.current !== agentId) return;
+    if (draftKeyRef.current !== draftKey || draftAgentRef.current !== agentId) return;
     const persistText = editStashRef.current?.input ?? input;
     const key = `${DRAFT_KEY_PREFIX}:${agentId}:${draftKeyRef.current}`;
     try {
@@ -2941,7 +2999,7 @@ export function ChatApp() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [agentId, input, sessionId, sessionMatchesAgent, yjsReady, editingTarget, isGatewaySession]);
+  }, [agentId, input, draftKey, sessionId, sessionMatchesAgent, yjsReady, editingTarget, isGatewaySession]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -2950,12 +3008,12 @@ export function ChatApp() {
 
   // 切换会话或 Agent 时把当前草稿存起来，并恢复目标会话的草稿
   useEffect(() => {
-    const nextKey = sessionId ?? "__new__";
+    const nextKey = draftKey;
     if (draftKeyRef.current === nextKey && draftAgentRef.current === agentId) return;
     const stash = editStashRef.current;
     const pending = stash ? stash.input : latestInputRef.current;
     const prevDraftSlot = `${draftAgentRef.current ?? ""}:${draftKeyRef.current}`;
-    if (pending.trim() || draftKeyRef.current !== "__new__") draftsRef.current.set(prevDraftSlot, pending);
+    if (pending.trim() || !draftKeyRef.current.startsWith("__new__")) draftsRef.current.set(prevDraftSlot, pending);
     else draftsRef.current.delete(prevDraftSlot);
     if (stash) {
       editStashRef.current = null;
@@ -2985,7 +3043,7 @@ export function ChatApp() {
       });
     } else setInput(restored);
     latestInputRef.current = typed || restored;
-  }, [agentId, sessionId, botSessionId, setPaused, bindValueChange, openingDrafts]);
+  }, [agentId, draftKey, botSessionId, setPaused, bindValueChange, openingDrafts]);
 
   // 卸载时释放尚未发送的图片预览地址
   useEffect(() => {
@@ -3138,16 +3196,10 @@ export function ChatApp() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  /** 进入「新对话」草稿态：不落库，发消息时再创建会话 */
+  /** 进入「新对话」草稿态，默认 ACP 执行方会提前准备会话。 */
   function handleNewSession(project: string | null = activeProject) {
     if (!agentId) return;
     const sid = sessionIdRef.current;
-    const current = sessions.find((s) => s.id === sid);
-    // prepareAcpDraft 预创建的会话若始终没有发过消息，视为未使用直接删掉，
-    // 避免侧栏堆积一堆「新对话」空会话。
-    if (sid && current?.kind === "acp" && !events.some((e) => e.type === "user_message")) {
-      void discardUnusedAcpDraft(agentId, sid);
-    }
     invalidateSelection();
     setPendingSessionId(null);
     setAcpPreparingProfileId(null);
@@ -3167,6 +3219,7 @@ export function ChatApp() {
     setAcpRuntime(null);
     // Every way into a new conversation lands here: the Space default executor.
     userPickedRuntimeRef.current = false;
+    setDraftRevision(n => n + 1);
     setAcpPrepareFailure(null);
     setDraftRuntimeId(defaultRuntimeRef.current);
     setDraftProject(project);
@@ -3279,8 +3332,7 @@ export function ChatApp() {
 
   function leaveProject() {
     setActiveProject(null);
-    const current = sessions.find((s) => s.id === sessionId);
-    if (!current) setDraftProject(null);
+    handleNewSession(null);
   }
 
   /**
@@ -3295,11 +3347,13 @@ export function ChatApp() {
     aid: string,
     profileId: string,
     selection: number,
-    discard: string | null,
-    /** The attempt's id; a retry of the same attempt passes the same one. */
-    requestId: string = newAcpDraftRequestId(),
-    /** Prepared because the user started typing: keep the composer ready (no busy state). */
-    quiet = false,
+    { discard, project = draftProject, requestId = newAcpDraftRequestId(), quiet = false }: {
+      discard?: string | null;
+      project?: string | null;
+      requestId?: string;
+      /** Background preparation keeps the composer usable. */
+      quiet?: boolean;
+    },
   ): Promise<string | null> {
     const stale = () => selection !== pendingSessionRequestRef.current;
     if (!quiet) {
@@ -3307,16 +3361,18 @@ export function ChatApp() {
       setAcpPreparingProfileId(profileId);
     }
     setAcpPrepareFailure(null);
-    const startedAt = Date.now();
     const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     // The request is idempotent per requestId, so resending can't make a second draft.
     const initial = picks?.profileId === profileId ? { model: picks.model, reasoning: picks.reasoning, mode: picks.mode, speed: picks.speed } : undefined;
-    const request = () => prepareAcpDraft(aid, profileId, draftProject, requestId, { initialOptions: initial });
+    const request = () => prepareAcpDraft(aid, profileId, project, requestId, { initialOptions: initial });
     try {
       if (discard) {
         await discardUnusedAcpDraft(aid, discard);
         if (stale()) return null;
-        draftKeyRef.current = "__new__";
+        draftKeyRef.current = newDraftKey(project);
+        setDraftProject(project);
+        setAcpRuntime(null);
+        resetConversationEvents();
         setSessionId(null);
         setSessionAgentId(null);
         sessionIdRef.current = null;
@@ -3338,14 +3394,21 @@ export function ChatApp() {
         } catch (again) {
           failure = classifyAcpDraftError(again);
           if (failure.kind === "known" || !failure.unreachable) throw failure;
-          // The retry couldn't reach the server either: look for the draft the
-          // first request may have created, keeping only one.
-          prepared = await findCreatedAcpDraft(aid, profileId, startedAt);
+          prepared = await findCreatedAcpDraft(aid, profileId, project, requestId);
           if (!prepared) throw failure;
         }
       }
-      if (stale()) return null;
       const created = prepared.session;
+      if (stale()) {
+        if (created.origin?.acpDraftRequestId === requestId && created.id !== sessionIdRef.current
+          && !created.activeRunId && !created.draftText && !created.lastSeq) {
+          void discardUnusedAcpDraft(aid, created.id);
+        }
+        return null;
+      }
+      if (!created.lastSeq && created.origin?.acpDraftRequestId === requestId) {
+        unusedAcpDraft.current = { agentId: aid, id: created.id };
+      }
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
       setSessionId(created.id);
       setSessionAgentId(aid);
@@ -3375,18 +3438,14 @@ export function ChatApp() {
     }
   }
 
-  /**
-   * The draft session of a new ACP conversation, prepared once: when the user
-   * starts typing or sends (the server adopts the Space's standby, so it's
-   * fast). Entering the page creates nothing.
-   */
+  /** Opening a new conversation and sending its first message share a single draft. */
   const acpDraftPromiseRef = useRef<{ key: string; promise: Promise<string | null> } | null>(null);
-  function ensureAcpDraft(): Promise<string | null> {
+  function ensureAcpDraft(quiet = true): Promise<string | null> {
     if (sessionIdRef.current) return Promise.resolve(sessionIdRef.current);
     if (!agentId || draftRuntimeId === ZAKURA_RUNTIME_ID) return Promise.resolve(null);
     const key = `${agentId}\u0000${draftRuntimeId}\u0000${pendingSessionRequestRef.current}`;
     if (acpDraftPromiseRef.current?.key === key) return acpDraftPromiseRef.current.promise;
-    const promise = prepareAcpRuntimeDraft(agentId, draftRuntimeId, pendingSessionRequestRef.current, null, undefined, true);
+    const promise = prepareAcpRuntimeDraft(agentId, draftRuntimeId, pendingSessionRequestRef.current, { quiet });
     acpDraftPromiseRef.current = { key, promise };
     void promise.finally(() => {
       if (acpDraftPromiseRef.current?.promise === promise) acpDraftPromiseRef.current = null;
@@ -3394,26 +3453,13 @@ export function ChatApp() {
     return promise;
   }
 
-  /** Unused ACP drafts for this Agent and profile created since a request started, newest first. */
-  async function recentAcpDrafts(aid: string, profileId: string, since: number) {
-    const { sessions: list } = await listCloudSessions(aid, { kinds: ["acp"], limit: 50 });
-    return list
-      .filter((s) =>
-        s.kind === "acp" &&
-        s.origin?.acpProfileId === profileId &&
-        !s.activeRunId &&
-        displaySessionTitle(s.title) === "新对话" &&
-        Date.parse(s.createdAt) >= since - 60_000,
-      )
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  }
-
-  /** Adopts the draft a request with an unknown outcome created, discarding any extra ones. */
-  async function findCreatedAcpDraft(aid: string, profileId: string, since: number) {
+  /** Other tabs and projects can prepare the same profile at the same time. */
+  async function findCreatedAcpDraft(aid: string, profileId: string, project: string | null, requestId: string) {
     try {
-      const [adopt, ...extra] = await recentAcpDrafts(aid, profileId, since);
+      const { sessions: list } = await listCloudSessions(aid, { kinds: ["acp"], limit: 50 });
+      const adopt = list.find(s => s.origin?.acpDraftRequestId === requestId && s.origin.acpProfileId === profileId
+        && (s.project || null) === project && !s.activeRunId && !s.draftText);
       if (!adopt) return null;
-      for (const s of extra) void discardUnusedAcpDraft(aid, s.id);
       const runtime = await fetchAcpRuntime(aid, adopt.id).catch(() => null);
       return { session: adopt, runtime };
     } catch {
@@ -3421,14 +3467,28 @@ export function ChatApp() {
     }
   }
 
-  async function discardUnusedAcpDraft(aid: string, sid: string) {
+  const discardUnusedAcpDraft = useCallback(async (aid: string, sid: string) => {
+    if (unusedAcpDraft.current?.id === sid) unusedAcpDraft.current = null;
     try {
       await deleteCloudSession(aid, sid);
       setSessions((prev) => prev.filter((s) => s.id !== sid));
     } catch {
       // 删除失败就保留，用户仍可手动删除。
     }
-  }
+  }, []);
+
+  // Only reclaim a fresh draft created here. A historical conversation can also
+  // have a default title and no user message on the currently loaded page.
+  useEffect(() => {
+    const draft = unusedAcpDraft.current;
+    if (!draft) return;
+    if (draft.id !== sessionId || draft.agentId !== agentId) {
+      void discardUnusedAcpDraft(draft.agentId, draft.id);
+    } else if (input || sending || !isNewSession || activeSession?.draftText || activeSession?.activeRunId
+      || displaySessionTitle(activeSession?.title) !== "新对话") {
+      unusedAcpDraft.current = null;
+    }
+  }, [agentId, sessionId, activeSession, input, sending, isNewSession, discardUnusedAcpDraft]);
 
   /** 新建 Routine：开新对话，让 Agent 用 create_routine 创建 */
   function handleAskAgentCreateSchedule(goal: string) {
@@ -3481,8 +3541,9 @@ export function ChatApp() {
     if (!(await confirm({ title: "删除该对话？", confirmLabel: "删除" }))) return;
     try {
       await deleteCloudSession(agentId, sid);
+      if (unusedAcpDraft.current?.id === sid) unusedAcpDraft.current = null;
       if (acpAuthAgentRef.current !== agentId) return;
-      const next = sessions.filter((s) => s.id !== sid);
+      const next = listedForSidebar.filter((s) => s.id !== sid);
       setSessions(prev => prev.filter(s => s.id !== sid));
       if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
@@ -3502,8 +3563,9 @@ export function ChatApp() {
     if (!agentId) return;
     try {
       await updateCloudSession(agentId, sid, { status: "archived" });
+      if (unusedAcpDraft.current?.id === sid) unusedAcpDraft.current = null;
       if (acpAuthAgentRef.current !== agentId) return;
-      const next = sessions.filter((s) => s.id !== sid);
+      const next = listedForSidebar.filter((s) => s.id !== sid);
       setSessions(prev => prev.filter(s => s.id !== sid));
       if (sessionIdRef.current === sid && selection === pendingSessionRequestRef.current) {
         if (next[0]) await loadSession(agentId, next[0].id);
@@ -3612,51 +3674,18 @@ export function ChatApp() {
     setActiveProject(next);
     liveRef.current.project = next;
     const sid = sessionIdRef.current;
+    if (!sid && next !== draftProject) {
+      // The composer picker moves the current draft. Sidebar navigation opens a different draft.
+      if (input) draftKeyRef.current = newDraftKey(next);
+      pendingSessionRequestRef.current++;
+      setAcpPrepareFailure(null);
+    }
     if (!agentId || !sid) return;
     const current = sessions.find((s) => s.id === sid);
     const unusedAcp =
       current?.kind === "acp" && !events.some((e) => e.type === "user_message");
     if (unusedAcp && draftRuntimeId !== ZAKURA_RUNTIME_ID) {
-      const selection = pendingSessionRequestRef.current;
-      try {
-        setPreparingDraft(true);
-        setAcpPreparingProfileId(draftRuntimeId);
-        await discardUnusedAcpDraft(agentId, sid);
-        if (selection !== pendingSessionRequestRef.current) return;
-        const prepared = await prepareAcpDraft(agentId, draftRuntimeId, next);
-        if (selection !== pendingSessionRequestRef.current) return;
-        const created = prepared.session;
-        setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-        setSessionId(created.id);
-        setSessionAgentId(agentId);
-        sessionIdRef.current = created.id;
-        carryDraftTo(created.id);
-        setAcpRuntime(mergeAcpRuntime(null, prepared.runtime, { authoritative: true }));
-        resetConversationEvents();
-        seqRef.current = 0;
-        queueSeqRef.current = 0;
-        setQueue([]);
-        if (prepared.runtime.state !== "starting") {
-          setAcpPreparingProfileId(null);
-        }
-      } catch (err) {
-        if (selection !== pendingSessionRequestRef.current) return;
-        const failure = classifyAcpDraftError(err);
-        if (failure.action === "devices") setAcpPrepareFailure({ agentId, profileId: draftRuntimeId, failure, requestId: newAcpDraftRequestId() });
-        else toast.error(err instanceof Error ? err.message : String(err));
-        setAcpPreparingProfileId(null);
-        draftKeyRef.current = "__new__";
-        setSessionId(null);
-        sessionIdRef.current = null;
-        setSessionAgentId(null);
-        setAcpRuntime(null);
-        resetConversationEvents();
-        seqRef.current = 0;
-        queueSeqRef.current = 0;
-        setQueue([]);
-      } finally {
-        if (selection === pendingSessionRequestRef.current) setPreparingDraft(false);
-      }
+      await prepareAcpRuntimeDraft(agentId, draftRuntimeId, pendingSessionRequestRef.current, { discard: sid, project: next });
       return;
     }
     await handleMoveSession(sid, next);
@@ -4013,7 +4042,7 @@ export function ChatApp() {
     const groupTargetId = botTab && activeBotGroup ? activeBotGroup.id : (agentId?.startsWith("grp_") ? agentId : null);
     if (!groupTargetId && !agentId) return;
     const current = () => selection === pendingSessionRequestRef.current;
-    const slot = `${agentId ?? ""}:${botSessionId ?? sessionId ?? "__new__"}`;
+    const slot = `${agentId ?? ""}:${botSessionId ?? draftKey}`;
     const releasePreviews = () => Object.values(sentPreviews).forEach(url => URL.revokeObjectURL(url));
     if (!current()) {
       // This item was still waiting behind a previous POST when navigation won.
@@ -4024,6 +4053,7 @@ export function ChatApp() {
     }
     let before = seqRef.current;
     let submitted = false;
+    let reportedByAgentDialog = false;
     setSending(true);
     try {
       if (groupTargetId) {
@@ -4058,10 +4088,13 @@ export function ChatApp() {
         before = seqRef.current;
       }
       if (!sid && draftRuntimeId !== ZAKURA_RUNTIME_ID) {
-        // An ACP conversation sends through its prepared draft (typing usually started it).
+        // The first send can arrive while the default Agent is still loading.
         const prepared = await ensureAcpDraft();
         if (!current()) throw new Error("对话已切换，消息未发送");
-        if (!prepared) throw new Error("Agent 还没准备好，消息未发送");
+        if (!prepared) {
+          reportedByAgentDialog = true;
+          throw new Error("Agent 还没准备好，消息未发送");
+        }
         sid = prepared;
         before = 0;
       }
@@ -4104,10 +4137,14 @@ export function ChatApp() {
       const live = liveRef.current;
       if (live.runtimeId !== ZAKURA_RUNTIME_ID && sid === sessionIdRef.current
         && (acpReconnectRef.current?.sid === sid || (live.acpReconnect && !live.runActive))) {
-        if (!(await handleAcpReconnect())) throw new Error("Agent 启动失败，消息未发送");
+        if (!(await handleAcpReconnect())) {
+          reportedByAgentDialog = true;
+          throw new Error("Agent 启动失败，消息未发送");
+        }
         if (!current()) throw new Error("对话已切换，消息未发送");
       }
       submitted = true;
+      if (unusedAcpDraft.current?.id === sid) unusedAcpDraft.current = null;
       const res = await sendCloudMessage(
         agentId,
         sid,
@@ -4154,7 +4191,7 @@ export function ChatApp() {
         const visible = eventsRef.current.some(e => e.seq > before && e.type === "user_message" &&
           (e.payload as { content?: string }).content === content);
         if (visible) { releasePreviews(); return; }
-      } else toast.error(err instanceof Error ? err.message : String(err));
+      } else if (!reportedByAgentDialog) toast.error(err instanceof Error ? err.message : String(err));
       // Preserve anything typed while waiting for the failed request.
       const recovered = [content, latestInputRef.current].filter(Boolean).join("\n");
       bindValueChange(recovered);
@@ -5068,11 +5105,10 @@ export function ChatApp() {
                   <DropdownMenuSubTrigger className="min-h-11 md:min-h-9"><Bot />Agent 进程</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-40 **:data-[slot=dropdown-menu-item]:min-h-11 md:**:data-[slot=dropdown-menu-item]:min-h-9">
                     {acpRouteWarning && <DropdownMenuLabel className="max-w-72 whitespace-normal break-words text-xs font-normal text-foreground">{acpRouteWarning}</DropdownMenuLabel>}
-                    <DropdownMenuItem disabled={acpAuthPending} onClick={() => setAcpCheck(n => n + 1)}>刷新进程状态</DropdownMenuItem>
                     {!!acpRuntime?.options?.length && <DropdownMenuItem disabled={!acpReady} onClick={() => setAcpSessionPanel("options")}>会话选项</DropdownMenuItem>}
                     {canManageAcpLogin && acpRuntime?.sessionCapabilities?.list && <DropdownMenuItem disabled={!acpReady || runActive} onClick={() => setAcpSessionPanel("remote")}>远端会话</DropdownMenuItem>}
                     {acpRuntime?.sessionCapabilities?.additionalDirectories && projects.length > 1 && <DropdownMenuItem disabled={runActive || sending} onClick={() => setAcpSessionPanel("projects")}>新建多项目对话</DropdownMenuItem>}
-                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>重新检查登录</DropdownMenuItem>
+                    <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpAccountCheck(agentId, sessionId)}>同步账号状态</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending} onClick={() => void handleAcpReconnect()}>重新连接</DropdownMenuItem>
                     <DropdownMenuItem disabled={acpAuthPending || Boolean(activeRunId) || sending || acpRuntime?.state === "closed"} onClick={() => void handleAcpClose()}>关闭进程</DropdownMenuItem>
                   </DropdownMenuSubContent>
@@ -5290,93 +5326,45 @@ export function ChatApp() {
               <ComputerSessionApproval agentId={agentId} sessionId={sessionId} spaceId={agent.spaceId} />
             </div>
           )}
-          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpRouteWarning && (
+          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpRouteWarning && !acpNeedsLogin && (
             <p role="status" className="mx-auto mb-2 max-w-3xl break-words text-xs text-foreground">{acpRouteWarning}</p>
           )}
           {/* Confinement, missing MCP tools and the signed-in account: quiet static lines. */}
           {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID ? (
-            <AcpStatusLines runtime={acpRuntime} project={sessionProject ?? null} />
+            <AcpStatusLines runtime={acpRuntime} project={sessionProject ?? null} deviceHref={acpDeviceLink} />
           ) : null}
-          {agentId && sessionId && draftRuntimeId !== ZAKURA_RUNTIME_ID && acpBar && (
-            <div className="mx-auto mb-2 max-w-3xl space-y-1.5 text-xs">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="text-muted-foreground" role="status" title={acpBar.detail}>{acpBar.text}</span>
-                {acpBar.action === "devices" && acpDeviceLink && (
-                  <Button type="button" variant="ghost" size="compact" render={<Link href={acpDeviceLink} />}>
-                    {ACP_START_ACTION_LABELS.devices}
-                  </Button>
-                )}
-                {acpLogin && !acpOffline ? <>
-                  {!acpLogin.cancelling && acpLoginLink && <span className="flex min-w-0 flex-col gap-1"><span className="break-all font-mono text-xs" dir="ltr">{acpLoginLink.href}</span><a className="break-all underline" href={acpLoginLink.href} target="_blank" rel="noopener noreferrer" onClick={() => {
-                    const { attemptId, challengeId } = acpLogin.attempt;
-                    const generation = acpAuthRefreshRef.current;
-                    if (challengeId) void acceptAcpLoginLink(agentId, sessionId, attemptId, challengeId).catch(error => {
-                      if (acpAuthRefreshRef.current === generation) toast.error(describeAcpAuthError(error));
-                    });
-                  }}>打开登录页面 · {acpLoginLink.hostname}</a></span>}
-                  {!acpLogin.cancelling && acpLogin.attempt.challengeId && <Button type="button" variant="ghost" size="compact" onClick={() => void acceptAcpLoginLink(agentId, sessionId, acpLogin.attempt.attemptId, acpLogin.attempt.challengeId!, "decline").then(() => handleAcpAuthentication(acpLogin.method, "poll")).catch(e => toast.error(describeAcpAuthError(e)))}>拒绝打开</Button>}
-                  {!acpLogin.cancelling && acpLogin.attempt.userCode && <span>设备码 <code className="select-all">{acpLogin.attempt.userCode}</code></span>}
-                  {!acpAuthPending && <Button type="button" variant="secondary" size="compact" onClick={() => void handleAcpAuthentication(acpLogin.method, "poll")}>重试查询</Button>}
-                  <Button type="button" variant="secondary" size="compact" disabled={acpLogin.cancelling || runActive || sending}
-                    onClick={() => void handleAcpAuthentication(acpLogin.method)}>重新登录</Button>
-                  <Button type="button" variant="ghost" size="compact" disabled={acpLogin.cancelling}
-                    onClick={() => void handleAcpAuthentication(acpLogin.method, "cancel")}>取消登录</Button>
-                </> : acpBar.needsLogin || (!acpOffline && acpRetry?.methodId && acpRuntime?.authMethods?.length) ? (acpRuntime?.authMethods ?? [])
-                  .filter((method) => !method.type || method.type === "agent")
-                  .map((method) => (
-                    <Button key={method.id} type="button" variant="ghost" size="compact"
-                      title={method.description}
-                      disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}
-                      onClick={() => void handleAcpAuthentication(method)}>
-                      {acpRetry?.allowed && acpRetry.methodId === method.id ? "重试登录 · " : ""}{method.name || method.id}
-                    </Button>
-                  )) : acpBar.failed ? (
-                  (acpBar.action === "login" || acpBar.action === "settings") && agent?.spaceId ? (
-                    <Button type="button" variant="ghost" size="compact"
-                      render={<Link href={acpAgentSettingsHref(agent.spaceId, draftRuntimeId)} />}>
-                      {ACP_START_ACTION_LABELS[acpBar.action]}
-                    </Button>
-                  ) : acpBar.action === "prepare_image" ? (
-                    <Button type="button" variant="ghost" size="compact" onClick={() => notifyAcpStartFailed()}>
-                      {ACP_START_ACTION_LABELS.prepare_image}
-                    </Button>
-                  ) : acpBar.action === null ? null : (
-                    <Button type="button" variant="ghost" size="compact"
-                      disabled={acpAuthPending || Boolean(activeRunId) || sending}
-                      loading={acpReconnecting}
-                      onClick={() => void handleAcpReconnect()}>
-                      重试
-                    </Button>
-                  )
-                ) : null}
-                {!acpOffline && (acpBar.needsLogin || acpLogin || acpRetry?.methodId) && !acpLogin?.cancelling && (
-                  acpTerminalMethods.length ? acpTerminalMethods.map(method => (
-                    <Button key={method.id} type="button" variant="secondary" size="compact" leadingIcon={SquareTerminal}
-                      title={method.description} disabled={runActive || sending || (acpAuthPending && !acpLogin)}
-                      onClick={() => void openAcpTerminal(method)}>打开终端 · {method.name || method.id}</Button>
-                  )) : acpProfile && (!acpProfile.custom || terminalAvailable) && <Button type="button" variant="secondary" size="compact" leadingIcon={SquareTerminal}
-                    disabled={runActive || sending || (acpAuthPending && !acpLogin)}
-                    onClick={() => void openAcpTerminal()}>打开终端</Button>
-                )}
-              </div>
-              {!acpOffline && acpAdapterId(draftRuntimeId) === "codex"
-                && (acpRuntime?.authRequired
-                  || acpRuntime?.state === "auth_required"
-                  || (acpRuntime?.state === "error" && acpRuntime?.error?.includes("another profile authentication is active"))) ? (
-                <CodexDevicePanel
-                  profileId={draftRuntimeId}
-                  key={sessionId}
-                  agentId={agentId}
-                  disabled={acpAuthPending || runActive || sending || acpRetry?.allowed === false}
-                  onLoginSaved={() => void handleAcpLoginSaved(agentId, sessionId, true)}
-                />
-              ) : null}
-            </div>
+          {agentId && isAcpConversation && acpIssue && !openingKey && (
+            <AcpAccessPrompt key={JSON.stringify([agentId, sessionId, draftRuntimeId, sessionProject, acpIssue.action, acpIssue.message])}
+              suspended={!!acpAuthTerminal || !!acpSessionPanel || mainPane !== "chat" || acpDeviceLogin}
+              prepareLogin={!sessionId}
+              issue={acpIssue} profileId={draftRuntimeId} label={acpLabel} warning={acpRouteWarning}
+              settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
+              deviceHref={acpDeviceLink} busy={acpAuthPending || preparingDraft} disabled={runActive || sending}
+              choices={acpChoices} login={acpLogin} authDetail={acpAuthDetail} retry={acpRetry}
+              challengeError={challengeError && challengeError.attemptId === acpLogin?.attempt.attemptId && challengeError.challengeId === acpLogin.attempt.challengeId ? challengeError.message : undefined}
+              onRetry={retryAcpAccess}
+              onChoose={choice => {
+                if (choice.kind === "device") setDeviceLoginTarget(accessTarget);
+                else if (choice.kind === "terminal") void openAcpTerminal(choice.method);
+                else if (choice.method) void handleAcpAuthentication(choice.method);
+              }}
+              onLoginAction={action => { if (acpLogin) void handleAcpAuthentication(acpLogin.method, action); }}
+              onChallenge={answerAcpChallenge}
+            />
           )}
+          {acpDeviceLogin && agentId && <CodexDevicePanel key={`${agentId}:${sessionId}:${draftRuntimeId}`}
+            profileId={draftRuntimeId} label={acpLabel} deviceHref={acpDeviceLink} agentId={agentId}
+            dialog={{ open: true, title: `登录 ${acpLabel}`, onOpenChange: open => setDeviceLoginTarget(open ? accessTarget : null) }}
+            disabled={acpAuthPending || runActive || sending || !canManageAcpLogin}
+            onLoginSaved={() => {
+              if (sessionId) void handleAcpLoginSaved(agentId, sessionId, true);
+              else { setDeviceLoginTarget(null); void ensureAcpDraft(); }
+            }} />}
           {acpAuthTerminal && (
             <WorkspaceTerminalDialog
               open
-              loginWindow={terminalLoginWindow}
+              loginMode
+              describeError={describeAcpAuthError}
               agentId={acpAuthTerminal.agentId}
               ticketPath={acpAuthTerminal.methodId ? `/api/agents/${encodeURIComponent(acpAuthTerminal.agentId)}/sessions/${encodeURIComponent(acpAuthTerminal.sessionId)}/acp/terminal-ticket` : undefined}
               ticketBody={acpAuthTerminal.methodId ? { methodId: acpAuthTerminal.methodId } : undefined}
@@ -5411,48 +5399,14 @@ export function ChatApp() {
             runtimeId={draftRuntimeId}
             sendBlocked={Boolean(activePrepareFailure) || acpNeedsLogin}
             projectDisabledHint={acpProjectLocked ? "Agent 运行中，结束后再换项目" : null}
-            runtimeNotice={!activePrepareFailure && acpNeedsLogin ? (
-              // The Agent reported it isn't signed in: say so before anything is typed or sent.
-              <AcpPrepareNotice
-                failure={canManageAcpLogin ? ACP_LOGIN_REQUIRED : ACP_LOGIN_BY_MANAGER}
-                settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
-                busy={false}
-                onRetry={noop}
-              />
-            ) : !activePrepareFailure && standbyFailure ? (
-              <AcpPrepareNotice
-                failure={standbyFailure}
-                settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, draftRuntimeId) : null}
-                busy={preparingDraft}
-                onRetry={() => void ensureAcpDraft()}
-                deviceHref={acpDeviceLink}
-              />
-            ) : !activePrepareFailure && defaultFallback && !sessionId && draftRuntimeId === ZAKURA_RUNTIME_ID ? (
+            runtimeNotice={defaultFallback && !sessionId && draftRuntimeId === ZAKURA_RUNTIME_ID ? (
               <span className="text-caption text-muted-foreground">默认执行方已不可用，已改用 Zakura</span>
-            ) : activePrepareFailure ? (
-              <AcpPrepareNotice
-                failure={activePrepareFailure.failure}
-                deviceHref={acpDeviceLink}
-                settingsHref={agent?.spaceId ? acpAgentSettingsHref(agent.spaceId, activePrepareFailure.profileId) : null}
-                busy={preparingDraft}
-                onRetry={() => {
-                  if (!agentId) return;
-                  // An unknown outcome is the same attempt (same id: the server replays a draft it made).
-                  void prepareAcpRuntimeDraft(
-                    agentId,
-                    activePrepareFailure.profileId,
-                    pendingSessionRequestRef.current,
-                    null,
-                    activePrepareFailure.failure.kind === "unknown_outcome" ? activePrepareFailure.requestId : undefined,
-                  );
-                }}
-              />
             ) : null}
             runtimeDisabled={
               Boolean(openingKey) || preparingDraft || Boolean(sessionId && !isNewSession) || Boolean(acpPreparingProfileId)
             }
             runtimeLoading={
-              Boolean(acpPreparingProfileId) || acpStarting || acpReconnecting
+              loadingDefaultAcp || Boolean(acpPreparingProfileId) || acpStarting || acpReconnecting
               || Boolean(acpControlPending)
             }
             runtimeDisabledHint={
@@ -5470,6 +5424,8 @@ export function ChatApp() {
                   toast.message("当前对话已绑定 Agent，不能切换；请新建对话");
                   return;
                 }
+                // A late background draft must not replace the user's explicit choice.
+                if (!sessionIdRef.current && acpDraftPromiseRef.current) pendingSessionRequestRef.current++;
                 const selection = pendingSessionRequestRef.current;
                 userPickedRuntimeRef.current = true;
                 setAcpPrepareFailure(null);
@@ -5487,7 +5443,7 @@ export function ChatApp() {
                     await discardUnusedAcpDraft(agentId, previousSessionId);
                     if (selection !== pendingSessionRequestRef.current) return;
                     setPreparingDraft(false);
-                    draftKeyRef.current = "__new__";
+                    draftKeyRef.current = newDraftKey(draftProject);
                     setSessionId(null);
                     setSessionAgentId(null);
                     sessionIdRef.current = null;
@@ -5500,7 +5456,7 @@ export function ChatApp() {
                   return;
                 }
                 if (agentId) {
-                  await prepareAcpRuntimeDraft(agentId, id, selection, previousSessionId && previousUnused ? previousSessionId : null);
+                  await prepareAcpRuntimeDraft(agentId, id, selection, { discard: previousUnused ? previousSessionId : null });
                 }
               })();
             }}

@@ -2,6 +2,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -10,12 +11,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
+	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -396,15 +399,32 @@ func (h *handler) spaceWorkspaceProxy(w http.ResponseWriter, r *http.Request, ki
 			liveWorkspaceBridges.Unlock()
 		}
 	}()
-	conn, rw, err := hijacker.Hijack()
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	acceptHash := sha1.Sum([]byte(key + wsGUID))
-	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(acceptHash[:]) + "\r\n\r\n")
-	if rw.Flush() != nil {
-		return
+	p, _ := httpx.PrincipalFrom(actorCtx)
+	ctx, cancel := context.WithCancel(httpx.WithPrincipal(h.deps.RunContext(), p))
+	defer cancel()
+	var conn net.Conn
+	var rw *bufio.ReadWriter
+	if kind == "desktop" {
+		// TransportBoundary checks the exact configured Web origins before ticket
+		// redemption, including deployments with separate Web and API hosts.
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		conn = &desktopConn{Conn: websocket.NetConn(ctx, ws, websocket.MessageBinary), ws: ws, cancel: cancel}
+		ws.SetReadLimit(1 << 20) // NetConn disables the default message limit.
+		defer conn.Close()
+	} else {
+		conn, rw, err = hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		acceptHash := sha1.Sum([]byte(key + wsGUID))
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(acceptHash[:]) + "\r\n\r\n")
+		if rw.Flush() != nil {
+			return
+		}
 	}
 	bridge = &workspaceBridge{conn: conn, rw: rw, done: make(chan struct{}), journalID: row.ID, streamOwner: row.StreamOwner, remote: target.remote, ready: func(id, method string) error {
 		if err := h.activateWorkspaceConnection(actorCtx, lease, row, id, method); err != nil {
@@ -420,9 +440,6 @@ func (h *handler) spaceWorkspaceProxy(w http.ResponseWriter, r *http.Request, ki
 	liveWorkspaceBridges.Lock()
 	liveWorkspaceBridges.items[bridge] = binding
 	liveWorkspaceBridges.Unlock()
-	p, _ := httpx.PrincipalFrom(actorCtx)
-	ctx, cancel := context.WithCancel(httpx.WithPrincipal(h.deps.RunContext(), p))
-	defer cancel()
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()

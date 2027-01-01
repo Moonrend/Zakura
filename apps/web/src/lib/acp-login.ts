@@ -20,7 +20,7 @@ export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
     const expired = attempt.code === "auth_timeout";
     return {
       kind: expired ? "timeout" : "other", retryable: true, action: "retry", code: attempt.code,
-      message: expired ? "登录码已过期，请重新登录。" : "找不到本次登录记录，可以重新检查登录或重试。",
+      message: expired ? "本次授权已过期，请重新登录。" : "找不到本次登录记录，请重试登录。",
     };
   }
   if (attempt.code === "auth_cancelled" || attempt.code === "auth_failed" || attempt.code === "auth_timeout") {
@@ -28,6 +28,7 @@ export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
       kind: attempt.code === "auth_cancelled" ? "cancelled" : attempt.code === "auth_timeout" ? "timeout" : "failed",
       retryable: true, action: "retry", code: attempt.code,
       message: describeAcpDeviceAttemptError(attempt.error, attempt.code),
+      detail: attempt.code === "auth_failed" ? attempt.error : undefined,
     };
   }
   return classifyAcpAuthError({ message: attempt.error ?? "", body: { code: attempt.code } });
@@ -49,7 +50,7 @@ export function acpLoginProgress(method: { name: string; description?: string },
     return `请在浏览器完成授权，有效至 ${new Date(attempt.expiresAt).toLocaleTimeString()}。`;
   }
   const instruction = method.description?.trim() || `${method.name} 尚未提供登录链接。`;
-  return terminalAvailable ? `${instruction} 如果浏览器没有打开，可改用终端登录。` : instruction;
+  return terminalAvailable ? `${instruction} 如需改用终端，请先取消本次登录。` : instruction;
 }
 
 function waitForPoll(ms: number, signal: AbortSignal) {

@@ -12,8 +12,7 @@ export function terminalHref(raw: string): string | undefined {
   if (!url.username && !url.password && url.href.length <= maxUrlLength) return url.href;
 }
 
-// PTY output is untrusted. Only a recognized provider's sign-in route may navigate
-// without another click. Documentation, localhost and custom providers stay manual.
+// Only highlight recognized sign-in routes. All links require a user click.
 function isLoginLink(href: string) {
   const url = new URL(href);
   if (url.protocol !== "https:" || url.port) return false;

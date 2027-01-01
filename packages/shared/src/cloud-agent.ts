@@ -179,6 +179,8 @@ export type CloudAgentSessionOrigin = {
   runtime?: "acp";
   /** ACP profile id（claude-code / codex / 自定义） */
   acpProfileId?: string;
+  /** Idempotency key for the request that prepared this ACP draft. */
+  acpDraftRequestId?: string;
   /** 协议层 session id，用于 load / resume */
   acpSessionId?: string;
   /** 进程池 runtime id（不跨进程持久） */
@@ -219,6 +221,7 @@ export function parseCloudAgentSessionOrigin(raw: unknown): CloudAgentSessionOri
     "externalThreadKey",
     "externalUserKey",
     "acpProfileId",
+    "acpDraftRequestId",
     "acpSessionId",
     "acpRuntimeId",
   ] as const) {

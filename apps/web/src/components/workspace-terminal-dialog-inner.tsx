@@ -6,6 +6,7 @@ import "@wterm/dom/css";
 import { ExternalLink, Maximize2, Minimize2, RotateCcw, Unplug, X } from "lucide-react";
 import { acpAdapterLoginBootScript } from "@zakura/shared";
 import { api } from "@/lib/api";
+import { safeConnectionText } from "@/lib/connection-text";
 import { cancelAcpTerminalTicket } from "@/lib/acp";
 import { ACP_AUTH_REQUEST_TIMEOUT_MS, classifyAcpAuthError } from "@/lib/acp-auth-errors";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
@@ -26,7 +27,7 @@ function runtimeSocketUrl(url: string): string {
 
 type TerminalSessionOptions = Pick<
   WorkspaceTerminalDialogProps,
-  "agentId" | "request" | "loginWindow" | "ticketPath" | "ticketBody" | "ticketJson" | "onExit" | "describeError"
+  "agentId" | "request" | "loginMode" | "ticketPath" | "ticketBody" | "ticketJson" | "onExit" | "describeError"
 > & {
   /** Connects while true (the dialog is open, the embedded terminal is mounted). */
   open: boolean;
@@ -41,7 +42,7 @@ function useWorkspaceTerminalSession({
   agentId = "",
   open,
   request,
-  loginWindow,
+  loginMode,
   ticketPath,
   ticketBody,
   ticketJson,
@@ -145,10 +146,7 @@ function useWorkspaceTerminalSession({
       pendingTicketRef.current = cancellable;
       const socket = new WebSocket(runtimeSocketUrl(ticket.url));
       socketRef.current = socket;
-      const output = createTerminalOutput(write, loginWindow && (href => {
-        setLoginHref(href);
-        loginWindow.navigate(href);
-      }));
+      const output = createTerminalOutput(write, loginMode ? setLoginHref : undefined);
       outputRef.current = output;
       let reportedExit = false;
       let interactiveInput: ReturnType<typeof piLoginInput> | undefined;
@@ -238,7 +236,7 @@ function useWorkspaceTerminalSession({
         setDetail(error instanceof Error ? error.message : String(error));
       }
     }
-  }, [agentId, disconnect, focus, loginWindow, profileId, releasePendingTicket, sendInput, ticketJsonText, ticketMethodId, ticketPath, write]);
+  }, [agentId, disconnect, focus, loginMode, profileId, releasePendingTicket, sendInput, ticketJsonText, ticketMethodId, ticketPath, write]);
 
   useEffect(() => {
     // Wait for the portal and the WASM core before requesting a single-use ticket.
@@ -247,13 +245,8 @@ function useWorkspaceTerminalSession({
     return () => disconnect("idle");
   }, [connect, disconnect, open, ready]);
 
-  useEffect(() => {
-    if (state === "closed" || state === "error") loginWindow?.cancel();
-  }, [state, loginWindow]);
-
   function handleConnection() {
     if (state === "connected") return disconnect();
-    loginWindow?.prepare();
     if (ready) void connect();
     else setState("idle");
   }
@@ -358,6 +351,7 @@ export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: Workspa
   const [expanded, setExpanded] = useState(false);
   const toggleLabel = expanded ? "退出全屏" : "全屏";
   const actionLabel = connected ? "断开" : "重连";
+  const loginError = props.loginMode && state === "error";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} disablePointerDismissal>
@@ -372,32 +366,21 @@ export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: Workspa
         <header className="flex shrink-0 items-center gap-2 border-b border-border py-2.5 pr-2.5 pl-4">
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-subtitle font-medium">
-              终端
+              {props.loginMode ? "终端登录" : "终端"}
               {request?.profileName ? <span className="ml-2 font-normal text-muted-foreground">{request.profileName}</span> : null}
             </DialogTitle>
             <DialogDescription
               role="status"
-              title={detailTip ?? detail}
+              title={loginError ? undefined : safeConnectionText(detailTip ?? detail)}
               className={cn(
                 "mt-0.5 text-caption",
                 state === "error" ? "max-h-24 overflow-y-auto wrap-anywhere text-destructive" : "truncate",
               )}
             >
-              {detail}
+              {loginError ? "登录未完成" : safeConnectionText(detail)}
             </DialogDescription>
           </div>
-          {loginHref && connected ? (
-            <Button
-              variant="tertiary"
-              size="compact"
-              leadingIcon={ExternalLink}
-              title={new URL(loginHref).hostname}
-              render={<a href={loginHref} target="_blank" rel="noopener noreferrer" />}
-            >
-              打开登录页
-            </Button>
-          ) : null}
-          <Button
+          {!loginError && <Button
             variant="ghost"
             size="compact"
             leadingIcon={connected ? Unplug : RotateCcw}
@@ -405,7 +388,7 @@ export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: Workspa
             onClick={handleConnection}
           >
             {actionLabel}
-          </Button>
+          </Button>}
           <Tooltip content={toggleLabel}>
             <Button
               variant="ghost"
@@ -422,6 +405,18 @@ export function WorkspaceTerminalDialogInner({ onOpenChange, ...props }: Workspa
             <DialogClose render={<Button variant="ghost" size="icon-compact" aria-label="关闭终端"><X /></Button>} />
           </Tooltip>
         </header>
+        {loginHref && connected && <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-body">
+          <span className="min-w-0 wrap-anywhere">前往 <bdi dir="ltr">{new URL(loginHref).hostname}</bdi> 完成授权</span>
+          <Button trailingIcon={ExternalLink} render={<a href={loginHref} target="_blank" rel="noopener noreferrer" />}>打开授权页</Button>
+        </div>}
+        {loginError && <div className="flex flex-col items-start gap-3 overflow-y-auto p-4 text-body">
+          <p role="alert" className="wrap-anywhere">{safeConnectionText(detail)}</p>
+          {detailTip && <details className="min-w-0 max-w-full text-muted-foreground">
+            <summary className="cursor-pointer">错误详情</summary>
+            <pre className="mt-2 max-h-32 overflow-auto text-caption whitespace-pre-wrap wrap-anywhere">{safeConnectionText(detailTip)}</pre>
+          </details>}
+          <Button onClick={handleConnection}>重新连接终端</Button>
+        </div>}
         <div
           className="flex min-h-0 flex-1 bg-[#121317]"
           onKeyDown={(event) => {

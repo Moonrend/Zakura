@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { api, getSession } from "@/lib/api";
-import { useMeOptional } from "@/components/me-context";
+import { useMeOptional, type MeInfo } from "@/components/me-context";
 import {
   PERMISSION_DENIED_EVENT,
   PERMISSIONS_CHANGED_EVENT,
@@ -97,8 +97,8 @@ function subscribe(listener: () => void) {
 const getSnapshot = () => snapshot;
 const getServerSnapshot = () => null;
 
-export function usePermissions() {
-  const me = useMeOptional();
+export function usePermissions(viewerInfo?: Pick<MeInfo, "role" | "permissions" | "isPlatformAdmin"> | null) {
+  const me = useMeOptional() ?? viewerInfo;
   const refreshed = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const fromMe = useMemo(
     () => (me?.permissions ? parsePermissionSet({ role: me.role, permissions: me.permissions }) : null),

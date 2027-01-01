@@ -24,10 +24,27 @@ def desktop(image):
             grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
             grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
             timeout 30 sh -c 'until test -f /var/lib/zakura-features/.display-ready; do sleep .2; done'
+            pgrep -x Xtigervnc
+            test "$(stat -c %a /tmp/zakura-display/vnc.pass)" = 600
+            test "$(stat -c %a /tmp/zakura-display/vnc.auth)" = 600
             test -w /var/cache/apt/archives/partial
             apt-config dump | grep -F 'APT::Sandbox::User "root";'
             command -v thunar xfce4-terminal mousepad
         """)
+        docker("exec", cid, "python3", "-c", """
+import socket
+from pathlib import Path
+listeners = [fields[1] for table in ('tcp', 'tcp6')
+             if (path := Path('/proc/net', table)).exists()
+             for line in path.read_text().splitlines()[1:]
+             if (fields := line.split())[3] == '0A' and fields[1].endswith(':170C')]
+assert listeners == ['0100007F:170C'], listeners
+with socket.create_connection(('127.0.0.1', 5900), timeout=2) as client:
+    stream = client.makefile('rb')
+    assert stream.readline() == b'RFB 003.008\\n'
+    client.sendall(b'RFB 003.008\\n')
+    assert stream.read(2) == bytes([1, 2]), 'only VNC authentication may be offered'
+""")
         docker("exec", "-d", cid, "mousepad")
         yield cid
     finally:

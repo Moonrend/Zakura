@@ -84,7 +84,7 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = 
       );
       rfb = connection;
       connection.scaleViewport = true;
-      // Scale the viewer only: changing Xvfb size invalidates computer_* coordinates.
+      // Only scale the viewer. The X server owns computer_* pixel coordinates.
       connection.resizeSession = false;
       connectTimer = setTimeout(() => failed("桌面连接超时"), 15_000);
       connection.addEventListener("connect", () => {

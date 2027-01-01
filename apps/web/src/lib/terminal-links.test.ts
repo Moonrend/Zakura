@@ -68,7 +68,7 @@ test("preserves existing OSC 8 links and ignores titles, control strings and lin
   assert.deepEqual(s.opened, [device]);
 });
 
-test("manual navigation and automatic provider login use different trust boundaries", () => {
+test("only recognized sign-in routes are highlighted as login links", () => {
   for (const raw of ["javascript:alert(1)", "file:///home", "http://example.org/", "https://x@y.org", "https://x\n.org", "https://x\\y", "//example.org"]) {
     assert.equal(terminalHref(raw), undefined);
   }

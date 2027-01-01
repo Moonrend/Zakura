@@ -61,7 +61,7 @@ export const ACP_START_ACTION_LABELS: Record<AcpStartAction, string> = {
 /**
  * What a standby that couldn't start the Space default means for a new
  * conversation: a failure line, the login notice, a quiet fall back to Zakura,
- * or nothing (capacity: the first input cold-starts the Agent).
+ * or nothing (capacity: draft preparation cold-starts the Agent).
  */
 export function describeStandbyReason(reason: string | undefined):
   | { kind: "failure"; failure: AcpStartFailure }

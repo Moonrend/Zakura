@@ -1,6 +1,10 @@
 # Agent 工作区桌面与共享节点
 
-工作区运行 Debian 容器，使用宿主机内核。`full` 镜像启用电脑后会启动 Xvfb、Openbox、Xfce 面板和桌面。应用菜单中可打开 Thunar 文件管理器、Mousepad 编辑器和 `xfce4-terminal` 终端。浏览器与其他应用加入同一容器内的 D-Bus 和 AT-SPI 会话。控制台通过已认证的代理连接回环地址上的 VNC。仅使用命令行的工作区无需启动图形进程。
+工作区运行 Debian 容器，使用宿主机内核。`full` 镜像启用电脑后会启动 TigerVNC 的 `Xtigervnc`、Openbox、Xfce 面板和桌面。应用菜单中可打开 Thunar 文件管理器、Mousepad 编辑器和 `xfce4-terminal` 终端。浏览器与其他应用加入同一容器内的 D-Bus 和 AT-SPI 会话。仅使用命令行的工作区无需启动图形进程。
+
+控制台使用 noVNC，通过一次性票据和 WebSocket 代理访问容器内的 `127.0.0.1:5900`。`Xtigervnc` 直接跟踪 X11 画面变化，协商 RFB ContinuousUpdates 后按需推送变化区域，每秒最多更新 40 次。客户端只缩放显示，桌面分辨率保持固定，方便 `computer_*` 工具按像素定位。显示服务日志位于 `/var/log/zakura/tigervnc.log`。
+
+服务端会按顺序合并等待节点确认期间收到的输入。更新服务端后，旧版 x11vnc 工作区也能使用这项优化。要启用连续画面更新，需保存工作成果并用新的 `full` 镜像重建工作区。仅重启现有容器会沿用原来的显示服务。
 
 桌面上的 Workspace 链接指向 `/workspace`。需要跨重建保留的文档和安装脚本应放在这里。系统包、用户配置和其他容器内文件会随容器重建而丢失。不要把 D-Bus、X11、Docker 套接字或其他租户的目录挂载到工作区。
 
@@ -38,11 +42,19 @@
 
 ## 回归测试
 
-从仓库根目录执行以下命令。测试只使用两个无网络、无宿主挂载的临时容器，验证中文输入、跨会话拒绝和权限配置。
+从仓库根目录执行以下命令。测试只使用两个无网络、无宿主挂载的临时容器，验证回环监听、VNC 认证、中文输入、跨会话拒绝和权限配置。
 
 ```sh
 docker build --target full -t zakura-workspace:test docker/workspace
 python3 scripts/test-workspace-desktop.py zakura-workspace:test
+```
+
+在 `apps/server` 目录运行以下测试，将 `ZAKURA_DESKTOP_CHROME` 设为本地 Chromium 系浏览器的可执行文件绝对路径。测试使用已安装的 noVNC 和临时浏览器配置，给节点写入确认增加 60 毫秒延迟，检查真实桌面的输入与重连。日志中的 `motion` 记录三秒内采样点的颜色变化次数、连发六个字符到画面反馈的毫秒数以及是否启用了连续更新。它衡量的是这个测试场景下的表现。
+
+```sh
+ZAKURA_DESKTOP_INTEGRATION=1 ZAKURA_DESKTOP_IMAGE=zakura-workspace:test \
+  ZAKURA_DESKTOP_CHROME=/usr/bin/chromium \
+  go test ./internal/runtime -run '^TestWorkspaceDesktopBrowserIntegration$' -count=1 -v
 ```
 
 另在 `apps/agent` 下运行 `ZAKURA_EGRESS_TEST_IMAGE=zakura-workspace:test go test ./internal/docker -run TestPublicNetworkIntegration -count=1` 测试真实公网、APT、跨容器访问限制、恢复和清理。该测试会联网并创建可复用的受管网桥。
