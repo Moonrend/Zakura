@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sys"
@@ -27,7 +26,10 @@ func paths(home, instance string) installation {
 // Opening the app in Finder after Quit starts the registered job, including
 // its configured identity and paths, without copying secrets into the app.
 func Reopen() bool {
-	if len(os.Args) != 1 || os.Getenv("ZAKURA_AGENT_DEVICE_DIR") != "" {
+	if strings.TrimSpace(os.Getenv("ZAKURA_AGENT_KIND")) == "server" {
+		return false
+	}
+	if (len(os.Args) != 1 && !(len(os.Args) == 2 && strings.HasPrefix(os.Args[1], "-psn_"))) || os.Getenv("ZAKURA_AGENT_DEVICE_DIR") != "" {
 		return false
 	}
 	bin, err := os.Executable()
@@ -44,14 +46,19 @@ func Reopen() bool {
 	if !ok || instance == "" || i.bin != bin {
 		return false
 	}
+	if err := markWindow(i.device, "show-settings"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return true
+	}
 	if err := exec.Command("/bin/launchctl", "kickstart", i.label).Run(); err != nil {
+		_ = os.Remove(filepath.Join(i.device, "show-settings"))
 		fmt.Fprintln(os.Stderr, "无法启动后台服务，请检查登录项或重新安装。")
 	}
 	return true
 }
 
 func New(kind, dir string) (*Menu, error) {
-	if kind != "computer" || dir == "" || os.Getenv("ZAKURA_AGENT_MENU") != "1" {
+	if kind != "computer" || dir == "" || !sys.MacMenuEnabled() {
 		return nil, nil
 	}
 	return newMenu(dir)
@@ -62,15 +69,20 @@ func installed() installation {
 	return paths(home, os.Getenv("ZAKURA_AGENT_INSTANCE"))
 }
 
-func (m *Menu) restart() error {
-	bin, err := os.Executable()
+func markWindow(dir, name string) error {
+	root, err := statefs.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(m.dir, "show-setup"), nil, 0600); err != nil {
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return syscall.Exec(bin, os.Args, os.Environ())
+	return f.Close()
 }
 
 func (i installation) validate(dir, bin string) error {
@@ -96,7 +108,7 @@ func (i installation) remove() error {
 		names []string
 	}{
 		{filepath.Dir(i.plist), []string{filepath.Base(i.plist)}},
-		{i.device, []string{"identity.json", preferencesFile, "show-setup", "desktop-request", "desktop-status"}},
+		{i.device, []string{"identity.json", preferencesFile, "show-setup", "show-settings", "desktop-request", "desktop-status"}},
 	} {
 		root, err := statefs.OpenRoot(group.dir)
 		if err != nil {

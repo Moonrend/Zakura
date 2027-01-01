@@ -1,6 +1,9 @@
 package menubar
 
 import (
+	"bytes"
+	"context"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +28,168 @@ func TestSettingsView(t *testing.T) {
 	app := nsgotest.Start(t, a.settingsView, nsgotest.Size(496, 345))
 	app.Find("role:button 卸载…")
 	app.Screenshot("settings")
+}
+
+func testApp(t *testing.T, a *application) *nsgotest.App {
+	t.Helper()
+	t.Setenv("ZAKURA_AGENT_KIND", "computer")
+	t.Setenv("ZAKURA_AGENT_MENU", "1")
+	if nsgotest.Target() != "" {
+		t.Skip("simulate LaunchAgent starts and permission changes headless")
+	}
+	return nsgotest.StartApp(t, func(cx *core.Scope) { a.start(t.Context(), cx) }, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, OSVersion: core.OSVersion{Major: 27, Minor: 3}}))
+}
+
+func TestPickerReturnAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := markWindow(dir, "show-setup"); err != nil {
+		t.Fatal(err)
+	}
+	load := func(t *testing.T) *Menu {
+		t.Helper()
+		m, err := newMenu(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	t.Run("picker does not cover the system sheet", func(t *testing.T) {
+		input := false
+		a := &application{Menu: load(t), access: func() (bool, bool) { return true, input }}
+		app := testApp(t, a)
+		win := app.Surface("title:" + appName)
+		win.Find("text:系统与 App 保护覆盖")
+		win.Press("role:button 复制路径并前往")
+		if app.Guide != "" || len(app.Alerts()) != 0 || len(app.PermissionSettings) != 1 || app.PermissionSettings[0] != core.PermissionAccessibility {
+			t.Fatal("unexpected overlay or wrong permission", app.Guide, app.PermissionSettings)
+		}
+		win.BlurWindow()
+		input = true
+		win.FocusWindow()
+		win.Find("role:button 开启桌面控制")
+		input = false
+		win.Press("role:button 开启桌面控制")
+		win.Find("role:button 复制路径并前往")
+		input = true
+		app.Advance(time.Second)
+		win.Find("role:button 开启桌面控制")
+		if a.DesktopEnabled() || !a.pendingSetup() {
+			t.Fatal("consumed setup before confirmation")
+		}
+		app.Launch(nsgotest.Launch{})
+		if len(app.Surfaces()) != 1 {
+			t.Fatal("reopen duplicated windows")
+		}
+		app.RequestQuit(false)
+	})
+	t.Run("stale preflight needs a new process", func(t *testing.T) {
+		a := &application{Menu: load(t), access: func() (bool, bool) { return false, true }, probe: func(context.Context) (bool, bool, error) { return true, true, nil }}
+		app := testApp(t, a)
+		win := app.Surface("title:" + appName)
+		win.Press("role:button 重新检测")
+		win.WaitFor("text:重启后生效", time.Second)
+		if win.Exists("role:button 开启桌面控制") {
+			t.Fatal("probe was treated as runtime access")
+		}
+		win.Press("role:button 退出并重新打开…")
+		app.Answer(1)
+		if a.after == nil || !a.pendingSetup() {
+			t.Fatal("restart did not retain setup")
+		}
+	})
+	t.Run("resume and finish", func(t *testing.T) {
+		a := &application{Menu: load(t), access: func() (bool, bool) { return true, true }}
+		app := testApp(t, a)
+		app.Surface("title:" + appName).Press("role:button 开启桌面控制")
+		if !a.DesktopEnabled() || a.pendingSetup() {
+			t.Fatal("completion did not clear setup")
+		}
+	})
+	t.Run("login and explicit reopen", func(t *testing.T) {
+		a := &application{Menu: load(t), access: func() (bool, bool) { return true, true }}
+		app := testApp(t, a)
+		if len(app.Surfaces()) != 0 {
+			t.Fatal("ordinary login should be silent")
+		}
+		app.Launch(nsgotest.Launch{})
+		app.Surface("title:Zakura Runner 设置").Find("role:button 桌面权限…")
+	})
+	t.Run("Finder after Quit", func(t *testing.T) {
+		if err := markWindow(dir, "show-settings"); err != nil {
+			t.Fatal(err)
+		}
+		a := &application{Menu: load(t), access: func() (bool, bool) { return true, true }}
+		app := testApp(t, a)
+		app.Surface("title:Zakura Runner 设置").Find("role:button 桌面权限…")
+		if _, err := os.Stat(filepath.Join(dir, "show-settings")); !os.IsNotExist(err) {
+			t.Fatal("Finder request must be consumed once")
+		}
+	})
+}
+
+func TestSkipAndResumeSetup(t *testing.T) {
+	dir := t.TempDir()
+	start := func(t *testing.T) (*application, *nsgotest.App) {
+		t.Helper()
+		m, err := newMenu(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &application{Menu: m, access: func() (bool, bool) { return false, true }}
+		return a, testApp(t, a)
+	}
+	t.Run("upgrade without a prior decision", func(t *testing.T) {
+		a, app := start(t)
+		app.Surface("title:" + appName).Press("role:button 仅用文件和终端")
+		if a.pendingSetup() || a.checkNow != nil || a.DesktopEnabled() {
+			t.Fatal("skip did not finish setup")
+		}
+	})
+	t.Run("silent login then return to settings", func(t *testing.T) {
+		a, app := start(t)
+		if len(app.Surfaces()) != 0 {
+			t.Fatal("skip lost on login")
+		}
+		app.Launch(nsgotest.Launch{})
+		app.Surface("title:Zakura Runner 设置").Press("role:button 桌面权限…")
+		win := app.Surface("title:" + appName)
+		win.Press("role:button 重新启动…")
+		app.Answer(0)
+		if a.pendingSetup() || a.after != nil {
+			t.Fatal("cancel changed startup")
+		}
+		win.Press("role:button 复制路径并前往")
+		if !a.pendingSetup() {
+			t.Fatal("missing setup marker before opening System Settings")
+		}
+		app.RequestQuit(false)
+	})
+	t.Run("system quit during authorization", func(t *testing.T) {
+		a, app := start(t)
+		app.Surface("title:" + appName).Find("role:button 重新检测")
+		if a.DesktopEnabled() || len(app.Trays()) != 1 {
+			t.Fatal("invalid resumed session")
+		}
+	})
+}
+
+func TestTrayRecovery(t *testing.T) {
+	a := &application{Menu: &Menu{dir: t.TempDir()}, access: func() (bool, bool) { return false, false }}
+	app := testApp(t, a)
+	tray := app.Tray("index:0")
+	if _, err := png.Decode(bytes.NewReader(tray.Icon)); err != nil || !tray.Template || tray.HasView {
+		t.Fatal("expected native template icon", err)
+	}
+	app.SetTrayVisible("index:0", false)
+	app.Advance(3 * time.Second)
+	if trays := app.Trays(); len(trays) != 1 || !trays[0].Visible || trays[0].ID == tray.ID {
+		t.Fatal("status item not restored")
+	}
+	app.ClickTray("index:0", core.MouseButtonLeft)
+	app.ChoosePopup("桌面权限…")
+	if len(app.Surfaces()) != 1 {
+		t.Fatal("duplicate permission window")
+	}
 }
 
 func TestGuideAndConsent(t *testing.T) {
@@ -64,14 +229,39 @@ func TestGuideAndConsent(t *testing.T) {
 	}
 }
 
+func TestServerNeverRegistersTray(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ZAKURA_AGENT_MENU", "1")
+	t.Setenv("ZAKURA_AGENT_KIND", "computer")
+	if server, err := New("server", dir); err != nil || server != nil {
+		t.Fatal("explicit server mode launched a menu", err)
+	}
+	t.Setenv("ZAKURA_AGENT_KIND", "server")
+	if menu, err := New("computer", dir); err != nil || menu != nil {
+		t.Fatal("server LaunchAgent launched a menu", err)
+	}
+	if nsgotest.Target() != "" {
+		return
+	}
+	// Exercise the actual status item registration even with a stale Menu.
+	a := &application{Menu: &Menu{dir: dir}}
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		a.app = cx
+		a.ensureTray()
+		cx.AfterFunc(2*time.Second, a.ensureTray)
+	})
+	app.Advance(3 * time.Second)
+	if len(app.Trays()) != 0 || a.tray != nil {
+		t.Fatal("server registered a status item")
+	}
+}
+
 func TestMenuAndSetup(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("ZAKURA_AGENT_KIND", "computer")
 	t.Setenv("ZAKURA_AGENT_MENU", "1")
 	t.Setenv("ZAKURA_DISABLE_SELF_UPDATE", "")
 	t.Setenv("ZAKURA_AGENT_SERVER", "https://runner.example:9443")
-	if server, err := New("server", dir); err != nil || server != nil {
-		t.Fatal("server launched a menu")
-	}
 	m, err := New("computer", dir)
 	if err != nil || m == nil {
 		t.Fatal(err)

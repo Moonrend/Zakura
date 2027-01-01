@@ -2,8 +2,12 @@ package menubar
 
 import (
 	"context"
+	_ "embed"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,10 +24,16 @@ import (
 
 type application struct {
 	*Menu
-	app    *core.Scope
-	after  func() error
-	access func() (bool, bool)
+	app      *core.Scope
+	after    func() error
+	access   func() (bool, bool)
+	probe    func(context.Context) (bool, bool, error)
+	tray     *desktop.Tray
+	checkNow func()
 }
+
+//go:embed monitorTemplate.png
+var trayIcon []byte
 
 func (a *application) permissionsGranted() (bool, bool) {
 	if a.access != nil {
@@ -33,7 +43,7 @@ func (a *application) permissionsGranted() (bool, bool) {
 }
 
 func (m *Menu) show(ctx context.Context) func() error {
-	a := &application{Menu: m}
+	a := &application{Menu: m, probe: freshAccess}
 	nsgo.Run(func(app *core.Scope) { a.start(ctx, app) }, nsgo.HideDock(), nsgo.InstanceKey(sys.InstanceService()))
 	return a.after
 }
@@ -43,13 +53,50 @@ func (a *application) start(ctx context.Context, app *core.Scope) {
 	desktop.SetShutdownMode(app, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { app.Post(app.Quit) })
 	app.Cleanup(func() { stop() })
-	desktop.OnReopen(app, a.settings)
-	desktop.NewTray(app, desktop.TrayOptions{Tooltip: appName, Menu: a.items, View: func(*core.Scope) core.Node {
-		return core.Box("h-full items-center justify-center", core.Icon{SVG: lucide.MonitorDot(), Class: "size-4 text-black dark:text-white"})
-	}})
-	if os.Remove(filepath.Join(a.dir, "show-setup")) == nil {
+	desktop.OnReopen(app, a.reopen)
+	a.ensureTray()
+	// Let AppKit finish registering the status item before checking it. On
+	// older systems Visible can mean temporarily occluded, so never loop.
+	app.AfterFunc(2*time.Second, a.ensureTray)
+	manual := os.Remove(filepath.Join(a.dir, "show-settings")) == nil
+	if a.pendingSetup() {
 		a.permissions()
+	} else if manual {
+		a.reopen()
 	}
+}
+
+func (a *application) ensureTray() {
+	if a.Menu == nil || !sys.MacMenuEnabled() || a.tray.Visible() {
+		return
+	}
+	a.tray.Remove()
+	a.tray = desktop.NewTray(a.app, desktop.TrayOptions{Tooltip: appName, Icon: trayIcon, Template: true, Menu: a.items})
+}
+
+func (a *application) pendingSetup() bool {
+	_, err := os.Stat(filepath.Join(a.dir, "show-setup"))
+	if err == nil {
+		return true
+	}
+	// Earlier releases consumed the setup marker before the user decided.
+	_, err = os.Stat(filepath.Join(a.dir, preferencesFile))
+	return os.IsNotExist(err)
+}
+
+func (a *application) reopen() {
+	a.ensureTray()
+	if a.checkNow != nil || a.pendingSetup() {
+		a.permissions()
+		return
+	}
+	if a.DesktopEnabled() {
+		if screen, input := a.permissionsGranted(); !screen || !input {
+			a.permissions()
+			return
+		}
+	}
+	a.settings()
 }
 
 func display(s string) string {
@@ -154,22 +201,134 @@ func (a *application) window(key, title string, height core.Points, content func
 }
 
 func (a *application) permissions() {
+	if a.checkNow != nil {
+		a.checkNow()
+	}
 	a.window("permissions", appName, 430, a.permissionView)
+}
+
+// macOS can cache a preflight denial for the lifetime of the GUI process.
+// Ask the same signed executable without opening AppKit or requesting access.
+// This result is only a hint to restart, never permission to use the desktop.
+func freshAccess(parent context.Context) (screen, input bool, err error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return false, false, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "-check-mac-access").Output()
+	if err != nil {
+		return false, false, err
+	}
+	_, err = fmt.Sscan(string(out), &screen, &input)
+	return
 }
 
 func (a *application) permissionView(cx *core.Scope) core.Node {
 	win := desktop.CurrentWindow(cx)
+	picker := cx.Env().OSVersion().AtLeast(27, 3)
 	screen, input := core.NewSignal(cx, false), core.NewSignal(cx, false)
-	refresh := func() { s, i := a.permissionsGranted(); screen.Set(s); input.Set(i) }
-	var probe func()
-	probe = func() { refresh(); cx.AfterFunc(1500*time.Millisecond, probe) }
-	probe()
-	row := func(icon *core.SVG, title, detail string, permission core.Permission, allowed *core.Signal[bool]) core.Node {
-		guide := func() {
-			cx.RequestPermission(permission, func(core.PermissionStatus) {
+	screenRestart, inputRestart := core.NewSignal(cx, false), core.NewSignal(cx, false)
+	needsRestart := func() bool { return screenRestart.Get() || inputRestart.Get() }
+	ready := func() bool { return screen.Get() && input.Get() }
+	refresh := func() {
+		s, i := a.permissionsGranted()
+		screen.Set(s)
+		input.Set(i)
+		if s {
+			screenRestart.Set(false)
+		}
+		if i {
+			inputRestart.Set(false)
+		}
+	}
+	var tick func()
+	tick = func() { refresh(); cx.AfterFunc(time.Second, tick) }
+	tick()
+	ctx := cx.Context()
+	checkLabel := core.NewSignal(cx, "重新检测")
+	var clearLabel func() bool
+	feedback := func(label string) {
+		if clearLabel != nil {
+			clearLabel()
+		}
+		checkLabel.Set(label)
+		clearLabel = cx.AfterFunc(2*time.Second, func() { checkLabel.Set("重新检测") })
+	}
+	var cancel context.CancelFunc
+	var generation int
+	check := func(manual bool) {
+		generation++
+		if cancel != nil {
+			cancel()
+		}
+		refresh()
+		if a.probe == nil || ready() {
+			return
+		}
+		if manual {
+			feedback("检测中…")
+		}
+		id := generation
+		var checkCtx context.Context
+		checkCtx, cancel = context.WithCancel(ctx)
+		go func() {
+			s, i, err := a.probe(checkCtx)
+			cx.Post(func() {
+				if id != generation {
+					return
+				}
+				if err != nil {
+					if manual {
+						feedback("检测失败，重试")
+					}
+					return
+				}
 				refresh()
-				if !allowed.Get() {
-					desktop.GuidePermission(cx, permission, desktop.GuideOptions{App: installed().bundle, Name: appName}, func(core.PermissionStatus) { refresh() })
+				screenRestart.Set(s && !screen.Get())
+				inputRestart.Set(i && !input.Get())
+				if manual {
+					feedback("已重新检测")
+				}
+			})
+		}()
+	}
+	var stopGuide func()
+	returned := func() {
+		if stopGuide != nil {
+			stopGuide()
+			stopGuide = nil
+		}
+		check(false)
+	}
+	a.checkNow = returned
+	cx.Cleanup(func() { a.checkNow = nil })
+	cx.Effect(func() {
+		if cx.Env().WindowFocused() {
+			cx.Post(returned)
+		}
+	})
+	row := func(icon *core.SVG, title, detail string, permission core.Permission, allowed, restart *core.Signal[bool]) core.Node {
+		guide := func() {
+			if err := markWindow(a.dir, "show-setup"); err != nil {
+				showError(cx, err)
+				return
+			}
+			if picker {
+				// A floating guide overlaps the + menu and its authentication sheet.
+				// Keep instructions in the normal window, behind System Settings.
+				cx.SetClipboard(installed().bundle)
+				cx.OpenPermissionSettings(permission, func(opened bool) {
+					if !opened {
+						showError(cx, errors.New("请打开「系统设置 → 隐私与安全性」中的「"+title+"」。"))
+					}
+				})
+				return
+			}
+			stopGuide = desktop.GuidePermission(cx, permission, desktop.GuideOptions{App: installed().bundle, Name: appName}, func(core.PermissionStatus) {
+				if !cx.Disposed() {
+					check(false)
 				}
 			})
 		}
@@ -178,7 +337,16 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 			core.Box("flex-1 gap-1", core.Text{Content: title, Class: "text-sm font-semibold " + ink}, core.Text{Content: detail, Class: muted}),
 			core.Show{When: allowed.Get, Then: func(*core.Scope) core.Node {
 				return core.Box("flex-row gap-1 items-center", core.Icon{SVG: lucide.CircleCheck(), Class: "size-4 text-green-600"}, core.Text{Class: "text-sm text-green-700 dark:text-green-400", Content: "已允许"})
-			}, Else: func(*core.Scope) core.Node { return button("去授权", true, guide) }},
+			}, Else: func(*core.Scope) core.Node {
+				return core.Show{When: restart.Get, Then: func(*core.Scope) core.Node {
+					return core.Text{Class: "text-sm text-amber-700 dark:text-amber-400", Content: "重启后生效"}
+				}, Else: func(*core.Scope) core.Node {
+					if picker {
+						return button("复制路径并前往", true, guide)
+					}
+					return button("去授权", true, guide)
+				}}
+			}},
 		)
 	}
 	setDesktop := func(enabled bool) {
@@ -194,37 +362,61 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 			showError(cx, err)
 			return
 		}
+		if err := os.Remove(filepath.Join(a.dir, "show-setup")); err != nil && !os.IsNotExist(err) {
+			showError(cx, err)
+			return
+		}
 		win.Close()
+	}
+	inputTitle := "辅助功能"
+	help := "将浮窗中的 Zakura Runner 拖入系统设置列表并打开开关。返回此窗口时会重新检测权限。"
+	if picker {
+		inputTitle = "系统与 App 保护覆盖"
+		help = "在系统设置点「＋」选择 Zakura Runner。未列出时，点「选取 App…」，按 ⇧⌘G 并粘贴路径。录屏请用上方的「＋」。"
+	} else if cx.Env().OSVersion().Major >= 27 {
+		inputTitle = "设备控制与数据访问"
 	}
 	return core.Box(background,
 		core.Box("gap-2", core.Text{Class: "text-xl font-semibold " + ink, Content: "在这台 Mac 上启用桌面控制"},
 			core.Text{Class: muted, Content: "获准的空间可用你的账户操作文件和终端。开启桌面控制后，还能看到主屏幕并操作其他应用。"}),
 		core.Box("rounded-xl bg-white dark:bg-neutral-800",
-			row(lucide.ScreenShare(), "屏幕录制", "共享主屏幕画面，不采集音频。", core.PermissionScreenRecording, screen),
+			row(lucide.ScreenShare(), "屏幕录制", "共享主屏幕画面，不采集音频。", core.PermissionScreenRecording, screen, screenRestart),
 			core.Box("h-px mx-4 bg-neutral-200 dark:bg-neutral-700"),
-			row(lucide.MousePointer2(), "辅助功能", "允许远程点击、滚动和键盘输入。", core.PermissionAccessibility, input)),
-		core.Show{When: func() bool { return screen.Get() && input.Get() }, Then: func(*core.Scope) core.Node {
+			row(lucide.MousePointer2(), inputTitle, "允许远程点击、滚动和键盘输入。", core.PermissionAccessibility, input, inputRestart)),
+		core.Show{When: ready, Then: func(*core.Scope) core.Node {
 			return core.Text{Class: muted, Content: "两项系统权限均已允许。你随时可以从菜单栏的「桌面权限…」关闭桌面控制。"}
 		}, Else: func(*core.Scope) core.Node {
-			return core.Text{Class: muted, Content: "将浮窗中的 Zakura Runner 拖入系统设置列表，或点「＋」添加，再打开开关。已授权但状态没变时，请重新启动。"}
+			return core.Show{When: needsRestart, Then: func(*core.Scope) core.Node {
+				return core.Text{Class: muted, Content: "检测到系统已授权。请退出并重新打开 Zakura Runner，随后会自动回到这里继续设置。"}
+			}, Else: func(*core.Scope) core.Node { return core.Text{Class: muted, Content: help} }}
 		}},
 		core.Box("flex-1"),
 		core.Box("flex-row items-center gap-2",
-			button("重新启动…", false, func() { a.confirmRestart(cx) }), core.Box("flex-1"),
+			core.Show{When: func() bool { return !ready() }, Then: func(*core.Scope) core.Node {
+				return base.Button{Label: "重新检测", Class: buttonStyle, OnPress: func(core.PressEvent) { check(true) }, Children: []core.Node{core.Text{ContentFunc: checkLabel.Get, Class: "text-sm font-medium " + ink}}}
+			}}, core.Box("flex-1"),
 			button("仅用文件和终端", false, func() { setDesktop(false) }),
-			core.Show{When: func() bool { return screen.Get() && input.Get() }, Then: func(*core.Scope) core.Node {
+			core.Show{When: ready, Then: func(*core.Scope) core.Node {
 				label := "开启桌面控制"
 				if a.DesktopEnabled() {
 					label = "完成"
 				}
 				return button(label, true, func() { setDesktop(true) })
+			}, Else: func(*core.Scope) core.Node {
+				return core.Show{When: needsRestart, Then: func(*core.Scope) core.Node {
+					return button("退出并重新打开…", true, func() { a.confirmRestart(cx) })
+				}, Else: func(*core.Scope) core.Node { return button("重新启动…", false, func() { a.confirmRestart(cx) }) }}
 			}}))
 }
 
 func (a *application) confirmRestart(cx *core.Scope) {
 	base.ShowAlertDialog(cx, base.AlertDialog{Title: "重新启动 Zakura Runner？", Description: "终端和桌面连接会暂时断开。重新连接后会再次检查权限。", Actions: []core.AlertAction{{Label: "取消", Role: core.AlertCancel}, {Label: "重新启动"}}}, func(label string) {
 		if label == "重新启动" {
-			a.after = a.restart
+			if err := markWindow(a.dir, "show-setup"); err != nil {
+				showError(cx, err)
+				return
+			}
+			a.after = sys.RestartMacApp
 			a.app.Quit()
 		}
 	})

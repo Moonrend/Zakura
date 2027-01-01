@@ -36,8 +36,22 @@ const macInfo = `<?xml version="1.0" encoding="UTF-8"?>
 
 const macExecutable = "Contents/MacOS/Zakura Runner"
 
+// The installed LaunchAgent has KeepAlive.SuccessfulExit=false. EX_TEMPFAIL
+// requests a new process with fresh TCC and AppKit state. A normal Quit exits 0.
+func RestartMacApp() error {
+	os.Exit(75)
+	return nil
+}
+
+// MacMenuEnabled checks the LaunchAgent configuration, including on restart.
+// A server must stay headless even if it inherited the menu flag.
+func MacMenuEnabled() bool {
+	kind := strings.TrimSpace(os.Getenv("ZAKURA_AGENT_KIND"))
+	return runtime.GOOS == "darwin" && (kind == "" || kind == "computer") && os.Getenv("ZAKURA_AGENT_MENU") == "1"
+}
+
 func menuBundle(bin string) string {
-	if runtime.GOOS == "darwin" && os.Getenv("ZAKURA_AGENT_MENU") == "1" && strings.HasSuffix(bin, "/Zakura Runner.app/"+macExecutable) {
+	if MacMenuEnabled() && strings.HasSuffix(bin, "/Zakura Runner.app/"+macExecutable) {
 		return strings.TrimSuffix(bin, "/"+macExecutable)
 	}
 	return ""

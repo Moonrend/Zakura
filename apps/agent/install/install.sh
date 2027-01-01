@@ -359,7 +359,7 @@ if [ -s "$tmp/plan" ] && { [ "$os" = darwin ] && [ -t 2 ] || [ -n "$legacy_servi
       fi
       if [ "$os" = darwin ] && [ "$prev_bin" = "$prev_app/Contents/MacOS/Zakura Runner" ]; then
         "$tmp/zakura-agent" -retire-mac-app "$prev_app"
-        rm -f "$prev_dir/device/preferences.json" "$prev_dir/device/show-setup"
+        rm -f "$prev_dir/device/preferences.json" "$prev_dir/device/show-setup" "$prev_dir/device/show-settings"
         rmdir "$(dirname "$prev_app")" 2>/dev/null || true
       else
         rm -f "$prev_bin" "$prev_bin.bak"

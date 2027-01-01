@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/bootstrap"
+	"github.com/Moonrend/Zakura/apps/agent/internal/desktop"
 	"github.com/Moonrend/Zakura/apps/agent/internal/device"
 	"github.com/Moonrend/Zakura/apps/agent/internal/dial"
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
@@ -25,6 +26,10 @@ import (
 )
 
 func main() {
+	if runtime.GOOS == "darwin" && len(os.Args) == 2 && os.Args[1] == "-check-mac-access" {
+		fmt.Println(desktop.Access())
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "-retire-mac-app" {
 		if err := sys.RemoveMacApp(os.Args[2]); err != nil {
 			log.Fatal(err)
