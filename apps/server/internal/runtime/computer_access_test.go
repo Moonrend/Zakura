@@ -72,6 +72,39 @@ func (rig accessRig) access(t *testing.T, p httpx.Principal, session string) (co
 	return out, w.Body.String()
 }
 
+func TestWorkbenchViewIndependentOfExecution(t *testing.T) {
+	rig := newAccessRig(t)
+	base := "/agents/" + rig.agentID + "/cloud"
+	selection := base + "/sessions/" + rig.chatID + "/computer"
+	if w := rig.as(accessMember, "PUT", selection, `{"computerId":"ssh"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	server, _ := rig.access(t, accessMember, "")
+	view := base + "/computer-access?session=" + rig.chatID + "&computerId="
+	for _, id := range []string{server.ComputerID, "tmp"} {
+		w := rig.as(accessMember, "POST", view+id, "")
+		var got computerAccess
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ComputerID != id || !got.CanOpenTerminal {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if w := rig.as(accessMember, "POST", view+"missing", ""); w.Code != 404 {
+		t.Fatal("unknown view fell back to execution", w.Code, w.Body)
+	}
+	if got, _ := rig.access(t, accessMember, rig.chatID); got.ComputerID != "ssh" {
+		t.Fatal("changed execution target", got)
+	}
+	if err := rig.h.deps.Gorm.Exec(`UPDATE cloud_agent_sessions SET kind='acp' WHERE id=?`, rig.chatID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := rig.as(accessMember, "POST", view+"tmp", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"computerId":"tmp"`) {
+		t.Fatal(w.Code, w.Body)
+	}
+	if got, _ := rig.access(t, accessMember, rig.chatID); !got.Fixed || !got.Server {
+		t.Fatal("ACP must still run on the server", got)
+	}
+}
+
 func TestComputerAccessMemberAdminDraftAndSession(t *testing.T) {
 	rig := newAccessRig(t)
 	d := rig.h.deps

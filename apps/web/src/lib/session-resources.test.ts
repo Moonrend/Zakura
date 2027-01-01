@@ -8,13 +8,32 @@ import {
   isSessionResourceEvent,
   sessionFromSelectionUrl,
   sessionNotice,
+  workbenchAccessRequest,
   type SessionResources,
 } from "./session-resources";
 
 const coded = (code: string, status = 409, extra: Record<string, unknown> = {}) =>
   Object.assign(new Error("computer runtime state changed or target does not exist"), { status, body: { error: "raw english", code, ...extra } });
 
-test("workbench file operations keep the exact draft or conversation computer", async t => {
+test("sidebar requests keep the session scope without changing its execution computer", () => {
+  const base = "/api/agents/a/cloud/computer-access";
+  assert.deepEqual(workbenchAccessRequest("a", "chat", "", null), {
+    url: `${base}?session=chat`, method: "GET", computerId: "",
+  });
+  for (const draft of ["", "ssh"]) {
+    assert.deepEqual(workbenchAccessRequest("a", null, draft, "direct:mac"), {
+      url: `${base}?computerId=direct%3Amac`, method: "POST", computerId: "direct:mac",
+    });
+    assert.deepEqual(workbenchAccessRequest("a", "chat", draft, "legacy:s"), {
+      url: `${base}?session=chat&computerId=legacy%3As`, method: "POST", computerId: "legacy:s",
+    });
+  }
+  assert.deepEqual(workbenchAccessRequest("a", null, "ssh", null), {
+    url: `${base}?computerId=ssh`, method: "POST", computerId: "ssh",
+  });
+});
+
+test("workbench file operations keep the exact viewed computer", async t => {
   const { fsList, fsRead, fsWrite, fsFetchBlob, fsRename, fsDelete } = await import("./agent-fs");
   const target = { agentId: "agent", spaceId: "s", sessionId: "chat", computerId: "direct:mac" };
   const paths: string[] = [];

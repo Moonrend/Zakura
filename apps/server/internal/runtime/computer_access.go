@@ -31,7 +31,7 @@ type computerAccessWorkspace struct {
 }
 
 // computerAccess is what a member who can use the Space's chats may know about
-// the computer a conversation runs on, and what they may do with it. It has no
+// the computer being viewed, and what they may do with it. It has no
 // node, image, lease or credential details.
 type computerAccess struct {
 	ServerComputerID string `json:"serverComputerId"`
@@ -78,19 +78,19 @@ func (h *handler) getComputerAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	draft := strings.TrimSpace(r.URL.Query().Get("computerId"))
-	// A newly attached direct computer needs its Space directory and approval
-	// before a display can be offered. Only an explicit draft choice prepares it.
+	view := strings.TrimSpace(r.URL.Query().Get("computerId"))
+	// Prepare the direct host's Space directory for an explicit view. This
+	// must never select a computer for the next run or acknowledge a notice.
 	if r.Method == http.MethodPost {
-		if session != "" || draft == "" {
-			httpx.Error(w, http.StatusBadRequest, "draft computer required")
+		if view == "" {
+			httpx.Error(w, http.StatusBadRequest, "computer required")
 			return
 		}
-		if _, ok := h.prepareChatComputer(w, r, space, draft); !ok {
+		if _, ok := h.prepareChatComputer(w, r, space, view); !ok {
 			return
 		}
 	}
-	access, err := h.computerAccessFor(r.Context(), principal(r), space, session, draft)
+	access, err := h.computerAccessFor(r.Context(), principal(r), space, session, view)
 	if err != nil {
 		computerStatusError(w, err)
 		return
@@ -120,7 +120,7 @@ func (h *handler) runtimeNodeState(ctx context.Context, p httpx.Principal, node 
 	return "", nil
 }
 
-func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spaceID, session, draft string) (computerAccess, error) {
+func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spaceID, session, view string) (computerAccess, error) {
 	space, err := h.store.GetSpace(ctx, p.TenantID, spaceID)
 	if err != nil {
 		return computerAccess{}, err
@@ -131,10 +131,10 @@ func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spac
 	}
 	c := server
 	fixed := h.isACPConversation(ctx, p.TenantID, session)
-	if session != "" && !fixed {
+	if view != "" {
+		c, err = h.computerStore().Get(ctx, p.TenantID, spaceID, view)
+	} else if session != "" && !fixed {
 		c, _, err = h.computerStore().SessionComputer(ctx, p.TenantID, spaceID, session)
-	} else if session == "" && draft != "" {
-		c, err = h.computerStore().Get(ctx, p.TenantID, spaceID, draft)
 	}
 	if err != nil {
 		return computerAccess{}, err

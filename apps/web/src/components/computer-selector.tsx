@@ -31,20 +31,18 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   catalogUrl: string;
   label: string;
   hint?: string;
-  /** While connected, show the same computer as the open panes. */
-  workbench?: { selectedId: string | null };
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   refreshKey?: number;
 } & (
-  | { selectionUrl: string; draft?: never }
-  | { selectionUrl?: never; draft: { value: string; select: (id: string) => void; sending: boolean } }
+  | { selectionUrl: string; draft?: never; workbench?: never }
+  | { selectionUrl?: never; draft: { value: string; select: (id: string) => void; sending: boolean }; workbench?: never }
+  | { selectionUrl?: never; draft?: never; workbench: { selectedId: string | null; select: (id: string) => void } }
 )) {
   const scope = catalogScope(catalogUrl);
-  const loadSelection = workbench ? undefined : selectionUrl;
   const [items, setItems] = useState<ComputerOption[]>(() => catalogCache.get(scope) ?? []);
   const [savedValue, setValue] = useState(() => selectionUrl ? selectionCache.get(selectionUrl) ?? "" : "");
-  const value = workbench?.selectedId ?? draft?.value ?? savedValue;
+  const value = workbench ? workbench.selectedId : draft?.value ?? savedValue;
   const [loading, setLoading] = useState(true);
   // A first load with nothing cached shows its spinner only once it is slow.
   const [slow, setSlow] = useState(false);
@@ -71,13 +69,13 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
     setLoading(true); setError("");
     Promise.all([
       api<ComputerOption[]>(catalogUrl, { cacheTtlMs: false }),
-      loadSelection ? api<Selection>(loadSelection, { cacheTtlMs: false, signal: controller.signal }) : null,
+      selectionUrl ? api<Selection>(selectionUrl, { cacheTtlMs: false, signal: controller.signal }) : null,
     ]).then(([computers, selection]) => {
       if (current !== generation.current) return;
       catalogCache.set(catalogScope(catalogUrl), computers);
       setItems(computers);
-      if (loadSelection && selection) {
-        selectionCache.set(loadSelection, selection.computerId ?? "");
+      if (selectionUrl && selection) {
+        selectionCache.set(selectionUrl, selection.computerId ?? "");
         setValue(selection.computerId ?? "");
       }
     }).catch(e => {
@@ -86,7 +84,7 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
       if (current === generation.current) setLoading(false);
     });
     return () => { generation.current++; controller.abort(); };
-  }, [loadSelection, catalogUrl, retry, refreshKey]);
+  }, [selectionUrl, catalogUrl, retry, refreshKey]);
 
   // The resource notice can switch this conversation to the workspace.
   useEffect(() => {
@@ -105,6 +103,10 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   }, [selectionUrl]);
 
   async function select(computerId: string) {
+    if (workbench) {
+      workbench.select(computerId);
+      return;
+    }
     if (draft) {
       if (!draft.sending) draft.select(computerId);
       return;
@@ -114,8 +116,7 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
     const current = generation.current;
     try {
       const result = await api<Selection>(selectionUrl, { method: "PUT", json: { computerId: computerId || null } });
-      // A closed panel may have unmounted while the server saved the choice.
-      // Still notify the other selector and the workbench for this chat.
+      // Notify the conversation even if its selector has since unmounted.
       selectionCache.set(selectionUrl, result.computerId ?? "");
       setValue(result.computerId ?? "");
       const session = sessionFromSelectionUrl(selectionUrl);
@@ -129,10 +130,11 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   }
   const server = items.find(c => c.role === "server");
   const attached = items.filter(c => c.role !== "server");
-  if (workbench && items.length < 2) return null;
-  const selectedName = value
-    ? attached.find(c => c.id === value)?.name ?? "当前电脑不可用"
-    : server?.name ?? "工作区";
+  // Viewing the server is an explicit target even when execution is remote.
+  const serverValue = workbench ? server?.id : "";
+  const selected = items.find(c => c.id === value);
+  if (workbench && items.length < 2 && (!value || selected)) return null;
+  const selectedName = value === null ? "选择电脑" : value === serverValue ? server?.name ?? "工作区" : selected?.name ?? "当前电脑不可用";
 
   return (
     <DropdownMenu open={open} onOpenChange={next => {
@@ -163,13 +165,13 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
           </>
         ) : (
           <>
-            <DropdownMenuItem disabled={loading || busy} onClick={() => void select("")}>
+            <DropdownMenuItem disabled={loading || busy || serverValue === undefined} onClick={() => { if (serverValue !== undefined) void select(serverValue); }}>
               <Monitor className="size-3.5" />
               <span className="min-w-0 flex-1 truncate">{server?.name ?? "工作区"}</span>
               {!workbench && <span className="text-caption text-muted-foreground">服务器电脑</span>}
-              {!value ? <Check className="size-3.5" /> : null}
+              {value === serverValue ? <Check className="size-3.5" /> : null}
             </DropdownMenuItem>
-            {value && !attached.some(c => c.id === value) ? (
+            {value && !selected ? (
               <DropdownMenuItem disabled>当前电脑不可用</DropdownMenuItem>
             ) : null}
             {attached.map(c => (

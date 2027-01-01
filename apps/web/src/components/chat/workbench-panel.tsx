@@ -398,10 +398,10 @@ export function ComputerDesktopPane({
   onOpenTerminal: () => void;
 }) {
   if (computer.kind === "loading") {
-    return <Centered><span role="status">正在确认这段对话的电脑…</span></Centered>;
+    return <Centered><span role="status">正在检查电脑权限…</span></Centered>;
   }
   if (computer.kind === "none") {
-    return <Centered><span>这段对话没有可用的电脑。</span></Centered>;
+    return <Centered><span>这台电脑暂时不可用。</span></Centered>;
   }
   if (!computer.access.canOpenDesktop) {
     return <Unavailable computer={computer} reason={computer.access.desktopReason} spaceId={spaceId} onOpenTerminal={onOpenTerminal} />;
@@ -437,10 +437,10 @@ export function ComputerTerminalPane({
   refresh: () => void;
 }) {
   if (computer.kind === "loading") {
-    return <Centered><span role="status">正在确认这段对话的电脑…</span></Centered>;
+    return <Centered><span role="status">正在检查电脑权限…</span></Centered>;
   }
   if (computer.kind === "none" || !spaceId) {
-    return <Centered><span>这段对话没有可用的电脑。</span></Centered>;
+    return <Centered><span>这台电脑暂时不可用。</span></Centered>;
   }
   if (!computer.access.canOpenTerminal) {
     return <Unavailable computer={computer} reason={computer.access.terminalReason} spaceId={spaceId} />;

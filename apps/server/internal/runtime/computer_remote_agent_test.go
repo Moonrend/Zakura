@@ -171,7 +171,7 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 	h.registerComputers(router)
 	h.registerWorkspace(router)
 	router.Post("/agents/{id}/cloud/sessions", h.createSession)
-	p := httpx.Principal{TenantID: "tenant", Role: "owner", UserID: "provider-admin-tenant"}
+	p := httpx.Principal{TenantID: "tenant", Role: "owner", UserID: "provider-admin-tenant", SessionID: "provider-session-tenant"}
 	call := func(method, url, body string, code int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, url, strings.NewReader(body))
@@ -241,7 +241,26 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 	call("POST", chatFiles+"/write", `{"path":"/note.txt","content":"direct"}`, 200)
 	call("GET", draft+"/sessions/missing"+files+"/list", "", 404)
 	call("PUT", selection, `{"computerId":null}`, 200)
-	call("POST", chatFiles+"/write", `{"path":"/note.txt","content":"stale"}`, 409)
+	// The sidebar can keep viewing the direct host while execution uses the server.
+	view := draft + "/computer-access?session=" + chat.ID + "&computerId=" + url.QueryEscape(id)
+	if got := call("POST", view, "", 200); !strings.Contains(got, `"canOpenDesktop":true`) || !strings.Contains(got, `"canOpenTerminal":true`) {
+		t.Fatal("missing direct host channels", got)
+	}
+	call("POST", chatFiles+"/write", `{"path":"/note.txt","content":"direct"}`, 200)
+	for _, channel := range []string{"desktop", "terminal"} {
+		raw := call("POST", "/spaces/"+first.ID+"/computers/"+url.PathEscape(id)+"/"+channel+"-ticket", fmt.Sprintf(`{"sessionId":%q}`, chat.ID), 200)
+		var response struct{ Ticket string }
+		if err := json.Unmarshal([]byte(raw), &response); err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := h.verifyComputerChannel(ctx, response.Ticket, first.ID, id, channel)
+		if err != nil || ticket.SessionID != chat.ID || ticket.RuntimeID != before.ID {
+			t.Fatal("wrong sidebar target", channel, err)
+		}
+	}
+	if target, explicit, err := h.computerStore().SessionComputer(ctx, "tenant", first.ID, chat.ID); err != nil || explicit || !target.IsServer() {
+		t.Fatal("sidebar changed the next run", target, err)
+	}
 	call("PUT", selection, choose, 200)
 	p.Role = "member"
 	call("PUT", access, `{"enabled":false}`, 403)
@@ -249,9 +268,10 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 	call("PUT", access, `{}`, 400)
 	call("PUT", access, `{"enabled":false}`, 200)
 	call("GET", draft+files+"/list", "", 404)
-	call("GET", chatFiles+"/list", "", 409)
-	if fileCalls.Load() != 3 {
-		t.Fatal("stale or revoked request reached the direct computer", fileCalls.Load())
+	call("GET", chatFiles+"/list", "", 404)
+	call("POST", view, "", 404)
+	if fileCalls.Load() != 4 {
+		t.Fatal("invalid session or revoked request reached the direct computer", fileCalls.Load())
 	}
 	if result := call("GET", selection+"s", "", 200); strings.Contains(result, "remote_agent") {
 		t.Fatal(result)

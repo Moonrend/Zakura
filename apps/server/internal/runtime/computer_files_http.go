@@ -90,22 +90,11 @@ func (h *handler) computerFilesRoute(next http.HandlerFunc) http.HandlerFunc {
 			statusErr(w, err)
 			return
 		}
-		var c computers.Computer
-		var err error
-		switch {
-		case session == "":
-			c, err = h.computerStore().Get(ctx, tenant, space, id)
-		case h.isACPConversation(ctx, tenant, session):
-			c, err = h.computerStore().ServerComputer(ctx, tenant, space)
-		default:
-			c, _, err = h.computerStore().SessionComputer(ctx, tenant, space, session)
-		}
+		// The session scopes temporary runtimes. Only the explicit path ID
+		// determines which computer's files the user is viewing.
+		c, err := h.computerStore().Get(ctx, tenant, space, id)
 		if err != nil {
 			computerStatusError(w, err)
-			return
-		}
-		if c.ID != id {
-			httpx.Error(w, http.StatusConflict, "对话使用的电脑已更改")
 			return
 		}
 		if c.IsServer() {

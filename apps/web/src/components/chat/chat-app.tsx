@@ -446,6 +446,9 @@ export function ChatApp() {
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [draftComputerId, setDraftComputerId] = useState("");
+  // Only the composer owns the execution choice. Keep a sidebar override local
+  // to this conversation, including its transition from draft to first turn.
+  const [workbenchView, setWorkbenchView] = useState<{ agentId: string; sessionId: string | null; computerId: string } | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
   const unusedAcpDraft = useRef<{ agentId: string; id: string } | null>(null);
   const [acpSessionPanel, setAcpSessionPanel] = useState<"remote" | "projects" | "options" | null>(null);
@@ -918,8 +921,10 @@ export function ChatApp() {
     sessionId: sessionId && agentId && sessionAgentId === agentId ? sessionId : null,
     // Files now open in the side panel; to peers that is still the "files" location.
     pane: filesOpen ? "files" : mainPane,
-    filePath: filesOpen ? (collabFile?.path ?? fileRequest?.path ?? null) : null,
-    fileDir: filesOpen ? Boolean(collabFile?.dir ?? fileRequest?.dir) : false,
+    // Presence carries a path without a computer ID. Don't publish an
+    // independent sidebar path as a file on the conversation computer.
+    filePath: filesOpen && !workbenchView ? (collabFile?.path ?? fileRequest?.path ?? null) : null,
+    fileDir: filesOpen && !workbenchView && Boolean(collabFile?.dir ?? fileRequest?.dir),
   });
   const {
     bindValueChange,
@@ -945,6 +950,7 @@ export function ChatApp() {
 
   function carryDraftTo(sid: string) {
     createdDraftRef.current = sid;
+    setWorkbenchView(view => view && view.agentId === agentId && !view.sessionId ? { ...view, sessionId: sid } : view);
     if (agentId && draftKeyRef.current.startsWith("__new__")) {
       const slot = `${agentId}:${draftKeyRef.current}`;
       draftsRef.current.delete(slot);
@@ -1026,10 +1032,13 @@ export function ChatApp() {
   const isGatewaySession = Boolean(agentId && gatewaySpaceId(agentId)) || activeSession?.origin?.channel === "openai-gateway";
   const isAcpConversation = !botTab && (activeSession?.kind === "acp" || draftRuntimeId !== ZAKURA_RUNTIME_ID);
   const computerSessionId = sessionId && sessionAgentId === agentId ? sessionId : null;
+  const viewedComputerId = workbenchView?.agentId === agentId && workbenchView.sessionId === sessionId ? workbenchView.computerId : null;
+  if (workbenchView && !viewedComputerId) setWorkbenchView(null);
   const { computer: conversationComputer, refresh: refreshConversationComputer } = useConversationComputer({
     agentId,
     sessionId: computerSessionId,
     draftComputerId: !sessionId && !isAcpConversation ? draftComputerId : "",
+    viewedComputerId,
     spaceId: agent?.spaceId ?? null,
     enabled: !botTab && !isGatewaySession && Boolean(agentId) && (!sessionId || !!computerSessionId),
   });
@@ -1038,10 +1047,13 @@ export function ChatApp() {
     spaceId: agent.spaceId, agentId, sessionId: computerSessionId, computerId: workbenchComputerId,
   } : null, [agent?.spaceId, agentId, computerSessionId, workbenchComputerId]);
   const workbenchKey = workbenchTarget ? JSON.stringify(workbenchTarget) : "";
-  const [previousWorkbenchKey, setPreviousWorkbenchKey] = useState(workbenchKey);
-  if (previousWorkbenchKey !== workbenchKey) {
-    setPreviousWorkbenchKey(workbenchKey);
-    if (previousWorkbenchKey) {
+  const [previousWorkbench, setPreviousWorkbench] = useState({ key: workbenchKey, request: fileRequest });
+  if (previousWorkbench.key !== workbenchKey || previousWorkbench.request !== fileRequest) {
+    // A link can switch computers and request a new path in the same render.
+    // Only discard paths that belonged to the previous view.
+    const stale = previousWorkbench.key && previousWorkbench.key !== workbenchKey && previousWorkbench.request === fileRequest;
+    setPreviousWorkbench({ key: workbenchKey, request: stale ? null : fileRequest });
+    if (stale) {
       setFileRequest(null);
       setCollabFile(null);
     }
@@ -1428,33 +1440,45 @@ export function ChatApp() {
     ? `${agentId}:${pendingSessionId ?? historyError?.sid}` : null;
   const isNewSession = !events.some((ev) => ev.type === "user_message");
   const sessionProject = activeSession?.project ?? draftProject;
-  // ACP conversations run on the main computer and in their project's directory.
   function computerSelector(workbench: boolean) {
-    if (isAcpConversation || botTab || isGatewaySession || !agentId) return null;
-    const label = workbench ? "切换电脑" : "选择执行电脑";
-    const panel = workbench ? { selectedId: conversationComputer.kind === "server" ? "" : workbenchComputerId } : undefined;
-    if (computerSessionId) {
-      const base = `/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}`;
+    if (botTab || isGatewaySession || !agentId || !agent?.spaceId || (sessionId && !computerSessionId) || openingKey) return null;
+    const base = computerSessionId
+      ? `/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}`
+      : `/api/spaces/${encodeURIComponent(agent.spaceId)}`;
+    const catalogUrl = `${base}/computers`;
+    const key = computerSessionId ? base : `draft:${agent.id}:${draftRevision}`;
+    if (workbench) {
       return <ComputerSelector
-        key={base}
-        workbench={panel}
+        key={key}
+        catalogUrl={catalogUrl}
         refreshKey={computerReleaseTick}
-        selectionUrl={`${base}/computer`}
-        catalogUrl={`${base}/computers`}
-        label={label}
-        hint={workbench ? undefined : "切换仅影响后续运行，不会移动文件或改变当前运行的电脑。"}
-        open={workbench ? undefined : computerMenuOpen}
-        onOpenChange={workbench ? undefined : setComputerMenuOpen}
+        workbench={{
+          selectedId: viewedComputerId ?? workbenchComputerId,
+          select: computerId => setWorkbenchView({ agentId, sessionId, computerId }),
+        }}
+        label="切换查看的电脑"
+        hint="只切换侧边栏的文件、桌面和终端，不影响对话执行。"
       />;
     }
-    if (sessionId || openingKey || !agent?.spaceId) return null;
+    if (isAcpConversation) return null;
+    if (computerSessionId) {
+      return <ComputerSelector
+        key={key}
+        refreshKey={computerReleaseTick}
+        selectionUrl={`${base}/computer`}
+        catalogUrl={catalogUrl}
+        label="选择执行电脑"
+        hint="切换仅影响后续运行，不会移动文件或改变当前运行的电脑。"
+        open={computerMenuOpen}
+        onOpenChange={setComputerMenuOpen}
+      />;
+    }
     return <ComputerSelector
-      key={`draft:${agent.id}:${draftRevision}`}
-      workbench={panel}
+      key={key}
       draft={{ value: draftComputerId, select: setDraftComputerId, sending }}
-      catalogUrl={`/api/spaces/${encodeURIComponent(agent.spaceId)}/computers`}
-      label={label}
-      hint={workbench ? undefined : "第一条消息就会使用所选电脑，之后可随时切换。"}
+      catalogUrl={catalogUrl}
+      label="选择执行电脑"
+      hint="第一条消息就会使用所选电脑，之后可随时切换。"
     />;
   }
   // The directory can't change mid-turn or while the Agent starts (the server answers acp_busy).
@@ -2485,6 +2509,7 @@ export function ChatApp() {
       }
       setActiveProject(peer.project);
       if (peer.pane === "files" && peer.filePath) {
+        setWorkbenchView(null);
         const dir = Boolean(peer.fileDir);
         setCollabFile({ path: peer.filePath, dir });
         setFileRequest((prev) => {
@@ -3284,6 +3309,7 @@ export function ChatApp() {
     // Every way into a new conversation lands here: the Space default executor.
     userPickedRuntimeRef.current = false;
     setDraftRevision(n => n + 1);
+    setWorkbenchView(null);
     setAcpPrepareFailure(null);
     setDraftRuntimeId(defaultRuntimeRef.current);
     setDraftProject(project);
@@ -3814,6 +3840,9 @@ export function ChatApp() {
   }
 
   function openProjectDir(slug: string) {
+    if (agentId && conversationComputer.kind === "remote") {
+      setWorkbenchView({ agentId, sessionId, computerId: conversationComputer.access.serverComputerId });
+    }
     goPane("files");
     fileNonceRef.current += 1;
     const path = `/projects/${slug}`;
@@ -3829,6 +3858,8 @@ export function ChatApp() {
 
   /** 稳定引用：工具行会以它作为 memo 依赖，重建会让缓存全部失效 */
   const openFileInPanel = useCallback((path: string) => {
+    // Transcript links refer to the conversation, not an independently viewed host.
+    setWorkbenchView(null);
     goPane("files");
     fileNonceRef.current += 1;
     setFileRequest({ path, nonce: fileNonceRef.current });
@@ -5846,7 +5877,7 @@ export function ChatApp() {
                   }}
                 />
               ) : conversationComputer.kind === "none" ? (
-                <div className="m-auto text-sm text-muted-foreground">这段对话没有可用的电脑。</div>
+                <div className="m-auto text-sm text-muted-foreground">这台电脑暂时不可用。</div>
               ) : null
             ) : tab === "computer" ? (
               <ComputerDesktopPane

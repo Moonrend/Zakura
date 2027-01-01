@@ -53,8 +53,7 @@ export function computerAccessMessage(reason: string | undefined): string {
 }
 
 /**
- * What a member may do with the conversation's computer
- * (GET /api/agents/{id}/cloud/computer-access[?session=]). A reason is a code
+ * What a member may do with the computer being viewed. A reason is a code
  * for computerAccessMessage; empty when the action is allowed.
  */
 export type ComputerAccess = {
@@ -72,6 +71,20 @@ export type ComputerAccess = {
   terminalReason?: string;
   workspace?: { enableComputer: boolean; status: string; lastError: string | null };
 };
+
+// Session scopes temporary runtimes. An explicit sidebar choice (including
+// the server's real ID) takes precedence over the draft or session default.
+export function workbenchAccessRequest(agentId: string, sessionId: string | null, draftComputerId: string, viewedComputerId: string | null) {
+  const computerId = viewedComputerId ?? (sessionId ? "" : draftComputerId);
+  const query = new URLSearchParams();
+  if (sessionId) query.set("session", sessionId);
+  if (computerId) query.set("computerId", computerId);
+  return {
+    url: `/api/agents/${encodeURIComponent(agentId)}/cloud/computer-access${query.size ? `?${query}` : ""}`,
+    method: computerId ? "POST" : "GET",
+    computerId,
+  };
+}
 
 type ErrorWithBody = { status?: unknown; body?: unknown };
 

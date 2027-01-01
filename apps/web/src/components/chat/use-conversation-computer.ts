@@ -2,11 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { COMPUTER_SELECTION_EVENT, type ComputerAccess, type ComputerSelectionDetail } from "@/lib/session-resources";
+import { COMPUTER_SELECTION_EVENT, workbenchAccessRequest, type ComputerAccess, type ComputerSelectionDetail } from "@/lib/session-resources";
 
 /**
- * Files, desktop and terminal share the conversation or draft selection.
- * The server resolves the default computer and checks the member's access.
+ * Files, desktop and terminal follow execution until a sidebar choice is made.
  */
 
 export type ConversationComputer =
@@ -28,16 +27,19 @@ export function useConversationComputer({
   sessionId,
   spaceId,
   draftComputerId,
+  viewedComputerId,
   enabled,
 }: {
   agentId: string | null;
   sessionId: string | null;
   spaceId: string | null;
   draftComputerId: string;
+  viewedComputerId: string | null;
   /** False where no computer applies (Bot mode, gateway sessions). */
   enabled: boolean;
 }) {
-  const key = enabled && agentId && spaceId ? JSON.stringify([spaceId, agentId, sessionId, draftComputerId]) : "";
+  const { url, method, computerId } = workbenchAccessRequest(agentId ?? "", sessionId, draftComputerId, viewedComputerId);
+  const key = enabled && agentId && spaceId ? JSON.stringify([spaceId, url]) : "";
   const [value, setValue] = useState<{ key: string; computer: ConversationComputer }>(() => ({
     key,
     computer: { kind: key ? "loading" : "none" },
@@ -53,12 +55,11 @@ export function useConversationComputer({
     }
     const current = ++generation.current;
     const controller = new AbortController();
-    const query = sessionId ? `?session=${encodeURIComponent(sessionId)}`
-      : draftComputerId ? `?computerId=${encodeURIComponent(draftComputerId)}` : "";
-    void api<ComputerAccess>(`/api/agents/${encodeURIComponent(agentId)}/cloud/computer-access${query}`, {
-      method: !sessionId && draftComputerId ? "POST" : "GET", cacheTtlMs: false, signal: controller.signal,
+    void api<ComputerAccess>(url, {
+      method, cacheTtlMs: false, signal: controller.signal,
     })
       .then((access) => {
+        if (computerId && access.computerId !== computerId) throw new Error("电脑与查看目标不符");
         let computer: ConversationComputer;
         // What can be opened is the server's answer (access.can*); a workspace
         // without a desktop still has its terminal, so it stays a computer here.
@@ -85,11 +86,11 @@ export function useConversationComputer({
       generation.current++;
       controller.abort();
     };
-  }, [key, agentId, sessionId, spaceId, draftComputerId, tick]);
+  }, [key, agentId, spaceId, url, method, computerId, tick]);
 
   // The selector or the resource notice changed this conversation's computer.
   useEffect(() => {
-    if (!key) return;
+    if (!key || viewedComputerId) return;
     const onSelection = (event: Event) => {
       const detail = (event as CustomEvent<ComputerSelectionDetail>).detail;
       if (!detail || detail.agentId !== agentId || detail.sessionId !== sessionId) return;
@@ -104,7 +105,7 @@ export function useConversationComputer({
     };
     window.addEventListener(COMPUTER_SELECTION_EVENT, onSelection);
     return () => window.removeEventListener(COMPUTER_SELECTION_EVENT, onSelection);
-  }, [key, agentId, sessionId, refresh]);
+  }, [key, agentId, sessionId, viewedComputerId, refresh]);
 
   // A conversation's computer never shows another conversation's answer, even for one frame.
   const computer: ConversationComputer = value.key === key
