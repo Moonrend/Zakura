@@ -1,4 +1,39 @@
-# Agent 工作区桌面与共享节点
+# 直连电脑与容器桌面
+
+## 直连电脑
+
+在设备页选择「直连电脑」，在目标电脑执行安装命令。进入空间的电脑列表，添加直连电脑，选择刚上线的专属节点并批准使用。在对话中选中这台电脑后，命令与终端直接使用宿主机账户。文件工具的起始目录为该电脑在宿主机上的工作目录。命令可以访问该账户能访问的其他文件，请只向可信空间开放。Linux 与 Windows 目前提供命令、文件和终端。
+
+Mac 的桌面控制会向对话共享当前登录用户的真实主屏幕，也允许远程键鼠输入。请先关闭敏感窗口。
+
+1. 用 Mac 登录用户运行安装命令。若提示允许后台运行，请在「系统设置 → 通用 → 登录项与扩展」中允许。安装时按回车可跳过桌面，输入 `y` 开始授权。
+2. 根据提示在「隐私与安全性」中依次允许屏幕录制和辅助功能。授权对象是安装器显示的 Agent 程序。输入 `s` 打开对应设置，输入 `f` 在访达中定位程序。每次授权后回到终端按回车重启并检查。输入 `q` 可跳过桌面。
+3. 在设备详情确认「Mac 桌面控制」显示已授权，在对话工作台打开电脑。连接使用独立的一次性票据，画面和键鼠事件经现有 Runner 连接转发，无需开放 VNC 端口。当前支持主屏幕、点击、滚动、文本和常用快捷键。截图和点击使用相同的缩放坐标。
+4. 可随时在系统设置中撤销权限。桌面操作前 Agent 会重新检查权限。若 macOS 要求重新启动程序，请重新登录或重启对应的 LaunchAgent。截屏工具保存的 JPEG 位于工作目录下的 `.zakura/screenshots/`。
+
+### 跳过后再开启 Mac 桌面
+
+如果安装时跳过了桌面授权，可以在 Mac 本机重新开启，无需新建设备。先保存工作，以下操作会短暂断开该设备的终端和任务。用安装时的登录账户打开终端，将第一行的 `dev.zakura.agent.<实例>` 替换为安装完成时显示的完整 launchd 服务名。确认它对应目标直连电脑，勿使用 `sudo`。
+
+```sh
+label='dev.zakura.agent.<实例>'
+plist="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+(
+  set -eu
+  [ "$(plutil -extract EnvironmentVariables.ZAKURA_AGENT_KIND raw "$plist")" = computer ]
+  device=$(plutil -extract EnvironmentVariables.ZAKURA_AGENT_DEVICE_DIR raw "$plist")
+  [ -n "$device" ] && [ -f "$device/identity.json" ] || exit 1
+  plutil -replace EnvironmentVariables.ZAKURA_AGENT_DESKTOP -string 1 "$plist"
+  : > "$device/desktop-request"
+  launchctl bootout "$domain/$label"
+  launchctl bootstrap "$domain" "$plist"
+)
+```
+
+按系统提示授权。若系统要求重启程序，或只出现了屏幕录制提示，授权后再次执行上述命令，直至设备详情显示已授权。每次启动只会处理一次本机授权请求。若要关闭桌面控制，在「隐私与安全性」中撤销该程序的屏幕录制和辅助功能权限。
+
+## Docker 服务器
 
 工作区运行 Debian 容器，使用宿主机内核。`full` 镜像启用电脑后会启动 TigerVNC 的 `Xtigervnc`、Openbox、Xfce 面板和桌面。应用菜单中可打开 Thunar 文件管理器、Mousepad 编辑器和 `xfce4-terminal` 终端。浏览器与其他应用加入同一容器内的 D-Bus 和 AT-SPI 会话。仅使用命令行的工作区无需启动图形进程。
 

@@ -165,8 +165,8 @@ type Runtime struct {
 	Incarnation       string
 	CreateOperationID string
 	ExternalID        string
-	// RootPath is the computer's workspace root on its runtime node (server
-	// provider only). Empty for providers without a node-hosted directory.
+	// RootPath is the computer's workspace root on its runtime node.
+	// Empty for providers without a node-hosted directory.
 	RootPath string
 	// AccessTokenEnc is provider-issued access material (E2B envd token) as a
 	// sealed computer-v1 envelope bound to the computer identity as AAD. Empty

@@ -173,7 +173,7 @@ func TestRunnerInstallerUnix(t *testing.T) {
 	pkg := h.runnerInstallPackage(map[string]any{"id": "node"}, "rnr_fixture", "")
 	bin := t.TempDir()
 	// Isolate PATH so the test cannot invoke sudo, use a real downloader or start a service.
-	for _, name := range []string{"bash", "sh", "env", "mkdir", "mktemp", "rm", "cp", "mv", "chmod", "tr", "dirname", "sed", "grep", "cat"} {
+	for _, name := range []string{"bash", "sh", "env", "mkdir", "rmdir", "mktemp", "rm", "cp", "mv", "chmod", "tr", "dirname", "sed", "grep", "cat"} {
 		path, err := exec.LookPath(name)
 		if err != nil || os.Symlink(path, filepath.Join(bin, name)) != nil {
 			t.Fatalf("cannot provide %s utility", name)
@@ -181,8 +181,9 @@ func TestRunnerInstallerUnix(t *testing.T) {
 	}
 	for name, stub := range map[string]string{
 		"id": "printf 1000", "uname": `if [ "$1" = -s ]; then printf '%s' "$SYSTEM"; else printf x86_64; fi`,
-		"systemctl": "exit 0", "launchctl": `if [ "$1" = print ]; then exit 1; fi`,
+		"systemctl": "exit 0", "launchctl": `if [ "$1" = print ]; then exit 1; fi`, "docker": `exit "${DOCKER_STATUS:-0}"`, "sleep": "exit 0",
 		"curl": `
+case "$*" in *setup.sh*) cat "$HOME/setup"; exit 0 ;; esac
 [ "$1" = -q ] || exit 10
 case "$*" in *rnr_fixture*|*ins_123_*|*--insecure*|*--location*) exit 11 ;; esac
 IFS= read -r header
@@ -267,12 +268,27 @@ esac`,
 		t.Fatalf("build: %v %s", err, out)
 	}
 	grant := "ins_123_" + strings.Repeat("a", 43)
-	pkg = h.runnerInstallPackage(map[string]any{"id": "node", "kind": "computer"}, grant, "")
+	pkg = h.runnerInstallPackage(map[string]any{"id": "node", "kind": "server"}, grant, "")
+	writeSetup := func(home, control, kind string) {
+		t.Helper()
+		router := chi.NewRouter()
+		router.Get("/api/runtime-nodes/{id}/setup.sh", h.runtimeAgentSetup)
+		original := d.PublicURL
+		d.PublicURL = control
+		defer func() { d.PublicURL = original }()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", control+"/api/runtime-nodes/node/setup.sh?kind="+kind, nil))
+		if w.Code != 200 || strings.Contains(w.Body.String(), grant) || os.WriteFile(filepath.Join(home, "setup"), w.Body.Bytes(), 0600) != nil {
+			t.Fatal("invalid public setup")
+		}
+	}
+	firstName := install.NodeInstance(d.PublicURL, "node", "server")
 	for _, system := range []string{"Linux", "Darwin"} {
 		home := t.TempDir()
 		// Isolate launchd's pre-existing system service check as well. A real
 		// installation on the developer's Mac must neither affect nor be touched by this test.
 		daemon := filepath.Join(home, "system.plist")
+		writeSetup(home, d.PublicURL, "server")
 		script := strings.ReplaceAll(pkg["script"].(string), "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
 		if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
 			t.Fatal(err)
@@ -284,7 +300,7 @@ esac`,
 		if err != nil || strings.Contains(string(out), grant) {
 			t.Fatalf("%s auto installer: %v %s", system, err, strings.ReplaceAll(string(out), grant, "[redacted]"))
 		}
-		dir := filepath.Join(home, ".config/zakura/zakura-agent-control.test/device")
+		dir := filepath.Join(home, ".config/zakura/zakura-agent-"+firstName+"/device")
 		identity, err := os.ReadFile(filepath.Join(dir, "identity.json"))
 		var got struct {
 			ID, Server, Control, Grant string
@@ -293,9 +309,9 @@ esac`,
 		if err != nil || json.Unmarshal(identity, &got) != nil || got.ID != "node" || got.Grant != grant || len(got.PrivateKey) == 0 || got.Server != d.RunnerURL || got.Control != d.PublicURL {
 			t.Fatal("missing bound private device state")
 		}
-		service := ".config/systemd/user/zakura-agent-control.test.service"
+		service := ".config/systemd/user/zakura-agent-" + firstName + ".service"
 		if system == "Darwin" {
-			service = "Library/LaunchAgents/dev.zakura.agent.control.test.plist"
+			service = "Library/LaunchAgents/dev.zakura.agent." + firstName + ".plist"
 		}
 		raw, err := os.ReadFile(filepath.Join(home, service))
 		if err != nil || strings.Contains(string(raw), grant) || !strings.Contains(string(raw), dir) {
@@ -305,7 +321,7 @@ esac`,
 		// legacy installation must survive until its own replacement installs.
 		oldService := filepath.Join(home, ".config/systemd/user/zakura-agent.service")
 		oldBin := filepath.Join(home, ".local/bin/zakura-agent")
-		definition := "ExecStart=" + oldBin + " -server https://second.test -token rnr_old -kind computer\n"
+		definition := "ExecStart=" + oldBin + " -server https://second.test -token rnr_old -kind server\n"
 		if system == "Darwin" {
 			oldService = filepath.Join(home, "Library/LaunchAgents/dev.zakura.agent.plist")
 			definition = "<string>" + oldBin + "</string><string>-token</string><string>rnr_old</string>"
@@ -315,16 +331,20 @@ esac`,
 				t.Fatal(err)
 			}
 		}
-		for _, control := range []string{"control.test", "second.test", "second.test"} {
+		for step, control := range []string{"control.test", "second.test", "second.test", "second.test"} {
 			target := "https://" + control
 			hash := sha256.Sum256([]byte("rnr_old"))
 			if control == "control.test" {
 				hash = sha256.Sum256([]byte("rnr_other"))
 			}
 			proof := install.LegacyProof("node", hex.EncodeToString(hash[:]))
-			script := runnerShellInstaller(target, d.RunnerURL, "node", "computer", "")
+			writeSetup(home, target, "server")
+			script := runnerShellInstaller(target, d.RunnerURL, "node", "server", "")
 			script = strings.ReplaceAll(script, "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
 			script = strings.Replace(script, "# ZAKURA_AGENT_LEGACY_PROOF", "ZAKURA_LEGACY_PROOF="+proof, 1)
+			if step >= 2 {
+				script = strings.Replace(script, `until "$bin" -check-device`, `until true -check-device`, 1)
+			}
 			if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -334,12 +354,12 @@ esac`,
 			}
 			run := exec.Command(shell, "-f")
 			run.Env = cmd.Env
-			run.Stdin = strings.NewReader(install.ShellCommand(target+"/api/runtime-nodes/node/install.sh?kind=computer", grant) + "\n")
-			if out, err := run.CombinedOutput(); err != nil || strings.Contains(string(out), grant) {
+			run.Stdin = strings.NewReader(install.ShellCommand(target+"/api/runtime-nodes/node/install.sh?kind=server", grant) + "\n")
+			if out, err := run.CombinedOutput(); (err != nil) != (step == 1) || strings.Contains(string(out), grant) {
 				t.Fatalf("%s %s: %v %s", system, control, err, strings.ReplaceAll(string(out), grant, "[redacted]"))
 			}
 			for _, path := range []string{oldService, oldBin} {
-				if _, err := os.Stat(path); os.IsNotExist(err) != (control == "second.test") {
+				if _, err := os.Stat(path); os.IsNotExist(err) != (step >= 2) {
 					t.Fatal("incorrect migration", path)
 				}
 			}
@@ -348,14 +368,78 @@ esac`,
 			t.Fatal("other server identity was changed")
 		}
 		for _, host := range []string{"control.test", "second.test"} {
-			unit, err := os.ReadFile(filepath.Join(home, strings.Replace(service, "control.test", host, 1)))
-			if err != nil || !strings.Contains(string(unit), "zakura-agent-"+host) || !strings.Contains(string(unit), "ZAKURA_AGENT_INSTANCE") {
+			name := install.NodeInstance("https://"+host, "node", "server")
+			unit, err := os.ReadFile(filepath.Join(home, strings.Replace(service, firstName, name, 1)))
+			if err != nil || !strings.Contains(string(unit), "zakura-agent-"+name) || !strings.Contains(string(unit), "ZAKURA_AGENT_INSTANCE") || !strings.Contains(string(unit), d.RunnerURL) {
 				t.Fatal("missing scoped service", host)
 			}
-			_, err = os.Stat(filepath.Join(home, ".config/zakura/zakura-agent-"+host, "legacy-data"))
+			_, err = os.Stat(filepath.Join(home, ".config/zakura/zakura-agent-"+name, "legacy-data"))
 			if (err == nil) != (host == "second.test") {
 				t.Fatal("lost legacy workspace association")
 			}
+		}
+		// Direct installs share the account with both servers. Use the actual
+		// binary for planning and preparation. Stub only the successful Hub check.
+		installDirect := func(control string, confirm bool) error {
+			t.Helper()
+			writeSetup(home, control, "computer")
+			script := strings.ReplaceAll(runnerShellInstaller(control, d.RunnerURL, "node", "computer", ""), "/Library/LaunchDaemons/dev.zakura.agent.plist", daemon)
+			if confirm {
+				script = strings.Replace(script, `until "$bin" -check-device`, `until true -check-device`, 1)
+				if system == "Darwin" {
+					// Simulate consent and two permission retries without changing TCC settings.
+					script = strings.ReplaceAll(script, `[ -t 2 ]`, `true`)
+					script = strings.ReplaceAll(script, `</dev/tty`, `<&3`)
+					script = strings.Replace(script, "desktop=0", "exec 3<\"$HOME/answers\"\ndesktop=0", 1)
+					script = strings.Replace(script, `state=$(cat "$device_dir/desktop-status" 2>/dev/null || true)`, `IFS= read -r state <&3`, 1)
+					if err := os.WriteFile(filepath.Join(home, "answers"), []byte("y\nscreen\n\naccessibility\n\nready\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := os.WriteFile(filepath.Join(home, "installer"), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := exec.Command("bash")
+			run.Env = append(cmd.Env, "DOCKER_STATUS=1")
+			run.Stdin = strings.NewReader(install.ShellCommand(control+"/api/runtime-nodes/node/install.sh?kind=computer", grant) + "\n")
+			out, err := run.CombinedOutput()
+			if strings.Contains(string(out), grant) {
+				t.Fatal("leaked grant")
+			}
+			if system == "Darwin" && confirm {
+				for _, message := range []string{"屏幕与系统音频录制", "辅助功能", "已允许主屏幕录制和键鼠控制"} {
+					if !strings.Contains(string(out), message) {
+						t.Fatalf("missing permission step %s: %s", message, out)
+					}
+				}
+			}
+			if err != nil {
+				t.Log(string(out))
+			}
+			return err
+		}
+		old := install.NodeInstance(d.PublicURL, "node", "computer")
+		oldUnit := filepath.Join(home, strings.Replace(service, firstName, old, 1))
+		if err := installDirect(d.PublicURL, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := installDirect("https://second.test", false); err == nil {
+			t.Fatal("unconfirmed replacement succeeded")
+		}
+		if _, err := os.Stat(oldUnit); err != nil {
+			t.Fatal("previous service lost on failure", err)
+		}
+		if err := installDirect("https://second.test", true); err != nil {
+			t.Fatal(err)
+		}
+		for _, removed := range []string{oldUnit, filepath.Join(home, ".local/bin/zakura-agent-"+old), filepath.Join(home, ".config/zakura/zakura-agent-"+old, "device/identity.json")} {
+			if _, err := os.Stat(removed); !os.IsNotExist(err) {
+				t.Fatal("previous service still present", removed)
+			}
+		}
+		if first, err := os.ReadFile(filepath.Join(dir, "identity.json")); err != nil || string(first) != string(identity) {
+			t.Fatal("direct install changed server identity")
 		}
 	}
 }

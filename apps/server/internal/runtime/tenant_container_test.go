@@ -7,7 +7,7 @@ func TestTenantContainerPolicy(t *testing.T) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	for _, node := range []string{"private", "shared", "shared-other"} {
-		if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,is_shared,created_at,updated_at) VALUES(?,'tenant',?,?,'computer','online','/srv/zakura',?,'now','now')`, node, node, node, node != "private").Error; err != nil {
+		if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,is_shared,created_at,updated_at) VALUES(?,'tenant',?,?,'server','online','/srv/zakura',?,'now','now')`, node, node, node, node != "private").Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -22,6 +22,15 @@ func TestTenantContainerPolicy(t *testing.T) {
 		}
 		if _, err = s.tenantContainerParams(t.Context(), "docker.run", spec); (err == nil) != (node == "private") {
 			t.Fatalf("%s replacement policy: %v", node, err)
+		}
+	}
+	s.nodeID = "private"
+	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET kind='computer' WHERE id='private'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"docker.create", "docker.run"} {
+		if _, err := s.tenantContainerParams(t.Context(), method, spec); err == nil {
+			t.Fatal("direct node accepted", method)
 		}
 	}
 	s.nodeID = "missing"

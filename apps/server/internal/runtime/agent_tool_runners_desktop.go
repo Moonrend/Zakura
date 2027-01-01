@@ -20,8 +20,9 @@ const (
 )
 
 func (h *handler) runBuiltinToolDesktop(ctx context.Context, tenant, agent, name string, args map[string]any) (json.RawMessage, error) {
-	// Desktop control needs the display of the Space workspace container; the
-	// refusal is explicit instead of failing deeper in the transport.
+	if exec := pinnedExecution(ctx); exec != nil && exec.computer.Provider == computers.RemoteAgent {
+		return h.runHostDesktop(ctx, exec, name, args)
+	}
 	if err := requireWorkspaceCapability(ctx, computers.Desktop, "desktop control"); err != nil {
 		return nil, err
 	}

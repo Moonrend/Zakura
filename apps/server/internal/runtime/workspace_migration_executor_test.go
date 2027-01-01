@@ -40,7 +40,7 @@ func TestWorkspaceMigrationPublicExecutorFilesystem(t *testing.T) {
 			for node, root := range roots {
 				if err := d.Gorm.Table("runtime_nodes").Create(map[string]any{
 					"id": node, "tenant_id": "tenant", "name": node, "slug": node,
-					"kind": "computer", "status": "online", "storage_root": root,
+					"kind": "server", "status": "online", "storage_root": root,
 					"capabilities_json": "{}", "host_info_json": "{}", "labels_json": "{}",
 					"is_shared": false, "created_at": "before", "updated_at": "before",
 				}).Error; err != nil {
@@ -343,7 +343,7 @@ func migrationExecutorTree(t *testing.T, root string) map[string]migrationExecut
 // node bindings while exercising the same wire messages as remote executors.
 func startTestExecutorSession(t *testing.T, hub *runnerHub, node, root string, docker func(executor.Message) (any, error), observe func(executor.Message, executor.Message) error) {
 	t.Helper()
-	agent := executor.New("computer", root)
+	agent := executor.New("server", root)
 	server, client := net.Pipe()
 	session := &runnerSession{hub: hub, nodeID: node, conn: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)), writeGate: make(chan struct{}, 1), pending: map[string]chan runnerReply{}, streamQueues: map[string]*runnerStream{}, done: make(chan struct{})}
 	session.ready.Store(true)

@@ -852,7 +852,7 @@ func (h *handler) globalImageUpdates(ctx context.Context, tenant string, pull bo
 		ID         string `gorm:"column:id"`
 		Generation int64  `gorm:"column:connection_generation"`
 	}
-	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("id,connection_generation").Where("(tenant_id=? OR is_shared=TRUE) AND kind<>'local'", tenant).Order("name").Find(&ids).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(ctx).Table("runtime_nodes").Select("id,connection_generation").Where("(tenant_id=? OR is_shared=TRUE) AND kind='server'", tenant).Order("name").Find(&ids).Error; err != nil {
 		return map[string]any{"hasUpdates": false, "hasRunningStale": false, "hasErrors": true, "nodes": []any{}}
 	}
 	nodes := []map[string]any{}
@@ -892,6 +892,9 @@ func (h *handler) checkNodeImages(ctx context.Context, tenant, nodeID string, pu
 		return nil, err
 	}
 	name, status, kind, shared := node.Name, node.Status, node.Kind, node.IsShared
+	if kind != "server" {
+		return nil, errors.New("只有 Docker 服务器支持工作区镜像更新")
+	}
 	session := h.hub.current(nodeID, node.Generation)
 	if session == nil {
 		return nil, fmt.Errorf("runtime node agent is offline")

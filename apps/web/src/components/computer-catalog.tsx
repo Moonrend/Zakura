@@ -57,7 +57,7 @@ type Computer = {
 // The Space server computer is created with the Space and cannot be added here.
 type AttachedProvider = Exclude<Provider, "server">;
 const PROVIDERS: { id: AttachedProvider; label: string; description: string; icon: LucideIcon }[] = [
-  { id: "remote_agent", label: "远程电脑", description: "经远程代理接入任意节点", icon: Monitor },
+  { id: "remote_agent", label: "直连电脑", description: "以本机账户执行命令和读写文件，Mac 授权后可操作主屏幕", icon: Monitor },
   { id: "ssh", label: "SSH 电脑", description: "连接已有 SSH 主机", icon: Terminal },
   { id: "temporary", label: "临时电脑", description: "按对话隔离，到期销毁", icon: Clock },
   { id: "e2b", label: "E2B", description: "托管沙箱环境", icon: Cloud },
@@ -293,8 +293,8 @@ function AddComputerDialog({
   const local = provider === "temporary" || provider === "remote_agent";
   const available = nodes.filter((n) =>
     provider === "remote_agent"
-      ? !n.isShared && n.access !== "shared"
-      : n.kind === "server" || n.kind === "computer" || n.kind === "local",
+      ? n.kind === "computer" && !n.isShared && n.access !== "shared"
+      : n.kind === "server",
   );
 
   function handleOpenChange(next: boolean) {
@@ -518,8 +518,8 @@ function AddComputerDialog({
                 ) : available.length === 0 ? (
                   <p className="text-caption text-muted-foreground">
                     {provider === "remote_agent"
-                      ? "没有可用节点，请先在电脑与服务器页注册。"
-                      : "没有可承载的服务器或电脑节点。"}
+                      ? "请先在电脑与服务器页添加直连电脑。"
+                      : "请先添加 Docker 服务器。"}
                   </p>
                 ) : (
                   <Select value={node || undefined} onValueChange={(value) => setNode(value)}>

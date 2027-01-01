@@ -43,7 +43,7 @@ test("all supported ticket paths are rebuilt on the trusted origin, preserving p
   for (const route of [
     "agents/a/desktop-proxy", "agents/a/terminal-proxy", "agents/a/sessions/s/acp/terminal-proxy",
     "spaces/s/desktop-proxy", "spaces/s/workspace-terminal-proxy", "spaces/s/acp/agents/p/terminal-proxy",
-    "spaces/s/computers/c/terminal-proxy",
+    "spaces/s/computers/c/terminal-proxy", "spaces/s/computers/c/desktop-proxy",
   ]) {
     const path = `/api/${route}?token=t%2B%3D`;
     for (const prefix of ["", "https://app.example.test", "https://server:8787", "wss://api.example.test:9443", api]) {

@@ -22,6 +22,17 @@ func TestInstanceName(t *testing.T) {
 	}
 }
 
+func TestNodeInstanceIsolation(t *testing.T) {
+	seen := map[string]bool{}
+	for _, target := range [][3]string{{"https://api.example", "one", "computer"}, {"https://api.example", "one", "server"}, {"https://api.example", "two", "server"}, {"https://api.example/path", "two", "server"}, {"https://api.example:8443", "two", "server"}} {
+		name := NodeInstance(target[0], target[1], target[2])
+		if !strings.HasPrefix(name, target[2]+"-api.example") || len(name) > 65 || unsafeName.MatchString(name) || seen[name] {
+			t.Fatal(name)
+		}
+		seen[name] = true
+	}
+}
+
 func TestPowerShellOneLine(t *testing.T) {
 	pwsh, err := exec.LookPath("pwsh")
 	if err != nil {
@@ -31,6 +42,12 @@ func TestPowerShellOneLine(t *testing.T) {
 	command := PowerShellCommand("https://api.example/install.ps1", token)
 	stub := `
 $ErrorActionPreference = 'Stop'
+function Invoke-RestMethod($Uri, $MaximumRedirection, $ErrorAction) {
+  if ($MaximumRedirection -ne 0 -or $Uri -ne 'https://api.example/setup.ps1') { throw 'unexpected entry request' }
+  return @'
+` + strings.Replace(SetupPowerShell, "__INSTALL_URL__", "'https://api.example/install.ps1'", 1) + `
+'@
+}
 function Invoke-WebRequest([switch]$UseBasicParsing, $MaximumRedirection, $Headers, $Uri) {
   if ($MaximumRedirection -ne 0 -or $Headers.Authorization -cne 'Bearer ` + token + `' -or $Uri -ne 'https://api.example/install.ps1') { throw 'unexpected request' }
   return @{ StatusCode=200; Content='if ($RunnerInstallToken -cne ''` + token + `'') { throw ''missing token'' }; Write-Output ''installed''' }

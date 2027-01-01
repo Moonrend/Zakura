@@ -40,7 +40,7 @@ export function checkError(check?: ImageUpdateNode) {
 export function updateActions(target: UpdateTarget, admin: boolean, manual = false): UpdateAction[] {
   if (!admin || target.shared || target.status !== "online" || target.kind === "local") return [];
   const entries = pendingEntries(target.check);
-  const workspaces = entries.filter((entry) => resolveImageUpdateKind(entry) === "workspace");
+  const workspaces = target.kind === "server" ? entries.filter((entry) => resolveImageUpdateKind(entry) === "workspace") : [];
   const actions: UpdateAction[] = workspaces.map((entry, index) => {
     const repo = entry.image.split("@")[0]!.replace(/:[^/:]+$/, "");
     return {
@@ -48,7 +48,7 @@ export function updateActions(target: UpdateTarget, admin: boolean, manual = fal
       label: workspaces.length > 1 ? `更新工作区 ${index + 1}（${repo}）` : "更新工作区",
     };
   });
-  if (manual && !workspaces.length) {
+  if (manual && target.kind === "server" && !workspaces.length) {
     actions.push({ target, kind: "workspace", key: `${target.id}:default`, label: "刷新默认工作区" });
   }
   if (manual || entries.some((entry) => resolveImageUpdateKind(entry) === "runner")) {
@@ -82,6 +82,9 @@ const message = (err: unknown) => err instanceof Error ? err.message : String(er
  * Workspace operations finish before the agent restarts, which drops the RPC channel.
  */
 export async function applyUpdateActions(target: UpdateTarget, admin: boolean, actions: UpdateAction[], hooks: UpdateHooks): Promise<UpdateOutcome> {
+  if (target.kind !== "server" && actions.some((action) => action.kind === "workspace")) {
+    return { failed: true, text: "工作区镜像只能在 Docker 服务器上更新" };
+  }
   const failures: string[] = [];
   const ordered = [...actions.filter((item) => item.kind === "workspace"), ...actions.filter((item) => item.kind === "runner")];
   for (const action of ordered) {
@@ -98,6 +101,8 @@ export async function applyUpdateActions(target: UpdateTarget, admin: boolean, a
       failures.push(`${action.label}失败，${message(err)}`);
     }
   }
+  // updateRunner waits for the live binary digest. A direct host has no image inventory.
+  if (target.kind === "computer") return failures.length ? { failed: true, text: failures.join("。") } : { text: "代理更新完成" };
   hooks.progress("正在确认更新结果…");
   try {
     const next = await checkNodeImageUpdates(target.id, { allowPullFallback: false });
@@ -120,6 +125,11 @@ export async function applyUpdateActions(target: UpdateTarget, admin: boolean, a
 export async function updateDevice(target: UpdateTarget, admin: boolean, hooks: UpdateHooks & {
   confirm?: (actions: UpdateAction[]) => Promise<boolean>;
 }): Promise<UpdateOutcome | null> {
+  if (target.kind === "computer") {
+    const actions = updateActions(target, admin, true);
+    if (!actions.length || (hooks.confirm && !await hooks.confirm(actions))) return null;
+    return applyUpdateActions(target, admin, actions, hooks);
+  }
   hooks.progress("正在检查更新…");
   let check: ImageUpdateNode;
   try {

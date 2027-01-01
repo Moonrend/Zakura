@@ -145,10 +145,9 @@ func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spac
 		}
 	} else {
 		access.StartReason = accessNotConfigured
-		// Only the Space workspace container runs the display stack; no
-		// attached provider implements a desktop (computers.ProviderSupports).
+		// Host screen permissions are live and can be revoked between requests.
 		access.DesktopReason = accessNoDisplay
-		if computers.ProviderSupports(c.Provider, computers.Desktop) {
+		if h.hostDisplayAvailable(ctx, c) {
 			access.DesktopReason = ""
 		}
 		switch {
@@ -176,9 +175,7 @@ func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spac
 	return access, nil
 }
 
-// computerDesktopTicket opens a computer's display. Only the Space server
-// computer has one (the workspace container's noVNC); every attached provider
-// is answered with computer_no_display rather than a ticket to nothing.
+// computerDesktopTicket never substitutes the Space desktop for an attached host.
 func (h *handler) computerDesktopTicket(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	spaceID := chi.URLParam(r, "id")
@@ -192,6 +189,10 @@ func (h *handler) computerDesktopTicket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !c.IsServer() {
+		if h.hostDisplayAvailable(r.Context(), c) {
+			h.issueComputerTicket(w, r, "desktop")
+			return
+		}
 		writeComputerError(w, http.StatusConflict, accessNoDisplay, "this computer has no display", nil)
 		return
 	}

@@ -96,7 +96,7 @@ func (s Store) Attach(ctx context.Context, tenant, space, id, diskID, leaseToken
 		return Instance{}, ErrConflict
 	}
 	var incarnation, computer string
-	if err = changed(tx.ExecContext(ctx, s.query(`UPDATE runtime_nodes SET incarnation=incarnation WHERE id=? AND (tenant_id=? OR is_shared=TRUE) AND incarnation=?`), d.NodeID, tenant, d.NodeIncarnation)); err != nil {
+	if err = changed(tx.ExecContext(ctx, s.query(`UPDATE runtime_nodes SET incarnation=incarnation WHERE id=? AND (tenant_id=? OR is_shared=TRUE) AND incarnation=? AND (? <> 'container' OR kind='server')`), d.NodeID, tenant, d.NodeIncarnation, config.Kind)); err != nil {
 		return Instance{}, err
 	}
 	if err = tx.QueryRowContext(ctx, s.query(`SELECT incarnation FROM runtime_nodes WHERE id=? AND (tenant_id=? OR is_shared=TRUE)`), d.NodeID, tenant).Scan(&incarnation); err != nil {

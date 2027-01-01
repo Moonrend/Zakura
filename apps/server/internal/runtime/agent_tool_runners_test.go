@@ -18,7 +18,7 @@ func builtinToolHarness(t *testing.T, d *appdeps.Dependencies, runnerToken strin
 	t.Helper()
 	now := d.Clock()
 	hash := sha256.Sum256([]byte(runnerToken))
-	if _, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','computer','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','server','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now); err != nil {
 		t.Fatal(err)
 	}
 	h := &handler{deps: d, store: NewStore(d), mcpSessions: map[string]spaceMCPSession{}}

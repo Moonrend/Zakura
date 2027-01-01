@@ -17,7 +17,7 @@ func (s *runnerSession) tenantContainerParams(ctx context.Context, method string
 	}
 	var shared bool
 	d := s.hub.deps
-	if err := d.DB.QueryRowContext(ctx, d.Rebind(`SELECT is_shared FROM runtime_nodes WHERE id=?`), s.nodeID).Scan(&shared); err != nil {
+	if err := d.DB.QueryRowContext(ctx, d.Rebind(`SELECT is_shared FROM runtime_nodes WHERE id=? AND kind='server'`), s.nodeID).Scan(&shared); err != nil {
 		return nil, err
 	}
 	if !shared {

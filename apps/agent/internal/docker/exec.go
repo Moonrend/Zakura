@@ -50,6 +50,10 @@ func ExecWithOptions(ctx context.Context, id string, command []string, workdir s
 	if err := Require(); err != nil {
 		return "", "", 1, err
 	}
+	c, err := Inspect(ctx, id)
+	if err != nil {
+		return "", "", 1, err
+	}
 	args := []string{"exec"}
 	if options.Stdin != "" {
 		args = append(args, "-i")
@@ -60,7 +64,7 @@ func ExecWithOptions(ctx context.Context, id string, command []string, workdir s
 	for k, v := range env {
 		args = append(args, "-e", k+"="+v)
 	}
-	args = append(args, id)
+	args = append(args, c.DockerID)
 	args = append(args, command...)
 	cmd := CommandContext(ctx, args...)
 	budget := &execOutputBudget{remaining: options.MaxOutputBytes, limited: options.MaxOutputBytes > 0}

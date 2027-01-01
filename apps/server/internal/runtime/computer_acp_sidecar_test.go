@@ -28,7 +28,7 @@ func TestACPHostIsSpaceServerRegardlessOfToolComputer(t *testing.T) {
 	h := &handler{deps: d, store: NewStore(d)}
 	node := "node"
 	now := d.Clock()
-	if _, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','computer','online','{}','{}','/srv/zakura','{}',false,?,?)`, now, now); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','server','online','{}','{}','/srv/zakura','{}',false,?,?)`, now, now); err != nil {
 		t.Fatal(err)
 	}
 	s, err := h.store.CreateSpace(context.Background(), "tenant", Space{Name: "S", RuntimeNodeID: &node, WorkspaceKind: "host", EnableComputer: true})
@@ -61,7 +61,7 @@ func TestACPRegistryLaunchUsesContainerAndPersistentSpaceHome(t *testing.T) {
 	runnerToken := "rnr_acp_registry"
 	hash := sha256.Sum256([]byte(runnerToken))
 	now := d.Clock()
-	_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','computer','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now)
+	_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','server','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestACPRegistryLaunchUsesContainerAndPersistentSpaceHome(t *testing.T) {
 	startMigrationRunner(t, server.URL, runnerToken, func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
-			return map[string]any{"kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
+			return map[string]any{"kind": "server", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "docker": true, "privateHomeV1": true, "privateCreateV1": true, "privateAtomicFS": true, "filesystemNoFollowStat": true}}, nil
 		case "host.fs.reserveHome":
 			return map[string]any{"created": true, "private": true}, nil
 		case "host.fs.list":

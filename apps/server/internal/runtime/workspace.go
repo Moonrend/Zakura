@@ -965,6 +965,10 @@ func (h *handler) createRuntimeNode(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 403, "platform admin required for shared nodes")
 		return
 	}
+	if b.IsShared && b.Kind != "server" {
+		httpx.Error(w, http.StatusBadRequest, "直连电脑仅供所属租户使用，共享节点请选择 Docker 服务器")
+		return
+	}
 	if h.runnerEnrollmentUnavailable() {
 		runtimeNodeError(w, http.StatusServiceUnavailable, codeRunnerListenerMissing, "服务器未配置设备接入地址，请设置 ZAKURA_RUNNER_URL 和 ZAKURA_RUNNER_CA_FILE 后重启")
 		return

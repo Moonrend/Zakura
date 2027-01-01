@@ -53,20 +53,24 @@ func RecreateStale(ctx context.Context, image string) (RecreateResult, error) {
 			res.Skipped++
 			continue
 		}
-		bak := spec.Name + ".bak"
-		_ = CommandContext(ctx, "rm", "-f", bak).Run()
-		if spec.Name != "" {
-			_ = CommandContext(ctx, "rename", spec.Name, bak).Run()
+		if spec.Name == "" || spec.Labels[instanceLabel] != instance() || spec.Name != engineName(c.Name) {
+			res.Skipped++
+			continue
 		}
-		info, err := Run(ctx, spec)
-		if err != nil {
-			if spec.Name != "" {
-				_ = CommandContext(ctx, "rename", bak, spec.Name).Run()
-			}
+		original := spec.Name
+		spec.Name = c.Name
+		delete(spec.Labels, instanceLabel)
+		if err := CommandContext(ctx, "rename", c.DockerID, original+".bak").Run(); err != nil {
 			res.Failed = append(res.Failed, c.Name+": "+err.Error())
 			continue
 		}
-		_ = CommandContext(ctx, "rm", "-f", bak).Run()
+		info, err := Create(ctx, spec)
+		if err != nil {
+			_ = CommandContext(ctx, "rename", c.DockerID, original).Run()
+			res.Failed = append(res.Failed, c.Name+": "+err.Error())
+			continue
+		}
+		_ = CommandContext(ctx, "rm", "-f", c.DockerID).Run()
 		res.Recreated = append(res.Recreated, info)
 	}
 	return res, nil

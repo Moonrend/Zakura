@@ -178,8 +178,8 @@ func (s *record) register(ctx context.Context, cfg *tls.Config) error {
 	return request(ctx, s.Server, "/api/runtime-nodes/register", "Bearer "+s.Token, cfg, map[string]string{"id": s.ID, "endpoint": "hub", "agentVersion": sys.Version}, nil)
 }
 
-// Check verifies the exact target with both local factors before a repeated
-// command reuses the service without requesting another installation code.
+// Check requires both the exact device identity and a live admitted Hub session.
+// Registration alone succeeds even if the service never reached the Hub.
 func Check(ctx context.Context, dir string, t Target) error {
 	return locked(ctx, dir, func(_ *os.Root, s *record, exists bool) error {
 		if !exists || s.Target != t || s.Grant != "" {
@@ -189,7 +189,19 @@ func Check(ctx context.Context, dir string, t Target) error {
 		if err != nil {
 			return err
 		}
-		return s.register(ctx, cfg)
+		var reply struct {
+			Node struct {
+				ID, Kind   string
+				Executable bool
+			}
+		}
+		if err := request(ctx, s.Server, "/api/runtime-nodes/register", "Bearer "+s.Token, cfg, map[string]string{"id": s.ID, "endpoint": "hub", "agentVersion": sys.Version}, &reply); err != nil {
+			return err
+		}
+		if !reply.Node.Executable || reply.Node.ID != s.ID || reply.Node.Kind != s.Kind {
+			return errors.New("device is not connected")
+		}
+		return nil
 	})
 }
 
@@ -232,7 +244,7 @@ func (s *record) clientTLS() (*tls.Config, error) {
 
 // Public bootstrap and recovery use only system trust. No node certificate or
 // long-lived token goes to the public listener, even on a redirect.
-func request(ctx context.Context, base, path, auth string, cfg *tls.Config, body any, out *certificate) error {
+func request(ctx context.Context, base, path, auth string, cfg *tls.Config, body any, out any) error {
 	var buf bytes.Buffer
 	method := "GET"
 	if body != nil {

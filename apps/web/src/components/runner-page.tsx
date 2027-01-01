@@ -49,7 +49,7 @@ export function runnerDescription(node: RuntimeNode) {
 
 export function runnerAddresses({ hostInfo, endpoint }: RuntimeNode) {
   const host = hostInfo as { primaryIp?: string; tailscale?: { ip?: string; magicDnsName?: string } } | null;
-  return [host?.primaryIp, host?.tailscale?.ip && `Tailscale ${host.tailscale.ip}`, endpoint]
+  return [host?.primaryIp, host?.tailscale?.ip && `Tailscale ${host.tailscale.ip}`, endpoint === "hub" ? null : endpoint]
     .filter((value): value is string => Boolean(value));
 }
 

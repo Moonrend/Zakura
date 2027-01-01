@@ -72,6 +72,9 @@ export type RunnerInstallPackage = {
   meshConnected?: boolean;
   tags?: string[];
   bootstrapUrl?: string;
+  kind?: "computer" | "server";
+  controlUrl?: string;
+  runnerUrl?: string;
   nodeId?: string;
   installToken?: string;
   installExpires?: number; // Unix seconds, for single-use installation grants.
@@ -116,7 +119,8 @@ export async function listRuntimeNodes(): Promise<RuntimeNode[]> {
 export function workspaceNodeUnavailableReason(node: RuntimeNode): string | null {
   if (node.canUse === false) return "没有使用此节点的权限";
   if (node.status !== "online") return node.status === "draining" ? "节点正在维护" : "节点离线";
-  if (!["server", "computer", "local"].includes(node.kind)) return "此节点不支持工作区";
+  if (node.kind === "computer") return "请在空间的电脑列表中添加直连电脑";
+  if (!["server", "local"].includes(node.kind)) return "此节点不支持工作区";
   if (node.capabilities.docker !== true) return node.dockerError || "节点的 Docker 不可用";
   if (node.capabilities.dockerCreateReceipts !== true) return "请先更新节点程序，再创建工作区";
   return null;
@@ -511,9 +515,9 @@ export function statusLabel(status: string): string {
 export function kindLabel(kind: string): string {
   switch (kind) {
     case "computer":
-      return "电脑";
+      return "直连电脑";
     case "server":
-      return "服务器";
+      return "Docker 服务器";
     case "runner":
       return "旧 Runner（需重装）";
     default:

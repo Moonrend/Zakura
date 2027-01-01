@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -344,8 +345,16 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 	if replace && spec.ACPShell {
 		return ContainerInfo{}, fmt.Errorf("ACP shell requires non-replacing create")
 	}
+	if _, reserved := spec.Labels[instanceLabel]; reserved {
+		return ContainerInfo{}, errors.New("reserved Runner label")
+	}
 	if replace && spec.Name != "" {
-		_ = CommandContext(ctx, "rm", "-f", spec.Name).Run()
+		// Never remove an arbitrary container by a caller-supplied name.
+		if previous, err := Inspect(ctx, spec.Name); err == nil && previous.Name == spec.Name && fullContainerID.MatchString(previous.DockerID) {
+			if err := CommandContext(ctx, "rm", "-f", previous.DockerID).Run(); err != nil {
+				return ContainerInfo{}, err
+			}
+		}
 	}
 	args := []string{
 		"run", "-d",
@@ -369,7 +378,10 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 		args = append(args, "-i")
 	}
 	if spec.Name != "" {
-		args = append(args, "--name", spec.Name)
+		args = append(args, "--name", engineName(spec.Name))
+	}
+	if scope := instance(); scope != "" {
+		args = append(args, "--label", instanceLabel+"="+scope)
 	}
 	restart := spec.Restart
 	if restart == "" {
@@ -457,9 +469,11 @@ func run(ctx context.Context, spec RunSpec, replace bool) (ContainerInfo, error)
 
 // Start resumes an existing container without replacing it or its bind mounts.
 func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
-	if !ValidateArgToken(idOrName) {
-		return ContainerInfo{}, fmt.Errorf("container identity is required")
+	c, err := Inspect(ctx, idOrName)
+	if err != nil {
+		return ContainerInfo{}, err
 	}
+	idOrName = c.DockerID
 	if err := resumePublicNetwork(ctx, idOrName); err != nil {
 		return ContainerInfo{}, err
 	}
@@ -471,9 +485,14 @@ func Start(ctx context.Context, idOrName string) (ContainerInfo, error) {
 }
 
 func Stop(ctx context.Context, idOrName string, remove bool) error {
-	if !ValidateArgToken(idOrName) {
-		return fmt.Errorf("container identity is required")
+	c, err := Inspect(ctx, idOrName)
+	if errors.Is(err, errContainerAbsent) {
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	idOrName = c.DockerID
 	out, err := CommandContext(ctx, "stop", idOrName).CombinedOutput()
 	if err != nil {
 		if dockerContainerAbsent(out) {
@@ -498,14 +517,24 @@ func Stop(ctx context.Context, idOrName string, remove bool) error {
 // parallel, each within its own stop timeout) and then removes them. The
 // caller confirms the outcome with a fresh list.
 func StopRemoveAll(ctx context.Context, ids []string) error {
-	for _, id := range ids {
-		if !ValidateArgToken(id) {
-			return fmt.Errorf("container identity is required")
-		}
-	}
 	if len(ids) == 0 {
 		return nil
 	}
+	refs := make([]string, len(ids))
+	for i, id := range ids {
+		refs[i] = engineRef(id)
+	}
+	rows, err := inspectContainers(ctx, refs)
+	if err != nil {
+		return err
+	}
+	for i, row := range rows {
+		if _, ok := scopedContainer(row); !ok {
+			return errForeignContainer
+		}
+		refs[i] = row.DockerID
+	}
+	ids = refs
 	if out, err := CommandContext(ctx, append([]string{"stop"}, ids...)...).CombinedOutput(); err != nil && !dockerContainerAbsent(out) {
 		return fmt.Errorf("docker stop: %s: %w", strings.TrimSpace(string(out)), err)
 	}
@@ -526,15 +555,22 @@ func dockerContainerAbsent(out []byte) bool {
 	return strings.HasPrefix(message, "Error response from daemon: No such container:")
 }
 
+var errContainerAbsent = errors.New("container absent")
+var errForeignContainer = errors.New("container belongs to another Runner")
+
 func Inspect(ctx context.Context, idOrName string) (ContainerInfo, error) {
 	if !ValidateArgToken(idOrName) {
 		return ContainerInfo{}, fmt.Errorf("invalid container identity")
 	}
-	rows, err := inspectContainers(ctx, []string{idOrName})
+	rows, err := inspectContainers(ctx, []string{engineRef(idOrName)})
 	if err != nil {
 		return ContainerInfo{}, err
 	}
-	return rows[0], nil
+	container, ok := scopedContainer(rows[0])
+	if !ok {
+		return ContainerInfo{}, errForeignContainer
+	}
+	return container, nil
 }
 
 func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, error) {
@@ -547,7 +583,11 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return nil, fmt.Errorf("docker inspect: %s", strings.TrimSpace(string(exit.Stderr)))
+			message := strings.TrimSpace(string(exit.Stderr))
+			if len(ids) == 1 && (message == "Error: No such object: "+ids[0] || message == "Error response from daemon: No such container: "+ids[0]) {
+				return nil, fmt.Errorf("docker inspect: %s: %w", message, errContainerAbsent)
+			}
+			return nil, fmt.Errorf("docker inspect: %s", message)
 		}
 		return nil, err
 	}
@@ -580,6 +620,9 @@ func inspectContainers(ctx context.Context, ids []string) ([]ContainerInfo, erro
 	}
 	rows := make([]ContainerInfo, 0, len(raw))
 	for _, c := range raw {
+		if !ValidateArgToken(c.Id) {
+			return nil, errors.New("docker inspect returned an invalid container ID")
+		}
 		info := ContainerInfo{
 			ImageID:  c.Image,
 			DockerID: c.Id,
@@ -630,7 +673,11 @@ func Logs(ctx context.Context, idOrName string, tail int) (string, error) {
 	if err := Require(); err != nil {
 		return "", err
 	}
-	args := []string{"logs", "--tail", fmt.Sprintf("%d", tail), idOrName}
+	c, err := Inspect(ctx, idOrName)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"logs", "--tail", fmt.Sprintf("%d", tail), c.DockerID}
 	out, err := CommandContext(ctx, args...).CombinedOutput()
 	return string(out), err
 }
@@ -641,6 +688,17 @@ func Copy(ctx context.Context, src, dest string) error {
 	}
 	if err := Require(); err != nil {
 		return err
+	}
+	for _, path := range []*string{&src, &dest} {
+		ref, file, remote := strings.Cut(*path, ":")
+		if !remote || filepath.IsAbs(*path) {
+			continue
+		}
+		c, err := Inspect(ctx, ref)
+		if err != nil {
+			return err
+		}
+		*path = c.DockerID + ":" + file
 	}
 	out, err := CommandContext(ctx, "cp", src, dest).CombinedOutput()
 	if err != nil {
@@ -654,6 +712,9 @@ func List(ctx context.Context, label string) ([]ContainerInfo, error) {
 		return nil, err
 	}
 	args := []string{"ps", "-a", "--format", "{{.ID}}"}
+	if scope := instance(); scope != "" {
+		args = append(args, "--filter", "label="+instanceLabel+"="+scope)
+	}
 	if label != "" {
 		args = append(args, "--filter", "label="+label)
 	}
@@ -669,7 +730,11 @@ func List(ctx context.Context, label string) ([]ContainerInfo, error) {
 		if err != nil {
 			return nil, fmt.Errorf("docker list incomplete (inspect %s): %w", strings.Join(batch, ", "), err)
 		}
-		list = append(list, rows...)
+		for _, row := range rows {
+			if c, ok := scopedContainer(row); ok {
+				list = append(list, c)
+			}
+		}
 		ids = ids[len(batch):]
 	}
 	return list, nil

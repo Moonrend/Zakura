@@ -66,6 +66,9 @@ func createPublicNetwork(ctx context.Context, publish []string) (string, error) 
 		"--cap-drop=ALL", "--cap-add=NET_ADMIN", "--security-opt=no-new-privileges:true", "--read-only",
 		"--tmpfs=/run:rw,noexec,nosuid,nodev,size=64k", "--pids-limit=16", "--memory=32m", "--cpus=0.25",
 		"--restart=no", "--stop-timeout=1", "--ipc=none"}
+	if scope := instance(); scope != "" {
+		args = append(args, "--label", instanceLabel+"="+scope)
+	}
 	args = append(args, publish...)
 	args = append(args, networkOwnerImage, "sh", "-c", networkInit)
 	out, stderr, err := runDockerOutput(CommandContext(ctx, args...))
@@ -125,7 +128,7 @@ func networkOwnerState(ctx context.Context, ids []string) (map[string]bool, erro
 	}
 	result := make(map[string]bool)
 	for _, row := range rows {
-		if row.Config.Image == networkOwnerImage && row.Config.Labels[networkOwnerLabel] == "v1" && row.HostConfig.NetworkMode == publicBridge && fullContainerID.MatchString(row.ID) {
+		if row.Config.Labels[instanceLabel] == instance() && row.Config.Image == networkOwnerImage && row.Config.Labels[networkOwnerLabel] == "v1" && row.HostConfig.NetworkMode == publicBridge && fullContainerID.MatchString(row.ID) {
 			result[row.ID] = row.State.Running
 		}
 	}

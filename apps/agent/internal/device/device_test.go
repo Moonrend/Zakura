@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Moonrend/Zakura/apps/agent/install"
 	"github.com/Moonrend/Zakura/apps/agent/internal/statefs"
 )
 
@@ -33,6 +34,53 @@ func privateDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestInstallPlanIsolatesServersAndOnlyRetiresVerifiedComputers(t *testing.T) {
+	base := privateDir(t)
+	prefix := "zakura-agent-"
+	if runtime.GOOS == "windows" {
+		prefix = "bin-"
+	}
+	computer := Target{"https://control.test", "https://hub.test", "one", "computer"}
+	server := computer
+	server.Kind = "server"
+	other := server
+	other.ID = "two"
+	old := computer
+	old.Control = "https://old.test"
+	prepare := func(target Target, name string) {
+		t.Helper()
+		dir := filepath.Join(base, prefix+name, "device")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := Prepare(t.Context(), dir, target, strings.NewReader("ins_123_"+strings.Repeat("a", 43))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare(server, "control.test")
+	prepare(old, "old.test")
+	manual := computer
+	manual.Control = "https://manual.test"
+	prepare(manual, "manual.test")
+	if err := os.WriteFile(filepath.Join(base, prefix+"manual.test", "agent.token"), []byte("manual"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepare(computer, "unverified.test")
+	prepare(other, install.NodeInstance(other.Control, other.ID, other.Kind))
+	for _, tc := range []struct {
+		target Target
+		want   string
+	}{
+		{server, "control.test"}, {other, install.NodeInstance(other.Control, other.ID, other.Kind)},
+		{old, "old.test"}, {computer, install.NodeInstance(computer.Control, computer.ID, computer.Kind) + ",old.test"},
+	} {
+		got, err := InstallPlan(t.Context(), base, tc.target)
+		if err != nil || strings.Join(got, ",") != tc.want {
+			t.Fatalf("plan %v: %v %v", tc.target, got, err)
+		}
+	}
 }
 
 func TestPrivateDeviceState(t *testing.T) {
@@ -116,7 +164,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
 	server := issue(&x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, &serverKey.PublicKey)
 	var count atomic.Int32
-	var unavailable atomic.Bool
+	var unavailable, offline atomic.Bool
 	var old, newLeaf []byte
 	var token string
 	hub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +196,7 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 			if !bytes.Equal(raw, newLeaf) {
 				t.Error("registration used stale leaf")
 			}
-			w.WriteHeader(200)
+			_ = json.NewEncoder(w).Encode(map[string]any{"node": map[string]any{"id": "node", "kind": "computer", "executable": !offline.Load()}})
 		default:
 			t.Error("unexpected route")
 			w.WriteHeader(404)
@@ -197,6 +245,11 @@ func TestRenewOnRestartAndReuse(t *testing.T) {
 		if err := Check(ctx, dir, target); err != nil {
 			t.Fatal(err)
 		}
+		offline.Store(true)
+		if err := Check(ctx, dir, target); err == nil {
+			t.Fatal("registration without an active Hub connection accepted")
+		}
+		offline.Store(false)
 		// An outage while retrying installation must not strand a working
 		// identity when the public exchange is also unavailable on restart.
 		unavailable.Store(attempt == 0)

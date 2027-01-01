@@ -82,7 +82,7 @@ func TestWorkspaceMigrationRouteDoesNotAcquireConflictingWriteLease(t *testing.T
 	seedTenant(t, d, "tenant")
 	h := &handler{deps: d, store: NewStore(d), hub: newRunnerHub(d)}
 	for _, node := range []string{"source", "target"} {
-		if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES(?,'tenant',?,?,'computer','offline','/srv/zakura','now','now')`, node, node, node).Error; err != nil {
+		if err := d.Gorm.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,storage_root,created_at,updated_at) VALUES(?,'tenant',?,?,'server','offline','/srv/zakura','now','now')`, node, node, node).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -93,8 +93,7 @@ func (h *handler) remoteAgentComputerExec(ctx context.Context, exec *resolvedExe
 	if err := h.authorizeContextLocalNode(ctx, exec.computer.TenantID, exec.nodeID); err != nil {
 		return nil, err
 	}
-	var owned int
-	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM runtime_nodes WHERE id=? AND tenant_id=? AND is_shared=FALSE AND kind<>'local'`), exec.nodeID, exec.computer.TenantID).Scan(&owned); err != nil {
+	if !h.directRuntimeCurrent(ctx, exec) {
 		return nil, errors.New("runtime node is unavailable for host computer execution")
 	}
 	session, err := h.hub.get(exec.nodeID)

@@ -84,11 +84,16 @@ function DevicePage({ node, reload }: { node: RuntimeNode; reload: () => Promise
         <SettingsRow label="版本">
           <span className="text-body text-muted-foreground tabular-nums">{node.agentVersion || "未知"}</span>
         </SettingsRow>
+        {node.kind === "computer" && online && node.hostInfo?.platform === "darwin" && (
+          <SettingsRow label="Mac 桌面控制" description={node.capabilities.hostDesktop === true ? "直连会共享主屏幕，并允许操作键鼠。可在 Mac 的隐私与安全性中撤销授权。" : "文件和终端可独立使用。桌面控制需要本机同意、屏幕录制和辅助功能权限。"}>
+            <span className="text-body text-muted-foreground">{node.capabilities.hostDesktop === true ? "已授权" : "未开启"}</span>
+          </SettingsRow>
+        )}
       </SettingsSection>
 
       {showUpdates && (
         <SettingsSection title="更新">
-          {updates.error && !updates.checks ? (
+          {node.kind === "server" && updates.error && !updates.checks ? (
             <SettingsRow label="更新">
               <RunnerError error={updates.error} retry={updates.reload} />
             </SettingsRow>

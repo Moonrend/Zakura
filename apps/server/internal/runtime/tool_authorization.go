@@ -144,6 +144,10 @@ func (h *handler) authorizeToolComputer(ctx context.Context, tenant, space, sess
 	case "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back", "browser_screenshot":
 		capability = computers.Browser
 	}
+	if capability == computers.Desktop && h.hostDisplayAvailable(ctx, c) {
+		_, err := c.Scope(session)
+		return err
+	}
 	if !c.Has(capability) {
 		return fmt.Errorf("%s is not available on this computer", capability)
 	}

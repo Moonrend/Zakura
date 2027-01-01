@@ -6,8 +6,9 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipGroup } from "@/components/ui/tooltip";
 import { workspaceSocketUrl } from "@/lib/workspace-socket-url";
+import { connectHostDesktop } from "@/lib/host-desktop";
 
-type Ticket = { url: string; ticket: string; vncPassword?: string };
+type Ticket = { url: string; ticket: string; vncPassword?: string; hostDesktop?: boolean };
 
 export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = false, idleMessage = "工作区未运行", describeError }: {
   agentId?: string;
@@ -27,7 +28,7 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = 
     ? `/api/spaces/${encodeURIComponent(spaceId)}/desktop-ticket`
     : agentId ? `/api/agents/${encodeURIComponent(agentId)}/desktop-ticket` : "");
   const hostRef = useRef<HTMLDivElement>(null);
-  const rfbRef = useRef<{ disconnect: () => void; scaleViewport: boolean; resizeSession: boolean } | null>(null);
+  const rfbRef = useRef<{ disconnect: () => void } | null>(null);
   const [state, setState] = useState<"idle" | "connecting" | "connected" | "error">("idle");
   const [attempt, setAttempt] = useState(0);
   const [message, setMessage] = useState("等待连接");
@@ -70,13 +71,30 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = 
       } else setMessage(`${reason}；请查看工作区启动日志后重新连接。`);
     };
     let connectTimer = setTimeout(() => failed("桌面准备超时"), 50_000);
-    void Promise.all([
-      import("@novnc/novnc"),
-      api<Ticket>(path, { method: "POST", signal: controller.signal }),
-    ]).then(([{ default: RFB }, ticket]) => {
+    void api<Ticket>(path, { method: "POST", signal: controller.signal }).then(async (ticket) => {
       if (disposed || retryScheduled || !hostRef.current) return;
       clearTimeout(connectTimer);
       setMessage("正在连接桌面…");
+      if (ticket.hostDesktop) {
+        connectTimer = setTimeout(() => failed("直连电脑未返回画面"), 15_000);
+        rfb = connectHostDesktop(hostRef.current, workspaceSocketUrl(ticket.url, window.location.href), () => {
+          clearTimeout(connectTimer);
+          retries.current = 0;
+          setState("connected");
+          setMessage("正在控制直连电脑的主屏幕");
+        }, () => {
+          if (disposed || retryScheduled) return;
+          clearTimeout(connectTimer);
+          setState(manualDisconnect.current ? "idle" : "error");
+          setMessage(manualDisconnect.current ? "已断开直连桌面" : "直连已断开，请检查电脑在线状态和桌面授权。");
+        });
+        rfbRef.current = rfb;
+        return;
+      }
+      connectTimer = setTimeout(() => failed("桌面组件加载超时"), 15_000);
+      const { default: RFB } = await import("@novnc/novnc");
+      if (disposed || retryScheduled || !hostRef.current) return;
+      clearTimeout(connectTimer);
       const connection = new RFB(
         hostRef.current,
         workspaceSocketUrl(ticket.url, window.location.href),

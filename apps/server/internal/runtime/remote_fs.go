@@ -61,6 +61,9 @@ func (h *handler) remoteWorkspace(ctx context.Context, tenant, agent string) (*r
 		if !exec.computer.Has(computers.Files) || strings.TrimSpace(exec.hostRoot) == "" {
 			return nil, true, errors.New("files are not available on this computer")
 		}
+		if exec.computer.Provider == computers.RemoteAgent && (tenant != exec.computer.TenantID || !h.directRuntimeCurrent(ctx, exec)) {
+			return nil, true, errors.New("直连电脑的文件不可用")
+		}
 		runner, err := h.hub.get(exec.nodeID)
 		if err != nil {
 			return nil, true, err

@@ -12,10 +12,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/computers"
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
+	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -150,16 +152,18 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	var lastExec map[string]any
 	var lastPTYStart map[string]any
 	var ptyClosedWithOwner string
+	var clicked atomic.Bool
 
 	h := builtinToolHarness(t, d, "rnr_remote_agent", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
 			return map[string]any{
 				"version":     "test",
-				"kind":        "server",
+				"kind":        "computer",
 				"streamOwner": "owner-remote-1",
 				"storageRoot": "/srv/zakura",
 				"capabilities": map[string]any{
+					"hostDesktop":         true,
 					"host":                true,
 					"docker":              false,
 					"pty":                 true,
@@ -193,7 +197,7 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 			mu.Lock()
 			files[root+"::"+rel] = content
 			mu.Unlock()
-			return map[string]any{"ok": true, "path": rel, "revision": "rev1"}, nil
+			return map[string]any{"ok": true, "path": rel, "revision": "rev1", "mode": params["mode"], "atomic": params["atomic"]}, nil
 		case "host.fs.read":
 			root, _ := params["root"].(string)
 			rel, _ := params["path"].(string)
@@ -204,6 +208,17 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 				return nil, fmt.Errorf("not found")
 			}
 			return map[string]any{"path": rel, "content": content, "base64": base64.StdEncoding.EncodeToString([]byte(content)), "size": len(content)}, nil
+		case "host.desktop":
+			switch params["action"] {
+			case "frame":
+				return []byte("test-frame"), nil
+			case "computer_click":
+				clicked.Store(params["x"] == float64(14) && params["y"] == float64(25))
+				return map[string]bool{"ok": true}, nil
+			case "desktop_info":
+				return map[string]string{"display": "macOS"}, nil
+			}
+			return nil, fmt.Errorf("unexpected desktop action")
 		case "host.exec":
 			mu.Lock()
 			lastExec = params
@@ -226,8 +241,7 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 		}
 	})
 
-	// Make node kind='server' without Docker to reproduce hk1's standalone mac/sjy nodes.
-	if _, err := d.DB.Exec(`UPDATE runtime_nodes SET kind='server' WHERE id='node'`); err != nil {
+	if _, err := d.DB.Exec(`UPDATE runtime_nodes SET kind='computer' WHERE id='node'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,7 +256,7 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 		return w
 	}
 
-	// 1. Create remote_agent computer card on Docker-less kind='server' node.
+	// 1. Attach a direct computer without Docker.
 	w := call(http.MethodPost, "/spaces/"+space.ID+"/computers", `{"name":"Mac Host","provider":"remote_agent","runtimeNodeId":"node"}`)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create remote_agent computer failed: %d %s", w.Code, w.Body.String())
@@ -264,6 +278,10 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	if reserved.State != computers.PendingApproval {
 		t.Fatalf("expected pending_approval, got %+v", reserved)
 	}
+	attached, err := h.computerStore().Get(ctx, "tenant", space.ID, comp.ID)
+	if err != nil || h.hostDisplayAvailable(ctx, attached) {
+		t.Fatal("desktop must wait for approval in this space", err)
+	}
 
 	// 3. First approve hits simulated transient RPC failure -> 409 Unknown; Reconcile recovers to Ready!
 	approveBody := fmt.Sprintf(`{"incarnation":%q,"createOperationId":%q,"confirm":true}`, reserved.Incarnation, reserved.CreateOperationID)
@@ -283,12 +301,33 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	if ready.State != computers.Ready || !ready.ExecutionAvailable {
 		t.Fatalf("expected ready runtime with execution available, got %+v", ready)
 	}
+	attached, err = h.computerStore().Get(ctx, "tenant", space.ID, comp.ID)
+	if err != nil || !h.hostDisplayAvailable(ctx, attached) {
+		t.Fatal("approved desktop missing", err)
+	}
 
 	// 4. Resolve execution target for a chat run pinned to this remote_agent computer.
 	if _, err := d.DB.Exec(`INSERT INTO run_computer_targets(run_id,tenant_id,space_id,computer_id) VALUES('run-1','tenant',?,?)`, space.ID, comp.ID); err != nil {
 		t.Fatal(err)
 	}
 	runCtx := context.WithValue(ctx, computerRunKey{}, "run-1")
+	if err := h.authorizeToolComputer(runCtx, "tenant", space.ID, session.ID, "computer_screenshot", nil); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := h.runListComputers(runCtx, "tenant", agent.ID, session.ID)
+	var listed struct{ Computers []computers.Computer }
+	if err != nil || json.Unmarshal(catalog, &listed) != nil {
+		t.Fatal("cannot list computers", err)
+	}
+	var offered bool
+	for _, item := range listed.Computers {
+		if item.ID == comp.ID {
+			offered = item.Has(computers.Desktop)
+		}
+	}
+	if !offered {
+		t.Fatal("direct desktop missing from live computer catalog")
+	}
 	execTarget, err := h.resolveExecutionGuard(runCtx, "tenant", agent.ID, session.ID, nil)
 	if err != nil {
 		t.Fatalf("resolveExecutionGuard failed: %v", err)
@@ -351,5 +390,109 @@ func TestRemoteAgentComputerLifecycleExecFilesAndPTY(t *testing.T) {
 	mu.Unlock()
 	if gotPTYWD != wantRoot || gotClosedOwner != "owner-remote-1" {
 		t.Fatalf("unexpected PTY lifecycle: wd=%v closedOwner=%q", gotPTYWD, gotClosedOwner)
+	}
+	if out, err := h.runBuiltinToolDesktop(pinnedCtx, "tenant", agent.ID, "desktop_info", nil); err != nil || !strings.Contains(string(out), "macOS") {
+		t.Fatalf("direct desktop tool: %s %v", out, err)
+	}
+	shot, err := h.runBuiltinToolDesktop(pinnedCtx, "tenant", agent.ID, "computer_screenshot", nil)
+	var saved struct {
+		Path string
+		Size int
+	}
+	if err != nil || json.Unmarshal(shot, &saved) != nil || !strings.HasPrefix(saved.Path, "/.zakura/screenshots/") || saved.Size != len("test-frame") {
+		t.Fatalf("direct screenshot: %s %v", shot, err)
+	}
+	mu.Lock()
+	content := files[wantRoot+"::"+saved.Path]
+	mu.Unlock()
+	if content != "test-frame" {
+		t.Fatal("screenshot not written in approved host workspace")
+	}
+	owner = acpLoginPrincipal()
+	base := "/spaces/" + space.ID + "/computers/" + comp.ID
+	w = call("POST", base+"/desktop-ticket", `{}`)
+	var issued struct {
+		Ticket      string
+		HostDesktop bool
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &issued) != nil || !issued.HostDesktop {
+		t.Fatalf("desktop issue: %d %s", w.Code, w.Body)
+	}
+	if _, err := h.verifyComputerTicket(ctx, issued.Ticket, space.ID, comp.ID); err == nil {
+		t.Fatal("desktop credential accepted for terminal")
+	}
+	desktopTicket, err := h.verifyComputerChannel(ctx, issued.Ticket, space.ID, comp.ID, "desktop")
+	if err != nil || h.renewComputerTerminal(ctx, desktopTicket) != nil {
+		t.Fatal("could not renew approved desktop", err)
+	}
+	activePTY, err := h.startComputerPTY(ctx, ptyExec, 100, 30, func(string, []byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer activePTY.close()
+	if activePTY.write([]byte("a")) != nil || activePTY.resize(90, 25) != nil {
+		t.Fatal("approved terminal rejected input")
+	}
+	router.Get("/spaces/{id}/computers/{cid}/desktop-proxy", h.computerDesktopProxy)
+	proxy := httptest.NewServer(router)
+	defer proxy.Close()
+	wsCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	u := "ws" + strings.TrimPrefix(proxy.URL, "http") + base + "/desktop-proxy?token=" + issued.Ticket
+	ws, _, err := websocket.Dial(wsCtx, u, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	for _, input := range []string{`{"action":"computer_click","x":14,"y":25}`, `{"action":"frame"}`} {
+		if err := ws.Write(wsCtx, websocket.MessageText, []byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	typ, frame, err := ws.Read(wsCtx)
+	if err != nil || typ != websocket.MessageBinary || string(frame) != "test-frame" || !clicked.Load() {
+		t.Fatalf("host desktop input/frame: %v %q", err, frame)
+	}
+	if _, resp, err := websocket.Dial(wsCtx, u, nil); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatal("ticket reused")
+	}
+	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET is_shared=TRUE WHERE id='node'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if h.hostDisplayAvailable(ctx, execTarget.computer) {
+		t.Fatal("shared host offered desktop")
+	}
+	if activePTY.write([]byte("b")) == nil || activePTY.resize(120, 40) == nil || h.renewComputerTerminal(ctx, desktopTicket) == nil {
+		t.Fatal("open terminal or desktop retained access to a shared host")
+	}
+	if w := call("POST", base+"/terminal-ticket", `{}`); w.Code != http.StatusConflict {
+		t.Fatalf("shared host terminal ticket: %d", w.Code)
+	}
+	if _, _, err := h.remoteWorkspace(pinnedCtx, "tenant", agent.ID); err == nil {
+		t.Fatal("shared host still offered files")
+	}
+	if err := h.authorizeToolComputer(runCtx, "tenant", space.ID, session.ID, "computer_screenshot", nil); err == nil {
+		t.Fatal("desktop access survived sharing")
+	}
+	if err := ws.Write(wsCtx, websocket.MessageText, []byte(`{"action":"frame"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ws.Read(wsCtx); err == nil || wsCtx.Err() != nil {
+		t.Fatalf("open desktop did not disconnect after sharing: %v", err)
+	}
+	if err := d.Gorm.Exec(`UPDATE runtime_nodes SET is_shared=FALSE WHERE id='node'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Gorm.Exec(`UPDATE computer_runtimes SET root_path='/replacement' WHERE id=?`, reserved.RuntimeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if h.directRuntimeCurrent(ctx, execTarget) || h.renewComputerTerminal(ctx, desktopTicket) == nil || activePTY.write([]byte("c")) == nil {
+		t.Fatal("old execution followed a changed host directory")
+	}
+	if err := d.Gorm.Exec(`UPDATE computer_runtimes SET state='disconnected',root_path=? WHERE id=?`, wantRoot, reserved.RuntimeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if h.hostDisplayAvailable(ctx, attached) || h.directRuntimeCurrent(ctx, execTarget) {
+		t.Fatal("disconnected runtime retained desktop access through a live node")
 	}
 }

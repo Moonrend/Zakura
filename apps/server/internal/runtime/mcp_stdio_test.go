@@ -228,7 +228,7 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 	runnerToken := "rnr_stdio-runner-token"
 	hash := sha256.Sum256([]byte(runnerToken))
 	now := d.Clock()
-	_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','computer','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now)
+	_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES('node','tenant','Runner','runner','server','offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, hex.EncodeToString(hash[:]), now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestImportStdioProvisionsNativeBridgeOnRunner(t *testing.T) {
 			var result any
 			switch frame.Method {
 			case "sys.info":
-				result = map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"docker": true}, "hostInfo": map[string]any{"primaryIp": bridgeURL.Hostname(), "hostname": "runner.local", "platform": "linux"}}
+				result = map[string]any{"version": "test", "kind": "server", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"docker": true}, "hostInfo": map[string]any{"primaryIp": bridgeURL.Hostname(), "hostname": "runner.local", "platform": "linux"}}
 			case "docker.pull":
 				result = map[string]any{"ok": true}
 			case "host.fs.mkdir":

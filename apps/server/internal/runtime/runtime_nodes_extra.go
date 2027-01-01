@@ -379,6 +379,7 @@ func (h *handler) runnerInstallPackage(node map[string]any, token string, tailsc
 	base := control + "/api/runtime-nodes/" + url.PathEscape(id)
 	shURL, psURL := base+"/install.sh"+query, base+"/install.ps1?kind="+kind
 	pkg["nodeId"], pkg["installToken"] = id, token
+	pkg["kind"], pkg["controlUrl"], pkg["runnerUrl"] = kind, control, server
 	if tail, ok := strings.CutPrefix(token, "ins_"); ok {
 		seconds, _, _ := strings.Cut(tail, "_")
 		pkg["installExpires"], _ = strconv.ParseInt(seconds, 10, 64)
@@ -503,6 +504,7 @@ func runnerShellInstaller(control, server, id, kind, prelude string) string {
 	return "#!/bin/sh\nset +x\nset -eu\nexport ZAKURA_AGENT_SERVER=" + shellQuote(server) +
 		"\nZAKURA_INSTALL_NODE=" + shellQuote(id) + "\nZAKURA_INSTALL_CONTROL=" + shellQuote(control) +
 		"\nZAKURA_INSTALL_INSTANCE=" + shellQuote(install.Instance(control)) +
+		"\nZAKURA_NODE_INSTANCE=" + shellQuote(install.NodeInstance(control, id, kind)) +
 		"\nexport ZAKURA_AGENT_DOWNLOAD_BASE=" + shellQuote(control+"/api/runtime-nodes/agent-binaries") +
 		"\nexport ZAKURA_AGENT_KIND=" + shellQuote(kind) + "\n" + strings.Replace(install.Shell, "# ZAKURA_AGENT_MESH_SETUP", prelude, 1)
 }
@@ -565,6 +567,30 @@ func (h *handler) getRuntimeNodeMap(r *http.Request) (map[string]any, error) {
 	return node, nil
 }
 
+// This public entry file contains no credentials, node metadata or mesh keys.
+// It only downloads the authenticated installer from the configured HTTPS origin.
+func (h *handler) runtimeAgentSetup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	control, _, ok := h.runnerInstallURLs()
+	id := chi.URLParam(r, "id")
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if !ok || r.TLS == nil || err != nil || len(id) == 0 || len(id) > 128 || strings.Trim(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" ||
+		len(q["kind"]) != 1 || q.Get("kind") != installKind(q.Get("kind")) ||
+		len(q) != 1 && !(len(q) == 2 && len(q["tailscale"]) == 1 && q.Get("tailscale") == "1") {
+		http.Error(w, "Invalid installer URL", http.StatusBadRequest)
+		return
+	}
+	base := control + "/api/runtime-nodes/" + id
+	if strings.HasSuffix(r.URL.Path, "/setup.ps1") {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, strings.Replace(install.SetupPowerShell, "__INSTALL_URL__", "'"+strings.ReplaceAll(base+"/install.ps1?"+q.Encode(), "'", "''")+"'", 1))
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	_, _ = io.WriteString(w, strings.NewReplacer("__INSTALL_URL__", shellQuote(base+"/install.sh?"+q.Encode()), "__KIND__", shellQuote(q.Get("kind"))).Replace(install.SetupShell))
+}
+
 func (h *handler) runnerInstallerRequest(w http.ResponseWriter, r *http.Request) (control, server, kind, proof string, ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -617,6 +643,7 @@ func (h *handler) runtimeInstallPS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprintf(w, "$InstallInstance = '%s'\n", install.Instance(control))
+	fmt.Fprintf(w, "$NodeInstance = '%s'\n", install.NodeInstance(control, chi.URLParam(r, "id"), kind))
 	fmt.Fprintf(w, "$LegacyProof = '%s'\n", proof)
 	fmt.Fprintf(w, "$InstallNode = '%s'\n$InstallControl = '%s'\n", strings.ReplaceAll(chi.URLParam(r, "id"), "'", "''"), strings.ReplaceAll(control, "'", "''"))
 	fmt.Fprintf(w, "$env:ZAKURA_AGENT_SERVER = '%s'\n$env:ZAKURA_AGENT_DOWNLOAD_BASE = '%s/api/runtime-nodes/agent-binaries'\n$env:ZAKURA_AGENT_KIND = '%s'\n", strings.ReplaceAll(server, "'", "''"), strings.ReplaceAll(control, "'", "''"), kind)
@@ -808,6 +835,15 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
+	var servers int64
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND tenant_id=? AND kind='server'", chi.URLParam(r, "id"), principal(r).TenantID).Count(&servers).Error; err != nil {
+		statusErr(w, err)
+		return
+	}
+	if servers != 1 {
+		httpx.Error(w, http.StatusBadRequest, "只有 Docker 服务器支持工作区镜像更新")
+		return
+	}
 	var body struct {
 		Image           string `json:"image"`
 		RecreateRunning *bool  `json:"recreateRunning"`
@@ -854,7 +890,7 @@ func (h *handler) runtimeImageUpdates(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	nodeID := chi.URLParam(r, "id")
 	var nodeCount int64
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE)", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id=? AND (tenant_id=? OR is_shared=TRUE) AND kind='server'", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
 		statusErr(w, err)
 		return
 	}

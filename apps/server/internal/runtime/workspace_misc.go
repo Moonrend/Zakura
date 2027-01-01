@@ -450,7 +450,7 @@ func (h *handler) createWorkspaceMigration(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var targetExists int64
-	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = true)", b.TargetRuntimeNodeID, p.TenantID).Count(&targetExists).Error; e != nil || targetExists == 0 {
+	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = true) AND kind='server'", b.TargetRuntimeNodeID, p.TenantID).Count(&targetExists).Error; e != nil || targetExists == 0 {
 		statusErr(w, ErrNotFound)
 		return
 	}
@@ -568,7 +568,7 @@ func (h *handler) createInstanceMigration(w http.ResponseWriter, r *http.Request
 		}
 	}
 	var targetCount int64
-	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = TRUE) AND kind IN ('server','computer')", request.TargetRuntimeNodeID, p.TenantID).Count(&targetCount).Error; e != nil || targetCount == 0 {
+	if e = h.deps.Gorm.WithContext(r.Context()).Model(&models.RuntimeNode{}).Where("id = ? AND (tenant_id = ? OR is_shared = TRUE) AND kind='server'", request.TargetRuntimeNodeID, p.TenantID).Count(&targetCount).Error; e != nil || targetCount == 0 {
 		statusErr(w, ErrNotFound)
 		return
 	}

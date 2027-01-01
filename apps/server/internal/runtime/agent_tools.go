@@ -528,12 +528,12 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 				"applied": map[string]any{"type": "boolean", "description": "True when the patch applied cleanly."},
 				"stdout":  map[string]any{"type": "string", "description": "Patch command standard output."},
 			}, "applied", "stdout"), "patch"),
-			directBuiltinWithOutput("computer_screenshot", "Take a screenshot of the whole workspace desktop (all windows). Saved as PNG under /workspace/.zakura/screenshots; MCP clients also receive it as an image (JPEG, at most 1280px wide). For web pages prefer browser_snapshot or browser_screenshot.", map[string]any{}, objectOutputSchema(map[string]any{
-				"path":  map[string]any{"type": "string", "description": "Workspace file path where the PNG screenshot was saved."},
-				"size":  map[string]any{"type": "integer", "minimum": 0, "description": "PNG file size in bytes."},
+			directBuiltinWithOutput("computer_screenshot", "Capture the selected desktop. Direct Mac access captures the actual main display as JPEG. Container desktops save PNG under /workspace/.zakura/screenshots. MCP clients also receive a JPEG up to 1280px wide.", map[string]any{}, objectOutputSchema(map[string]any{
+				"path":  map[string]any{"type": "string", "description": "Workspace path of the screenshot."},
+				"size":  map[string]any{"type": "integer", "minimum": 0, "description": "Screenshot file size in bytes."},
 				"image": toolImageOutputSchema(),
 			}, "path", "size")),
-			directBuiltinWithOutput("computer_click", "Click on the workspace desktop at pixel coordinates.", map[string]any{
+			directBuiltinWithOutput("computer_click", "Click on the selected desktop using coordinates from its screenshot.", map[string]any{
 				"x":          map[string]any{"type": "integer", "description": "Pixel x coordinate."},
 				"y":          map[string]any{"type": "integer", "description": "Pixel y coordinate."},
 				"button":     map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "default": "left", "description": "Mouse button. Default \"left\"."},
@@ -544,24 +544,24 @@ func builtinToolDefinitions(agent Agent, workspace, hasSearchableMCP bool, platf
 				"x":  map[string]any{"type": "integer", "description": "Clicked pixel x coordinate."},
 				"y":  map[string]any{"type": "integer", "description": "Clicked pixel y coordinate."},
 			}, "ok", "x", "y"), "x", "y"),
-			directBuiltinWithOutput("computer_type", "Type text into the focused window on the workspace desktop.", map[string]any{
+			directBuiltinWithOutput("computer_type", "Type text into the focused window on the selected desktop.", map[string]any{
 				"text":     map[string]any{"type": "string", "description": "Text to type."},
 				"delay_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 200, "default": 25, "description": "Delay between keystrokes in ms (0–200). Default 25."},
 			}, objectOutputSchema(map[string]any{
 				"ok":    map[string]any{"type": "boolean", "description": "True when typing succeeded."},
 				"typed": map[string]any{"type": "integer", "minimum": 0, "description": "Byte length of text typed."},
 			}, "ok", "typed"), "text"),
-			directBuiltinWithOutput("computer_key", "Press an X11 key or key combination (e.g. Return, Escape, Tab, BackSpace, ctrl+c) on the workspace desktop.", map[string]any{
-				"key": map[string]any{"type": "string", "minLength": 1, "description": "X11 key name or '+' combination using letters and digits (e.g. Return, Escape, Tab, BackSpace, space, ctrl+c, alt+F4)."},
+			directBuiltinWithOutput("computer_key", "Press a key or shortcut on the selected desktop. Use cmd for Command on a direct Mac.", map[string]any{
+				"key": map[string]any{"type": "string", "minLength": 1, "description": "Key name or '+' combination (e.g. Return, Escape, Tab, BackSpace, space, ctrl+c, cmd+c)."},
 			}, objectOutputSchema(map[string]any{
 				"ok":  map[string]any{"type": "boolean", "description": "True when the key event succeeded."},
 				"key": map[string]any{"type": "string", "description": "Key or key combination sent."},
 			}, "ok", "key"), "key"),
-			directBuiltinWithOutput("desktop_info", "Inspect the workspace desktop: screen geometry, focused window and uptime.", map[string]any{}, objectOutputSchema(map[string]any{
+			directBuiltinWithOutput("desktop_info", "Inspect the selected desktop geometry and, when available, focused window and uptime.", map[string]any{}, objectOutputSchema(map[string]any{
 				"geometry":      map[string]any{"type": []string{"string", "null"}, "description": "Screen width and height in pixels (e.g. \"1280 720\"), or null."},
 				"focusedWindow": map[string]any{"type": []string{"string", "null"}, "description": "Focused X11 window title, or null."},
 				"uptime":        map[string]any{"type": []string{"string", "null"}, "description": "System uptime text, or null."},
-				"display":       map[string]any{"type": "string", "description": "X11 display identifier (e.g. \":99\")."},
+				"display":       map[string]any{"type": "string", "description": "Display identifier (macOS or an X11 display)."},
 			}, "geometry", "focusedWindow", "uptime", "display")),
 			directBuiltinWithOutput("browser_open", "Open a URL in the workspace browser. Returns the page URL, title, visible text and its clickable/typeable elements with refs (same as browser_snapshot).", map[string]any{
 				"url": map[string]any{"type": "string", "minLength": 1, "description": "http:// or https:// URL to open."},

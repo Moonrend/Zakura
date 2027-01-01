@@ -210,7 +210,13 @@ func TestComputerManagementAcceptsComputerNode(t *testing.T) {
 		router.ServeHTTP(w, req)
 		return w
 	}
-	if w := call(`{"name":"Local","provider":"temporary","runtimeNodeId":"cnode","config":{}}`); w.Code != 201 {
+	if w := call(`{"name":"Local","provider":"temporary","runtimeNodeId":"cnode","config":{}}`); w.Code != 400 {
+		t.Fatalf("direct computer accepted as container host: %d %s", w.Code, w.Body)
+	}
+	if w := call(`{"name":"Wrong","provider":"remote_agent","runtimeNodeId":"snode","config":{}}`); w.Code != 400 {
+		t.Fatalf("server accepted as direct computer: %d %s", w.Code, w.Body)
+	}
+	if w := call(`{"name":"Local","provider":"remote_agent","runtimeNodeId":"cnode","config":{}}`); w.Code != 201 {
 		t.Fatalf("computer node rejected: %d %s", w.Code, w.Body)
 	}
 	if w := call(`{"name":"Compose","provider":"temporary","runtimeNodeId":"snode","config":{}}`); w.Code != http.StatusCreated {

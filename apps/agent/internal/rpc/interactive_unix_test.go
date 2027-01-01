@@ -13,6 +13,66 @@ import (
 	"time"
 )
 
+func TestDirectHostFileCommandAndTerminal(t *testing.T) {
+	t.Setenv("ZAKURA_AGENT_DESKTOP", "0")
+	t.Setenv("ZAKURA_SANDBOX_ENABLED", "0")
+	t.Setenv("ZAKURA_DOCKER", filepath.Join(t.TempDir(), "no-docker"))
+	h := New("computer", t.TempDir())
+	defer h.CloseStreams()
+	root := filepath.Join(h.StorageRoot, "computers", "test-runtime", "workspace")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if msg := createReceiptRPCCall(t, h, "host.fs.write", map[string]string{"root": root, "path": "/probe", "content": "host-file"}); msg.Error != "" {
+		t.Fatal(msg.Error)
+	}
+	p := map[string]any{"executionMode": "host", "workingDir": root, "command": []string{"/bin/sh", "-c", "cat probe > result && cat result"}}
+	msg := createReceiptRPCCall(t, h, "host.exec", p)
+	var result struct {
+		ExecutionMode, Stdout string
+		Isolated              bool
+	}
+	if msg.Error != "" || json.Unmarshal(msg.Result, &result) != nil || result.Isolated || result.ExecutionMode != "host" || result.Stdout != "host-file" {
+		t.Fatalf("direct command: %+v", msg)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "result")); err != nil || string(data) != "host-file" {
+		t.Fatal("missing host-side result", err)
+	}
+	p["command"] = []string{"/bin/sh", "-c", "test -t 0 && cat result"}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan Msg, 10)
+	h.Dispatch(t.Context(), Msg{ID: "start", Method: "host.pty.start", Params: raw}, func(m Msg) { events <- m })
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	var output string
+	for {
+		select {
+		case m := <-events:
+			if m.Error != "" {
+				t.Fatal(m.Error)
+			}
+			if m.Chan == "stdout" {
+				part, err := base64.StdEncoding.DecodeString(m.Data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				output += string(part)
+			}
+			if m.Chan == "exit" {
+				if output != "host-file" {
+					t.Fatalf("host PTY output: %q", output)
+				}
+				return
+			}
+		case <-deadline.C:
+			t.Fatalf("host PTY timed out: %q", output)
+		}
+	}
+}
+
 func TestDockerStdioDefaultsNonTTYAndReportsExit(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "docker")
 	script := `#!/bin/sh
@@ -31,7 +91,7 @@ exit 7
 		t.Fatal(err)
 	}
 	t.Setenv("ZAKURA_DOCKER", bin)
-	h := New("computer", t.TempDir())
+	h := New("server", t.TempDir())
 	events := make(chan Msg, 20)
 	h.Dispatch(context.Background(), Msg{ID: "start", Method: "docker.exec.start", Params: json.RawMessage(`{"id":"login-container","command":["json-rpc"]}`)}, func(msg Msg) { events <- msg })
 	deadline := time.NewTimer(5 * time.Second)

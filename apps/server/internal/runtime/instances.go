@@ -1511,7 +1511,7 @@ func (h *handler) allocateContainer(w http.ResponseWriter, r *http.Request) {
 	nodeID := strings.TrimSpace(*b.RuntimeNodeID)
 	b.RuntimeNodeID = &nodeID
 	var nodeCount int64
-	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id = ? AND (tenant_id = ? OR is_shared = TRUE)", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
+	if err := h.deps.Gorm.WithContext(r.Context()).Table("runtime_nodes").Where("id = ? AND (tenant_id = ? OR is_shared = TRUE) AND kind='server'", nodeID, p.TenantID).Count(&nodeCount).Error; err != nil {
 		statusErr(w, err)
 		return
 	}

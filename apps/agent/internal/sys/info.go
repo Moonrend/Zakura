@@ -91,7 +91,10 @@ func VersionInfo() map[string]any {
 
 func Collect(kind, storageRoot string) InfoResult {
 	host, _ := os.Hostname()
-	d := docker.Probe()
+	var d docker.Ping
+	if kind == "server" {
+		d = docker.Probe()
+	}
 	hi := HostInfo{
 		Hostname:    host,
 		Platform:    runtime.GOOS,
@@ -112,10 +115,10 @@ func Collect(kind, storageRoot string) InfoResult {
 			"pty":                          true,
 			"privateAtomicFS":              true,
 			"boundedExecOutput":            true,
-			"boundedDockerExecInputOutput": true,
+			"boundedDockerExecInputOutput": kind == "server",
 			"filesystemNoFollowStat":       true,
 			"filesystemWorkspaceMigration": true,
-			"dockerCreateReceipts":         true,
+			"dockerCreateReceipts":         kind == "server",
 		},
 		HostInfo:    hi,
 		StorageRoot: storageRoot,

@@ -9,10 +9,25 @@ const workspace: ImageUpdateEntry = {
 };
 const agent: ImageUpdateEntry = { ...workspace, image: "custom:tag", kind: "runner", updateAvailable: true, runningStale: false };
 const check: ImageUpdateNode = {
-  nodeId: "one", nodeName: "电脑", nodeStatus: "online", nodeKind: "computer", access: "owned",
+  nodeId: "one", nodeName: "服务器", nodeStatus: "online", nodeKind: "server", access: "owned",
   hasRunningStale: true, hasUpdates: true, entries: [agent, workspace], error: null, checkedAt: 1,
 };
-const target: UpdateTarget = { id: "one", name: "电脑", status: "online", kind: "computer", shared: false, check };
+const target: UpdateTarget = { id: "one", name: "服务器", status: "online", kind: "server", shared: false, check };
+
+test("direct host updates only the binary even with stale workspace entries", async (t) => {
+  const direct = { ...target, kind: "computer" };
+  assert.deepEqual(updateActions(direct, true, true).map(a => a.kind), ["runner"]);
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+    calls.push(url);
+    return Response.json({ update: { id: "agent", phase: "completed" } });
+  });
+  const hooks = { progress: () => {}, checked: () => assert.fail("unexpected image probe") };
+  assert.equal(await updateDevice(direct, true, { ...hooks, confirm: async () => false }), null);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await updateDevice(direct, true, { ...hooks, confirm: async () => true }), { text: "代理更新完成" });
+  assert.deepEqual(calls, ["/api/runtime-nodes/one/update-runner"]);
+});
 
 test("single and batch device actions exclude read-only, disconnected and retired devices", () => {
   for (const manual of [false, true]) {

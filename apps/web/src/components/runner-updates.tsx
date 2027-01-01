@@ -24,6 +24,7 @@ export function canUpdateDevice(target: UpdateTarget, admin: boolean) {
 /** Plain status text for a device's updates, from the cached check. */
 export function updateStatusText(target: UpdateTarget, admin: boolean, loaded: boolean) {
   if (target.status !== "online") return "设备上线后可检查更新";
+  if (target.kind === "computer") return canUpdateDevice(target, admin) ? "更新代理时，直连会短暂中断。" : "设备代理由平台管理员更新。";
   if (!loaded) return "正在读取更新状态…";
   const summary = pendingSummary(target.check);
   if (summary) {
@@ -52,6 +53,7 @@ export function DeviceUpdateRow({ node, admin, check, loaded, replaceCheck }: {
   const [progress, setProgress] = useState("");
   const [outcome, setOutcome] = useState<UpdateOutcome | null>(null);
   const target = updateTarget(node, check);
+  const direct = target.kind === "computer";
   const actions = updateActions(target, admin);
   const canUpdate = canUpdateDevice(target, admin);
 
@@ -102,10 +104,10 @@ export function DeviceUpdateRow({ node, admin, check, loaded, replaceCheck }: {
       {canUpdate && !runnerNeedsReinstall(node) ? (
         <>
           <Button variant={actions.length ? "primary" : "secondary"} size="compact" loading={running}
-            disabled={!loaded} onClick={() => void update()}>
-            {outcome?.failed ? "重试" : actions.length ? "更新" : "检查更新"}
+            disabled={!direct && !loaded} onClick={() => void update()}>
+            {outcome?.failed ? "重试" : direct ? "更新代理" : actions.length ? "更新" : "检查更新"}
           </Button>
-          <DropdownMenu size="compact">
+          {!direct && <DropdownMenu size="compact">
             <Tooltip content="更多操作">
               <DropdownTrigger disabled={running} render={
                 <Button variant="ghost" size="icon-compact" aria-label="更多更新操作"><MoreHorizontal /></Button>
@@ -116,7 +118,7 @@ export function DeviceUpdateRow({ node, admin, check, loaded, replaceCheck }: {
                 <MenuItem key={action.key} index={index} label={action.label} onSelect={() => void manual(action)} />
               ))}
             </DropdownContent>
-          </DropdownMenu>
+          </DropdownMenu>}
         </>
       ) : null}
     </SettingsRow>

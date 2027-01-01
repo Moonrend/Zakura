@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
@@ -223,7 +224,8 @@ func (h *Handler) workspaceStream(ctx context.Context, b protocol.Binding, metho
 	return map[string]bool{"ok": err == nil}, err
 }
 
-func (h *Handler) rejectUnpinnedContainer(ctx context.Context, method string, raw json.RawMessage) error {
+func (h *Handler) checkContainerTarget(ctx context.Context, msg *Msg) error {
+	method, raw := msg.Method, msg.Params
 	switch method {
 	case "docker.start", "docker.stop", "docker.exec", "docker.exec.start", "docker.attach", "docker.exec.write", "docker.exec.resize", "docker.exec.close", "host.pty.write", "host.pty.resize", "host.pty.close":
 	default:
@@ -243,6 +245,22 @@ func (h *Handler) rejectUnpinnedContainer(ctx context.Context, method string, ra
 		}
 		if container.Labels["zakura.workspace-instance"] != "" {
 			return fmt.Errorf("workspace container requires a pinned workspace binding")
+		}
+		// Stream transports must use the same immutable ID we just checked,
+		// even if a logical name is reused before docker exec/attach starts.
+		if p.ID != container.DockerID {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return err
+			}
+			for key := range fields {
+				if strings.EqualFold(key, "id") {
+					delete(fields, key)
+				}
+			}
+			fields["id"], _ = json.Marshal(container.DockerID)
+			msg.Params, err = json.Marshal(fields)
+			return err
 		}
 	case "docker.exec.write", "docker.exec.resize", "docker.exec.close", "host.pty.write", "host.pty.resize", "host.pty.close":
 		h.mu.Lock()

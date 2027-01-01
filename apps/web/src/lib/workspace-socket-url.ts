@@ -3,7 +3,7 @@ import { isLoopback } from "./transport.mjs";
 
 // Ticket issuers may resolve an agent to its backing space or ACP profile.
 const agentProxy = /^\/api\/agents\/[^/]+\/(?:desktop-proxy|(?:sessions\/[^/]+\/acp\/)?terminal-proxy)$/;
-const spaceProxy = /^\/api\/spaces\/[^/]+\/(?:desktop-proxy|workspace-terminal-proxy|(?:computers|acp\/agents)\/[^/]+\/terminal-proxy)$/;
+const spaceProxy = /^\/api\/spaces\/[^/]+\/(?:desktop-proxy|workspace-terminal-proxy|computers\/[^/]+\/(?:desktop|terminal)-proxy|acp\/agents\/[^/]+\/terminal-proxy)$/;
 
 /** A ticket grants a single proxy path, never authority to choose the WebSocket host. */
 export function workspaceSocketUrl(url: string, currentUrl: string, apiBaseUrl?: string): string {

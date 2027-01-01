@@ -5,7 +5,7 @@ import { redirect, useSearchParams } from "next/navigation";
 import { useMe } from "@/components/me-context";
 import { RunnerInstall } from "@/components/runner-details";
 import {
-  RunnerError, runnerDescription, runnerStatus, useCachedImageUpdates, useCanManageRunners,
+  RunnerError, runnerAddresses, runnerDescription, runnerStatus, useCachedImageUpdates, useCanManageRunners,
   useRunnerEvents, useVisiblePolling,
 } from "@/components/runner-page";
 import { useUpdateAll } from "@/components/runner-updates";
@@ -40,7 +40,7 @@ function DeviceList() {
   const updates = useCachedImageUpdates();
   const updateAll = useUpdateAll({ nodes: rows ?? [], checks: updates.checks, admin: isPlatformAdmin === true, replaceCheck: updates.replace });
   const filtered = useFuzzySearch(rows ?? [], query, {
-    keys: [{ name: "name", weight: 3 }, "hostInfo.hostname", "hostInfo.primaryIp", "hostInfo.platform", "hostInfo.os", "hostInfo.arch"],
+    keys: [{ name: "name", weight: 3 }, "hostInfo.hostname", "hostInfo.primaryIp", "hostInfo.tailscale.ip", "endpoint", "hostInfo.platform", "hostInfo.os", "hostInfo.arch"],
   });
   const load = useCallback(async () => {
     try {
@@ -74,14 +74,15 @@ function DeviceList() {
             {!filtered.length ? (
               query
                 ? <EmptyState title="没有匹配的设备" />
-                : <EmptyState title="还没有设备" description="添加一台电脑或服务器，工作区会运行在上面。" action={add} />
+                : <EmptyState title="还没有设备" description="直连电脑可操作本机，Docker 服务器可运行容器工作区。" action={add} />
             ) : filtered.map((node) => {
               const run = updateAll.runs[node.id];
               const pending = pendingEntries(updates.checks?.get(node.id)).length > 0;
               const failed = run?.failed && !run.running;
+              const description = [runnerDescription(node), runnerAddresses(node)[0]].filter(Boolean).join(" · ");
               return (
                 <ListRow key={node.id} href={`/dashboard/runners/${encodeURIComponent(node.id)}`} title={node.name}
-                  description={failed ? <span title={run.text}>{run.text}</span> : runnerDescription(node) || undefined}
+                  description={failed ? <span title={run.text}>{run.text}</span> : description || undefined}
                   meta={<>
                     {run?.text && !failed ? <span>{run.text}</span> : null}
                     {failed ? <span className="text-destructive">更新失败</span> : null}
@@ -157,8 +158,11 @@ function AddDevice({ rows, reload, close }: {
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-4">
           <p role="status" className={cn("text-body", connected ? "text-foreground" : "text-muted-foreground")}>
-            {connected ? "已连接" : "等待连接…"}
+            {connected && current ? ["已连接", ...runnerAddresses(current)].join(" · ") : "等待连接…"}
           </p>
+          {connected && <p className="text-caption text-muted-foreground">{kind === "computer"
+            ? "在空间的电脑列表中添加「直连电脑」，选择这台设备并批准使用。"
+            : "可在空间的服务器设置中选择这台 Docker 服务器。"}</p>}
           {!connected && (
             <RunnerInstall node={created.node} mesh={tailscale} initial={created.install && !current?.lastSeenAt ? {
               node: created.node, install: created.install, installTailscale: created.installTailscale ?? null,
@@ -176,7 +180,7 @@ function AddDevice({ rows, reload, close }: {
     <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <DialogHeader>
         <DialogTitle className="pr-7">添加设备</DialogTitle>
-        <DialogDescription>工作区会运行在这台设备上。添加后按提示在设备上运行安装命令。</DialogDescription>
+        <DialogDescription>{kind === "computer" ? "直连后可在这台电脑上执行命令、读写文件。Mac 授权后还可查看主屏幕和操作键鼠。只向信任的空间开放。" : "服务器使用 Docker 运行隔离工作区，可在同一台机器上安装多个节点。"}</DialogDescription>
       </DialogHeader>
       <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
         <Field>

@@ -170,8 +170,8 @@ func TestSessionComputerOnDeletedNode(t *testing.T) {
 	}
 }
 
-// Only the Space server computer has a display. Every attached provider is
-// answered with computer_no_display instead of a ticket.
+// Attached providers have no static display grant. An offline direct host
+// cannot offer a desktop ticket even if it previously shared its screen.
 func TestComputerDesktopTicketPerProvider(t *testing.T) {
 	rig := newAccessRig(t)
 	for _, provider := range []computers.Provider{computers.Temporary, computers.E2B, computers.Railway, computers.SSH, computers.RemoteAgent} {

@@ -282,6 +282,10 @@ func (h *handler) mcpBuiltinComputer(ctx context.Context, tenant, space, name st
 	if isBrowserTool(name) {
 		capability = computers.Browser
 	}
+	if capability == computers.Desktop && h.hostDisplayAvailable(ctx, c) {
+		// This grant lasts only for this resolution. The Runner rechecks TCC.
+		c.Capabilities = append(c.Capabilities, computers.Desktop)
+	}
 	if !c.Has(capability) {
 		return nil, fmt.Errorf("%s is not available on this computer", capability)
 	}
@@ -290,7 +294,7 @@ func (h *handler) mcpBuiltinComputer(ctx context.Context, tenant, space, name st
 		// the workspace disk the container mounts, not the legacy Space root.
 		return h.resolveWorkspaceExecution(ctx, c, "")
 	}
-	if capability == computers.Desktop || capability == computers.Browser {
+	if capability == computers.Desktop && c.Provider != computers.RemoteAgent || capability == computers.Browser {
 		return nil, errors.New("this tool requires the Space workspace")
 	}
 	scope, err := c.Scope("")

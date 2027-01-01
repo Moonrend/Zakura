@@ -139,8 +139,8 @@ func (h *handler) updateComputer(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 403, "shared platform nodes only support container-isolated computers")
 			return
 		}
-		if c.Provider == computers.Temporary && kind != "server" && kind != "computer" {
-			httpx.Error(w, 400, "a server or computer node is required")
+		if c.Provider == computers.Temporary && kind != "server" || c.Provider == computers.RemoteAgent && kind != "computer" {
+			httpx.Error(w, 400, "直连电脑需要专属电脑节点，临时容器需要 Docker 服务器")
 			return
 		}
 		routeChanged = true

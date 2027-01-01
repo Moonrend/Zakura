@@ -378,7 +378,7 @@ export function StepComputerSetup({
     try {
       const res = await createRuntimeNode({
         name: trimmed,
-        kind: "computer",
+        kind: "server",
       });
       if (!res.install) {
         throw new Error("未能生成节点安装脚本，请前往运行节点页面查看");

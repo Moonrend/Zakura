@@ -76,6 +76,7 @@ func TestRefreshWorkspaceImageAuthorizesBeforeNodeSideEffects(t *testing.T) {
 		status int
 	}{
 		{name: "member cannot refresh owned node", actor: httpx.Principal{TenantID: "tenant-a", Role: "member"}, nodeID: "owned", status: http.StatusForbidden},
+		{name: "direct computer rejects image refresh", actor: httpx.Principal{TenantID: "tenant-a", Role: "owner", IsPlatformAdmin: true}, nodeID: "owned", status: http.StatusBadRequest},
 		{name: "admin cannot refresh foreign shared node", actor: httpx.Principal{TenantID: "tenant-a", Role: "owner", IsPlatformAdmin: true}, nodeID: "foreign-shared", status: http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -31,15 +31,26 @@ func main() {
 	bootstrapDir := flag.String("bootstrap", env("ZAKURA_NODE_BOOTSTRAP_DIR", ""), "Compose 安装凭证目录")
 	healthcheck := flag.Bool("healthcheck", false, "检查控制面连接、Docker 与数据卷")
 	check := flag.String("check-device", "", "验证已安装设备的目标与身份")
+	plan := flag.String("install-plan", "", "列出本次服务标识和可替换的直连服务")
 	legacy := flag.String("match-legacy", "", "核对旧服务的设备凭据")
 	prepare := flag.String("prepare-device", "", "初始化设备身份目录（授权只从标准输入读取）")
 	nodeID := flag.String("node-id", "", "目标设备 ID")
 	control := flag.String("control", "", "公开安装地址")
 	flag.Parse()
-	if *prepare != "" || *check != "" || *legacy != "" {
+	if *prepare != "" || *check != "" || *legacy != "" || *plan != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		t := device.Target{Control: *control, Server: *server, ID: *nodeID, Kind: *kind}
+		if *plan != "" {
+			names, err := device.InstallPlan(ctx, *plan, t)
+			if err != nil {
+				log.Fatal(err)
+			}
+			for _, name := range names {
+				fmt.Println(name)
+			}
+			return
+		}
 		if *legacy != "" {
 			if !device.MatchLegacy(t, *legacy, os.Stdin) {
 				os.Exit(1)
@@ -88,7 +99,7 @@ func main() {
 		os.Exit(2)
 	}
 	if *kind != "computer" && *kind != "server" {
-		*kind = "computer"
+		log.Fatal("invalid runner kind")
 	}
 	if err := dial.Validate(*server); err != nil {
 		log.Fatal(err)

@@ -307,13 +307,13 @@ export function ServerComputerControls({ spaceId, onChanged }: { spaceId: string
                   </li>
                 ))}
               </ul>
-              {unavailable.some(node => node.status === "online" && node.capabilities.docker !== true) ? (
+              {unavailable.some(node => node.kind === "computer") ? (
                 <p className="wrap-anywhere">
-                  请先启动节点上的 Docker。要直接连接宿主机，请在
+                  要直接控制这台电脑，请在
                   <Link className="mx-1 text-foreground underline underline-offset-2" href={`/dashboard/spaces/${encodeURIComponent(spaceId)}/settings/computer?tab=computers`}>
                     其他电脑
                   </Link>
-                  添加「远程电脑」。
+                  添加「直连电脑」。
                 </p>
               ) : null}
             </div>

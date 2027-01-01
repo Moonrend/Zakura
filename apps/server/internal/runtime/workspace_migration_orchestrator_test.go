@@ -70,7 +70,7 @@ func newMigrationRig(t *testing.T, running bool, failAt string) *migrationRig {
 	seedTenant(t, d, "tenant")
 	for _, node := range []string{"source", "target"} {
 		hash := sha256.Sum256([]byte("rnr_" + node))
-		if err := d.Gorm.Table("runtime_nodes").Create(map[string]any{"id": node, "tenant_id": "tenant", "name": node, "slug": node, "kind": "computer", "status": "offline", "token_hash": hex.EncodeToString(hash[:]), "capabilities_json": "{}", "host_info_json": "{}", "storage_root": "/fixture", "labels_json": "{}", "is_shared": false, "created_at": "before", "updated_at": "before"}).Error; err != nil {
+		if err := d.Gorm.Table("runtime_nodes").Create(map[string]any{"id": node, "tenant_id": "tenant", "name": node, "slug": node, "kind": "server", "status": "offline", "token_hash": hex.EncodeToString(hash[:]), "capabilities_json": "{}", "host_info_json": "{}", "storage_root": "/fixture", "labels_json": "{}", "is_shared": false, "created_at": "before", "updated_at": "before"}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,7 +122,7 @@ func (r *migrationRig) handle(node, method string, params map[string]any) (any, 
 	defer r.mu.Unlock()
 	switch method {
 	case "sys.info":
-		return map[string]any{"version": "fixture", "kind": "computer", "storageRoot": "/fixture", "capabilities": map[string]any{"host": true, "docker": true, "privateAtomicFS": true, "filesystemNoFollowStat": true, "filesystemWorkspaceMigration": true, "dockerCreateReceipts": true}, "hostInfo": map[string]any{"platform": "linux"}}, nil
+		return map[string]any{"version": "fixture", "kind": "server", "storageRoot": "/fixture", "capabilities": map[string]any{"host": true, "docker": true, "privateAtomicFS": true, "filesystemNoFollowStat": true, "filesystemWorkspaceMigration": true, "dockerCreateReceipts": true}, "hostInfo": map[string]any{"platform": "linux"}}, nil
 	case "docker.list":
 		state, id := r.sourceStatus, "source-workspace"
 		if node == "target" {
@@ -251,6 +251,19 @@ func TestWorkspaceMigrationOrchestratesRunningWorkspace(t *testing.T) {
 	var leases int64
 	if err := r.h.deps.Gorm.Table("computer_workspace_leases").Count(&leases).Error; err != nil || leases != 0 {
 		t.Fatalf("lease not finished=%d %v", leases, err)
+	}
+}
+
+func TestWorkspaceMigrationRejectsDirectComputer(t *testing.T) {
+	r := newMigrationRig(t, true, "")
+	if err := r.h.deps.Gorm.Exec(`UPDATE runtime_nodes SET kind='computer' WHERE id='target'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	job, _ := r.run(t)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if job.Status != "failed" || r.sourceStatus != "running" || len(r.effects) != 0 {
+		t.Fatalf("direct target accepted: %+v %v", job, r.effects)
 	}
 }
 

@@ -108,7 +108,7 @@ func TestDockerCreateReceiptRPCAndLegacyShape(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "docker.jsonl")
 	t.Setenv("ZAKURA_DOCKER", bin)
 	t.Setenv("ZAKURA_TEST_RECEIPT_RPC_LOG", log)
-	h := New("computer", t.TempDir())
+	h := New("server", t.TempDir())
 	request := map[string]any{"name": "stable-workspace", "image": "workspace:1", "env": map[string]string{"TOKEN": "secret"},
 		"labels":    map[string]string{"zakura.tenant": "tenant", "zakura.space": "space", "zakura.computer": "computer", "zakura.purpose": "workspace"},
 		"operation": map[string]string{"id": "op", "tenantId": "tenant", "spaceId": "space", "computerId": "computer"}}
@@ -118,7 +118,7 @@ func TestDockerCreateReceiptRPCAndLegacyShape(t *testing.T) {
 		if err := json.Unmarshal(response.Result, &flat); err != nil || response.Error != "" || flat["dockerId"] != "receipt-rpc-id" || flat["container"] != nil {
 			t.Fatalf("not flat legacy response: %+v %v", response, err)
 		}
-		h = New("computer", h.StorageRoot)
+		h = New("server", h.StorageRoot)
 	}
 	statusParams := map[string]string{"operationId": "op", "tenantId": "tenant", "spaceId": "space", "computerId": "computer"}
 	response := createReceiptRPCCall(t, h, "docker.create.status", statusParams)
@@ -172,7 +172,7 @@ func TestDockerCreateReceiptRPCAndLegacyShape(t *testing.T) {
 }
 
 func TestDockerCreateReceiptRPCStrictValidation(t *testing.T) {
-	h := New("computer", t.TempDir())
+	h := New("server", t.TempDir())
 	t.Setenv("ZAKURA_DOCKER", filepath.Join(t.TempDir(), "must-not-run"))
 	for _, method := range []string{"docker.create", "docker.create.status"} {
 		for _, raw := range []string{`{"unknown":true}`, `{} {}`, `[]`, `"object"`, `{"operation":{"unknown":true}}`} {
@@ -187,11 +187,26 @@ func TestDockerCreateReceiptRPCStrictValidation(t *testing.T) {
 
 func TestDockerCreateReceiptsCapability(t *testing.T) {
 	t.Setenv("ZAKURA_DOCKER", filepath.Join(t.TempDir(), "missing-docker"))
-	response := createReceiptRPCCall(t, New("computer", t.TempDir()), "sys.info", map[string]any{})
+	response := createReceiptRPCCall(t, New("server", t.TempDir()), "sys.info", map[string]any{})
 	var info struct {
 		Capabilities map[string]bool `json:"capabilities"`
 	}
 	if err := json.Unmarshal(response.Result, &info); err != nil || response.Error != "" || !info.Capabilities["dockerCreateReceipts"] || info.Capabilities["docker"] {
 		t.Fatalf("capability unavailable without Docker: %+v %v", response, err)
+	}
+}
+
+func TestDirectComputerRejectsDockerAndUnapprovedDesktop(t *testing.T) {
+	t.Setenv("ZAKURA_AGENT_DESKTOP", "")
+	h := New("computer", t.TempDir())
+	for _, method := range []string{"docker.ping", "docker.create", "docker.exec.start", "workspace.removeLabeled", "host.desktop"} {
+		if result := createReceiptRPCCall(t, h, method, map[string]any{"action": "frame"}); result.Error == "" {
+			t.Fatal(method)
+		}
+	}
+	result := createReceiptRPCCall(t, h, "sys.info", map[string]any{})
+	var info struct{ Capabilities map[string]bool }
+	if json.Unmarshal(result.Result, &info) != nil || !info.Capabilities["host"] || info.Capabilities["hostDesktop"] || info.Capabilities["docker"] || info.Capabilities["dockerCreateReceipts"] {
+		t.Fatal("incorrect direct capabilities")
 	}
 }

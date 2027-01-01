@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Moonrend/Zakura/apps/agent/internal/desktop"
 	"github.com/Moonrend/Zakura/apps/agent/internal/docker"
 	"github.com/Moonrend/Zakura/apps/agent/internal/host"
 	"github.com/Moonrend/Zakura/apps/agent/internal/sandbox"
@@ -24,6 +25,7 @@ import (
 
 type Handler struct {
 	Kind             string
+	desktop          *desktop.Controller
 	StorageRoot      string
 	workspaceState   workspacestate.Store
 	jobs             *host.Registry
@@ -42,7 +44,7 @@ func New(kind, storageRoot string) *Handler {
 	if stateRoot == "" {
 		stateRoot = storageRoot
 	}
-	return &Handler{
+	h := &Handler{
 		Kind:             kind,
 		StorageRoot:      storageRoot,
 		workspaceState:   workspacestate.Store{StateRoot: stateRoot, DataRoot: storageRoot, VolumeName: os.Getenv("ZAKURA_WORKSPACE_VOLUME")},
@@ -53,6 +55,10 @@ func New(kind, storageRoot string) *Handler {
 		workspaceStreams: map[string]protocol.Binding{},
 		streamOwner:      rand.Text(),
 	}
+	if kind == "computer" && !h.sandboxEnforced {
+		h.desktop = desktop.Initialize()
+	}
+	return h
 }
 
 // CloseStreams tears down interactive transports when their connection closes.
@@ -86,6 +92,10 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		send(Err(msg.ID, err.Error()))
 		return
 	}
+	if h.Kind == "computer" && (strings.HasPrefix(msg.Method, "docker.") || msg.Method == "workspace.resources.validate" || msg.Method == "workspace.removeLabeled") {
+		send(Err(msg.ID, "直连电脑不提供容器服务，请选择 Docker 服务器"))
+		return
+	}
 	if h.dispatchWorkspace(ctx, msg, send) {
 		return
 	}
@@ -111,11 +121,17 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 			return
 		}
 	}
-	if err := h.rejectUnpinnedContainer(ctx, msg.Method, msg.Params); err != nil {
+	if err := h.checkContainerTarget(ctx, &msg); err != nil {
 		send(Err(msg.ID, err.Error()))
 		return
 	}
 	switch msg.Method {
+	case "host.desktop":
+		if h.Kind != "computer" || h.sandboxEnforced {
+			err = desktop.ErrDenied
+			break
+		}
+		result, err = h.desktop.Run(ctx, msg.Params)
 	case "sandbox.policy":
 		result = map[string]any{"enforced": h.sandboxEnforced, "defaultExecutionMode": map[bool]string{true: "sandbox", false: "host"}[h.sandboxEnforced], "hostModeIsolated": false, "sandbox": sandbox.Policy()}
 	case "sys.info":
@@ -125,11 +141,12 @@ func (h *Handler) Dispatch(ctx context.Context, msg Msg, send func(Msg)) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		if p.ACPCapabilities {
-			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "privateHomeV1": true, "managedReadV1": true, "acpShellV1": !h.sandboxEnforced, "acpProjectMountV2": docker.SupportsVolumeSubpath(ctx)}}
+			result = map[string]any{"capabilities": map[string]bool{"privateAtomicFS": true, "filesystemNoFollowStat": true, "privateCreateV1": true, "privateHomeV1": true, "managedReadV1": true, "acpShellV1": h.Kind == "server" && !h.sandboxEnforced, "acpProjectMountV2": h.Kind == "server" && docker.SupportsVolumeSubpath(ctx)}}
 		} else if p.Light {
 			result = sys.VersionInfo()
 		} else {
 			info := sys.Collect(h.Kind, h.StorageRoot)
+			info.Capabilities["hostDesktop"] = h.desktop.Ready()
 			if (h.Kind == "server" || h.Kind == "computer") && !h.sandboxEnforced {
 				_, identityErr := h.workspaceState.Identity(ctx)
 				if identityErr == nil && h.workspaceState.VolumeName != "" {

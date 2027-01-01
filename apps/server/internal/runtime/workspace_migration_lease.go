@@ -106,6 +106,12 @@ func (h *handler) migrationCheck(ctx context.Context, space Space, target string
 		return errors.New("stop and remove Space ACP/MCP containers before migrating")
 	}
 	for _, node := range []string{*space.RuntimeNodeID, target} {
+		if node == target {
+			var allowed int
+			if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM runtime_nodes WHERE id=? AND kind='server' AND (tenant_id=? OR is_shared=TRUE)`), target, space.TenantID).Scan(&allowed); err != nil {
+				return errors.New("迁移目标需要可用的 Docker 服务器")
+			}
+		}
 		runner, err := h.hub.get(node)
 		if err != nil {
 			return err

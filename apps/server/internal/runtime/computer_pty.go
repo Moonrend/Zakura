@@ -86,10 +86,14 @@ func (h *handler) resolveReadyComputerTerminal(ctx context.Context, tenantID, sp
 	if err = computers.CheckTarget(target, c, active, scope, computers.PTY, false, now); err != nil {
 		return nil, fmt.Errorf("%s: %w", computerTerminalUnavailable, err)
 	}
+	exec := &resolvedExecution{spaceID: spaceID, nodeID: c.RuntimeNodeID, containerID: active.ExternalID, hostRoot: active.RootPath, computer: c, runtime: active}
+	if c.Provider == computers.RemoteAgent && !h.directRuntimeCurrent(ctx, exec) {
+		return nil, errors.New(computerTerminalUnavailable)
+	}
 	if err = h.computerStore().RecordActivity(ctx, target, scope, now); err != nil {
 		return nil, err
 	}
-	return &resolvedExecution{spaceID: spaceID, nodeID: c.RuntimeNodeID, containerID: active.ExternalID, hostRoot: active.RootPath, computer: c, runtime: active}, nil
+	return exec, nil
 }
 
 // computerPTYStream is one attached interactive shell. Output flows to the sink
@@ -187,8 +191,7 @@ func (h *handler) startRemoteAgentComputerPTY(ctx context.Context, exec *resolve
 	if err := h.authorizeContextLocalNode(ctx, exec.computer.TenantID, exec.nodeID); err != nil {
 		return nil, errors.New(computerTerminalUnavailable)
 	}
-	var owned int
-	if err := h.deps.DB.QueryRowContext(ctx, h.deps.Rebind(`SELECT 1 FROM runtime_nodes WHERE id=? AND tenant_id=? AND is_shared=FALSE AND kind<>'local'`), exec.nodeID, exec.computer.TenantID).Scan(&owned); err != nil {
+	if !h.directRuntimeCurrent(ctx, exec) {
 		return nil, errors.New(computerTerminalUnavailable)
 	}
 	session, err := h.hub.get(exec.nodeID)
@@ -225,9 +228,15 @@ func (h *handler) startRemoteAgentComputerPTY(ctx context.Context, exec *resolve
 	return &computerPTYStream{
 		ID: started.ID, streamOwner: owner, closeMethod: "host.pty.close",
 		write: func(data []byte) error {
+			if !h.directRuntimeCurrent(ctx, exec) {
+				return errors.New(computerTerminalUnavailable)
+			}
 			return session.call(ctx, "host.pty.write", map[string]any{"id": started.ID, "base64": base64.StdEncoding.EncodeToString(data)}, nil)
 		},
 		resize: func(cols, rows int) error {
+			if !h.directRuntimeCurrent(ctx, exec) {
+				return errors.New(computerTerminalUnavailable)
+			}
 			return session.call(ctx, "host.pty.resize", map[string]any{"id": started.ID, "cols": cols, "rows": rows}, nil)
 		},
 		close: func() error {
@@ -401,6 +410,10 @@ func (h *handler) bridgeComputerTerminal(ctx context.Context, bridge *workspaceB
 // interactive shell. The ticket pins the exact tenant/space/computer/runtime/
 // incarnation identity so the proxy can re-verify it at attach time.
 func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request) {
+	h.issueComputerTicket(w, r, "terminal")
+}
+
+func (h *handler) issueComputerTicket(w http.ResponseWriter, r *http.Request, kind string) {
 	p := principal(r)
 	spaceID := chi.URLParam(r, "id")
 	computerID := computerIDParam(r)
@@ -413,7 +426,7 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if c, err := h.computerStore().Get(r.Context(), p.TenantID, spaceID, computerID); err == nil && c.IsServer() {
-		h.issueSpaceWorkspaceTicket(w, r, "terminal")
+		h.issueSpaceWorkspaceTicket(w, r, kind)
 		return
 	}
 	var in struct {
@@ -434,6 +447,10 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 		httpx.Error(w, http.StatusConflict, err.Error())
 		return
 	}
+	if kind == "desktop" && !h.hostDisplayAvailable(r.Context(), exec.computer) {
+		writeComputerError(w, http.StatusConflict, accessNoDisplay, "desktop unavailable", nil)
+		return
+	}
 	expires := h.store.now().Add(45 * time.Second)
 	if p.OAuth {
 		if p.OAuthExpiresAt.IsZero() || !p.OAuthExpiresAt.After(h.store.now()) {
@@ -448,7 +465,7 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 	if p.APIKey {
 		identity = "key:" + p.APIKeyID
 	}
-	binding := acpLoginTicket{Principal: identity, Tenant: p.TenantID, Space: spaceID, Computer: computerID, Profile: "computer-terminal", Node: exec.nodeID, AuthSession: p.SessionID, ActorSpace: p.SpaceID, ActorAgent: p.AgentID, OAuth: p.OAuth, OAuthScope: p.OAuthScope, Expires: expires.UnixMilli(), Nonce: rand.Text()}
+	binding := acpLoginTicket{Principal: identity, Tenant: p.TenantID, Space: spaceID, Computer: computerID, Profile: "computer-" + kind, Node: exec.nodeID, AuthSession: p.SessionID, ActorSpace: p.SpaceID, ActorAgent: p.AgentID, OAuth: p.OAuth, OAuthScope: p.OAuthScope, Expires: expires.UnixMilli(), Nonce: rand.Text()}
 	if p.OAuth {
 		binding.OAuthExpiry = p.OAuthExpiresAt.UnixMilli()
 	}
@@ -458,10 +475,10 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 		httpx.Error(w, http.StatusForbidden, "terminal principal required")
 		return
 	}
-	ticket := workspaceConnectionTicket{TenantID: p.TenantID, Kind: "terminal", SpaceID: spaceID, ComputerID: computerID, SessionID: sessionID, RuntimeID: exec.runtime.ID, Incarnation: exec.runtime.Incarnation, NodeID: exec.nodeID, Expires: binding.Expires, Authorization: &binding}
+	ticket := workspaceConnectionTicket{TenantID: p.TenantID, Kind: kind, SpaceID: spaceID, ComputerID: computerID, SessionID: sessionID, RuntimeID: exec.runtime.ID, Incarnation: exec.runtime.Incarnation, NodeID: exec.nodeID, Expires: binding.Expires, Authorization: &binding}
 	body := base64.RawURLEncoding.EncodeToString(rawJSON(ticket))
 	mac := hmac.New(sha256.New, h.deps.Secret)
-	_, _ = mac.Write([]byte("computer-terminal:" + body))
+	_, _ = mac.Write([]byte(binding.Profile + ":" + body))
 	token := body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if _, err = h.deps.DB.ExecContext(r.Context(), h.deps.Rebind(`INSERT INTO runtime_connection_tickets(token_hash,principal_id,tenant_id,space_id,profile_id,node_id,computer_id,config_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`), acpLoginDigest([]byte(token)), identity, p.TenantID, spaceID, binding.Profile, exec.nodeID, computerID, binding.ConfigHash, binding.Expires); err != nil {
 		statusErr(w, err)
@@ -470,8 +487,9 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"ticket": token,
-		"url":    strings.TrimRight(h.deps.PublicURL, "/") + "/api/spaces/" + url.PathEscape(spaceID) + "/computers/" + url.PathEscape(computerID) + "/terminal-proxy?token=" + url.QueryEscape(token),
+		"ticket":      token,
+		"hostDesktop": kind == "desktop",
+		"url":         strings.TrimRight(h.deps.PublicURL, "/") + "/api/spaces/" + url.PathEscape(spaceID) + "/computers/" + url.PathEscape(computerID) + "/" + kind + "-proxy?token=" + url.QueryEscape(token),
 	})
 }
 
@@ -479,6 +497,10 @@ func (h *handler) computerTerminalTicket(w http.ResponseWriter, r *http.Request)
 // space and computer in the proxy path. A legacy agent ticket never satisfies it
 // because its computer identity is empty.
 func (h *handler) verifyComputerTicket(ctx context.Context, raw, spaceID, computerID string) (workspaceConnectionTicket, error) {
+	return h.verifyComputerChannel(ctx, raw, spaceID, computerID, "terminal")
+}
+
+func (h *handler) verifyComputerChannel(ctx context.Context, raw, spaceID, computerID, kind string) (workspaceConnectionTicket, error) {
 	var ticket workspaceConnectionTicket
 	if len(raw) > 4096 {
 		return ticket, errors.New("invalid ticket")
@@ -492,17 +514,17 @@ func (h *handler) verifyComputerTicket(ctx context.Context, raw, spaceID, comput
 		return ticket, errors.New("invalid ticket")
 	}
 	mac := hmac.New(sha256.New, h.deps.Secret)
-	_, _ = mac.Write([]byte("computer-terminal:" + body))
+	_, _ = mac.Write([]byte("computer-" + kind + ":" + body))
 	expected := mac.Sum(nil)
 	if len(given) != len(expected) || subtle.ConstantTimeCompare(given, expected) != 1 {
 		return ticket, errors.New("invalid ticket")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(body)
-	if err != nil || json.Unmarshal(payload, &ticket) != nil || ticket.Kind != "terminal" || ticket.TenantID == "" || ticket.SpaceID != spaceID || ticket.ComputerID != computerID || ticket.RuntimeID == "" || ticket.Incarnation == "" || ticket.Expires <= h.store.now().UnixMilli() {
+	if err != nil || json.Unmarshal(payload, &ticket) != nil || ticket.Kind != kind || ticket.TenantID == "" || ticket.SpaceID != spaceID || ticket.ComputerID != computerID || ticket.RuntimeID == "" || ticket.Incarnation == "" || ticket.Expires <= h.store.now().UnixMilli() {
 		return workspaceConnectionTicket{}, errors.New("invalid or expired ticket")
 	}
 	binding := ticket.Authorization
-	if binding == nil || binding.Tenant != ticket.TenantID || binding.Space != spaceID || binding.Computer != computerID || binding.Node != ticket.NodeID || binding.Profile != "computer-terminal" || binding.Expires != ticket.Expires || binding.Nonce == "" || binding.ConfigHash == "" {
+	if binding == nil || binding.Tenant != ticket.TenantID || binding.Space != spaceID || binding.Computer != computerID || binding.Node != ticket.NodeID || binding.Profile != "computer-"+kind || binding.Expires != ticket.Expires || binding.Nonce == "" || binding.ConfigHash == "" {
 		return workspaceConnectionTicket{}, errors.New("invalid ticket authorization")
 	}
 	if _, err := h.workspaceTicketActor(ctx, *binding); err != nil {
@@ -582,7 +604,14 @@ func (h *handler) computerTicketTarget(ctx context.Context, ticket workspaceConn
 	if computerTerminalDigest(c, runtime) != ticket.Authorization.ConfigHash {
 		return nil, ctx, errors.New("terminal target changed")
 	}
-	return &resolvedExecution{spaceID: ticket.SpaceID, nodeID: c.RuntimeNodeID, containerID: runtime.ExternalID, hostRoot: runtime.RootPath, computer: c, runtime: runtime}, ctx, nil
+	exec := &resolvedExecution{spaceID: ticket.SpaceID, nodeID: c.RuntimeNodeID, containerID: runtime.ExternalID, hostRoot: runtime.RootPath, computer: c, runtime: runtime}
+	if c.Provider == computers.RemoteAgent && !h.directRuntimeCurrent(ctx, exec) {
+		return nil, ctx, errors.New(computerTerminalUnavailable)
+	}
+	if ticket.Kind == "desktop" && !h.hostDisplayAvailable(ctx, c) {
+		return nil, ctx, errors.New("direct desktop unavailable")
+	}
+	return exec, ctx, nil
 }
 
 func (h *handler) renewComputerTerminal(ctx context.Context, ticket workspaceConnectionTicket) error {

@@ -77,7 +77,7 @@ func TestWorkspaceMigrationTransfersBetweenSelectedRunners(t *testing.T) {
 	now := d.Clock()
 	for _, node := range []struct{ id, token string }{{"source", "rnr_source-token"}, {"target", "rnr_target-token"}} {
 		hash := sha256.Sum256([]byte(node.token))
-		_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES(?,?,?,?,?,'offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, node.id, "tenant", node.id, node.id, "computer", hex.EncodeToString(hash[:]), now, now)
+		_, err := d.DB.Exec(`INSERT INTO runtime_nodes(id,tenant_id,name,slug,kind,status,token_hash,capabilities_json,host_info_json,storage_root,labels_json,is_shared,created_at,updated_at) VALUES(?,?,?,?,?,'offline',?,'{}','{}','/srv/zakura','{}',false,?,?)`, node.id, "tenant", node.id, node.id, "server", hex.EncodeToString(hash[:]), now, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestWorkspaceMigrationTransfersBetweenSelectedRunners(t *testing.T) {
 	defer server.Close()
 
 	info := func(kind string) map[string]any {
-		return map[string]any{"version": "test", "kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true, "filesystemWorkspaceMigration": true}, "hostInfo": map[string]any{"platform": "linux"}, "node": kind}
+		return map[string]any{"version": "test", "kind": "server", "storageRoot": "/srv/zakura", "capabilities": map[string]any{"host": true, "privateAtomicFS": true, "filesystemNoFollowStat": true, "filesystemWorkspaceMigration": true}, "hostInfo": map[string]any{"platform": "linux"}, "node": kind}
 	}
 	var transfer bytes.Buffer
 	gz := gzip.NewWriter(&transfer)

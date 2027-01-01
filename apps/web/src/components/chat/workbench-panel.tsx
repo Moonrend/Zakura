@@ -395,7 +395,7 @@ export function ComputerDesktopPane({
   if (!computer.access.canOpenDesktop) {
     return <Unavailable computer={computer} reason={computer.access.desktopReason} spaceId={spaceId} onOpenTerminal={onOpenTerminal} />;
   }
-  // Only the Space workspace has a desktop.
+  if (computer.kind === "remote" && !spaceId) return <Centered>无法确认这台电脑所在的空间。</Centered>;
   if (computer.kind === "server" && !running(computer.status)) {
     return <WorkspaceNotRunning computer={computer} spaceId={spaceId} refresh={refresh} />;
   }
@@ -403,6 +403,7 @@ export function ComputerDesktopPane({
     <div className="flex min-h-0 flex-1 flex-col p-2">
       <WorkspaceDesktop
         key={computer.computerId}
+        ticketPath={computer.kind === "remote" ? `/api/spaces/${encodeURIComponent(spaceId!)}/computers/${encodeURIComponent(computer.computerId)}/desktop-ticket` : undefined}
         spaceId={spaceId ?? undefined}
         active
         fill

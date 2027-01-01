@@ -49,6 +49,10 @@ func init() {
 	case "ps":
 		fmt.Println("first\nsecond")
 	case "inspect":
+		if len(os.Args) == 3 && os.Args[2] == "exact-id" {
+			fmt.Println(`[{"Id":"exact-id","Name":"/test"}]`)
+			break
+		}
 		if scenario != "list-ok" {
 			fmt.Fprintln(os.Stderr, "inspect permission denied")
 			os.Exit(1)

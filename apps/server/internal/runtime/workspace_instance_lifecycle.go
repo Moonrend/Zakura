@@ -167,6 +167,11 @@ func (h *handler) configureWorkspaceInstance(w http.ResponseWriter, r *http.Requ
 		workspaceStatusError(w, err)
 		return
 	}
+	var serverCount int64
+	if err := runner.binding(ctx, runner.generation).Where("kind='server'").Count(&serverCount).Error; err != nil || serverCount != 1 {
+		httpx.Error(w, http.StatusConflict, "容器工作区需要 Docker 服务器，请使用服务器上的数据盘")
+		return
+	}
 	if incarnation != disk.NodeIncarnation {
 		workspaceStatusError(w, workspaces.ErrUnverified)
 		return

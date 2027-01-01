@@ -34,9 +34,9 @@ func (s Store) ActiveRuntime(ctx context.Context, tenant, space, computer, sessi
 // Railway over an SSH session. E2B grants Commands and Files only: envd's
 // process start is a one-shot server-streaming RPC with no bidirectional input
 // channel, so an interactive shell cannot be wired without speculating about an
-// unimplemented protocol and is left ungranted. Desktop and browser stay
-// ungranted for every provider. RemoteAgent grants Commands, Files and PTY over
-// the tenant's own zakura-agent runner in host mode.
+// unimplemented protocol and is left ungranted. RemoteAgent grants Commands,
+// Files and PTY on the host. Its optional desktop depends on live OS permissions
+// and is never persisted as a provider capability.
 var computerCapabilities = map[Provider][]Capability{
 	Server:      {Commands, Files, Docker, PTY},
 	Temporary:   {Commands, Files, PTY},
@@ -50,8 +50,8 @@ var computerCapabilities = map[Provider][]Capability{
 // A reconciler may complete an ambiguous create with the SAME operation ID.
 // Exactly one completion wins. Replays cannot replace the instance or renew its
 // lifetime. Temporary lifetime starts at approval, not at delayed reconciliation.
-// rootPath persists the computer's node workspace directory; only the server and
-// temporary providers return one. Capabilities are granted per provider from
+// rootPath persists the node workspace directory for server, temporary and
+// remote_agent computers. Capabilities are granted per provider from
 // computerCapabilities, so a channel a provider has not implemented stays
 // ungranted and CheckTarget honestly refuses it. AccessTokenEnc, when set, is
 // already a sealed envelope and is persisted verbatim.

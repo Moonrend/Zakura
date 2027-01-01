@@ -52,7 +52,7 @@ func TestSandboxRPCPolicyAndEnforcement(t *testing.T) {
 
 func TestSandboxRPCRejectsUnsupportedTransports(t *testing.T) {
 	t.Setenv("ZAKURA_SANDBOX_ENABLED", "")
-	h := New("computer", t.TempDir())
+	h := New("server", t.TempDir())
 	for _, method := range []string{"host.pty.start", "docker.create", "docker.run", "docker.start", "docker.exec", "docker.exec.start", "docker.attach", "docker.recreate"} {
 		t.Run(method, func(t *testing.T) {
 			result := sandboxCall(t, h, method, map[string]any{"executionMode": "sandbox", "spaceId": "space-a"})
@@ -155,7 +155,7 @@ func TestHardenedRootSpaceIDAndSandboxMethodGuards(t *testing.T) {
 		}
 	}
 	t.Setenv("ZAKURA_SANDBOX_ENABLED", "true")
-	enforced := New("computer", t.TempDir())
+	enforced := New("server", t.TempDir())
 	for _, method := range []string{"docker.copy", "sys.update"} {
 		res = sandboxCall(t, enforced, method, map[string]any{})
 		if res.Error == "" || !strings.Contains(res.Error, "sandbox") {
