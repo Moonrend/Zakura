@@ -1457,7 +1457,6 @@ export function ChatApp() {
           select: computerId => setWorkbenchView({ agentId, sessionId, computerId }),
         }}
         label="切换查看的电脑"
-        hint="只切换侧边栏的文件、桌面和终端，不影响对话执行。"
       />;
     }
     if (isAcpConversation) return null;
