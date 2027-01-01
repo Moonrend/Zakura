@@ -351,7 +351,9 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 	if a.app != nil {
 		a.app.Run(func() {
 			win.OnClose(a.app, func() {
-				if !dismissed && (requesting || stopGuide != nil) {
+				// AppKit can dispose the guide before reporting the window loss.
+				// The pending marker survives both callback orders.
+				if !dismissed {
 					a.app.Post(func() {
 						if a.setup == win && a.pendingSetup() {
 							a.permissions()

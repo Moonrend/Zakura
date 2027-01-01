@@ -246,6 +246,12 @@ func TestSetupWindowHandoff(t *testing.T) {
 	if cmds := win.Window(); len(cmds) == 0 || cmds[len(cmds)-1].Action != nsgotest.WindowOrderFront || len(app.Surfaces()) != 1 {
 		t.Fatalf("lost setup after closing System Settings: %+v", cmds)
 	}
+	app.Post(a.setup.Close)
+	app.Settle()
+	if a.setup.Closed() || app.Surface("title:"+appName) == win {
+		t.Fatal("lost window after guide teardown")
+	}
+	win = app.Surface("title:" + appName)
 	win.FocusWindow()
 	win.Press("role:button 去授权")
 	win.BlurWindow()
