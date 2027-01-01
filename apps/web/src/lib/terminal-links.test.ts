@@ -11,6 +11,15 @@ test("interactive login uses exact official paths from the pinned CLI images", (
   }
 });
 
+test("Cursor offers the CLI login URL once, across terminal frames", () => {
+  const s = session();
+  const href = "https://cursor.com/loginDeepControl?challenge=fixture&uuid=test&mode=login&redirectTarget=cli";
+  s.push("https://cursor.com/loginDeepControl?mode=other\r\n");
+  s.push("Open a browser and navigate to this link: " + href.slice(0, 42));
+  s.push(href.slice(42) + "\r\n" + href + "\r\n");
+  assert.deepEqual(s.opened, [href]);
+});
+
 test("Pi waits for the editor and submits only one login even on redraw", () => {
   const sent: string[] = [];
   const push = piLoginInput(data => sent.push(data));

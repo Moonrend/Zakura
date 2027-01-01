@@ -18,7 +18,7 @@ import {
  */
 
 test("account slots share a provider recipe and image but keep distinct paths", () => {
-  for (const adapter of ["codex", "grok", "pi", "opencode", "kimi-code"]) {
+  for (const adapter of ["codex", "cursor", "grok", "pi", "opencode", "kimi-code"]) {
     const id = `${adapter}.p-0123456789abcdef`;
     assert.equal(acpAgentByProfile(id)?.image, acpAgentByProfile(adapter)?.image);
     assert.deepEqual(acpManualSetupCommand(id), acpManualSetupCommand(adapter));
@@ -51,6 +51,7 @@ test("the adapter login script never overrides HOME", () => {
 test("adapter login hands the exit status of the official command back to the bridge", () => {
   assert.match(acpAdapterLoginBootScript("grok").commandLine, /; exec grok login --device-auth$/);
   assert.match(acpAdapterLoginBootScript("codex").commandLine, /; exec codex login --device-auth$/);
+  assert.ok(acpAdapterLoginBootScript("cursor").commandLine.endsWith("; exec /opt/zakura/acp/bin/cursor-agent login"));
 });
 
 test("the workspace boot script still exports a HOME", () => {

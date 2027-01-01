@@ -335,8 +335,12 @@ func (h *handler) prepareACPFilesTracked(ctx context.Context, runner *runnerSess
 	return env, nil
 }
 
-func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, exec *resolvedExecution, sid, profileID, image, workingDir string, env map[string]string, subpaths ...string) (string, error) {
-	identity, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, sid, profileID, h.store.id()})
+func (setup acpSetup) trustCursorWorkspace() bool {
+	return acpAdapterID(setup.ID) == "cursor" && setup.Command == "" && setup.Managed["cursor_trust_workspace"] == "true"
+}
+
+func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, exec *resolvedExecution, sid string, setup acpSetup, image, workingDir string, env map[string]string, subpaths ...string) (string, error) {
+	identity, _ := json.Marshal([]string{exec.computer.TenantID, exec.spaceID, sid, setup.ID, h.store.id()})
 	digest := sha256.Sum256(identity)
 	name := "zakura-acp-" + hex.EncodeToString(digest[:16])
 	var created acpSidecarContainer
@@ -347,6 +351,11 @@ func (h *handler) startACPContainer(ctx context.Context, runner *runnerSession, 
 	}
 	if len(subpaths) > 0 {
 		params["workspaceSubpaths"] = subpaths
+	}
+	// Cursor requires workspace trust separately from account login. Only a
+	// manager's explicit opt-in adds this fixed argument to the image entrypoint.
+	if setup.trustCursorWorkspace() {
+		params["command"] = []string{"--trust"}
 	}
 	if ctx.Value(acpStandbyStartKey{}) != nil {
 		params["labels"].(map[string]string)[acpStandbyLabel] = "v1" // for the orphan sweep

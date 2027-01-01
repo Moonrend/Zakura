@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyAcpAuthError } from "./acp-auth-errors";
-import { codexNodeTicketPath, watchCodexNodeLogin } from "./codex-node-login";
+import { codexLoginMode, codexNodeTicketPath, codexVerificationUrl, requestCodexDeviceCode, watchCodexNodeLogin } from "./codex-node-login";
 
 function bridge() {
   const controller = new AbortController();
@@ -12,6 +12,25 @@ function bridge() {
   const send = (value: unknown) => socket.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
   return { controller, codes, result, send, closed: () => closed };
 }
+
+test("Codex requests a fresh code for a rejected login and uses the CLI directly for self setup", async (t) => {
+  const profile = { id: "codex.p-0123456789abcdef", setupMode: "oauth" } as const;
+  assert.equal(codexLoginMode(profile), "device");
+  assert.equal(codexLoginMode({ ...profile, setupMode: "self" }), "node");
+  assert.equal(codexLoginMode({ ...profile, command: "custom" }), undefined);
+  assert.equal(codexLoginMode({ ...profile, setupMode: "api_key" }), undefined);
+  assert.equal(codexLoginMode({ ...profile, modelProvider: "zakura" }), undefined);
+  assert.equal(codexLoginMode({ ...profile, id: "cursor" }), undefined);
+  const signal = new AbortController().signal;
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+    calls.push(String(url));
+    return Response.json({ device: { status: "pending", userCode: "ABCD-12345" } });
+  });
+  assert.equal(await requestCodexDeviceCode("agent", profile.id, signal, true), null);
+  assert.equal((await requestCodexDeviceCode("agent", profile.id, signal, false))?.userCode, "ABCD-12345");
+  assert.deepEqual(calls, [`/api/agents/agent/acp/agents/${profile.id}/oauth/device/start?reauthorize=1`]);
+});
 
 test("only the explicit issuer region denial selects automatic node login", () => {
   assert.equal(classifyAcpAuthError({ body: { code: "codex_server_region_unsupported" }, status: 409 }).kind, "server_region");
@@ -31,6 +50,31 @@ test("native Codex login reads a split ANSI challenge once and waits for verifie
   assert.equal(b.closed(), false);
   b.send({ type: "exit", code: 0 });
   await b.result;
+  assert.equal(b.closed(), true);
+});
+
+test("node login reads complete device codes across OSC links and terminal redraws", async () => {
+  for (const code of ["ABC-123-XYZ", "ABCD-1234", "ABCDE-12345", "12345678"]) {
+    const b = bridge();
+    b.send({ type: "ready" });
+    const text = `\x1b]0;${codexVerificationUrl}\x07\x1b[2K  \x1b]8;;${codexVerificationUrl}\x1b\\${codexVerificationUrl}\x1b]8;;\x1b\\\r\n2. Enter this one-time code\r\n  \x1b[1;94m${code}\x1b[0m\x1b[K\r`;
+    for (const data of text) b.send({ type: "output", data });
+    assert.deepEqual(b.codes, []);
+    b.send({ type: "output", data: "\n" });
+    assert.deepEqual(b.codes, [code]);
+    b.send({ type: "exit", code: 0 });
+    await b.result;
+  }
+});
+
+test("an unrecognized node prompt stops waiting and closes the login socket", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const b = bridge();
+  b.send({ type: "ready" });
+  b.send({ type: "output", data: `\x1b]0;${codexVerificationUrl}\x07\nABCD-1234\n` });
+  t.mock.timers.tick(60_000);
+  await assert.rejects(b.result, /设备码/);
+  assert.deepEqual(b.codes, []);
   assert.equal(b.closed(), true);
 });
 

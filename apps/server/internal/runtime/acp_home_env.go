@@ -21,6 +21,10 @@ func acpProfileStorageEnv(profile, home string) map[string]string {
 		env["GROK_HOME"] = home + "/.grok"
 		env["GROK_DISABLE_AUTOUPDATER"] = "1"
 	}
+	if profile == "cursor" {
+		// Login and ACP run in separate containers sharing only the profile HOME.
+		env["AGENT_CLI_CREDENTIAL_STORE"] = "file"
+	}
 	state := home
 	for _, artifact := range agent.Storage.Artifacts {
 		if artifact.Runtime != "" && artifact.Durable != artifact.Runtime && strings.HasSuffix(artifact.Durable, "/"+artifact.Runtime) {

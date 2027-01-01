@@ -12,6 +12,12 @@ func TestACPProfileFingerprintStableAndPrivate(t *testing.T) {
 		launch := resolveACPLaunch(acpProfileForSetup(setup), setup)
 		return map[string]any{"setup": setup, "image": acpAdapterImage(setup.ID, setup.PinnedVersion), "command": launch.Command, "args": launch.Args, "env": launch.Env}
 	}
+	cursor := acpSetup{ID: "cursor", SetupMode: "self"}
+	untrusted := acpLaunchFingerprint(profile(cursor))
+	cursor.Managed = map[string]string{"cursor_trust_workspace": "true"}
+	if acpLaunchFingerprint(profile(cursor)) == untrusted {
+		t.Fatal("workspace trust change reused the old process")
+	}
 	initial := profile(routedSetup("grok"))
 	want := acpLaunchFingerprint(initial)
 	if digest, err := hex.DecodeString(want); err != nil || len(digest) != 32 {

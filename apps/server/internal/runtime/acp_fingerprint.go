@@ -29,6 +29,9 @@ func acpProfileFingerprint(profile map[string]any) string {
 		value("provider"), value("model"), setup.PinnedVersion, profile["image"], profile["command"],
 		profile["args"], profile["env"], profile["forceHttpMcp"],
 	}
+	if setup.trustCursorWorkspace() {
+		inputs = append(inputs, "--trust")
+	}
 	encoded, err := json.Marshal(inputs)
 	if err != nil {
 		return ""

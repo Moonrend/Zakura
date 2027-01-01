@@ -1,9 +1,48 @@
+import { acpAdapterId, type AcpAgentSetup } from "@zakura/shared";
 import { api } from "./api";
-import type { AcpSettingsTarget } from "./acp";
-import { ACP_AUTH_REQUEST_TIMEOUT_MS } from "./acp-auth-errors";
+import { startAcpDeviceLogin, type AcpSettingsTarget } from "./acp";
+import { ACP_AUTH_REQUEST_TIMEOUT_MS, classifyAcpAuthError } from "./acp-auth-errors";
 import { workspaceSocketUrl } from "./workspace-socket-url";
 
 export const codexVerificationUrl = "https://auth.openai.com/codex/device";
+
+export function codexLoginMode(setup: Pick<AcpAgentSetup, "id" | "command" | "setupMode" | "modelProvider">): "node" | "device" | undefined {
+  if (acpAdapterId(setup.id) !== "codex" || setup.command?.trim() || setup.modelProvider === "zakura") return;
+  if (setup.setupMode === "self") return "node";
+  if (setup.setupMode === "oauth") return "device";
+}
+
+// Called only after looking for a pending attempt. An explicit request for a
+// code must not succeed just because the rejected HOME still has a future expiry.
+export async function requestCodexDeviceCode(target: AcpSettingsTarget, profile: string, signal: AbortSignal, nodeOnly: boolean) {
+  if (nodeOnly) return null;
+  try {
+    return await startAcpDeviceLogin(target, profile, signal, true);
+  } catch (error) {
+    if (classifyAcpAuthError(error).kind !== "server_region") throw error;
+    return null;
+  }
+}
+
+// Inspect complete visible lines only. Escape sequences, the URL and the code
+// may each cross WebSocket frames. Never use a terminal-supplied destination.
+function codexDeviceCode(output: string): string | undefined {
+  const lines = output.slice(0, output.lastIndexOf("\n") + 1)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .split("\n").map(line => line.trim());
+  const index = lines.lastIndexOf(codexVerificationUrl);
+  if (index < 0) return;
+  let instructed = false;
+  for (const line of lines.slice(index + 1, index + 7)) {
+    if (/https?:\/\//i.test(line)) return;
+    if (/\b(?:one-time|device|verification) code\b/i.test(line)) {
+      instructed = true;
+      continue;
+    }
+    if (/^[A-Z0-9]{4}-[A-Z0-9]{4,5}$/.test(line)) return line;
+    if (instructed && /^(?:[A-Z0-9]{3,6}(?:-[A-Z0-9]{3,6}){1,2}|[A-Z0-9]{8,10})$/.test(line)) return line;
+  }
+}
 
 export function codexNodeTicketPath(target: AcpSettingsTarget, profile: string) {
   if (!/^codex(?:\.p-[0-9a-f]{16})?$/.test(profile)) throw new Error("无效的 Codex 配置");
@@ -30,7 +69,9 @@ export function watchCodexNodeLogin(socket: WebSocket, signal: AbortSignal, show
   return new Promise((resolve, reject) => {
     let output = "";
     let shown = false;
+    let codeTimer: ReturnType<typeof setTimeout> | undefined;
     function finish(error?: Error) {
+      clearTimeout(codeTimer);
       signal.removeEventListener("abort", abort);
       socket.onmessage = socket.onclose = socket.onerror = null;
       socket.close();
@@ -44,15 +85,17 @@ export function watchCodexNodeLogin(socket: WebSocket, signal: AbortSignal, show
     socket.onmessage = event => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
-      if (message?.type === "output" && typeof message.data === "string") {
+      if (message?.type === "ready" && !shown && !codeTimer) {
+        codeTimer = setTimeout(() => finish(new Error("运行节点未返回 Codex 设备码，请重新获取。")), 60_000);
+      } else if (message?.type === "output" && typeof message.data === "string") {
         // PTY frames can split both the ANSI color sequences and the code.
         output = (output + message.data).slice(-8192);
         if (shown) return;
-        const text = output.replace(/\x1b\[[0-9;]*m/g, "");
-        const match = /(?:^|\n)[ \t]*https:\/\/auth\.openai\.com\/codex\/device[ \t]*\r*\n[\s\S]{0,512}?\n[ \t]*([A-Z0-9]{4}-[A-Z0-9]{4,5})[ \t]*\r*\n/.exec(text);
-        if (match) {
+        const code = codexDeviceCode(output);
+        if (code) {
+          clearTimeout(codeTimer);
           shown = true;
-          showCode(match[1]);
+          showCode(code);
         }
       } else if (message?.type === "exit") {
         // The bridge sends zero only after validating and publishing the new HOME.

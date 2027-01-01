@@ -217,7 +217,7 @@ func TestWorkspaceACPSidecarMountAndRetiredCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := h.startACPContainer(ctx, runner, exec, "session", "profile", "adapter:1", "/workspace", nil)
+	id, err := h.startACPContainer(ctx, runner, exec, "session", acpSetup{ID: "profile"}, "adapter:1", "/workspace", nil)
 	if err != nil || id != "adapter-container" {
 		t.Fatalf("sidecar create: %s %v", id, err)
 	}
@@ -228,7 +228,7 @@ func TestWorkspaceACPSidecarMountAndRetiredCleanup(t *testing.T) {
 	if err := cleanupWorkspaceContainer(ctx, runner, h.executionRemote(runner, exec), id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.startACPContainer(ctx, runner, exec, "late", "profile", "adapter:1", "/workspace", nil); !errors.Is(err, workspaces.ErrTargetRevoked) {
+	if _, err := h.startACPContainer(ctx, runner, exec, "late", acpSetup{ID: "profile"}, "adapter:1", "/workspace", nil); !errors.Is(err, workspaces.ErrTargetRevoked) {
 		t.Fatalf("late adapter created: %v", err)
 	}
 	mu.Lock()

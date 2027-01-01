@@ -19,6 +19,7 @@ function isLoginLink(href: string) {
   if (url.hostname === "github.com") return /^\/login\/(device|oauth\/authorize)\/?$/.test(url.pathname);
   if (url.hostname === "vercel.com") return url.pathname === "/oauth/device";
   if (url.hostname === "claude.com") return url.pathname === "/cai/oauth/authorize";
+  if (url.hostname === "cursor.com") return url.pathname === "/loginDeepControl" && url.searchParams.get("mode") === "login";
   if (url.hostname === "www.kimi.com" && url.pathname === "/code/authorize_device") return true;
   if (url.hostname === "view.awsapps.com") return url.pathname === "/start" || url.pathname === "/start/";
   if (![

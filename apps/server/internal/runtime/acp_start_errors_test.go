@@ -147,6 +147,21 @@ func TestACPStartWithoutZakuraToolsWarnsOnce(t *testing.T) {
 	}
 }
 
+func TestACPStartErrorWorkspaceTrust(t *testing.T) {
+	fake := &fakeACPAdapter{onRPC: func(_ string, rpc map[string]any, send func(any)) bool {
+		if rpc["method"] != "session/new" {
+			return false
+		}
+		send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "error": map[string]any{"code": -32600, "message": "Invalid request: Workspace Trust Required: private-detail"}})
+		return true
+	}}
+	manager, agent, session := acpAuthHarness(t, fake)
+	_, err := manager.ensure(context.Background(), "tenant", agent.ID, session.ID)
+	if acpStartFailure(err).code != acpCodeWorkspaceTrust || strings.Contains(err.Error(), "private-detail") {
+		t.Fatalf("expected a sanitized trust failure, got %v", err)
+	}
+}
+
 func TestACPStartErrorClassification(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -159,6 +174,7 @@ func TestACPStartErrorClassification(t *testing.T) {
 		{acpStartStoppedError{acpImageError{errors.New("runtime node agent is offline")}}, acpAuthCodeNodeOffline},
 		{errors.New("ACP adapter exited"), acpCodeStartFailed},
 		{&acpRPCError{Code: -32000, Message: "Authentication required"}, acpCodeLoginRequired},
+		{acpStartStoppedError{errACPWorkspaceTrust}, acpCodeWorkspaceTrust},
 		{errACPCredentialBusy, acpCodeBusy},
 		{acpMCPUnavailableError{errors.New("actor changed")}, acpCodeMCPUnavailable},
 		{errors.New("runtime node returned no ACP process id"), acpCodeStartFailed},

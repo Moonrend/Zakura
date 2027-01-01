@@ -23,10 +23,12 @@ const (
 	acpCodeStartFailed     = "acp_start_failed"
 	acpCodeBadRequest      = "acp_bad_request"
 	acpCodeProjectMount    = "acp_project_unavailable"
+	acpCodeWorkspaceTrust  = "acp_workspace_trust_required"
 )
 
 // errACPProfileDisabled keeps errors.Is(err, ErrNotFound) for existing callers.
 var errACPProfileDisabled error = acpNotFoundError{"ACP profile is disabled"}
+var errACPWorkspaceTrust = errors.New("ACP workspace trust required")
 
 type acpNotFoundError struct{ text string }
 
@@ -96,6 +98,8 @@ func classifyACPStartError(err error) (acpErrorClass, bool) {
 		return acpErrorClass{http.StatusServiceUnavailable, acpCodeImageNotReady, "Agent 镜像尚未就绪，请在空间设置中下载镜像后重试。"}, true
 	case acpAuthRequired(err):
 		return acpErrorClass{http.StatusConflict, acpCodeLoginRequired, "此 Agent 需要先登录，请在空间设置中完成登录。"}, true
+	case errors.Is(err, errACPWorkspaceTrust):
+		return acpErrorClass{http.StatusConflict, acpCodeWorkspaceTrust, "Cursor 需要信任当前目录。请在 Agent 设置中确认工作区信任后重连。"}, true
 	case errors.Is(err, errACPCleanupUnconfirmed):
 		// A quarantine left by an earlier cleanup; a reconcile lifts it.
 		return acpErrorClass{http.StatusConflict, acpAuthCodeCleanupPending, acpTextCleanupPending}, true

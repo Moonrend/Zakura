@@ -45,6 +45,7 @@ const KNOWN: Record<string, { message: string; action: AcpStartAction | null }> 
   acp_disabled: { message: "这个 Agent 已在空间里停用", action: "settings" },
   acp_image_not_ready: { message: "Agent 的运行镜像还没准备好", action: "prepare_image" },
   acp_login_required: { message: "需要先登录这个 Agent", action: "login" },
+  acp_workspace_trust_required: { message: "Cursor 需要信任当前目录。请在 Agent 设置中确认工作区信任后重连。", action: "settings" },
   acp_mcp_unavailable: { message: "Agent 需要的 MCP 服务暂时不可用", action: "retry" },
   acp_start_failed: { message: "Agent 启动失败", action: "retry" },
 };

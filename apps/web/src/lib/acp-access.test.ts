@@ -58,6 +58,18 @@ test("only an authoritative snapshot clears stale login requirements and methods
   assert.equal(acpComposerBar(ready, { label: "Agent" }), null);
 });
 
+test("Cursor workspace trust after login replaces the old sign-in prompt", () => {
+  const signedOut = mergeAcpRuntime(null, { state: "auth_required", authRequired: true, authMethods: [{ id: "cursor_login", name: "Cursor Login" }] });
+  const blocked = mergeAcpRuntime(signedOut, {
+    state: "error", code: "acp_workspace_trust_required", error: "Workspace Trust Required: /workspace",
+  }, { authoritative: true });
+  const bar = acpComposerBar(blocked, { label: "Cursor" });
+  assert.equal(bar?.needsLogin, false);
+  assert.equal(acpAccessIssue({ ...defaults, bar })?.action, "settings");
+  assert.deepEqual(acpLoginChoices(signedOut.authMethods!, false, true, "cursor").map(item => item.kind), ["terminal"]);
+  assert.deepEqual(acpLoginChoices(signedOut.authMethods!, false, true).map(item => item.kind), ["agent", "terminal"]);
+});
+
 test("replayed legacy failures keep a structured offline cause until recovery", () => {
   const offline = mergeAcpRuntime(null, { state: "error", error: "disconnected", code: "node_offline" });
   const replay = mergeAcpRuntime(offline, legacyAcpState(offline, "closed", "transport closed"));

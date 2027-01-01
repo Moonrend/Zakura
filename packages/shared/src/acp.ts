@@ -166,6 +166,9 @@ function shellEnvQuote(value: string): string {
 
 /** Official login/config entry for the CLI version pinned in the workspace image. */
 export function acpManualSetupCommand(profileId: string): AcpManualSetupCommand {
+  if (acpAdapterId(profileId) === "cursor") {
+    return { command: ["/opt/zakura/acp/bin/cursor-agent", "login"], display: "cursor-agent login" };
+  }
   switch (acpAgentByProfile(profileId)?.auth.account?.login) {
     case "grok-device":
       return { command: ["grok", "login", "--device-auth"], display: "grok login --device-auth" };

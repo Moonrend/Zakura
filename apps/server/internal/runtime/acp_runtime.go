@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -921,7 +922,7 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 			params = map[string]any{"id": containerID, "command": []string{"/usr/local/bin/acp-entrypoint"}, "workingDir": workingDir, "env": env}
 		} else {
 			setRemoteEffect(true)
-			containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, profileID, image, workingDir, env, subpaths...)
+			containerID, err = m.h.startACPContainer(ctx, runner, exec, sid, setup, image, workingDir, env, subpaths...)
 			if err != nil {
 				if acpCreateRefusedBeforeEffect(err) {
 					// The runner answered that it refused the request while
@@ -1171,6 +1172,14 @@ func normalizeACPAuthMethods(profileID, adapterImage string, raw any) []any {
 		return []any{}
 	}
 	methods = acpAuthMethodsWithTypes(methods)
+	if profileID == "cursor" && adapterImage != "" {
+		// Without saved credentials cursor_login tries to open a browser in
+		// the container. The profile terminal runs the CLI and relays its URL.
+		return slices.DeleteFunc(methods, func(item any) bool {
+			method, _ := item.(map[string]any)
+			return method["id"] == "cursor_login" && method["type"] != "terminal"
+		})
+	}
 	if profileID != "codex" || adapterImage == "" {
 		return methods
 	}
@@ -1267,6 +1276,12 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 	}
 	if err != nil {
 		rt.refineAuthMethods(err)
+		// Keep only the failure category. The adapter can echo MCP grants in
+		// its diagnostic, even when it fails before the first tool call.
+		var rpcErr *acpRPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32600 && strings.Contains(rpcErr.Message, "Workspace Trust Required:") {
+			return errACPWorkspaceTrust
+		}
 		if len(servers) != 0 {
 			if acpAuthRequired(err) {
 				return &acpRPCError{Code: -32000, Message: "ACP authentication required"}
@@ -1275,7 +1290,6 @@ func (rt *acpLiveRuntime) openSession(ctx context.Context) (openErr error) {
 			// through lifecycle snapshots/events or return it to the dashboard.
 			// Keep the JSON-RPC code (without message/data) so callers can still
 			// tell an adapter reply from a lost response.
-			var rpcErr *acpRPCError
 			if errors.As(err, &rpcErr) {
 				return acpMCPUnavailableError{&acpRPCError{Code: rpcErr.Code, Message: "ACP session initialization with MCP failed; reopen the session"}}
 			}

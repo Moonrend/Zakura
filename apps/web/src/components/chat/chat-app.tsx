@@ -144,6 +144,7 @@ import {
 } from "@/lib/acp";
 import { CodexDevicePanel } from "@/components/space-acp-panel";
 import { acpAdapterId } from "@zakura/shared";
+import { codexLoginMode } from "@/lib/codex-node-login";
 import { replayACPHistory } from "@/lib/acp-history";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning } from "@/lib/acp-auth-errors";
 import { acpLoginProgress, loginFailure, watchAcpLogin } from "@/lib/acp-login";
@@ -438,7 +439,8 @@ export function ChatApp() {
     skills: [],
     groups: [],
   });
-  const [acpRuntimes, setAcpRuntimes] = useState<Array<{ id: string; label: string; custom?: boolean }>>([
+  type AcpRuntimeChoice = { id: string; label: string; custom?: boolean; codexLogin?: ReturnType<typeof codexLoginMode> };
+  const [acpRuntimes, setAcpRuntimes] = useState<AcpRuntimeChoice[]>([
     { id: ZAKURA_RUNTIME_ID, label: "Zakura" },
   ]);
   const [draftRuntimeId, setDraftRuntimeId] = useState(ZAKURA_RUNTIME_ID);
@@ -668,6 +670,15 @@ export function ChatApp() {
       } catch (error) {
         if (current() && apiErrorCode(error) === "node_offline") {
           reportAcpOffline();
+        } else if (current() && (afterLogin || apiErrorCode(error) === "acp_workspace_trust_required")) {
+          // The previous runtime was signed out. A failure opening its replacement
+          // must not send the user through the same successful sign-in again.
+          const failure = classifyAcpDraftError(error);
+          acpRevision.current++;
+          setAcpRuntime(prev => mergeAcpRuntime(prev, {
+            state: "error", code: failure.code || "acp_start_failed", error: failure.message,
+            errorDetail: failure.detail, mcpReconnectRequired: false,
+          }, { authoritative: true }));
         } else if (current()) setAcpReconnectError(describeAcpAuthError(error));
         return false;
       } finally {
@@ -1485,7 +1496,8 @@ export function ChatApp() {
     imageMissing: isLikelyAcpImageUpgradeError(acpRuntime?.error),
   });
   const acpChoices = acpLoginChoices(sessionId ? acpRuntime?.authMethods ?? [] : [],
-    acpAdapterId(draftRuntimeId) === "codex", !!sessionId && !!acpProfile && (!acpProfile.custom || terminalAvailable));
+    !!acpProfile?.codexLogin, !!sessionId && !!acpProfile && (!acpProfile.custom || terminalAvailable),
+    acpProfile && !acpProfile.custom ? acpAdapterId(acpProfile.id) : undefined);
 
   function retryAcpAccess() {
     if (!agentId) return;
@@ -2582,9 +2594,10 @@ export function ChatApp() {
         if (isCancelled() || acpAuthAgentRef.current !== aid) return;
         const extras = Object.values(res.config.agents)
           .filter((a) => a.enabled)
-          .map((a) => ({
+          .map<AcpRuntimeChoice>((a) => ({
             id: a.id,
             custom: Boolean(a.command?.trim()),
+            codexLogin: codexLoginMode(a),
             label: a.displayName || res.profiles.find((p) => p.id === a.id)?.displayName || a.id,
           }));
         setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }, ...extras]);
@@ -5405,6 +5418,7 @@ export function ChatApp() {
             />
           )}
           {acpDeviceLogin && agentId && <CodexDevicePanel key={`${agentId}:${sessionId}:${draftRuntimeId}`}
+            nodeOnly={acpProfile?.codexLogin === "node"}
             profileId={draftRuntimeId} label={acpLabel} deviceHref={acpDeviceLink} agentId={agentId}
             dialog={{ open: true, title: `登录 ${acpLabel}`, onOpenChange: open => setDeviceLoginTarget(open ? accessTarget : null) }}
             disabled={acpAuthPending || runActive || sending || !canManageAcpLogin}

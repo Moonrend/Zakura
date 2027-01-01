@@ -25,8 +25,11 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 	if err != nil {
 		return "", err
 	}
-	if acpAdapterID(target.ticket.Profile) == "gemini-cli" {
+	switch acpAdapterID(target.ticket.Profile) {
+	case "gemini-cli":
 		env["NO_BROWSER"] = "true"
+	case "cursor":
+		env["NO_OPEN_BROWSER"] = "1"
 	}
 	if target.exec.workspace != nil {
 		target.streamOwner, err = workspaceStreamOwner(ctx, target.runner)
@@ -242,6 +245,10 @@ func acpTerminalExitCode(data []byte) *int {
 }
 
 func acpLoginCommand(profile string) []string {
+	if acpAdapterID(profile) == "cursor" {
+		// The registry installs the CLI outside the container's default PATH.
+		return []string{"/opt/zakura/acp/bin/cursor-agent", "login"}
+	}
 	agent, _ := acpRegistryAgentFor(profile)
 	switch agent.Auth.Account.Login {
 	case "claude-token":

@@ -24,7 +24,7 @@ func (h *handler) reconnectACPRuntime(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, httpx.ErrResourceScope) {
 			httpx.Error(w, http.StatusNotFound, "resource not found")
-		} else if acpAuthNodeOffline(err) {
+		} else if acpAuthNodeOffline(err) || errors.Is(err, errACPWorkspaceTrust) {
 			writeACPStartError(w, err)
 		} else {
 			httpx.Error(w, http.StatusConflict, err.Error())

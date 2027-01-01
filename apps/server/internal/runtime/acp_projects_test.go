@@ -92,20 +92,32 @@ func TestACPProjectSidecarMountsOnlyTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	subpaths := acpWorkspaceSubpaths("site", "/workspace/.zakura/acp/codex/managed/abc")
-	if _, err := h.startACPContainer(ctx, runner, exec, "session", "codex", "adapter:1", "/workspace/projects/site", nil, subpaths...); err != nil {
+	if _, err := h.startACPContainer(ctx, runner, exec, "session", acpSetup{ID: "codex"}, "adapter:1", "/workspace/projects/site", nil, subpaths...); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.startACPContainer(ctx, runner, exec, "other", "codex", "adapter:1", "/workspace", nil); err != nil {
+	if _, err := h.startACPContainer(ctx, runner, exec, "other", acpSetup{ID: "codex"}, "adapter:1", "/workspace", nil); err != nil {
+		t.Fatal(err)
+	}
+	cursor := acpSetup{ID: "cursor.p-0123456789abcdef"}
+	if _, err := h.startACPContainer(ctx, runner, exec, "untrusted", cursor, "cursor:1", "/workspace", nil); err != nil {
+		t.Fatal(err)
+	}
+	cursor.Managed = map[string]string{"cursor_trust_workspace": "true"}
+	if _, err := h.startACPContainer(ctx, runner, exec, "trusted", cursor, "cursor:1", "/workspace", nil); err != nil {
 		t.Fatal(err)
 	}
 	failSubpath = true
-	if _, err := h.startACPContainer(ctx, runner, exec, "escape", "codex", "adapter:1", "/workspace/projects/site", nil, subpaths...); err == nil {
+	if _, err := h.startACPContainer(ctx, runner, exec, "escape", acpSetup{ID: "codex"}, "adapter:1", "/workspace/projects/site", nil, subpaths...); err == nil {
 		t.Fatal("a refused subpath must fail the start, never fall back to the whole workspace")
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(creates) != 3 {
+	if len(creates) != 5 {
 		t.Fatalf("creates %d", len(creates))
+	}
+	cmd, _ := creates[3]["command"].([]any)
+	if creates[2]["command"] != nil || len(cmd) != 1 || cmd[0] != "--trust" {
+		t.Fatal("Cursor workspace trust must be opt-in")
 	}
 	scoped, _ := creates[0]["workspaceSubpaths"].([]any)
 	volume := creates[0]["volumes"].([]any)[0].(map[string]any)

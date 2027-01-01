@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,6 +102,23 @@ func TestACPTransientAuthLockWaitsForActiveProtocolAndFailsFastOnUncertain(t *te
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("quarantined protocol lock should fail fast, took %v", time.Since(start))
+	}
+}
+
+func TestNormalizeACPAuthMethodsCursorRequiresCLILogin(t *testing.T) {
+	raw := []any{
+		map[string]any{"id": "cursor_login", "name": "Cursor Login"},
+		map[string]any{"id": "other", "type": "agent"},
+	}
+	methods := normalizeACPAuthMethods("cursor", "image", raw)
+	if len(methods) != 1 || methods[0].(map[string]any)["id"] != "other" {
+		t.Fatalf("unexpected Cursor methods: %#v", methods)
+	}
+	if len(normalizeACPAuthMethods("cursor", "", raw)) != 2 || len(normalizeACPAuthMethods("other", "image", raw)) != 2 {
+		t.Fatal("filtered an unrelated adapter")
+	}
+	if got := strings.Join(acpLoginCommand("cursor.p-0123456789abcdef"), " "); got != "/opt/zakura/acp/bin/cursor-agent login" {
+		t.Fatalf("Cursor login command = %q", got)
 	}
 }
 

@@ -13,12 +13,15 @@ import (
 )
 
 func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
-	for _, profile := range []string{"claude-code", "codex", "grok", "copilot", "kimi-code", "fx", "pi", "opencode", "gemini-cli"} {
+	for _, profile := range []string{"claude-code", "codex", "grok", "copilot", "kimi-code", "fx", "pi", "opencode", "gemini-cli", "cursor"} {
 		t.Run(profile, func(t *testing.T) {
 			h, d, space, state := acpLoginRig(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			setup := map[string]any{"enabled": true, "setupMode": "oauth", "modelProvider": "native"}
+			if profile == "cursor" {
+				setup["setupMode"] = "self"
+			}
 			if err := h.saveSpaceACP(ctx, "tenant", space.ID, map[string]any{"agents": map[string]any{profile: setup}}); err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +60,9 @@ func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
 			if home == "" || profile == "gemini-cli" && env["NO_BROWSER"] != "true" {
 				t.Fatal("missing login environment")
 			}
+			if profile == "cursor" && (!strings.Contains(ready, `"autoBoot":false`) || env["NO_OPEN_BROWSER"] != "1" || env["AGENT_CLI_CREDENTIAL_STORE"] != "file") {
+				t.Fatal("Cursor should run one headless CLI login with file storage")
+			}
 			// A successful CLI can use a keychain, an unknown file format or a new path.
 			if agent, ok := acpRegistryAgentFor(profile); ok && agent.Auth.Account.Credential != "" && profile != "pi" {
 				state.home.mu.Lock()
@@ -76,6 +82,9 @@ func TestACPLoginOAuthHomeByAdapter(t *testing.T) {
 			next, err := fresh.prepareACPFilesTracked(ctx, target.runner, target.exec, profile, target.setup, "", acpManagedFS{binding: b, launch: true})
 			if err != nil || next["HOME"] != home {
 				t.Fatal("different account selected after restart", err)
+			}
+			if profile == "cursor" && (next["AGENT_CLI_CREDENTIAL_STORE"] != "file" || next["XDG_CONFIG_HOME"] != env["XDG_CONFIG_HOME"]) {
+				t.Fatal("Cursor runtime did not reuse the CLI credential store")
 			}
 			state.mu.Lock()
 			defer state.mu.Unlock()

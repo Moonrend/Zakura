@@ -42,11 +42,13 @@ export type AcpLoginChoice = {
   method?: ChatAcpAuthMethod;
 };
 
-export function acpLoginChoices(methods: ChatAcpAuthMethod[], device: boolean, terminal: boolean): AcpLoginChoice[] {
+export function acpLoginChoices(methods: ChatAcpAuthMethod[], device: boolean, terminal: boolean, managedAdapter?: string): AcpLoginChoice[] {
   const choices: AcpLoginChoice[] = [];
   if (device) choices.push({ key: "device", label: "设备码登录", kind: "device" });
   for (const method of methods) {
     if (!method?.id || choices.some(choice => choice.method?.id === method.id)) continue;
+    // A persisted snapshot from before the upgrade may still offer this browser RPC.
+    if (managedAdapter === "cursor" && method.id === "cursor_login" && method.type !== "terminal") continue;
     if (method.type && method.type !== "agent" && method.type !== "terminal") continue;
     const kind = method.type === "terminal" ? "terminal" : "agent";
     choices.push({ key: `method:${method.id}`, label: method.name || method.id, kind, method });
