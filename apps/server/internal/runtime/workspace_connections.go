@@ -10,6 +10,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// Also persisted in legacy image-update intents. Only this pre-stop failure
+// can be retried immediately without reconciling an uncertain Docker write.
+var errWorkspaceAllocationUnconfirmed = errors.New("workspace connection allocation is unconfirmed; migration remains paused")
+
 type workspaceConnection struct {
 	ID                  string  `gorm:"column:id"`
 	TenantID            string  `gorm:"column:tenant_id"`
@@ -177,10 +181,14 @@ func (h *handler) recoverInstanceConnections(ctx context.Context, tenant, space,
 	if err := q.Order("id").Find(&rows).Error; err != nil {
 		return err
 	}
+	return h.recoverConnectionRows(ctx, rows, fenced)
+}
+
+func (h *handler) recoverConnectionRows(ctx context.Context, rows []workspaceConnection, fenced func(context.Context, func(*gorm.DB) error) error) error {
 	for _, row := range rows {
 		attached := row.Kind == "computer_terminal" && row.ComputerID != nil && *row.ComputerID != "" && row.RuntimeID != nil && *row.RuntimeID != "" && row.Incarnation != nil && *row.Incarnation != ""
 		if row.StreamID == nil || *row.StreamID == "" || row.StreamOwner == "" || row.CloseMethod == nil || (*row.CloseMethod != "docker.exec.close" && *row.CloseMethod != "host.pty.close") || (row.Kind != "terminal" && row.Kind != "desktop" && !attached) || (row.Kind == "desktop" && *row.CloseMethod != "docker.exec.close") {
-			return errors.New("workspace connection allocation is unconfirmed; migration remains paused")
+			return errWorkspaceAllocationUnconfirmed
 		}
 		if err := fenced(ctx, func(*gorm.DB) error { return nil }); err != nil {
 			return err

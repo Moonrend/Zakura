@@ -150,7 +150,7 @@ export async function updateDevice(target: UpdateTarget, admin: boolean, hooks: 
 /** What confirming an update interrupts, in one or two sentences. */
 export function updateConsequence(actions: UpdateAction[]) {
   return [
-    actions.some((item) => item.kind === "workspace") && "将拉取新镜像并重建使用它的工作区，运行中的任务可能中断。",
+    actions.some((item) => item.kind === "workspace") && "更新会自动移除旧容器并保留工作区数据盘。运行中的工作区会重建，任务可能中断。已停止的工作区保持停止。",
     actions.some((item) => item.kind === "runner") && "设备代理会重启，连接会短暂中断。",
   ].filter(Boolean).join("");
 }

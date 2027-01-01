@@ -512,7 +512,22 @@ func (l *workspaceLease) removeStoppedWorkspace(ctx context.Context, obs workspa
 	}
 	l.retained = true
 	if err = cleanupWorkspaceContainer(ctx, runner, remote, obs.Container.DockerID); err != nil {
-		return l.uncertain(err)
+		// A lost reply may follow successful removal. Replay only the pinned,
+		// idempotent cleanup after Docker confirms absence, so the Runner also
+		// confirms release in its durable ledger before we create a replacement.
+		if remote == nil || l.Operation != "starting" || ctx.Err() != nil {
+			return l.uncertain(err)
+		}
+		gone, inspectErr := l.h.workspaceContainerGone(ctx, runner, obs.Container.DockerID)
+		if inspectErr != nil || !gone {
+			return l.uncertain(err)
+		}
+		if checkErr := l.check(ctx); checkErr != nil {
+			return checkErr
+		}
+		if err = cleanupWorkspaceContainer(ctx, runner, remote, obs.Container.DockerID); err != nil {
+			return l.uncertain(err)
+		}
 	}
 	after, err := l.h.observeSpaceWorkspace(ctx, l.Space)
 	if err != nil {
@@ -556,11 +571,19 @@ func (h *handler) stopSpaceWorkspaceWithLease(ctx context.Context, lease *worksp
 	if err := h.recoverWorkspaceConnections(ctx, lease); err != nil {
 		return lease.uncertain(err)
 	}
+	return h.stopWorkspaceContainer(ctx, lease, "")
+}
+
+func (h *handler) stopWorkspaceContainer(ctx context.Context, lease *workspaceLease, expectedID string) error {
+	space := lease.Space
 	obs, err := h.observeSpaceWorkspace(ctx, space)
 	if err != nil {
 		// Observation cannot create or stop a workspace. Retain the durable
 		// claim only after an ambiguous lifecycle effect, not a failed preflight.
 		return workspaceRunnerError{err}
+	}
+	if expectedID != "" && (obs.Container.DockerID != expectedID || obs.Container.Status != "running") {
+		return workspaces.ErrConflict
 	}
 	if err = lease.recordObservation(ctx, obs); err != nil {
 		return err

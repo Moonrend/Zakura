@@ -57,6 +57,10 @@ func (l *workspaceLease) tableName() string {
 // active/uncertain parallel shared leases so lifecycle transitions never race
 // with concurrent ACP, terminal, MCP, or file operations.
 func (h *handler) acquireSpaceWorkspace(ctx context.Context, tenant, id, operation string, stoppedOnly bool, desired *workspaceConfig) (*workspaceLease, error) {
+	return h.acquireExclusiveWorkspace(ctx, tenant, id, operation, stoppedOnly, desired, nil)
+}
+
+func (h *handler) acquireExclusiveWorkspace(ctx context.Context, tenant, id, operation string, stoppedOnly bool, desired *workspaceConfig, retryUpgrade *Space) (*workspaceLease, error) {
 	previous, err := h.store.GetSpace(ctx, tenant, id)
 	if err != nil {
 		return nil, err
@@ -83,6 +87,9 @@ func (h *handler) acquireSpaceWorkspace(ctx context.Context, tenant, id, operati
 		if stoppedOnly {
 			q = q.Where("workspace_status <> 'running'")
 		}
+		if retryUpgrade != nil {
+			q = q.Where("runtime_node_id=? AND workspace_kind='container'", retryUpgrade.RuntimeNodeID)
+		}
 		r := q.Updates(map[string]any{"workspace_status": operation, "updated_at": runtimeTimeString(now)})
 		if r.Error != nil {
 			return r.Error
@@ -96,6 +103,11 @@ func (h *handler) acquireSpaceWorkspace(ctx context.Context, tenant, id, operati
 		}
 		if shared != 0 {
 			return errWorkspaceStarting
+		}
+		if retryUpgrade != nil && operation == "starting" && previous.WorkspaceStatus == "error" {
+			if err := releaseBlockedUpgrade(tx, *retryUpgrade, previous); err != nil {
+				return err
+			}
 		}
 		r = tx.Exec(`INSERT INTO computer_workspace_leases(space_id,tenant_id,token,operation,expires_at,intent_json,updated_at,workspace_instance_id,workspace_generation) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(space_id) DO NOTHING`, id, tenant, l.Token, operation, now.Add(workspaceLeaseDuration).UnixMilli(), string(raw), now.UnixMilli(), previous.CurrentWorkspaceInstanceID, previous.WorkspaceGeneration)
 		if r.Error != nil {

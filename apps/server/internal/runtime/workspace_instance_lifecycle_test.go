@@ -33,6 +33,9 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	updates := 0
 	creates := 0
 	loseAttach := true
+	removed := map[string]string{}
+	cleanupCalls := 0
+	refuseRemoval := false
 	h := builtinToolHarness(t, d, "rnr_instance_lifecycle", func(method string, p map[string]any) (any, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -100,7 +103,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 			creates++
 			if creates >= 2 {
 				limits, ok := p["resources"].(map[string]any)
-				if !ok || limits["storageGiB"] != float64(map[int]int{2: 5, 3: 10}[creates]) {
+				if !ok || limits["storageGiB"] != float64(map[int]int{2: 5, 3: 10, 4: 10}[creates]) {
 					return nil, fmt.Errorf("wrong creation limits: %v", limits)
 				}
 			}
@@ -121,15 +124,27 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 					return c, nil
 				}
 			}
-			return nil, fmt.Errorf("No such object: %s", p["id"])
+			return nil, fmt.Errorf("docker inspect: Error: No such object: %s: container absent", p["id"])
 		case "docker.stop", "docker.start":
 			b, err := binding()
 			if err != nil {
 				return nil, err
 			}
 			c := containers[b.Target.InstanceID]
+			if method == "docker.stop" && p["remove"] == true && removed[b.Target.InstanceID] == p["id"] {
+				cleanupCalls++
+				return map[string]any{"ok": true}, nil
+			}
 			if method == "docker.stop" && p["remove"] == true && p["id"] == c.DockerID && c.Status == "exited" {
+				cleanupCalls++
+				if refuseRemoval {
+					return nil, errors.New("removal refused")
+				}
+				removed[b.Target.InstanceID] = c.DockerID
 				delete(containers, b.Target.InstanceID)
+				if cleanupCalls == 1 {
+					return nil, errors.New("lost removal reply")
+				}
 				return map[string]any{"ok": true}, nil
 			}
 			if p["id"] != c.DockerID || p["remove"] == true {
@@ -279,9 +294,47 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatal("replaced busy workspace")
 	}
 	busy.release()
+	// Reproduce an upgrade interrupted before docker.stop: a lost terminal
+	// allocation reply left a journal entry and a retained starting lease.
+	for _, row := range []workspaceConnection{
+		{ID: "missing-terminal", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &second.InstanceID},
+		{ID: "missing-desktop", Kind: "desktop", State: "allocating", WorkspaceInstanceID: &second.InstanceID},
+		{ID: "retired-terminal", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &first.InstanceID},
+		{ID: "attached-computer", Kind: "computer_terminal", State: "unknown"},
+	} {
+		row.SpaceID, row.TenantID, row.NodeID, row.StreamOwner = space.ID, "tenant", "node", "old-owner"
+		if err := d.Gorm.Table("workspace_connections").Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous, err := h.acquireSpaceWorkspace(ctx, "tenant", space.ID, "starting", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.stopSpaceWorkspaceWithLease(ctx, previous); err == nil || err.Error() != errWorkspaceAllocationUnconfirmed.Error() {
+		t.Fatalf("failed to reproduce blocked upgrade: %v", err)
+	}
+	if err := h.startSpaceWorkspace(ctx, targets[0].space); !errors.Is(err, errWorkspaceStarting) {
+		t.Fatalf("ordinary start bypassed recovery: %v", err)
+	}
+	_, targets, err = h.workspaceImagePlan(ctx, "tenant", runner, serverComputerImage, false)
+	if err != nil || len(targets) != 1 || targets[0].space.WorkspaceStatus != "error" {
+		t.Fatalf("retry plan: %+v %v", targets, err)
+	}
 	updated, err := h.upgradeWorkspace(ctx, runner, targets[0])
 	if err != nil || updated.DockerID != "docker-3" || updated.Labels["zakura.disk"] != secondDisk || updated.Labels["zakura.workspace-instance"] != second.InstanceID {
 		t.Fatalf("upgrade: %+v %v", updated, err)
+	}
+	if err := previous.check(ctx); !errors.Is(err, errWorkspaceLeaseLost) {
+		t.Fatalf("previous lease survived retry: %v", err)
+	}
+	var remaining []string
+	if err := d.Gorm.Table("workspace_connections").Order("id").Pluck("id", &remaining).Error; err != nil || strings.Join(remaining, ",") != "attached-computer,retired-terminal" {
+		t.Fatalf("remaining connections: %v %v", remaining, err)
+	}
+	recovered, err := h.store.GetSpace(ctx, "tenant", space.ID)
+	if err != nil || recovered.WorkspaceStatus != "running" || recovered.LastError != nil {
+		t.Fatalf("upgrade did not clear failure: %+v %v", recovered, err)
 	}
 	if _, err = h.upgradeWorkspace(ctx, runner, targets[0]); err == nil {
 		t.Fatal("stale plan accepted")
@@ -290,9 +343,61 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	if err != nil || len(targets) != 0 {
 		t.Fatalf("unexpected pending update: %+v %v", targets, err)
 	}
+	if w := call(http.MethodPost, "/computer/stop", `{}`); w.Code != 200 {
+		t.Fatalf("stop: %d %s", w.Code, w.Body)
+	}
+	mu.Lock()
+	imageID = "sha256:newer"
+	mu.Unlock()
+	entries, targets, err := h.workspaceImagePlan(ctx, "tenant", runner, serverComputerImage, false)
+	if err != nil || len(targets) != 1 || entries[0]["runningStale"] != false || entries[0]["updateAvailable"] != true {
+		t.Fatalf("stopped plan: %+v %v", entries, err)
+	}
+	if item, err := h.upgradeWorkspace(ctx, runner, targets[0]); err != nil || item.DockerID != "" {
+		t.Fatalf("stopped cleanup: %+v %v", item, err)
+	}
+	final, err := h.store.GetSpace(ctx, "tenant", space.ID)
+	if err != nil || final.WorkspaceStatus != "stopped" || !sameWorkspaceInstance(final, recovered) {
+		t.Fatalf("stopped workspace changed: %+v %v", final, err)
+	}
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM workspace_create_operations WHERE space_id=? AND workspace_instance_id=?`, space.ID, second.InstanceID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("stale creation intent: %d %v", count, err)
+	}
+	mu.Lock()
+	if creates != 3 || cleanupCalls != 3 || len(containers) != 1 || containers[first.InstanceID].DockerID != "docker-1" || removed[second.InstanceID] != "docker-3" {
+		mu.Unlock()
+		t.Fatal("upgrade touched another instance")
+	}
+	mu.Unlock()
+	if w := call(http.MethodPost, "/computer/start", `{}`); w.Code != 200 {
+		t.Fatalf("restart after cleanup: %d %s", w.Code, w.Body)
+	}
+	mu.Lock()
+	current := containers[second.InstanceID]
+	imageID = "sha256:next"
+	refuseRemoval = true
+	mu.Unlock()
+	if current.DockerID != "docker-4" || current.ImageID != "sha256:newer" || current.Labels["zakura.disk"] != secondDisk {
+		t.Fatalf("restart lost disk or image: %+v", current)
+	}
+	// A failed removal must leave the original journal and container intact.
+	row := workspaceConnection{ID: "pending", TenantID: "tenant", SpaceID: space.ID, NodeID: "node", StreamOwner: "owner", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &second.InstanceID}
+	if err := d.Gorm.Table("workspace_connections").Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, targets, err = h.workspaceImagePlan(ctx, "tenant", runner, serverComputerImage, false)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("next update: %+v %v", targets, err)
+	}
+	if _, err := h.upgradeWorkspace(ctx, runner, targets[0]); err == nil || !strings.Contains(err.Error(), "removal refused") {
+		t.Fatalf("removal failure: %v", err)
+	}
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM workspace_connections WHERE id='pending'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost unconfirmed connection: %d %v", count, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if creates != 3 || containers[first.InstanceID].DockerID != "docker-1" {
-		t.Fatal("upgrade touched another instance")
+	if creates != 4 || cleanupCalls != 4 || containers[second.InstanceID].DockerID != current.DockerID || containers[first.InstanceID].DockerID != "docker-1" {
+		t.Fatal("recreated or retried despite failed removal")
 	}
 }

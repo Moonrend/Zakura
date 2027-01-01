@@ -161,8 +161,11 @@ func (h *handler) workspaceContainerGone(ctx context.Context, runner *runnerSess
 
 func workspaceInspectAbsent(err error, id string) bool {
 	message := strings.ToLower(strings.TrimSpace(err.Error()))
-	id = strings.ToLower(id)
-	return strings.HasSuffix(message, "no such object: "+id) || strings.HasSuffix(message, "no such container: "+id)
+	// The Go Runner wraps Docker's exact missing-ID reply with errContainerAbsent.
+	message = strings.TrimPrefix(message, "docker inspect: ")
+	message = strings.TrimSuffix(message, ": container absent")
+	message = strings.TrimPrefix(strings.TrimPrefix(message, "error response from daemon: "), "error: ")
+	return id != "" && (message == "no such object: "+id || message == "no such container: "+id)
 }
 
 func (h *handler) reconcileWorkspaceCreate(ctx context.Context, lease *workspaceLease, runner *runnerSession, op *workspaceCreateOperation, obs workspaceObservation) error {

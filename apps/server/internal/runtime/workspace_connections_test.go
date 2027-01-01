@@ -3,7 +3,10 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
 )
 
 func prepareConnectionFixture(t *testing.T, rig *workspaceProxyRig) (*workspaceLease, *workspaceConnection) {
@@ -180,5 +183,102 @@ func TestWorkspaceConnectionActivationFenced(t *testing.T) {
 	var saved workspaceConnection
 	if err := rig.h.deps.Gorm.Table("workspace_connections").Where("id=?", row.ID).Take(&saved).Error; err != nil || saved.StreamID != nil || saved.State != "allocating" {
 		t.Fatalf("stale activation changed intent=%+v, err=%v", saved, err)
+	}
+}
+
+func TestImageUpdateKeepsUnconfirmedConnections(t *testing.T) {
+	for _, scenario := range []string{"different-node", "host-stream", "missing-owner", "wrong-container", "stop-unconfirmed"} {
+		t.Run(scenario, func(t *testing.T) {
+			rig := newWorkspaceProxyRig(t)
+			attachProxyWorkspace(t, rig, "disk", "instance")
+			shared, row := prepareConnectionFixture(t, rig)
+			shared.release()
+			ctx := t.Context()
+			oldID := "canonical-container"
+			patch := map[string]any{"state": "unknown"}
+			want := workspaces.ErrUnverified
+			switch scenario {
+			case "different-node":
+				patch["node_id"] = "another-node"
+			case "host-stream":
+				patch["close_method"], patch["stream_id"] = "host.pty.close", "other-stream"
+			case "missing-owner":
+				patch["stream_owner"] = ""
+			case "wrong-container":
+				oldID, want = "stale-container", workspaces.ErrConflict
+			case "stop-unconfirmed":
+				want = nil // The fixture leaves the exact container running.
+			}
+			if err := rig.h.deps.Gorm.Table("workspace_connections").Where("id=?", row.ID).Updates(patch).Error; err != nil {
+				t.Fatal(err)
+			}
+			lease, err := rig.h.acquireSpaceWorkspace(ctx, "tenant", rig.space.ID, "starting", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.release()
+			_, err = rig.h.prepareImageReplacement(ctx, lease, computerContainer{DockerID: oldID, Status: "running"})
+			if err == nil || (want != nil && !errors.Is(err, want)) {
+				t.Fatalf("unexpected preflight result: %v", err)
+			}
+			var count int64
+			if err := rig.h.deps.Gorm.Table("workspace_connections").Where("id=?", row.ID).Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("lost journal before removal: %d %v", count, err)
+			}
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			stops := 0
+			for _, call := range rig.calls {
+				if call.method == "docker.stop" {
+					stops++
+				}
+				if call.method == "docker.create" || call.method == "host.pty.close" {
+					t.Fatalf("unexpected effect %s", call.method)
+				}
+			}
+			if (stops == 1) != (scenario == "stop-unconfirmed") || stops > 1 {
+				t.Fatalf("unexpected stop count %d", stops)
+			}
+		})
+	}
+}
+
+func TestImageUpdateCannotStealOtherLeases(t *testing.T) {
+	for _, scenario := range []string{"active", "uncertain-create", "different-instance", "different-node", "stopping"} {
+		t.Run(scenario, func(t *testing.T) {
+			rig := newWorkspaceProxyRig(t)
+			attachProxyWorkspace(t, rig, "disk", "instance")
+			ctx := t.Context()
+			op := "starting"
+			if scenario == "stopping" {
+				op = "stopping"
+			}
+			prior, err := rig.h.acquireSpaceWorkspace(ctx, "tenant", rig.space.ID, op, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prior.release()
+			switch scenario {
+			case "active":
+			case "uncertain-create":
+				_ = prior.uncertain(errors.New("docker.create reply lost"))
+			default:
+				_ = prior.uncertain(errWorkspaceAllocationUnconfirmed)
+			}
+			plan := prior.Space
+			if scenario == "different-instance" {
+				plan.WorkspaceGeneration++
+			}
+			if scenario == "different-node" {
+				other := "other-node"
+				plan.RuntimeNodeID = &other
+			}
+			if _, err := rig.h.acquireExclusiveWorkspace(ctx, "tenant", rig.space.ID, "starting", false, nil, &plan); !errors.Is(err, errWorkspaceStarting) {
+				t.Fatalf("unexpected lease result: %v", err)
+			}
+			if err := prior.check(ctx); err != nil {
+				t.Fatal("old claim was replaced", err)
+			}
+		})
 	}
 }

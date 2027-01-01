@@ -138,6 +138,38 @@ func TestPostgresWorkspaceConnectionRecovery(t *testing.T) {
 	}
 }
 
+func TestPostgresWorkspaceImageRetrySingleOwner(t *testing.T) {
+	rig := workspaceProxyRigWithDeps(t, runtimePostgresDeps(t))
+	attachProxyWorkspace(t, rig, "disk", "instance")
+	ctx := t.Context()
+	prior, err := rig.h.acquireSpaceWorkspace(ctx, "tenant", rig.space.ID, "starting", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = prior.uncertain(errWorkspaceAllocationUnconfirmed)
+	plan, err := rig.h.store.GetSpace(ctx, "tenant", rig.space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := rig.h.acquireExclusiveWorkspace(ctx, "tenant", rig.space.ID, "starting", false, nil, &plan)
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, errWorkspaceStarting) {
+		t.Fatalf("concurrent retries: %v / %v", first, second)
+	}
+	if err := prior.check(ctx); !errors.Is(err, errWorkspaceLeaseLost) {
+		t.Fatalf("old token retained ownership: %v", err)
+	}
+}
+
 func TestPostgresComputerTerminalTicketSingleUse(t *testing.T) {
 	d := runtimePostgresDeps(t)
 	seedTenant(t, d, "tenant")

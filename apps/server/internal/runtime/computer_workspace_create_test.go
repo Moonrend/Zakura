@@ -10,6 +10,19 @@ import (
 	"testing"
 )
 
+func TestWorkspaceInspectAbsentRequiresExactDockerReply(t *testing.T) {
+	for _, msg := range []string{"No such object: original", "docker inspect: Error: No such object: original: container absent", "docker inspect: Error response from daemon: No such container: original: container absent"} {
+		if !workspaceInspectAbsent(errors.New(msg), "original") {
+			t.Fatal(msg)
+		}
+	}
+	for _, msg := range []string{"container absent", "context deadline exceeded", "No such object: other: container absent", "unexpected proxy error: no such object: original", "no such container: original2"} {
+		if workspaceInspectAbsent(errors.New(msg), "original") {
+			t.Fatal(msg)
+		}
+	}
+}
+
 func workspaceReceiptFixture(params map[string]any, id string) computerContainer {
 	labels := map[string]string{}
 	for key, value := range params["labels"].(map[string]any) {

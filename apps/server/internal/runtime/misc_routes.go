@@ -907,12 +907,8 @@ func (h *handler) checkNodeImages(ctx context.Context, tenant, nodeID string, pu
 	updates, stale, errs := false, false, false
 	for _, entry := range entries {
 		entry["kind"] = "workspace"
-		available, _ := entry["runningStale"].(bool)
-		entry["updateAvailable"] = available
-		if available {
-			updates = true
-			stale = true
-		}
+		updates = updates || entry["updateAvailable"] == true
+		stale = stale || entry["runningStale"] == true
 		if entry["error"] != nil && fmt.Sprint(entry["error"]) != "" {
 			errs = true
 		}

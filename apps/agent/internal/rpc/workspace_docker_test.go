@@ -38,12 +38,17 @@ func TestWorkspaceResourceRPCDocker(t *testing.T) {
 	name := "zakura-resource-test-" + strings.ToLower(target.NodeIncarnation)
 	op := docker.CreateOperation{ID: "resources-test", TenantID: target.TenantID, SpaceID: target.SpaceID, ComputerID: "computer", InstanceID: target.InstanceID, Generation: target.Generation, DiskID: target.DiskID, LocatorVersion: target.LocatorVersion, NodeIncarnation: target.NodeIncarnation}
 	labels := map[string]string{"zakura.tenant": target.TenantID, "zakura.space": target.SpaceID, "zakura.computer": "computer", "zakura.purpose": "workspace", "zakura.workspace-instance": target.InstanceID, "zakura.workspace-generation": "1", "zakura.disk": target.DiskID, "zakura.disk-version": "1", "zakura.node-incarnation": target.NodeIncarnation}
-	result := invoke("docker.create", map[string]any{"workspace": b, "operation": op, "name": name, "image": image, "volumes": []docker.Volume{mount}, "labels": labels, "network": "none", "resources": spec})
-	var c docker.ContainerInfo
-	if json.Unmarshal(result, &c) != nil || c.DockerID == "" {
-		t.Fatal("missing container ID")
+	create := func() docker.ContainerInfo {
+		t.Helper()
+		result := invoke("docker.create", map[string]any{"workspace": b, "operation": op, "name": name, "image": image, "volumes": []docker.Volume{mount}, "labels": labels, "network": "none", "resources": spec})
+		var c docker.ContainerInfo
+		if json.Unmarshal(result, &c) != nil || c.DockerID == "" {
+			t.Fatal("missing container ID")
+		}
+		t.Cleanup(func() { _ = docker.CommandContext(ctx, "rm", "-f", c.DockerID).Run() })
+		return c
 	}
-	defer docker.CommandContext(ctx, "rm", "-f", c.DockerID).Run()
+	c := create()
 	check := func(want string) {
 		t.Helper()
 		out, err := docker.CommandContext(ctx, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.State.Running}}", c.DockerID).Output()
@@ -61,6 +66,23 @@ func TestWorkspaceResourceRPCDocker(t *testing.T) {
 	check("500000000 1073741824 false")
 	invoke("docker.start", map[string]any{"id": c.DockerID, "workspace": b})
 	check("500000000 1073741824 true")
+	invoke("host.fs.write", map[string]any{"workspace": b, "path": "keep.txt", "content": "saved"})
+	invoke("docker.stop", map[string]any{"id": c.DockerID, "workspace": b, "remove": false})
+	for range 2 {
+		invoke("docker.stop", map[string]any{"id": c.DockerID, "workspace": b, "remove": true})
+	}
+	missing := createReceiptRPCCall(t, h, "docker.inspect", map[string]any{"id": c.DockerID})
+	if !strings.Contains(strings.ToLower(missing.Error), "no such object: "+c.DockerID) && !strings.Contains(strings.ToLower(missing.Error), "no such container: "+c.DockerID) {
+		t.Fatalf("old container removal not confirmed: %s", missing.Error)
+	}
+	op.ID = "resources-replacement"
+	replacement := create()
+	if replacement.DockerID == c.DockerID {
+		t.Fatal("old container reused")
+	}
+	if data, err := docker.CommandContext(ctx, "exec", replacement.DockerID, "cat", "/workspace/keep.txt").CombinedOutput(); err != nil || string(data) != "saved" {
+		t.Fatalf("data disk lost: %s %v", data, err)
+	}
 }
 
 func TestWorkspaceContainerReleaseAndDiskReuse(t *testing.T) {

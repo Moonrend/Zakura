@@ -3,12 +3,14 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Moonrend/Zakura/apps/server/internal/workspaces"
+	"gorm.io/gorm"
 )
 
 type workspaceImageTarget struct {
@@ -91,7 +93,10 @@ func (h *handler) workspaceImagePlan(ctx context.Context, tenant string, runner 
 				return nil, nil, err
 			}
 			c := obs.Container
-			if c.Status != "running" || c.Image != ref || c.ImageID == id {
+			// An old stopped container would boot the old image on the next start.
+			// Only remove it for a managed instance with an exact create receipt.
+			stopped := c.Status == "exited" && s.WorkspaceStatus == "stopped" && s.CurrentWorkspaceInstanceID != nil && c.Labels["zakura.create-operation"] != ""
+			if (c.Status != "running" && !stopped) || c.Image != ref || c.ImageID == id {
 				continue
 			}
 			if c.ImageID == "" {
@@ -102,16 +107,98 @@ func (h *handler) workspaceImagePlan(ctx context.Context, tenant string, runner 
 				entry["error"] = upgrade
 				continue
 			}
-			entry["runningStale"], entry["updateAvailable"] = true, true
+			entry["updateAvailable"] = true
+			if c.Status == "running" {
+				entry["runningStale"] = true
+			}
 			targets = append(targets, workspaceImageTarget{s, c, id})
 		}
 	}
 	return entries, targets, nil
 }
 
+// Older upgrades retained a starting lease when connection preflight failed,
+// before docker.stop was sent. Replace just that intent in the transaction
+// acquiring its successor. A live start or an ambiguous Docker write must wait.
+func releaseBlockedUpgrade(tx *gorm.DB, planned, current Space) error {
+	if planned.TenantID != current.TenantID || planned.ID != current.ID || !sameWorkspaceInstance(planned, current) || current.CurrentWorkspaceInstanceID == nil ||
+		planned.RuntimeNodeID == nil || current.RuntimeNodeID == nil || *planned.RuntimeNodeID != *current.RuntimeNodeID ||
+		current.LastError == nil || *current.LastError != errWorkspaceAllocationUnconfirmed.Error() {
+		return nil
+	}
+	var old struct {
+		Token  string `gorm:"column:token"`
+		Intent string `gorm:"column:intent_json"`
+	}
+	q := tx.Table("computer_workspace_leases").Where("tenant_id=? AND space_id=? AND operation='starting' AND workspace_instance_id=? AND workspace_generation=?", current.TenantID, current.ID, *current.CurrentWorkspaceInstanceID, current.WorkspaceGeneration)
+	if err := q.Session(&gorm.Session{}).Select("token,intent_json").Take(&old).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	var intent workspaceIntent
+	if json.Unmarshal([]byte(old.Intent), &intent) != nil || !intent.Uncertain || intent.LastError != errWorkspaceAllocationUnconfirmed.Error() || intent.SharedProfile != "" || intent.DesiredConfig != nil {
+		return nil
+	}
+	result := q.Where("token=? AND intent_json=?", old.Token, old.Intent).Delete(map[string]any{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errWorkspaceLeaseLost
+	}
+	return nil
+}
+
+// Only canonical terminal/desktop sockets of a managed instance run exclusively
+// via docker exec in its primary container. A lost start reply leaves no stream
+// ID to close. Keep the journal until the exact container has been removed.
+func (h *handler) prepareImageReplacement(ctx context.Context, lease *workspaceLease, old computerContainer) ([]string, error) {
+	s := lease.Space
+	if old.DockerID == "" || s.RuntimeNodeID == nil {
+		return nil, workspaces.ErrUnverified
+	}
+	if s.CurrentWorkspaceInstanceID == nil {
+		return nil, h.stopSpaceWorkspaceWithLease(ctx, lease)
+	}
+	if err := lease.check(ctx); err != nil {
+		return nil, err
+	}
+	if err := h.closeInstanceWorkspaceBridges(ctx, s.TenantID, s.ID, *s.CurrentWorkspaceInstanceID); err != nil {
+		return nil, err
+	}
+	var rows []workspaceConnection
+	if err := h.deps.Gorm.WithContext(ctx).Table("workspace_connections").Where("tenant_id=? AND space_id=? AND workspace_instance_id=?", s.TenantID, s.ID, *s.CurrentWorkspaceInstanceID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var pending []string
+	known := rows[:0]
+	for _, row := range rows {
+		if row.NodeID != *s.RuntimeNodeID || row.StreamOwner == "" || (row.Kind != "terminal" && row.Kind != "desktop") || row.ComputerID != nil || row.RuntimeID != nil || row.Incarnation != nil {
+			return nil, workspaces.ErrUnverified
+		}
+		if row.StreamID == nil && row.CloseMethod == nil && (row.State == "allocating" || row.State == "unknown") {
+			pending = append(pending, row.ID)
+			continue
+		}
+		if row.CloseMethod == nil || *row.CloseMethod != "docker.exec.close" {
+			return nil, workspaces.ErrUnverified
+		}
+		known = append(known, row)
+	}
+	if err := h.recoverConnectionRows(ctx, known, lease.fenced); err != nil {
+		return nil, err
+	}
+	if old.Status == "exited" {
+		return pending, nil
+	}
+	return pending, h.stopWorkspaceContainer(ctx, lease, old.DockerID)
+}
+
 func (h *handler) upgradeWorkspace(ctx context.Context, runner *runnerSession, target workspaceImageTarget) (computerContainer, error) {
 	s, old := target.space, target.container
-	lease, err := h.acquireSpaceWorkspace(ctx, s.TenantID, s.ID, "starting", false, nil)
+	lease, err := h.acquireExclusiveWorkspace(ctx, s.TenantID, s.ID, "starting", false, nil, &s)
 	if err != nil {
 		return computerContainer{}, err
 	}
@@ -124,7 +211,8 @@ func (h *handler) upgradeWorkspace(ctx context.Context, runner *runnerSession, t
 	if err != nil {
 		return computerContainer{}, err
 	}
-	if obs.Container.DockerID != old.DockerID || obs.Container.Status != "running" || obs.Container.Image != old.Image || obs.Container.ImageID != old.ImageID {
+	stoppedOnly := old.Status == "exited" && current.CurrentWorkspaceInstanceID != nil && lease.Intent.PreviousStatus == "stopped"
+	if (old.Status != "running" && !stoppedOnly) || obs.Container.DockerID != old.DockerID || obs.Container.Status != old.Status || obs.Container.Image != old.Image || obs.Container.ImageID != old.ImageID {
 		return computerContainer{}, workspaces.ErrConflict
 	}
 	op, err := h.workspaceCreateOperation(ctx, current)
@@ -193,18 +281,51 @@ func (h *handler) upgradeWorkspace(ctx context.Context, runner *runnerSession, t
 	// A phone disconnect must not strand a verified disk between stop and start.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	if err = h.stopSpaceWorkspaceWithLease(ctx, lease); err != nil {
+	pending, err := h.prepareImageReplacement(ctx, lease, old)
+	if err != nil {
 		return computerContainer{}, err
 	}
 	stopped, err := h.observeSpaceWorkspace(ctx, current)
 	if err != nil {
 		return computerContainer{}, lease.uncertain(err)
 	}
-	if stopped.Container.DockerID != old.DockerID || stopped.Container.Status != "exited" {
+	if stopped.Container.DockerID != old.DockerID || stopped.Container.Status != "exited" || stopped.Container.ImageID != old.ImageID {
 		return computerContainer{}, lease.uncertain(workspaces.ErrConflict)
+	}
+	if stoppedOnly {
+		// Pin the ID for the post-removal absence check even if metadata was missing.
+		if err := lease.recordObservation(ctx, stopped); err != nil {
+			return computerContainer{}, err
+		}
 	}
 	if err = lease.removeStoppedWorkspace(ctx, stopped); err != nil {
 		return computerContainer{}, lease.uncertain(err)
+	}
+	if len(pending) > 0 {
+		// removeStoppedWorkspace confirmed removal and re-observed the original
+		// Docker ID as absent. No delayed exec can attach to its replacement.
+		err = lease.fenced(ctx, func(tx *gorm.DB) error {
+			return tx.Table("workspace_connections").Where("tenant_id=? AND space_id=? AND workspace_instance_id=? AND node_id=? AND id IN ?", current.TenantID, current.ID, *current.CurrentWorkspaceInstanceID, runner.nodeID, pending).
+				Where("kind IN ('terminal','desktop') AND state IN ('allocating','unknown') AND stream_id IS NULL AND close_method IS NULL AND computer_id IS NULL AND runtime_id IS NULL AND incarnation IS NULL").Delete(map[string]any{}).Error
+		})
+		if err != nil {
+			return computerContainer{}, lease.uncertain(err)
+		}
+	}
+	if stoppedOnly {
+		// Clear the old receipt only after Docker confirms that exact ID is gone.
+		// The owner can start the new image later using the same disk.
+		after, err := h.observeSpaceWorkspace(ctx, current)
+		if err != nil {
+			return computerContainer{}, lease.uncertain(err)
+		}
+		if err := h.reconcileWorkspaceCreate(ctx, lease, runner, op, after); !errors.Is(err, errWorkspaceCreateVoided) {
+			if err == nil {
+				err = workspaces.ErrUnverified
+			}
+			return computerContainer{}, lease.uncertain(err)
+		}
+		return computerContainer{}, lease.finish(ctx, "stopped", map[string]any{"last_error": nil})
 	}
 	if err = h.startSpaceWorkspaceWithLease(ctx, lease); err != nil {
 		return computerContainer{}, lease.uncertain(err)

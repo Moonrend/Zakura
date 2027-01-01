@@ -345,6 +345,7 @@ export async function refreshWorkspaceImage(
   images?: string[];
   status: string;
   recreated: Array<{ agentId: string; dockerId: string; name: string }>;
+  removed?: Array<{ spaceId: string; dockerId: string; name: string }>;
 }> {
   return api(`/api/runtime-nodes/${id}/refresh-workspace-image`, {
     method: "POST",

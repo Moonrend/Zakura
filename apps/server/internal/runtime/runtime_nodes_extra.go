@@ -888,6 +888,7 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	recreated := []map[string]any{}
+	removed := []map[string]any{}
 	if body.RecreateRunning == nil || *body.RecreateRunning {
 		_, targets, err := h.workspaceImagePlan(r.Context(), principal(r).TenantID, session, body.Image, false)
 		if err != nil {
@@ -900,10 +901,13 @@ func (h *handler) refreshWorkspaceImage(w http.ResponseWriter, r *http.Request) 
 				h.serverComputerLifecycleError(w, err)
 				return
 			}
-			recreated = append(recreated, map[string]any{"agentId": item.Labels["zakura.agent"], "spaceId": target.space.ID, "dockerId": item.DockerID, "name": item.Name})
+			removed = append(removed, map[string]any{"spaceId": target.space.ID, "dockerId": target.container.DockerID, "name": target.container.Name})
+			if item.DockerID != "" {
+				recreated = append(recreated, map[string]any{"agentId": item.Labels["zakura.agent"], "spaceId": target.space.ID, "dockerId": item.DockerID, "name": item.Name})
+			}
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"image": body.Image, "images": []string{body.Image}, "status": "updated", "recreated": recreated})
+	httpx.JSON(w, http.StatusOK, map[string]any{"image": body.Image, "images": []string{body.Image}, "status": "updated", "recreated": recreated, "removed": removed})
 }
 func (h *handler) runtimeImageUpdates(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
