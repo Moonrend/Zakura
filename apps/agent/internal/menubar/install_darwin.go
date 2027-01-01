@@ -23,13 +23,27 @@ func paths(home, instance string) installation {
 	return installation{bundle, filepath.Join(bundle, "Contents", "MacOS", appName), filepath.Join(home, ".config", "zakura", service, "device"), filepath.Join(home, "Library", "LaunchAgents", label+".plist"), fmt.Sprintf("gui/%d/%s", os.Getuid(), label)}
 }
 
+func macLaunchArgs(args []string) bool {
+	for len(args) > 0 {
+		switch {
+		case strings.HasPrefix(args[0], "-psn_"):
+			args = args[1:]
+		case len(args) >= 2 && (args[0] == "-NSDocumentRevisionsDebugMode" || args[0] == "-ApplePersistenceIgnoreState" || args[0] == "-NSQuitAlwaysKeepsWindows"):
+			args = args[2:]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Opening the app in Finder after Quit starts the registered job, including
 // its configured identity and paths, without copying secrets into the app.
 func Reopen() bool {
 	if strings.TrimSpace(os.Getenv("ZAKURA_AGENT_KIND")) == "server" {
 		return false
 	}
-	if (len(os.Args) != 1 && !(len(os.Args) == 2 && strings.HasPrefix(os.Args[1], "-psn_"))) || os.Getenv("ZAKURA_AGENT_DEVICE_DIR") != "" {
+	if !macLaunchArgs(os.Args[1:]) || os.Getenv("ZAKURA_AGENT_DEVICE_DIR") != "" {
 		return false
 	}
 	bin, err := os.Executable()

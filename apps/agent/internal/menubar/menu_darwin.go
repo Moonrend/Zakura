@@ -3,7 +3,6 @@ package menubar
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -29,6 +28,7 @@ type application struct {
 	access   func() (bool, bool)
 	probe    func(context.Context) (bool, bool, error)
 	tray     *desktop.Tray
+	setup    *desktop.Window
 	checkNow func()
 }
 
@@ -59,12 +59,24 @@ func (a *application) start(ctx context.Context, app *core.Scope) {
 	// Let AppKit finish registering the status item before checking it. On
 	// older systems Visible can mean temporarily occluded, so never loop.
 	app.AfterFunc(2*time.Second, a.ensureTray)
-	manual := os.Remove(filepath.Join(a.dir, "show-settings")) == nil
-	if a.pendingSetup() {
-		a.permissions()
-	} else if manual {
+	if a.pendingSetup() || a.reopenRequested() {
 		a.reopen()
 	}
+	// Launch Services can reopen the bundle while launchd is already starting
+	// this process. A kickstart of a running job does not send an AppKit event.
+	var checkReopen func()
+	checkReopen = func() {
+		if a.reopenRequested() && os.Remove(filepath.Join(a.dir, "show-settings")) == nil {
+			a.openRequestedWindow()
+		}
+		app.AfterFunc(2*time.Second, checkReopen)
+	}
+	app.AfterFunc(2*time.Second, checkReopen)
+}
+
+func (a *application) reopenRequested() bool {
+	_, err := os.Stat(filepath.Join(a.dir, "show-settings"))
+	return err == nil
 }
 
 func (a *application) ensureTray() {
@@ -86,6 +98,11 @@ func (a *application) pendingSetup() bool {
 }
 
 func (a *application) reopen() {
+	_ = os.Remove(filepath.Join(a.dir, "show-settings"))
+	a.openRequestedWindow()
+}
+
+func (a *application) openRequestedWindow() {
 	a.ensureTray()
 	if a.checkNow != nil || a.pendingSetup() {
 		a.permissions()
@@ -197,15 +214,15 @@ func showError(cx *core.Scope, err error) {
 	base.ShowAlertDialog(cx, base.AlertDialog{Title: "操作未完成", Description: err.Error()}, nil)
 }
 
-func (a *application) window(key, title string, height core.Points, content func(*core.Scope) core.Node) {
-	desktop.OpenWindow(a.app, desktop.WindowOptions{Key: key, Title: title, Width: 496, Height: height, Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true}}, content)
+func (a *application) window(key, title string, height core.Points, content func(*core.Scope) core.Node) *desktop.Window {
+	return desktop.OpenWindow(a.app, desktop.WindowOptions{Key: key, Title: title, Width: 496, Height: height, Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true}}, content)
 }
 
 func (a *application) permissions() {
 	if a.checkNow != nil {
 		a.checkNow()
 	}
-	a.window("permissions", appName, 430, a.permissionView)
+	a.setup = a.window("permissions", appName, 430, a.permissionView)
 }
 
 // macOS can cache a preflight denial for the lifetime of the GUI process.
@@ -295,42 +312,94 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 			})
 		}()
 	}
+	var requesting bool
+	var guideID int
 	var stopGuide func()
-	returned := func() {
+	closeGuide := func() {
+		guideID++
 		if stopGuide != nil {
 			stopGuide()
 			stopGuide = nil
 		}
+	}
+	returned := func() {
+		closeGuide()
 		check(false)
 	}
 	a.checkNow = returned
 	cx.Cleanup(func() { a.checkNow = nil })
+	// A background relaunch may leave the first window behind System Settings.
+	// Raise it after AppKit has attached it, once, unless the user already
+	// started a permission request or switched away from a focused window.
+	seenFocus := false
+	cx.AfterFunc(350*time.Millisecond, func() {
+		if !seenFocus && !requesting && stopGuide == nil && !win.Focused() {
+			win.Focus()
+		}
+	})
 	cx.Effect(func() {
 		if cx.Env().WindowFocused() {
+			seenFocus = true
 			cx.Post(returned)
 		}
 	})
+	// The setup window belongs to the app, independent of either settings
+	// window. Recover a lost surface during a handoff, but respect Cmd-W, the
+	// close button, completion, and an explicit choice to skip setup.
+	dismissed := false
+	win.OnClosing(cx, func(*desktop.WindowClosing) { dismissed = true })
+	if a.app != nil {
+		a.app.Run(func() {
+			win.OnClose(a.app, func() {
+				if !dismissed && (requesting || stopGuide != nil) {
+					a.app.Post(func() {
+						if a.setup == win && a.pendingSetup() {
+							a.permissions()
+						}
+					})
+				}
+			})
+		})
+	}
 	row := func(icon *core.SVG, title, detail string, permission core.Permission, allowed, restart *core.Signal[bool]) core.Node {
 		guide := func() {
+			if requesting {
+				return
+			}
+			refresh()
+			if allowed.Get() {
+				return
+			}
 			if err := markWindow(a.dir, "show-setup"); err != nil {
 				showError(cx, err)
 				return
 			}
-			if picker {
-				// A floating guide overlaps the + menu and its authentication sheet.
-				// Keep instructions in the normal window, behind System Settings.
-				cx.SetClipboard(installed().bundle)
-				cx.OpenPermissionSettings(permission, func(opened bool) {
-					if !opened {
-						showError(cx, errors.New("请打开「系统设置 → 隐私与安全性」中的「"+title+"」。"))
+			closeGuide()
+			// Asking first lets macOS add this signed app to the permission list.
+			// The prompt can return before the user switches the permission on.
+			requesting = true
+			cx.RequestPermission(permission, func(status core.PermissionStatus) {
+				requesting = false
+				if cx.Disposed() {
+					return
+				}
+				refresh()
+				if allowed.Get() || restart.Get() || status.Allowed() {
+					check(false)
+					return
+				}
+				id := guideID
+				stopGuide = desktop.GuidePermission(cx, permission, desktop.GuideOptions{App: installed().bundle, Name: appName}, func(core.PermissionStatus) {
+					if cx.Disposed() || id != guideID {
+						return
+					}
+					stopGuide = nil
+					check(false)
+					// Dismissing just the guide must leave the picker usable.
+					if !win.Focused() && desktop.FrontmostApp(cx).ID != "com.apple.systempreferences" {
+						win.Focus()
 					}
 				})
-				return
-			}
-			stopGuide = desktop.GuidePermission(cx, permission, desktop.GuideOptions{App: installed().bundle, Name: appName}, func(core.PermissionStatus) {
-				if !cx.Disposed() {
-					check(false)
-				}
 			})
 		}
 		return core.Box("flex-row items-center gap-3 py-3 px-4",
@@ -342,9 +411,6 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 				return core.Show{When: restart.Get, Then: func(*core.Scope) core.Node {
 					return core.Text{Class: "text-sm text-amber-700 dark:text-amber-400", Content: "重启后生效"}
 				}, Else: func(*core.Scope) core.Node {
-					if picker {
-						return button("复制路径并前往", true, guide)
-					}
 					return button("去授权", true, guide)
 				}}
 			}},
@@ -367,13 +433,14 @@ func (a *application) permissionView(cx *core.Scope) core.Node {
 			showError(cx, err)
 			return
 		}
+		dismissed = true
 		win.Close()
 	}
 	inputTitle := "辅助功能"
-	help := "将浮窗中的 Zakura Runner 拖入系统设置列表并打开开关。返回此窗口时会重新检测权限。"
+	help := "点「去授权」后，在系统设置中打开 Zakura Runner 的开关。若未列出，可从浮窗拖入应用。"
 	if picker {
 		inputTitle = "系统与 App 保护覆盖"
-		help = "在系统设置点「＋」选择 Zakura Runner。未列出时，点「选取 App…」，按 ⇧⌘G 并粘贴路径。录屏请用上方的「＋」。"
+		help = "点「去授权」后，打开 Zakura Runner 的开关。若未列出，从浮窗复制路径，点「＋」添加。浮窗挡住按钮时可点「×」关闭。"
 	} else if cx.Env().OSVersion().Major >= 27 {
 		inputTitle = "设备控制与数据访问"
 	}

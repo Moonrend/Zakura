@@ -53,23 +53,36 @@ func TestPickerReturnAndRestart(t *testing.T) {
 		}
 		return m
 	}
-	t.Run("picker does not cover the system sheet", func(t *testing.T) {
+	t.Run("ask first then show the picker guide until return", func(t *testing.T) {
 		input := false
 		a := &application{Menu: load(t), access: func() (bool, bool) { return true, input }}
 		app := testApp(t, a)
 		win := app.Surface("title:" + appName)
 		win.Find("text:系统与 App 保护覆盖")
-		win.Press("role:button 复制路径并前往")
-		if app.Guide != "" || len(app.Alerts()) != 0 || len(app.PermissionSettings) != 1 || app.PermissionSettings[0] != core.PermissionAccessibility {
-			t.Fatal("unexpected overlay or wrong permission", app.Guide, app.PermissionSettings)
+		p := core.PermissionAccessibility
+		if app.Permissions[p] != core.PermissionNotAsked || app.Guide != "" {
+			t.Fatal("requested on launch")
+		}
+		app.PermissionAnswers[p] = core.PermissionDenied
+		win.Press("role:button 去授权")
+		if app.Permissions[p] != core.PermissionDenied || app.Guide != p || len(app.PermissionSettings) != 0 {
+			t.Fatal("expected system request followed by one guide", app.Permissions, app.Guide, app.PermissionSettings)
+		}
+		app.CloseGuide()
+		win.Press("role:button 去授权")
+		if app.Guide != p {
+			t.Fatal("guide did not reopen")
 		}
 		win.BlurWindow()
 		input = true
 		win.FocusWindow()
+		if app.Guide != "" {
+			t.Fatal("guide remained after returning to Runner")
+		}
 		win.Find("role:button 开启桌面控制")
 		input = false
 		win.Press("role:button 开启桌面控制")
-		win.Find("role:button 复制路径并前往")
+		win.Find("role:button 去授权")
 		input = true
 		app.Advance(time.Second)
 		win.Find("role:button 开启桌面控制")
@@ -153,14 +166,19 @@ func TestSkipAndResumeSetup(t *testing.T) {
 		app.Launch(nsgotest.Launch{})
 		app.Surface("title:Zakura Runner 设置").Press("role:button 桌面权限…")
 		win := app.Surface("title:" + appName)
+		app.Surface("title:Zakura Runner 设置").Close()
+		if len(app.Surfaces()) != 1 || a.setup.Closed() {
+			t.Fatal("closing settings also closed permissions")
+		}
 		win.Press("role:button 重新启动…")
 		app.Answer(0)
 		if a.pendingSetup() || a.after != nil {
 			t.Fatal("cancel changed startup")
 		}
-		win.Press("role:button 复制路径并前往")
-		if !a.pendingSetup() {
-			t.Fatal("missing setup marker before opening System Settings")
+		app.PermissionAnswers[core.PermissionScreenRecording] = core.PermissionDenied
+		win.Press("role:button 去授权")
+		if !a.pendingSetup() || app.Guide != core.PermissionScreenRecording || app.Permissions[core.PermissionScreenRecording] != core.PermissionDenied {
+			t.Fatal("missing setup marker or screen recording guide")
 		}
 		app.RequestQuit(false)
 	})
@@ -171,6 +189,80 @@ func TestSkipAndResumeSetup(t *testing.T) {
 			t.Fatal("invalid resumed session")
 		}
 	})
+}
+
+func TestPermissionPromptGrantSkipsGuide(t *testing.T) {
+	for _, p := range []core.Permission{core.PermissionScreenRecording, core.PermissionAccessibility} {
+		t.Run(string(p), func(t *testing.T) {
+			var app *nsgotest.App
+			a := &application{Menu: &Menu{dir: t.TempDir()}, access: func() (bool, bool) {
+				allowed := app != nil && app.Permissions[p] == core.PermissionGranted
+				return p != core.PermissionScreenRecording || allowed, p != core.PermissionAccessibility || allowed
+			}}
+			app = testApp(t, a)
+			win := app.Surface("title:" + appName)
+			app.PermissionAnswers[p] = core.PermissionGranted
+			app.Clipboard = "keep"
+			win.Press("role:button 去授权")
+			win.Find("role:button 开启桌面控制")
+			if app.Permissions[p] != core.PermissionGranted || app.Guide != "" || len(app.PermissionSettings) > 0 || app.Clipboard != "keep" || a.DesktopEnabled() {
+				t.Fatal("unexpected side effect after system grant", app.Permissions, app.Guide)
+			}
+		})
+	}
+}
+
+func TestSetupWindowHandoff(t *testing.T) {
+	if !macLaunchArgs([]string{"-psn_0_123", "-ApplePersistenceIgnoreState", "YES"}) || macLaunchArgs([]string{"-kind", "server"}) {
+		t.Fatal("unexpected launch argument handling")
+	}
+	dir := t.TempDir()
+	m, err := newMenu(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.save(preferences{}); err != nil {
+		t.Fatal(err)
+	}
+	a := &application{Menu: m, access: func() (bool, bool) { return true, false }}
+	app := testApp(t, a)
+	// Simulate a system relaunch forwarded to an already running job.
+	app.Advance(5 * time.Second)
+	if err := markWindow(dir, "show-setup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := markWindow(dir, "show-settings"); err != nil {
+		t.Fatal(err)
+	}
+	app.Advance(2 * time.Second)
+	win := app.Surface("title:" + appName)
+	if a.reopenRequested() || !a.pendingSetup() {
+		t.Fatal("relaunch markers lost")
+	}
+	app.PermissionAnswers[core.PermissionAccessibility] = core.PermissionDenied
+	win.Press("role:button 去授权")
+	win.BlurWindow()
+	app.CloseGuide()
+	if cmds := win.Window(); len(cmds) == 0 || cmds[len(cmds)-1].Action != nsgotest.WindowOrderFront || len(app.Surfaces()) != 1 {
+		t.Fatalf("lost setup after closing System Settings: %+v", cmds)
+	}
+	win.FocusWindow()
+	win.Press("role:button 去授权")
+	win.BlurWindow()
+	app.Post(a.setup.Close)
+	app.Settle()
+	if a.setup.Closed() || app.Surface("title:"+appName) == win {
+		t.Fatal("lost window during handoff")
+	}
+	win = app.Surface("title:" + appName)
+	win.Press("role:button 去授权")
+	if !win.Close() {
+		t.Fatal("user close was blocked")
+	}
+	app.Advance(3 * time.Second)
+	if len(app.Surfaces()) != 0 || app.Guide != "" || !a.pendingSetup() {
+		t.Fatal("reopened after intentional close")
+	}
 }
 
 func TestTrayRecovery(t *testing.T) {
@@ -213,7 +305,7 @@ func TestGuideAndConsent(t *testing.T) {
 	for _, p := range []core.Permission{core.PermissionScreenRecording, core.PermissionAccessibility} {
 		app.PermissionAnswers[p] = core.PermissionDenied
 		win.Press("role:button 去授权")
-		if app.Guide != p {
+		if app.Permissions[p] != core.PermissionDenied || app.Guide != p {
 			t.Fatalf("want guide for %s, got %s", p, app.Guide)
 		}
 		screen, input = true, p == core.PermissionAccessibility
