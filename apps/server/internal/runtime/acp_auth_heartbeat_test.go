@@ -149,7 +149,7 @@ func TestACPAuthHeartbeatMissingRowDoesNotClearUncertainWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = lease.uncertain(errors.New("remote writer has not acknowledged shutdown"))
-	if err := h.acquireACPTransientAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "new", time.Minute); !errors.Is(err, errACPAuthReconcileRequired) {
+	if err := h.acquireACPTransientAuthLock(ctx, "tenant", space.ID, "codex", "protocol", "new", time.Minute); !errors.Is(err, errACPProfileQuarantined) {
 		t.Fatalf("missing row let a second writer through: %v", err)
 	}
 }

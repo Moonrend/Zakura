@@ -63,6 +63,8 @@ type acpDevicePublic struct {
 	Status          string `json:"status"`
 	UserCode        string `json:"userCode,omitempty"`
 	VerificationURI string `json:"verificationUri,omitempty"`
+	ChallengeID     string `json:"challengeId,omitempty"`
+	Reconnect       bool   `json:"reconnect,omitempty"`
 	ExpiresAt       string `json:"expiresAt"`
 	NextPollAt      string `json:"nextPollAt,omitempty"`
 	Interval        int    `json:"interval"`
@@ -99,8 +101,8 @@ func (a acpDeviceAttempt) public() acpDevicePublic {
 		}
 	case "expired":
 		out.Status, out.Code, out.Error = acpLoginUnknown, acpAuthCodeTimeout, "登录码已过期，请重新登录。"
-	case "unknown":
-		out.Status, out.Code, out.Error = acpLoginUnknown, acpAuthCodeUnknown, acpTextAuthUnknown
+	case "unknown": // Legacy interrupted saves are terminal and retryable.
+		out.Status, out.Code, out.Error = acpLoginError, acpAuthCodeFailed, "登录没有完成，请重新登录。"
 	default:
 		out.Status = acpLoginUnknown
 	}
@@ -251,12 +253,6 @@ func (h *handler) acpDeviceFinish(ctx context.Context, a *acpDeviceAttempt, stat
 	return err
 }
 
-func (h *handler) acpDeviceUnknown(ctx context.Context, a *acpDeviceAttempt) error {
-	// Never release the profile lock after an unconfirmed remote side effect.
-	// Parent recovery requires explicit quiescence acknowledgement before reuse.
-	return h.acpDeviceCAS(ctx, a, map[string]any{"status": "unknown", "encrypted_payload": "", "user_code": "", "verification_uri": "", "error": "Credential write outcome is unknown; reconcile this profile before signing in again"})
-}
-
 func (h *handler) startACPDeviceAttempt(ctx context.Context, principal, tenant, space, profile string) (acpDevicePublic, error) {
 	return h.startDeviceLogin(ctx, principal, tenant, space, profile, false)
 }
@@ -275,20 +271,12 @@ func (h *handler) startDeviceLogin(ctx context.Context, principal, tenant, space
 	if err != nil {
 		return empty, err
 	}
-	now := h.store.now()
-	id := h.store.id()
-	// Expire only attempts owned by this claim. Retirement may have already
-	// opened the same profile on a replacement disk while target resolution ran.
-	instance := ""
-	var generation int64
-	if target.exec.workspace != nil {
-		instance, generation = target.exec.workspace.Target.InstanceID, target.exec.workspace.Target.Generation
-	}
-	if err = lease.fenced(ctx, func(tx *gorm.DB) error {
-		return tx.Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND workspace_instance_id=? AND workspace_generation=? AND status IN ? AND expires_at<=?", tenant, space, profile, instance, generation, []string{"starting", "pending", "polling"}, runtimeTimeString(now)).Updates(map[string]any{"status": "expired", "encrypted_payload": "", "user_code": "", "verification_uri": "", "error": "Device authentication expired", "version": gorm.Expr("version+1"), "updated_at": runtimeTimeString(now)}).Error
-	}); err != nil {
+	ctx, finish, err := h.startProfileLogin(ctx, lease, profile)
+	if err != nil {
 		return empty, err
 	}
+	defer finish()
+	id := h.store.id()
 	if err = h.acquireInteractiveACPAuthLock(ctx, tenant, space, profile, "device", id, codexDeviceTTL, target.exec); err != nil {
 		return empty, err
 	}
@@ -317,12 +305,19 @@ func (h *handler) startDeviceLogin(ctx context.Context, principal, tenant, space
 	}
 	// A concurrent current/poll during the user-code request must not abort
 	// this start as an orphan before the HTTP timeout has even elapsed.
-	now = h.store.now()
+	now := h.store.now()
 	a := acpDeviceAttempt{ID: id, TenantID: tenant, SpaceID: space, ProfileID: profile, PrincipalID: principal, NodeID: target.exec.nodeID, ComputerID: target.exec.computer.ID, ConfigHash: target.hash, Status: "starting", IntervalSeconds: 5, ExpiresAt: runtimeTimeString(now.Add(codexDeviceTTL)), NextPollAt: runtimeTimeString(now.Add(acpLoginURLWait)), Version: 1, CreatedAt: runtimeTimeString(now), UpdatedAt: runtimeTimeString(now)}
 	if target.exec.workspace != nil {
 		a.WorkspaceInstanceID, a.WorkspaceGeneration = target.exec.workspace.Target.InstanceID, target.exec.workspace.Target.Generation
 	}
 	if err = lease.fenced(ctx, func(tx *gorm.DB) error {
+		var owners int64
+		if err := tx.Table("acp_profile_auth_locks").Where("tenant_id=? AND space_id=? AND profile_id=? AND token=? AND kind='device' AND expires_at>?", tenant, space, profile, id, h.store.now().UnixMilli()).Count(&owners).Error; err != nil {
+			return err
+		}
+		if owners != 1 {
+			return errACPAuthLockLost
+		}
 		return tx.Table(acpDeviceTable).Create(&a).Error
 	}); err != nil {
 		_ = h.releaseACPAuthLock(context.WithoutCancel(ctx), tenant, space, profile, id)
@@ -405,10 +400,8 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 		if now.Before(next) {
 			return a.public(), nil
 		}
-		if a.IsolatedSave == 1 {
-			_ = h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Device login interrupted. Retry login.")
-		} else {
-			_ = h.acpDeviceUnknown(context.WithoutCancel(ctx), &a)
+		if err := h.acpDeviceFinish(context.WithoutCancel(ctx), &a, "failed", "Device login interrupted. Retry login."); err != nil {
+			return acpDevicePublic{}, err
 		}
 		return a.public(), nil
 	}
@@ -435,6 +428,14 @@ func (h *handler) pollACPDeviceAttempt(ctx context.Context, principal, tenant, s
 	if a.Status != "pending" {
 		return a.public(), nil
 	}
+	// Register before rechecking ownership. A newer login either cancels this
+	// exchange or has already revoked its token in the database.
+	ctx, stopPoll := context.WithCancel(ctx)
+	defer stopPoll()
+	if _, loaded := h.logins.polls.LoadOrStore(id, stopPoll); loaded {
+		return a.public(), nil
+	}
+	defer h.logins.polls.Delete(id)
 	if err = h.renewACPAuthLock(ctx, tenant, space, profile, id, expiry.Sub(h.store.now())); err != nil {
 		return acpDevicePublic{}, errACPDeviceConflict
 	}
@@ -578,7 +579,17 @@ func (h *handler) cancelACPDeviceAttempt(ctx context.Context, principal, tenant,
 	if a.Status == "persisting" && a.IsolatedSave != 1 {
 		return errors.New("Codex credentials are being saved; cancellation is no longer available")
 	}
-	return h.acpDeviceFinish(ctx, &a, "cancelled", "")
+	if err := h.acpDeviceFinish(ctx, &a, "cancelled", ""); err != nil {
+		return err
+	}
+	h.logins.stopDevicePoll(id)
+	return nil
+}
+
+func (reg *acpLoginRegistry) stopDevicePoll(id string) {
+	if stop, ok := reg.polls.Load(id); ok {
+		stop.(context.CancelFunc)()
+	}
 }
 
 func (h *handler) codexDeviceRequest(r *http.Request) (Space, string, string, error) {
@@ -611,7 +622,7 @@ func (h *handler) currentACPDeviceAttempt(ctx context.Context, principal, tenant
 	}
 	var attempt acpDeviceAttempt
 	err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).
-		Where("principal_id=? AND tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", principal, tenant, space, profile, []string{"starting", "pending", "polling", "persisting", "unknown"}).
+		Where("principal_id=? AND tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", principal, tenant, space, profile, []string{"starting", "pending", "polling", "persisting"}).
 		Order("created_at DESC").
 		Take(&attempt).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -624,6 +635,11 @@ func (h *handler) currentACPDeviceAttempt(ctx context.Context, principal, tenant
 		settled, pollErr := h.pollACPDeviceAttempt(ctx, principal, tenant, space, profile, attempt.ID)
 		if pollErr == nil {
 			return &settled, nil
+		}
+		// The exchange may have been replaced while the provider was responding.
+		attempt, err = h.acpDeviceLoad(ctx, principal, tenant, space, profile, attempt.ID)
+		if err != nil || !acpDeviceActive(attempt.Status) {
+			return nil, err
 		}
 	}
 	pub := attempt.public()

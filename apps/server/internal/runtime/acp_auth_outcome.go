@@ -217,26 +217,29 @@ func (t *acpStderrTail) summary() string {
 	return out
 }
 
-// finishACPAuthFailure returns false only if a writer may still be running or
-// its claim could not be released. The caller must then retain both claims.
-func (h *handler) finishACPAuthFailure(ctx context.Context, w http.ResponseWriter, live *acpLiveRuntime, operation, method string, exec *resolvedExecution, token string, err error) bool {
+func (rt *acpLiveRuntime) closeAfterLogin(ctx context.Context, reason error) error {
+	err := rt.closeWithLoginContext(ctx, reason)
+	if err != nil {
+		rt.manager.reconcileCleanupLater(map[acpProfileKey]bool{rt.profileKey(): true})
+	}
+	return err
+}
+
+func (h *handler) finishACPAuthFailure(ctx context.Context, w http.ResponseWriter, live *acpLiveRuntime, operation, method string, exec *resolvedExecution, token string, err error) {
 	// Admission, snapshot persistence and reopening a session are outside
 	// the credential RPC. Only losing that RPC's reply can strand a writer.
 	step := acpAuthStep(err)
 	lost := (step == "authenticate" || step == "logout") && !live.authOutcomeDefinite(ctx, err)
 	logACPAuthFailure(live, operation, method, exec.nodeID, err, !lost)
 	if lost {
-		// A confirmed container removal permits a fresh account check. It
-		// cannot tell us whether the adapter completed the original request.
-		if stopped, _ := live.closeQuiesced(errors.New("ACP " + operation + " interrupted")); !stopped {
-			return false
-		}
+		live.closeAfterLogin(ctx, errors.New("ACP "+operation+" interrupted"))
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if releaseErr := h.releaseACPAuthLock(cleanup, live.tenantID, exec.spaceID, live.profileID, token); releaseErr != nil {
 		slog.Warn("ACP authentication lock release failed", "profile", live.profileID, "space", exec.spaceID, "error", acpErrorText(releaseErr.Error()))
-		return false
+		writeACPAuthError(w, releaseErr, operation)
+		return
 	}
 	if errors.Is(err, errACPAuthLockLost) {
 		writeACPAuthError(w, err, operation)
@@ -245,7 +248,6 @@ func (h *handler) finishACPAuthFailure(ctx context.Context, w http.ResponseWrite
 	} else {
 		writeACPAuthFailed(w, operation, err)
 	}
-	return true
 }
 
 // acpAuthMethodType reads a method's type from "type" or "_meta.type"; some
@@ -259,10 +261,8 @@ func acpAuthMethodType(method map[string]any) string {
 	return kind
 }
 
-// acpAuthMethodsWithTypes returns methods with an explicit type. A type the
-// adapter declares elsewhere (keyed by method id, e.g. from an auth-required
-// error) wins over a missing one, never over an explicit initialize type.
-func acpAuthMethodsWithTypes(methods []any, known map[string]string) []any {
+// Normalize the legacy _meta.type without changing the initialize response.
+func acpAuthMethodsWithTypes(methods []any) []any {
 	out := make([]any, 0, len(methods))
 	for _, raw := range methods {
 		method, ok := raw.(map[string]any)
@@ -271,9 +271,6 @@ func acpAuthMethodsWithTypes(methods []any, known map[string]string) []any {
 			continue
 		}
 		kind := acpAuthMethodType(method)
-		if id, _ := method["id"].(string); kind == "" && known[id] != "" {
-			kind = known[id]
-		}
 		if kind != "" && method["type"] != kind {
 			copied := make(map[string]any, len(method)+1)
 			for key, value := range method {
@@ -289,8 +286,7 @@ func acpAuthMethodsWithTypes(methods []any, known map[string]string) []any {
 
 // refineAuthMethods applies method types an auth-required error carries.
 // Kimi Code advertises "login" untyped in initialize but as a terminal method
-// in session/new's error data; treating it as an agent RPC hangs until timeout
-// and quarantines the profile as an unknown credential write.
+// in session/new's error data. Treating it as an agent RPC hangs until timeout.
 func (rt *acpLiveRuntime) refineAuthMethods(err error) {
 	var rpcErr *acpRPCError
 	if !errors.As(err, &rpcErr) || !acpAuthRequired(err) || len(rpcErr.Data) == 0 {
@@ -302,11 +298,11 @@ func (rt *acpLiveRuntime) refineAuthMethods(err error) {
 	if json.Unmarshal(rpcErr.Data, &data) != nil || len(data.AuthMethods) == 0 {
 		return
 	}
-	known := map[string]string{}
+	known := map[string]map[string]any{}
 	for _, method := range data.AuthMethods {
 		if id, _ := method["id"].(string); id != "" {
 			if kind := acpAuthMethodType(method); kind != "" {
-				known[id] = kind
+				known[id] = method
 			}
 		}
 	}
@@ -315,8 +311,18 @@ func (rt *acpLiveRuntime) refineAuthMethods(err error) {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if methods, ok := rt.state["authMethods"].([]any); ok {
-		rt.state["authMethods"] = acpAuthMethodsWithTypes(methods, known)
+	methods, _ := rt.state["authMethods"].([]any)
+	for _, raw := range methods {
+		method, _ := raw.(map[string]any)
+		id, _ := method["id"].(string)
+		if detail := known[id]; detail != nil && (acpAuthMethodType(method) == "" || acpAuthMethodType(method) == acpAuthMethodType(detail)) {
+			method["type"] = acpAuthMethodType(detail)
+			for _, key := range []string{"args", "env", "description"} {
+				if method[key] == nil && detail[key] != nil {
+					method[key] = detail[key]
+				}
+			}
+		}
 	}
 }
 

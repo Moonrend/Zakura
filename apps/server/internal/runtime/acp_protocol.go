@@ -13,11 +13,11 @@ import (
 // acpProtocolVersion is the ACP major version Zakura implements (schema v1).
 const acpProtocolVersion = 1
 
-func acpInitializeParams() map[string]any {
+func acpInitializeParams(terminalAuth bool) map[string]any {
 	return map[string]any{
 		"protocolVersion": acpProtocolVersion,
 		"clientCapabilities": map[string]any{
-			"auth":        map[string]any{"terminal": true},
+			"auth":        map[string]any{"terminal": terminalAuth},
 			"fs":          map[string]any{"readTextFile": true, "writeTextFile": true},
 			"terminal":    true,
 			"elicitation": map[string]any{"form": map[string]any{}, "url": map[string]any{}},

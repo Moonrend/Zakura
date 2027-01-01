@@ -26,7 +26,7 @@ const acpInstanceLabel = "zakura.acp-instance"
 
 // errACPProfileQuarantined: an earlier operation on the profile left its
 // cleanup unconfirmed. A reconcile confirms the cleanup and lifts it.
-var errACPProfileQuarantined = fmt.Errorf("%w: %w", errACPAuthReconcileRequired, errACPCleanupUnconfirmed)
+var errACPProfileQuarantined = fmt.Errorf("%w: %w", errACPAuthBusy, errACPCleanupUnconfirmed)
 
 // An uncertain intent younger than this may still belong to a runner call of
 // this process that has not returned yet.
@@ -117,6 +117,12 @@ func (m *acpRuntimeManager) sweepACPContainers(ctx context.Context, runner *runn
 		}
 		return all, nil
 	}
+	containers, err := list()
+	if err != nil {
+		return nil, err
+	}
+	// A replacement can start during the runner round trip. Snapshot ownership
+	// after listing so the sweep cannot mistake its new adapter for an orphan.
 	owners := m.ownedACPContainers()
 	orphan := func(c acpSidecarContainer) bool {
 		l := c.Labels
@@ -131,10 +137,6 @@ func (m *acpRuntimeManager) sweepACPContainers(ctx context.Context, runner *runn
 		// is still starting, a warm shell or a draft going back to the pool.
 		return own && l["zakura.purpose"] == "acp-adapter" && l["zakura.acp-shell"] == "" &&
 			!owners.starting[l["zakura.session"]] && !owners.reclaiming[l["zakura.space"]]
-	}
-	containers, err := list()
-	if err != nil {
-		return nil, err
 	}
 	execs := map[string]*resolvedExecution{}
 	execFor := func(tenant, space string) *resolvedExecution {
@@ -185,6 +187,7 @@ func (m *acpRuntimeManager) sweepACPContainers(ctx context.Context, runner *runn
 		return nil, err
 	}
 	left := map[string]bool{}
+	owners = m.ownedACPContainers()
 	for _, c := range after {
 		if orphan(c) {
 			left[c.Labels["zakura.space"]] = true
@@ -256,9 +259,7 @@ func (m *acpRuntimeManager) profileActive(tenant, space, profile string) bool {
 //
 // An expired profile lease of an earlier process (never released) is also
 // cleared, and so are expired authentication locks left behind (protocol,
-// device, pending terminal, recovering). Unknown credential outcomes keep
-// their quarantine: a device login still persisting, an interactive terminal
-// login.
+// device, terminal, recovering). An active save is still protected.
 func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenant, space string, own bool) int {
 	h := m.h
 	var rows []struct {
@@ -272,25 +273,23 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 	}
 	now := h.store.now().UnixMilli()
 	connected := m.nodeConnectedAt(ctx, tenant, space)
-	credentialUnknown := func(profile string) bool {
-		var unknown int64
-		err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"unknown", "persisting"}).Count(&unknown).Error
-		return err != nil || unknown != 0
+	saving := func(profile string) bool {
+		var n int64
+		err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status='persisting'", tenant, space, profile).Count(&n).Error
+		return err != nil || n != 0
 	}
 	type lockRow struct {
-		Kind      string `gorm:"column:kind"`
-		ExpiresAt int64  `gorm:"column:expires_at"`
+		ExpiresAt int64 `gorm:"column:expires_at"`
 	}
 	lockOf := func(profile string) (lockRow, bool) {
 		var locks []lockRow
-		if h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("kind,expires_at").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Find(&locks).Error != nil || len(locks) == 0 {
+		if h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("expires_at").Where("tenant_id=? AND space_id=? AND profile_id=?", tenant, space, profile).Find(&locks).Error != nil || len(locks) == 0 {
 			return lockRow{}, false
 		}
 		return locks[0], true
 	}
 	// An abandoned lock blocks as much as the lease; an active one belongs to
 	// someone.
-	abandonedLock := func(l lockRow) bool { return l.ExpiresAt <= now && l.Kind != "terminal" }
 	cleared := 0
 	released := map[string]bool{}
 	for _, row := range rows {
@@ -306,10 +305,10 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 		}
 		ownerGone := earlier || connected > 0 && row.UpdatedAt < connected || acpCreateRefusedBeforeEffect(errors.New(intent.LastError)) ||
 			own && now-row.UpdatedAt >= acpCleanupSettle.Milliseconds() && m.containerProfile(ctx, tenant, space, profile)
-		if !ownerGone || m.profileActive(tenant, space, profile) || credentialUnknown(profile) {
+		if !ownerGone || m.profileActive(tenant, space, profile) || saving(profile) {
 			continue
 		}
-		if lock, ok := lockOf(profile); ok && !abandonedLock(lock) {
+		if lock, ok := lockOf(profile); ok && lock.ExpiresAt > now {
 			continue
 		}
 		result := h.deps.Gorm.WithContext(ctx).Exec(`DELETE FROM computer_workspace_shared_leases WHERE tenant_id=? AND space_id=? AND token=? AND intent_json=? AND updated_at=?`, tenant, space, row.Token, row.IntentJSON, row.UpdatedAt)
@@ -330,7 +329,7 @@ func (m *acpRuntimeManager) clearACPCleanupQuarantine(ctx context.Context, tenan
 	}
 	_ = h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Select("profile_id,kind,token,expires_at").Where("tenant_id=? AND space_id=? AND expires_at<=?", tenant, space, now).Find(&locks).Error
 	for _, lock := range locks {
-		if lock.Kind == "terminal" || m.profileQuarantined(ctx, tenant, space, lock.Profile) || m.profileActive(tenant, space, lock.Profile) || credentialUnknown(lock.Profile) || lock.Kind == "device" && m.deviceAttemptActive(ctx, tenant, space, lock.Profile) {
+		if m.profileQuarantined(ctx, tenant, space, lock.Profile) || m.profileActive(tenant, space, lock.Profile) || saving(lock.Profile) || lock.Kind == "device" && m.deviceAttemptActive(ctx, tenant, space, lock.Profile) {
 			continue
 		}
 		result := h.deps.Gorm.WithContext(ctx).Exec(`DELETE FROM acp_profile_auth_locks WHERE tenant_id=? AND space_id=? AND profile_id=? AND token=? AND expires_at<=?`, tenant, space, lock.Profile, lock.Token, now)
@@ -370,7 +369,7 @@ func (m *acpRuntimeManager) profileQuarantined(ctx context.Context, tenant, spac
 
 func (m *acpRuntimeManager) deviceAttemptActive(ctx context.Context, tenant, space, profile string) bool {
 	var n int64
-	err := m.h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"starting", "pending", "polling", "persisting", "unknown"}).Count(&n).Error
+	err := m.h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"starting", "pending", "polling", "persisting"}).Count(&n).Error
 	return err != nil || n != 0
 }
 
@@ -484,10 +483,10 @@ func (m *acpRuntimeManager) reconcileCleanupLater(keys map[acpProfileKey]bool) {
 }
 
 // acpInteractiveLoginActive reports whether a member's interactive login
-// (device code or login terminal) holds the profile.
+// holds the profile.
 func (h *handler) acpInteractiveLoginActive(ctx context.Context, tenant, space, profile string) bool {
 	var n int64
-	err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Where("tenant_id=? AND space_id=? AND profile_id=? AND kind IN ? AND expires_at>?", tenant, space, profile, []string{"device", "terminal-pending", "terminal"}, h.store.now().UnixMilli()).Count(&n).Error
+	err := h.deps.Gorm.WithContext(ctx).Table("acp_profile_auth_locks").Where("tenant_id=? AND space_id=? AND profile_id=? AND kind IN ? AND expires_at>?", tenant, space, profile, []string{"login", "device", "terminal-pending", "terminal"}, h.store.now().UnixMilli()).Count(&n).Error
 	return err == nil && n != 0
 }
 

@@ -33,15 +33,25 @@ test("server codes map to specific reasons", () => {
   assert.equal(classifyAcpAuthError(apiError("runtime node agent is offline", 503, { code: "node_offline" })).kind, "node_offline");
   assert.equal(classifyAcpAuthError(apiError("authentication timed out", 504, { code: "auth_timeout" })).kind, "timeout");
   const unknown = classifyAcpAuthError(apiError("ACP authentication outcome unknown; reconcile profile authentication: x", 409, { code: "auth_outcome_unknown" }));
-  assert.equal(unknown.kind, "unknown_outcome");
-  assert.equal(unknown.retryable, false);
+  assert.equal(unknown.kind, "interrupted");
+  assert.equal(unknown.retryable, true);
 });
 
-test("an unconfirmed lock is recognized by its code, not by sniffing auth_busy text", () => {
-  const failure = classifyAcpAuthError(apiError("上一次登录的结果还没有确认。", 409, { code: "auth_reconcile_required" }));
-  assert.equal(failure.kind, "reconcile");
-  assert.equal(failure.action, "recover");
-  assert.equal(failure.retryable, false);
+test("legacy login and cleanup errors offer a fresh login even with old server text", () => {
+  for (const message of ["登录结果未知，这个配置已被隔离保护。", "正在清理上一次的 Agent 进程，请稍后重试。", "ACP process cleanup is unconfirmed"]) {
+    const failure = classifyAcpAuthError(new Error(message));
+    assert.equal(failure.action, "retry");
+    assert.match(failure.message, /重新登录/);
+    assert.equal(describeAcpDeviceAttemptError(message), failure.message);
+  }
+  for (const code of ["auth_reconcile_required", "auth_outcome_unknown", "acp_cleanup_pending"]) {
+    const failure = classifyAcpAuthError(apiError("请管理员处理。", 409, { code }));
+    assert.equal(failure.kind, "interrupted");
+    assert.equal(failure.action, "retry");
+    assert.equal(failure.retryable, true);
+    assert.match(failure.message, /重新登录/);
+    assert.equal(describeAcpDeviceAttemptError("请管理员处理。", code), failure.message);
+  }
   const busy = classifyAcpAuthError(apiError("another profile authentication is active; reconcile profile authentication", 409, { code: "auth_busy" }));
   assert.equal(busy.kind, "busy");
   assert.equal(busy.action, "retry");
@@ -83,6 +93,7 @@ test("runtime errors are rewritten only when they are about authentication", () 
 
 test("device attempt errors name the cause", () => {
   assert.equal(describeAcpDeviceAttemptError("Codex device authentication operation failed", "auth_failed"), "登录没有完成，请重新登录。");
+  assert.equal(describeAcpDeviceAttemptError("Failed to open browser for login. Please visit: [REDACTED URL]", "auth_failed"), "Agent 无法打开浏览器，请改用终端登录。");
   assert.equal(describeAcpDeviceAttemptError("whatever", "auth_cancelled"), "已取消登录。");
   assert.equal(describeAcpDeviceAttemptError("Device authentication expired", "auth_timeout"), "登录码已过期，请重新登录。");
   assert.equal(describeAcpDeviceAttemptError(undefined), "登录没有完成，请重新登录。");
@@ -138,11 +149,8 @@ test("every fixed server code gets the server's sentence and one action", () => 
   const cases: Array<[string, number, string, string]> = [
     ["acp_turn_running", 409, "turn_running", "wait"],
     ["acp_busy", 409, "busy", "wait"],
-    ["acp_cleanup_pending", 409, "busy", "retry"],
     ["auth_busy", 409, "busy", "retry"],
-    ["auth_reconcile_required", 409, "reconcile", "recover"],
-    ["auth_outcome_unknown", 409, "unknown_outcome", "recover"],
-    ["auth_interrupted", 409, "interrupted", "reconnect"],
+    ["auth_interrupted", 409, "interrupted", "retry"],
     ["auth_failed", 409, "failed", "retry"],
     ["auth_home_conflict", 409, "failed", "retry"],
     ["acp_device_login_required", 409, "device_login_required", "device_login"],

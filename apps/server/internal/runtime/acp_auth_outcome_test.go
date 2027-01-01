@@ -164,6 +164,10 @@ func TestACPAuthMethodTypesFromMetaAndAuthRequiredError(t *testing.T) {
 	if got[0].(map[string]any)["type"] != "terminal" {
 		t.Fatalf("auth-required error type not applied: %#v", got)
 	}
+	descriptor, err := rt.terminalAuthDescriptor("login")
+	if err != nil || len(descriptor.Args) != 1 || descriptor.Args[0] != "login" {
+		t.Fatal("auth-required error lost terminal arguments", err)
+	}
 	if got[1].(map[string]any)["type"] != "agent" {
 		t.Fatalf("explicit initialize type overridden: %#v", got)
 	}

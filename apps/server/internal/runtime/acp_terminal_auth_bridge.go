@@ -80,8 +80,18 @@ func (h *handler) completeACPTerminalAuth(ctx context.Context, attempt *acpTermi
 
 func acpTerminalAuthEnvironment(attempt *acpTerminalAuthAttempt) map[string]string {
 	env := map[string]string{}
+	if attempt.workspaceContainer != "" {
+		setup := attempt.target.setup
+		env = resolveACPLaunch(acpProfileForSetup(setup), setup).Env
+	}
 	for k, v := range attempt.descriptor.Env {
+		if k == "HOME" || strings.HasSuffix(k, "_HOME") || strings.HasPrefix(k, "XDG_") {
+			continue
+		}
 		env[k] = v
+	}
+	if attempt.workspaceContainer != "" {
+		return env
 	}
 	if attempt.target == nil || attempt.target.binding == nil {
 		return nil
@@ -98,23 +108,21 @@ func acpTerminalAuthEnvironment(attempt *acpTerminalAuthAttempt) map[string]stri
 // Order is a safety boundary: an active profile writer lease must be gone
 // before ensure can acquire the runtime's own writer lease. Unknown create or
 // cleanup/release failure never reaches reconnect.
-func finishACPTerminalAuthBridge(remoteStarted, createKnown bool, code *int, cleanup, release, complete func() error) error {
+func finishACPTerminalAuthBridge(remoteStarted, createKnown bool, code *int, cleanup func() error, release func(bool) error, complete func() error) error {
 	if remoteStarted {
 		cleanupErr := cleanup()
-		if !createKnown {
-			return errors.New("ACP login creation is unconfirmed; profile authentication remains locked")
-		}
-		if cleanupErr != nil {
-			return errors.New("ACP login cleanup is unconfirmed; profile authentication remains locked")
+		if !createKnown || cleanupErr != nil {
+			return errors.Join(errACPCleanupUnconfirmed, release(false))
 		}
 	}
-	if err := release(); err != nil {
+	success := remoteStarted && code != nil && *code == 0
+	if err := release(success); err != nil {
 		if errors.Is(err, errACPManagedConflict) {
 			return errACPManagedConflict
 		}
 		return errors.New("ACP authentication lock release failed; reconnect was not attempted")
 	}
-	if remoteStarted && code != nil && *code == 0 {
+	if success {
 		if err := complete(); err != nil {
 			return errors.New("ACP login ended, but Agent reconnect failed; refresh runtime status")
 		}
@@ -123,6 +131,13 @@ func finishACPTerminalAuthBridge(remoteStarted, createKnown bool, code *int, cle
 }
 
 func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBridge, attempt *acpTerminalAuthAttempt) {
+	ctx, finish, err := h.attachProfileLogin(ctx, attempt.ticket.acpLoginTicket)
+	if err != nil {
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
+		return
+	}
+	defer finish()
+	defer context.AfterFunc(ctx, func() { _ = bridge.conn.Close() })()
 	name := "zakura-acp-auth-" + acpLoginDigest([]byte(attempt.ticket.Nonce))[:24]
 	remoteStarted, createKnown := false, true
 	var observedExit *int
@@ -137,16 +152,21 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 			}
 		}()
 		err := finishACPTerminalAuthBridge(remoteStarted, createKnown, observedExit,
-			func() error { return h.finalizeACPLoginContainer(attempt.target, name) },
 			func() error {
+				if attempt.workspaceContainer != "" {
+					return nil // only the exec stream belongs to this ticket
+				}
+				return h.cleanupACPLoginContainer(ctx, attempt.target, name, createKnown)
+			},
+			func(publish bool) error {
 				if receivedExit && (observedExit == nil || *observedExit < 0) {
 					if err := h.releaseUnstartedACPTerminalAuth(attempt); err != nil {
 						return err
 					}
 					return errACPManagedConflict
 				}
-				if remoteStarted && observedExit != nil && *observedExit == 0 {
-					if h.checkTerminalLogin(ctx, attempt) != nil || attempt.target.binding == nil || h.confirmACPHome(ctx, attempt.target.binding, attempt.ticket.Nonce) != nil {
+				if publish {
+					if ctx.Err() != nil || h.checkTerminalLogin(ctx, attempt) != nil || attempt.workspaceContainer == "" && (attempt.target.binding == nil || h.confirmACPHome(ctx, attempt.target.binding, attempt.ticket.Nonce) != nil) {
 						if err := h.releaseUnstartedACPTerminalAuth(attempt); err != nil {
 							return err
 						}
@@ -162,7 +182,7 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 					unlockAuth()
 					unlockAuth = nil
 				}
-				reconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acpLoginHandshake)
+				reconnectCtx, cancel := context.WithTimeout(ctx, acpLoginHandshake)
 				defer cancel()
 				return h.completeACPTerminalAuth(reconnectCtx, attempt, observedExit)
 			})
@@ -195,11 +215,20 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 	// ticket release, but before reconnect tries to start a new generation.
 	unlockAuth = func() { unblock(); rt.endOperation() }
 	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	container, err := h.startACPLogin(setupCtx, attempt.target, name, &remoteStarted)
+	container := attempt.workspaceContainer
+	if container == "" {
+		container, err = h.startACPLogin(setupCtx, attempt.target, name, &remoteStarted)
+	} else {
+		var current *spaceWorkspaceTarget
+		current, err = h.resolveSpaceWorkspaceConnectionTarget(setupCtx, rt.tenantID, rt.spaceID, "terminal")
+		if err == nil && (current.runner != rt.runner || current.container != container) {
+			err = errACPAuthLockLost
+		}
+		attempt.target.streamOwner = rt.streamOwner
+	}
 	cancel()
 	if err != nil {
-		// An empty list after a timed-out create is not proof a late create cannot
-		// arrive. Cleanup is attempted, but its active writer lease stays retained.
+		// A timed-out create must never publish a login.
 		createKnown = !remoteStarted
 		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
@@ -211,8 +240,9 @@ func (h *handler) bridgeACPTerminalAuth(ctx context.Context, bridge *workspaceBr
 		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
 		return
 	}
+	remoteStarted = true
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = attempt.target.closeStream(closeCtx, started.ID)
 	}()

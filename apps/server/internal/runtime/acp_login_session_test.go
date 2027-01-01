@@ -89,6 +89,37 @@ func (rig *loginSessionRig) settled(t *testing.T, view acpDevicePublic) acpDevic
 	return rig.login(t, "poll", view.AttemptID)
 }
 
+func TestACPLoginReplacementIsScopedToProfile(t *testing.T) {
+	var reg acpLoginRegistry
+	key := acpProfileKey{"tenant", "space", "codex"}
+	ctx := context.Background()
+	for _, other := range []acpProfileKey{{"other", "space", "codex"}, {"tenant", "other", "codex"}, {"tenant", "space", "grok"}} {
+		work, finish, err := reg.claim(ctx, other, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer finish()
+		defer func() {
+			if work.Err() != nil {
+				t.Errorf("unrelated login was cancelled: %v", other)
+			}
+		}()
+	}
+	old, finish, err := reg.claim(ctx, key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	context.AfterFunc(old, finish)
+	next, release, err := reg.claim(ctx, key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if old.Err() == nil || next.Err() != nil || !replacingACPLogin(next, key) {
+		t.Fatal("replacement did not retain exclusive ownership")
+	}
+}
+
 func TestACPLoginSessionDeadlineHidesChallengeDuringCleanup(t *testing.T) {
 	key := acpLoginScope{tenant: "tenant", user: "user", sid: "sid"}
 	s := &acpLoginSession{
@@ -103,13 +134,13 @@ func TestACPLoginSessionDeadlineHidesChallengeDuringCleanup(t *testing.T) {
 	if reg.items[key] != s || s.view.Status != acpLoginPending {
 		t.Fatal("expiry admitted a new writer before cleanup")
 	}
-	s.view = acpDevicePublic{AttemptID: "expired", Status: acpLoginUnknown, Code: acpAuthCodeUnknown}
-	if reg.lookup(key, "expired", false).Code != acpAuthCodeUnknown {
-		t.Fatal("expiry hid the worker's final quarantine decision")
+	s.view = acpDevicePublic{AttemptID: "expired", Status: acpLoginError, Code: acpAuthCodeFailed}
+	if reg.lookup(key, "expired", false).Code != acpAuthCodeFailed {
+		t.Fatal("expiry hid the worker's final result")
 	}
 }
 
-func TestACPLoginSessionAsyncResumeAndScope(t *testing.T) {
+func TestACPLoginSessionNewStartStopsPreviousAndPreservesScope(t *testing.T) {
 	var calls atomic.Int32
 	answer := make(chan func(), 1)
 	fake := &fakeACPAdapter{onRPC: func(_ string, rpc map[string]any, send func(any)) bool {
@@ -133,10 +164,18 @@ func TestACPLoginSessionAsyncResumeAndScope(t *testing.T) {
 		t.Fatal("missing authenticate RPC")
 	}
 	assertACPInfrastructureClaims(t, rig.h, rig.key.space, true)
-	if current := rig.login(t, "start", "login"); current.AttemptID != view.AttemptID || current.Status != "pending" {
-		t.Fatal("repeat start did not resume the blocked request")
+	old := view
+	view = rig.login(t, "start", "login")
+	if view.AttemptID == old.AttemptID || view.Status != "pending" {
+		t.Fatalf("repeat start did not replace the blocked request: %+v", view)
 	}
-	rig.post(t, "login/start", `{"methodId":"other"}`, http.StatusConflict)
+	reply() // A late reply and cancellation of the old ID cannot finish the new login.
+	rig.login(t, "cancel", old.AttemptID)
+	select {
+	case reply = <-answer:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing replacement authenticate RPC")
+	}
 	foreign := *rig
 	foreign.actor.UserID = "another-user"
 	for _, action := range []string{"poll", "cancel"} {
@@ -149,8 +188,8 @@ func TestACPLoginSessionAsyncResumeAndScope(t *testing.T) {
 	if fresh.login(t, "poll", view.AttemptID).Status != "unknown" {
 		t.Fatal("a restarted handler must not infer a pending attempt from a lock")
 	}
-	if rig.login(t, "poll", view.AttemptID).Status != "pending" || calls.Load() != 1 {
-		t.Fatal("poll or duplicate start repeated authentication")
+	if rig.login(t, "poll", view.AttemptID).Status != "pending" || calls.Load() != 2 {
+		t.Fatal("stale attempt or poll changed the replacement login")
 	}
 	reply()
 	if final := rig.settled(t, view); final.Status != "success" {
@@ -241,18 +280,41 @@ func TestACPLoginSessionCancellationAndWriterIsolation(t *testing.T) {
 				t.Fatalf("RPC did not start: %s/%s", view.Status, view.Code)
 			}
 			result := rig.settled(t, rig.login(t, "cancel", view.AttemptID))
-			if dedicated && (result.Status != "error" || result.Code != "auth_cancelled") {
-				t.Fatalf("confirmed shutdown: %s/%s", result.Status, result.Code)
+			if result.Status != "error" || result.Code != "auth_cancelled" {
+				t.Fatalf("cancelled login: %s/%s", result.Status, result.Code)
 			}
-			if !dedicated && (result.Status != "unknown" || result.Code != "auth_outcome_unknown") {
-				t.Fatalf("unconfirmed writer not quarantined: %s/%s", result.Status, result.Code)
-			}
-			assertACPInfrastructureClaims(t, rig.h, rig.key.space, !dedicated)
+			assertACPInfrastructureClaims(t, rig.h, rig.key.space, false)
 			if again := rig.login(t, "cancel", view.AttemptID); again.Code != result.Code || again.Status != result.Status {
 				t.Fatal("repeated cancellation changed a terminal result")
 			}
 		})
 	}
+}
+
+func TestACPLoginReplacesFailedClose(t *testing.T) {
+	for _, mode := range []string{"error", "no-reply"} {
+		t.Run(mode, func(t *testing.T) { checkLoginAfterFailedClose(t, mode) })
+	}
+}
+
+func checkLoginAfterFailedClose(t *testing.T, mode string) {
+	var calls atomic.Int32
+	fake := &fakeACPAdapter{failClose: mode == "error", dropCloseReply: mode == "no-reply", onRPC: func(_ string, rpc map[string]any, _ func(any)) bool {
+		return rpc["method"] == "authenticate" && calls.Add(1) == 1
+	}}
+	rig := newLoginSessionRig(t, fake)
+	first := rig.login(t, "start", "login")
+	if first.Status != acpLoginPending {
+		t.Fatalf("first login did not start: %+v", first)
+	}
+	second := rig.settled(t, rig.login(t, "start", "login"))
+	fake.mu.Lock()
+	fake.dropCloseReply = false
+	fake.mu.Unlock()
+	if second.Status != acpLoginSuccess || second.AttemptID == first.AttemptID || calls.Load() != 2 {
+		t.Fatalf("failed close blocked new login: %+v", second)
+	}
+	assertACPInfrastructureClaims(t, rig.h, rig.key.space, false)
 }
 
 func TestACPLoginSessionLostProcessAndDeadline(t *testing.T) {
@@ -298,6 +360,7 @@ func TestACPLoginAccountRefreshReadsNewProcessWithoutSecrets(t *testing.T) {
 		send(map[string]any{"jsonrpc": "2.0", "id": rpc["id"], "result": map[string]any{
 			"_meta": map[string]any{"account": map[string]any{"signedIn": initializations.Add(1) > 1, "email": "private-example"}},
 			"authMethods": []any{
+				map[string]any{"id": "interactive", "type": "agent"},
 				map[string]any{"id": "tty", "type": "terminal", "name": "Login", "env": map[string]any{"EXAMPLE": "private-example"}},
 				"private-example", // malformed adapter entries must also be dropped
 			},
@@ -313,7 +376,7 @@ func TestACPLoginAccountRefreshReadsNewProcessWithoutSecrets(t *testing.T) {
 		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.SignedIn == nil || *result.SignedIn != (i == 2) {
 			t.Fatalf("wrong live account at check %d", i)
 		}
-		if strings.Contains(w.Body.String(), "private-example") || !strings.Contains(w.Body.String(), `"type":"terminal"`) {
+		if strings.Contains(w.Body.String(), "private-example") || strings.Contains(w.Body.String(), `"type":"terminal"`) || !strings.Contains(w.Body.String(), `"type":"agent"`) {
 			t.Fatal("account response leaked metadata or lost a login option")
 		}
 	}

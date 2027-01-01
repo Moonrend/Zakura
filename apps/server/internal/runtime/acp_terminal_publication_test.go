@@ -182,11 +182,7 @@ func TestACPLoginOfficialTerminalPublication(t *testing.T) {
 			if err = d.DB.QueryRow(`SELECT count(*) FROM acp_profile_auth_locks WHERE space_id=?`, space.ID).Scan(&locks); err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "cleanup-failed" {
-				if locks != 1 {
-					t.Fatal("unconfirmed cleanup lost its fence")
-				}
-			} else if locks != 0 {
+			if locks != 0 {
 				t.Fatal("terminal blocked retry")
 			}
 			if scenario == "success" || scenario == "switch" || scenario == "missing-file" || scenario == "empty-token" || scenario == "insecure" {

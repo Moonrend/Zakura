@@ -65,7 +65,7 @@ func TestACPProtocolAuthenticateBusyHasStableCode(t *testing.T) {
 	if _, err := manager.ensure(context.Background(), "tenant", agent.ID, session.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "terminal", "existing", time.Minute); err != nil {
+	if err := h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "protocol", "existing", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
@@ -84,7 +84,6 @@ func TestClassifyACPAuthError(t *testing.T) {
 		code   string
 	}{
 		{errACPAuthBusy, http.StatusConflict, acpAuthCodeBusy},
-		{errACPAuthReconcileRequired, http.StatusConflict, acpAuthCodeReconcile},
 		{errACPProfileQuarantined, http.StatusConflict, acpAuthCodeCleanupPending},
 		{errors.Join(errACPCleanupUnconfirmed, errors.New("secret detail")), http.StatusConflict, acpAuthCodeCleanupPending},
 		{errACPTurnRunning, http.StatusConflict, acpAuthCodeTurnRunning},
@@ -106,7 +105,7 @@ func TestClassifyACPAuthError(t *testing.T) {
 	if _, _, message := classifyACPAuthError(errACPTurnRunning, ""); message != "Agent 正在运行，结束后再登录。" {
 		t.Fatal(message)
 	}
-	if _, _, message := classifyACPAuthError(errACPProfileQuarantined, ""); message != "正在清理上一次的 Agent 进程，请稍后重试。" {
+	if _, _, message := classifyACPAuthError(errACPProfileQuarantined, ""); message != acpTextCleanupPending {
 		t.Fatal(message)
 	}
 }
@@ -155,14 +154,10 @@ func TestACPTerminalAuthTicketCancelReleasesLockImmediately(t *testing.T) {
 		}
 		return attempt, token
 	}
+	_, old := issue()
 	first, token := issue()
-	// While the unattached ticket is pending, another attempt is busy.
-	again, err := h.resolveACPTerminalAuth(context.Background(), "tenant", agent.ID, sess.ID, "tty")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = h.issueACPTerminalAuth(context.Background(), again, acpLoginPrincipal()); !errors.Is(err, errACPAuthBusy) {
-		t.Fatalf("second ticket err=%v, want busy", err)
+	if _, err := h.consumeACPTerminalAuth(context.Background(), old, agent.ID, sess.ID); err == nil {
+		t.Fatal("superseded ticket still attaches")
 	}
 
 	// Another principal cannot release someone else's ticket.
@@ -175,7 +170,7 @@ func TestACPTerminalAuthTicketCancelReleasesLockImmediately(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"released":true`) {
 		t.Fatalf("cancel %d %s", w.Code, w.Body.String())
 	}
-	if _, err = h.consumeACPTerminalAuth(context.Background(), token, agent.ID, sess.ID); err == nil {
+	if _, err := h.consumeACPTerminalAuth(context.Background(), token, agent.ID, sess.ID); err == nil {
 		t.Fatal("cancelled ticket still attaches")
 	}
 	second, token2 := issue()
@@ -183,14 +178,14 @@ func TestACPTerminalAuthTicketCancelReleasesLockImmediately(t *testing.T) {
 		t.Fatal("ticket reused")
 	}
 	// Once attached, cancel is a no-op and leaves the bridge's lock alone.
-	if _, err = h.consumeACPTerminalAuth(context.Background(), token2, agent.ID, sess.ID); err != nil {
+	if _, err := h.consumeACPTerminalAuth(context.Background(), token2, agent.ID, sess.ID); err != nil {
 		t.Fatal(err)
 	}
 	if released, err := h.cancelACPTerminalAuthTicket(context.Background(), acpLoginPrincipal(), token2, agent.ID, sess.ID); err != nil || released {
 		t.Fatalf("attached cancel released=%v err=%v", released, err)
 	}
 	var kind string
-	if err = h.deps.DB.QueryRow(`SELECT kind FROM acp_profile_auth_locks WHERE token=?`, second.ticket.Nonce).Scan(&kind); err != nil || kind != "terminal" {
+	if err := h.deps.DB.QueryRow(`SELECT kind FROM acp_profile_auth_locks WHERE token=?`, second.ticket.Nonce).Scan(&kind); err != nil || kind != "terminal" {
 		t.Fatalf("attached lock kind=%q err=%v", kind, err)
 	}
 	_ = h.releaseACPAuthLock(context.Background(), second.ticket.Tenant, second.ticket.Space, second.ticket.Profile, second.ticket.Nonce)

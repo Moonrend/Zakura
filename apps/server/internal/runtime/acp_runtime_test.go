@@ -23,17 +23,18 @@ import (
 )
 
 type fakeACPAdapter struct {
-	mu            sync.Mutex
-	methods       []string
-	loads         int
-	process       int
-	promptID      any
-	processID     string
-	conn          net.Conn
-	requireAuth   bool
-	authenticated bool
-	failClose     bool
-	onRPC         func(string, map[string]any, func(any)) bool
+	mu             sync.Mutex
+	methods        []string
+	loads          int
+	process        int
+	promptID       any
+	processID      string
+	conn           net.Conn
+	requireAuth    bool
+	authenticated  bool
+	failClose      bool
+	dropCloseReply bool
+	onRPC          func(string, map[string]any, func(any)) bool
 	// exit emits a process exit frame, simulating an adapter lost mid-request.
 	exit func(process string)
 }
@@ -133,7 +134,11 @@ func startACPRunner(t *testing.T, serverURL, token string, fake *fakeACPAdapter)
 			case "host.pty.close":
 				fake.mu.Lock()
 				failClose := fake.failClose
+				dropReply := fake.dropCloseReply
 				fake.mu.Unlock()
+				if dropReply {
+					continue
+				}
 				if failClose {
 					response, _ := json.Marshal(map[string]any{"type": "res", "id": frame.ID, "ok": false, "error": "fixture cleanup response lost"})
 					writeMaskedText(t, conn, string(response))

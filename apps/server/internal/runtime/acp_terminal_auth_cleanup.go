@@ -7,11 +7,39 @@ import (
 	"time"
 )
 
+// Retry only this ticket's container. A timed-out create can arrive after
+// the first empty list, so repeat observation even if the first check succeeds.
+func (h *handler) cleanupACPLoginContainer(ctx context.Context, target *acpLoginTarget, name string, createKnown bool) error {
+	if ctx.Err() != nil {
+		// The next login is waiting for this bridge to release its drain.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+	}
+	err := h.finalizeACPLoginContainer(ctx, target, name)
+	if err == nil && createKnown {
+		return nil
+	}
+	go func() {
+		for _, delay := range []time.Duration{2 * time.Second, 8 * time.Second, 30 * time.Second} {
+			select {
+			case <-h.deps.RunContext().Done():
+				return
+			case <-time.After(delay):
+			}
+			if h.finalizeACPLoginContainer(h.deps.RunContext(), target, name) == nil && createKnown {
+				return
+			}
+		}
+	}()
+	return errACPCleanupUnconfirmed
+}
+
 // finalizeACPLoginContainer observes exact ownership both before and after
 // removal. A transport timeout is not proof the remote login process stopped.
-// Callers must retain the profile lease whenever this returns an error.
-func (h *handler) finalizeACPLoginContainer(target *acpLoginTarget, name string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+// Callers must skip publication whenever this returns an error.
+func (h *handler) finalizeACPLoginContainer(ctx context.Context, target *acpLoginTarget, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if target.exec != nil && target.exec.workspace != nil {
 		op := workspaceCreateOperation{OperationID: name, TenantID: target.exec.computer.TenantID, SpaceID: target.exec.spaceID, ComputerID: target.exec.computer.ID, Name: name, target: &target.exec.workspace.Target}

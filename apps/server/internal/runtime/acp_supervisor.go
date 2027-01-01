@@ -235,6 +235,10 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 	// credentials change and bring them back once the change is done. No
 	// standby starts in between.
 	pool := m.standbys()
+	replacing := len(keys) == 1
+	for key := range keys {
+		replacing = replacing && replacingACPLogin(ctx, key)
+	}
 	pool.pause(keys)
 	stopCtx, stopCancel := context.WithTimeout(ctx, acpDrainStopWait)
 	defer stopCancel()
@@ -250,10 +254,9 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 	}()
 	if err != nil {
 		m.reconcileCleanupLater(keys)
-		if errors.Is(err, errACPCleanupUnconfirmed) {
-			return nil, err
+		if !replacing || stopCtx.Err() != nil {
+			return nil, errors.Join(errACPCleanupUnconfirmed, err)
 		}
-		return nil, errors.Join(errACPCleanupUnconfirmed, err)
 	}
 	// Resolving the initial profile can itself repair its stored launch
 	// settings. Only that exact pre-launch caller may pass its own start.
@@ -368,7 +371,7 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 		}
 	})
 	// Close in parallel outside m.mu. If the caller times out the block stays
-	// up until all cleanups finish. Never write after an unconfirmed close.
+	// up until all cleanups finish. A new login uses a fresh credential directory.
 	all := append(held, closing...)
 	results := make(chan error, len(all))
 	for _, rt := range all {
@@ -388,6 +391,10 @@ func (m *acpRuntimeManager) drainProfiles(ctx context.Context, keys map[acpProfi
 			}()
 			return nil, ctx.Err()
 		}
+	}
+	if cleanup != nil && replacing {
+		m.reconcileCleanupLater(keys)
+		cleanup = nil
 	}
 	if cleanup != nil || ctx.Err() != nil {
 		release()

@@ -6,16 +6,15 @@ import { permissionDeniedText } from "./permissions";
  * cases with `code`; older servers only send the English message, so the
  * message is matched as a fallback.
  */
-export type AcpAuthFailureKind = "busy" | "reconcile" | "node_offline" | "timeout" | "unknown_outcome" | "failed" | "conflict" | "server_region"
+export type AcpAuthFailureKind = "busy" | "node_offline" | "timeout" | "failed" | "conflict" | "server_region"
   | "manage_required" | "personal_login_missing" | "space_login_exists" | "turn_running" | "interrupted" | "device_login_required"
   | "unavailable" | "cancelled" | "other";
 
 /**
  * The one thing the UI offers next to the message: nothing to do, wait,
- * retry, the recovery flow in the agent's settings, reconnect, start the
- * device login, open the devices page, or the permission helper.
+ * retry, reconnect, start the device login, open the devices page, or the permission helper.
  */
-export type AcpAuthAction = "none" | "wait" | "retry" | "recover" | "reconnect" | "device_login" | "devices" | "permission";
+export type AcpAuthAction = "none" | "wait" | "retry" | "reconnect" | "device_login" | "devices" | "permission";
 
 export type AcpAuthFailure = {
   kind: AcpAuthFailureKind;
@@ -52,6 +51,8 @@ function errorParts(error: unknown): { status?: number; code?: string; message: 
 }
 
 const cjk = /[\u3400-\u9fff]/;
+const legacyInterruption = /认证隔离|隔离保护|检查认证恢复|正在清理上一次的 Agent 进程|cleanup is unconfirmed|outcome (?:is )?unknown|reconcile profile authentication/i;
+const retryLoginText = "上一次登录已中断，请重新登录。";
 
 /** The server's fixed Chinese text when it sent one; otherwise ours. Never raw English. */
 function serverText(message: string, fallback: string): string {
@@ -78,16 +79,15 @@ export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
       return known("turn_running", "wait", "Agent 正在运行，请等它结束后再试。");
     case "acp_busy":
       return known("busy", "wait", "Agent 正在运行或登录中，请稍后再试。");
-    case "acp_cleanup_pending":
-      return known("busy", "retry", "上一次登录还在清理，请过几秒再试。");
     case "auth_busy":
       return known("busy", "retry", "这个 Agent 正在登录或启动，请稍后重试。");
+    case "acp_cleanup_pending":
     case "auth_reconcile_required":
-      return known("reconcile", "recover", "上一次登录的结果还没有确认。请空间管理员在 Agent 设置中检查认证恢复后再登录。");
     case "auth_outcome_unknown":
-      return known("unknown_outcome", "recover", "登录结果未知，这个配置已被隔离保护。请空间管理员在 Agent 设置中解除认证隔离后再登录。");
+      // Older servers may still send instructions for the retired recovery UI.
+      return { kind: "interrupted", action: "retry", retryable: true, code, message: retryLoginText };
     case "auth_interrupted":
-      return known("interrupted", "reconnect", "登录被中断，请重新连接后再试。");
+      return known("interrupted", "retry", retryLoginText);
     case "auth_home_conflict":
       return known("failed", "retry", "登录目录有冲突，原登录已保留，请重试登录。");
     case "auth_failed":
@@ -113,8 +113,8 @@ export function classifyAcpAuthError(error: unknown): AcpAuthFailure {
   }
   // Servers before fixed codes sent English text only; keep the old matching as a fallback.
   if (!code) {
-    if (lower.includes("outcome unknown") || lower.includes("outcome is unknown")) {
-      return known("unknown_outcome", "recover", "登录结果未知，这个配置已被隔离保护。请空间管理员在 Agent 设置中解除认证隔离后再登录。");
+    if (legacyInterruption.test(message)) {
+      return { kind: "interrupted", action: "retry", retryable: true, message: retryLoginText };
     }
     if (lower.includes("another profile authentication is active") || lower.includes("profile authentication is busy")
       || lower.includes("authentication or prompt is active") || lower.includes("lock expired or was replaced")) {
@@ -148,6 +148,10 @@ export function describeAcpAuthError(error: unknown): string {
 export function describeAcpDeviceAttemptError(error: string | undefined, code?: string): string {
   if (code === "auth_cancelled") return "已取消登录。";
   if (code === "auth_timeout") return "登录码已过期，请重新登录。";
+  if (code === "auth_outcome_unknown" || code === "auth_reconcile_required" || code === "acp_cleanup_pending" || (!code && legacyInterruption.test(error ?? ""))) return retryLoginText;
+  if (code === "auth_failed" && /(?:failed to|could not|cannot|unable to) open (?:the )?browser|xdg-open/i.test(error ?? "")) {
+    return "Agent 无法打开浏览器，请改用终端登录。";
+  }
   if (error && cjk.test(error)) return error;
   if (code === "auth_failed" || !code) return "登录没有完成，请重新登录。";
   return classifyAcpAuthError({ message: error ?? "", body: { code } }).message;
@@ -172,7 +176,7 @@ export function describeAcpRouteWarning(warning?: string): string | undefined {
 /** Runtime errors are not all auth errors; only rewrite the auth-specific ones. */
 export function describeAcpRuntimeError(error: string): string {
   const failure = classifyAcpAuthError(new Error(error));
-  return failure.kind === "busy" || failure.kind === "reconcile" || failure.kind === "unknown_outcome" || failure.kind === "node_offline"
+  return failure.kind === "busy" || failure.kind === "interrupted" || failure.kind === "node_offline"
     ? failure.message
     : error;
 }

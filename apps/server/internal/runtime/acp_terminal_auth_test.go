@@ -34,6 +34,10 @@ func terminalAuthHarness(t *testing.T) (*handler, *acpLiveRuntime, Agent, Sessio
 		t.Fatal(err)
 	}
 	rt.mu.Lock()
+	// The fake transport uses host.pty, but descriptor tickets target an
+	// existing workspace container. Host shells are never login destinations.
+	rt.workspaceContainerID = "fixture-workspace"
+	rt.state["terminalAuthSupported"] = true
 	rt.state["authMethods"] = []any{map[string]any{"id": "tty", "type": "terminal", "args": []any{"login", "--interactive"}, "env": map[string]any{"AUTH_TOKEN": "descriptor-secret", "HOME": "/workspace/.zakura/acp/codex/home"}}, map[string]any{"id": "agent", "type": "agent"}}
 	rt.mu.Unlock()
 	return manager.h, rt, agent, sess, fake
@@ -48,6 +52,21 @@ func TestACPTerminalAuthExactDescriptorInvocation(t *testing.T) {
 	got := strings.Join(attempt.command, "|")
 	if got != "fake-adapter|login|--interactive" || attempt.descriptor.Env["AUTH_TOKEN"] != "descriptor-secret" {
 		t.Fatalf("invocation=%q", got)
+	}
+	if attempt.workspaceContainer != "fixture-workspace" || attempt.target.image != "" {
+		t.Fatal("custom command was redirected to a registry image")
+	}
+	if env := acpTerminalAuthEnvironment(attempt); env["AUTH_TOKEN"] != "descriptor-secret" || env["HOME"] != "" {
+		t.Fatal("did not preserve custom command storage")
+	}
+	view, _ := json.Marshal(attempt.runtime.snapshot())
+	if strings.Contains(string(view), "descriptor-secret") || strings.Contains(string(view), "--interactive") || !strings.Contains(string(view), `"type":"terminal"`) {
+		t.Fatal("terminal invocation leaked or public method was lost")
+	}
+	for _, name := range []string{"PATH", "NODE_OPTIONS", "LD_PRELOAD", "HTTPS_PROXY", "SSL_CERT_FILE"} {
+		if _, err := acpReadTerminalAuthDescriptor(map[string]any{"type": "terminal", "env": map[string]string{name: "value"}}); err == nil {
+			t.Fatalf("accepted untrusted %s", name)
+		}
 	}
 	for _, id := range []string{"agent", "missing"} {
 		if _, err = h.resolveACPTerminalAuth(context.Background(), "tenant", agent.ID, sess.ID, id); err == nil {
@@ -198,7 +217,7 @@ func TestACPTerminalAuthCleanupConfirmsAbsence(t *testing.T) {
 			}
 			// stop-failed is represented by an acknowledged stop that is not observed
 			// absent, exercising the stronger postcondition over transport success.
-			err := h.finalizeACPLoginContainer(target, name)
+			err := h.finalizeACPLoginContainer(context.Background(), target, name)
 			if scenario == "removed" && err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +228,7 @@ func TestACPTerminalAuthCleanupConfirmsAbsence(t *testing.T) {
 	}
 }
 
-func TestACPTerminalAuthActivatedLeaseCannotExpireIntoTakeover(t *testing.T) {
+func TestACPTerminalAuthExpiredLeaseAllowsReplacement(t *testing.T) {
 	h, _, agent, sess, _ := terminalAuthHarness(t)
 	attempt, err := h.resolveACPTerminalAuth(context.Background(), "tenant", agent.ID, sess.ID, "tty")
 	if err != nil {
@@ -224,8 +243,8 @@ func TestACPTerminalAuthActivatedLeaseCannotExpireIntoTakeover(t *testing.T) {
 	}
 	clock := h.deps.Clock
 	h.deps.Clock = func() time.Time { return clock().Add(time.Hour) }
-	if err = h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "terminal-pending", "replacement", time.Minute); err == nil {
-		t.Fatal("expired active terminal lease was stolen")
+	if err = h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "terminal-pending", "replacement", time.Minute); err != nil {
+		t.Fatal("expired terminal blocked a new login", err)
 	}
 }
 

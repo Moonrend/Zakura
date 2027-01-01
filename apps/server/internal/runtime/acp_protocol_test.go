@@ -39,6 +39,9 @@ func TestACPInitializeAdvertisesCurrentV1Capabilities(t *testing.T) {
 		t.Fatalf("protocol version = %v", params["protocolVersion"])
 	}
 	caps, _ := params["clientCapabilities"].(map[string]any)
+	if auth, _ := caps["auth"].(map[string]any); auth["terminal"] != false {
+		t.Fatal("host transport advertised interactive login")
+	}
 	session, _ := caps["session"].(map[string]any)
 	for _, key := range []string{"compaction", "notices"} {
 		if _, ok := session[key].(map[string]any); !ok {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -251,6 +252,55 @@ func TestACPLoginTicketSessionRevocation(t *testing.T) {
 	}
 }
 
+func TestACPLoginTicketStopsAttachedTerminal(t *testing.T) {
+	h, _, space, state := acpLoginRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	issue := func() *acpLoginTarget {
+		t.Helper()
+		target, err := h.resolveACPLogin(ctx, "tenant", space.ID, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := h.issueACPLoginTicket(ctx, target, acpLoginPrincipal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, err = h.consumeACPLoginTicket(ctx, token, space.ID, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+	first := issue()
+	server, client := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	bridge := &workspaceBridge{conn: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server))}
+	done := make(chan struct{})
+	go func() { defer close(done); h.bridgeACPLogin(ctx, bridge, first) }()
+	if ready, err := readRunnerServerText(bufio.NewReader(client)); err != nil || !strings.Contains(ready, `"type":"ready"`) {
+		t.Fatal("old terminal did not open", err)
+	}
+	second := issue()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("new login did not stop the attached terminal")
+	}
+	if _, _, err := h.attachProfileLogin(ctx, first.ticket); !errors.Is(err, errACPAuthLockLost) {
+		t.Fatal("old terminal reattached", err)
+	}
+	if token, _ := authLockOwner(t, h.deps, space.ID, "codex"); token != second.ticket.Nonce {
+		t.Fatal("old terminal released the new login")
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.containers) != 0 {
+		t.Fatal("previous terminal container was left running")
+	}
+}
+
 func TestACPLoginBridgeTTYMountsInputResizeClose(t *testing.T) {
 	h, _, s, state := acpLoginRig(t)
 	target, err := h.resolveACPLogin(context.Background(), "tenant", s.ID, "codex")
@@ -259,6 +309,9 @@ func TestACPLoginBridgeTTYMountsInputResizeClose(t *testing.T) {
 	}
 	target.ticket.Nonce = "unique-test"
 	target.ticket.Principal = "key:key-tenant"
+	if err := h.acquireACPAuthLock(context.Background(), "tenant", s.ID, "codex", "terminal", target.ticket.Nonce, time.Minute, target.exec); err != nil {
+		t.Fatal(err)
+	}
 	server, client := net.Pipe()
 	defer client.Close()
 	defer server.Close()

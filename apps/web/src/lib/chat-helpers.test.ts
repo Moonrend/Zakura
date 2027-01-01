@@ -354,6 +354,11 @@ test("ACP snapshots merge authStatus, speed and confinement", () => {
   const later = mergeAcpRuntime(view, { models: { currentId: "m", available: [{ id: "m", name: "M" }] } });
   assert.equal(later.speed?.configId, "fast");
   assert.equal(later.authStatus?.state, "unauthenticated");
+  assert.equal(acpComposerBar(later, { label: "Agent" })?.needsLogin, true);
+  const ready = mergeAcpRuntime(later, { authStatus: { state: "not_required" } });
+  assert.equal(ready.authStatus?.state, "not_required");
+  assert.equal(acpComposerBar(ready, { label: "Agent" }), null);
+  assert.equal(mergeAcpRuntime(later, { state: "idle" }, { authoritative: true }).authStatus, undefined);
   assert.equal(mergeAcpRuntime(view, { confined: true }).confinedReason, undefined);
   assert.equal(mergeAcpRuntime(view, { authStatus: { state: "weird" } }).authStatus?.state, "unknown");
   const select = mergeAcpRuntime(null, { speed: { type: "select", currentId: "fast", available: [{ id: "normal", name: "标准" }, { id: "fast", name: "快速" }], configId: "speed" } });

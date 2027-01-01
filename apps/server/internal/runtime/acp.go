@@ -926,10 +926,20 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		h.beginACPLoginSession(w, r, key, body.MethodID)
 		return
 	}
-	// Detach from the browser request: a client timeout or closed tab must not
-	// cancel the authenticate RPC into an unknown outcome that retains the lock.
+	// A browser disconnect does not cancel login. A newer explicit login does.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acpProtocolAuthTimeout)
 	defer cancel()
+	a, err := h.store.GetAgent(ctx, p.TenantID, agent)
+	if err != nil || httpx.AuthorizeResource(ctx, h.deps, p, a.SpaceID, "") != nil {
+		statusErr(w, ErrNotFound)
+		return
+	}
+	ctx, finish, err := h.startSessionLogin(ctx, p.TenantID, a.SpaceID, agent, sid)
+	if err != nil {
+		writeACPAuthError(w, err, "authenticate")
+		return
+	}
+	defer finish()
 	live, err := h.acp.ensure(ctx, p.TenantID, agent, sid)
 	if err != nil {
 		if acpAuthNodeOffline(err) || errors.Is(err, context.DeadlineExceeded) {
@@ -972,7 +982,7 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := h.store.id()
-	if err = h.acquireInteractiveACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "protocol", token, 3*time.Minute, exec); err != nil {
+	if err = h.acquireInteractiveACPAuthLock(ctx, p.TenantID, exec.spaceID, live.profileID, "login", token, 3*time.Minute, exec); err != nil {
 		writeACPAuthError(w, err, "authenticate")
 		return
 	}
@@ -1002,29 +1012,18 @@ func (h *handler) acpAuthenticate(w http.ResponseWriter, r *http.Request) {
 			writeACPAuthError(w, err, "authenticate")
 			return
 		}
-		releaseOnReturn = false // explicit release or quarantine below
-		if h.finishACPAuthFailure(ctx, w, live, "authentication", body.MethodID, exec, token, err) {
-			return
-		}
-		// No confirmed shutdown or release: preserve the writer evidence.
-		_ = live.close(errors.New("ACP authentication outcome unknown"))
-		err = errors.New(acpErrorText(err.Error()))
-		_ = lease.uncertain(err)
-		httpx.JSON(w, http.StatusConflict, map[string]any{"error": acpTextAuthUnknown, "code": acpAuthCodeUnknown})
+		releaseOnReturn = false
+		h.finishACPAuthFailure(ctx, w, live, "authentication", body.MethodID, exec, token, err)
 		return
 	}
 	if err = h.publishProtocolHome(ctx, live, token); err != nil {
 		live.retired.Store(true)
-		if stopped, _ := live.closeQuiesced(err); !stopped {
-			releaseOnReturn = false
-			_ = lease.uncertain(errACPCleanupUnconfirmed)
-		}
+		live.closeAfterLogin(ctx, err)
 		writeACPAuthError(w, err, "authenticate")
 		return
 	}
 	releaseOnReturn = false
 	if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token); err != nil {
-		_ = lease.uncertain(err)
 		writeACPAuthError(w, err, "authenticate")
 		return
 	}
@@ -1101,19 +1100,12 @@ func (h *handler) acpLogout(w http.ResponseWriter, r *http.Request) {
 			writeACPLogoutError(w, err)
 			return
 		}
-		releaseOnReturn = false // explicit release or quarantine below
-		if h.finishACPAuthFailure(ctx, w, live, "logout", "", exec, token, err) {
-			return
-		}
-		_ = live.close(errors.New("ACP logout outcome unknown"))
-		err = errors.New(acpErrorText(err.Error()))
-		_ = lease.uncertain(err)
-		httpx.JSON(w, http.StatusConflict, map[string]any{"error": acpTextAuthUnknown, "code": acpAuthCodeUnknown})
+		releaseOnReturn = false
+		h.finishACPAuthFailure(ctx, w, live, "logout", "", exec, token, err)
 		return
 	}
 	releaseOnReturn = false
 	if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, exec.spaceID, live.profileID, token); err != nil {
-		_ = lease.uncertain(err)
 		writeACPLogoutError(w, err)
 		return
 	}

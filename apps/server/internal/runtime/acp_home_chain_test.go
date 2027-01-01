@@ -128,6 +128,12 @@ func TestACPHomeDeviceGrantToFirstReply(t *testing.T) {
 }
 
 func TestACPHomeCancelWhilePersisting(t *testing.T) {
+	for _, action := range []string{"cancel", "replace"} {
+		t.Run(action, func(t *testing.T) { checkACPHomeInterruptedSave(t, action) })
+	}
+}
+
+func checkACPHomeInterruptedSave(t *testing.T, action string) {
 	r := newDeviceTestRig(t)
 	ctx := context.Background()
 	r.complete(t, r.start(t))
@@ -149,13 +155,36 @@ func TestACPHomeCancelWhilePersisting(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("save did not start")
 	}
-	err = r.h.cancelACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
+	var replacement *acpLoginTarget
+	if action == "replace" {
+		// A terminal on another handler must fence the device save before the
+		// runner acknowledges it. The test runner handles one RPC at a time.
+		fresh := &handler{deps: r.h.deps, store: r.h.store, hub: r.h.hub}
+		var ticket string
+		replacement, err = fresh.resolveACPLogin(ctx, "tenant", r.space.ID, "codex")
+		if err == nil {
+			ticket, err = fresh.issueACPLoginTicket(ctx, replacement, acpLoginPrincipal())
+		}
+		if err == nil {
+			replacement, err = fresh.consumeACPLoginTicket(ctx, ticket, r.space.ID, "codex")
+		}
+	} else {
+		err = r.h.cancelACPDeviceAttempt(ctx, "user", "tenant", r.space.ID, "codex", a.AttemptID)
+	}
 	close(r.resumeWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = <-done; !errors.Is(err, errACPDeviceConflict) {
 		t.Fatal("late writer was not fenced", err)
+	}
+	if action == "replace" {
+		if token, kind := authLockOwner(t, r.h.deps, r.space.ID, "codex"); token != replacement.ticket.Nonce || kind != "terminal" {
+			t.Fatal("old writer changed the replacement attempt")
+		}
+		if err := r.h.releaseACPAuthLock(ctx, "tenant", r.space.ID, "codex", replacement.ticket.Nonce); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertACPHomeReleased(t, r)
 	if r.home(t, "user:user", nil).fs.home != before.fs.home || r.start(t).Status != "success" {

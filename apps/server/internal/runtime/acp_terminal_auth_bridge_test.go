@@ -22,14 +22,20 @@ func TestACPTerminalAuthBridgeFinalizationOrder(t *testing.T) {
 		{name: "nonzero", started: true, known: true, code: &nonzero, want: []string{"cleanup", "release"}},
 		{name: "unknown-exit", started: true, known: true, want: []string{"cleanup", "release"}},
 		{name: "preflight-no-remote", known: true, want: []string{"release"}},
-		{name: "unknown-create", started: true, code: &zero, want: []string{"cleanup"}, fail: true},
-		{name: "cleanup-failed", started: true, known: true, code: &zero, cleanupErr: errors.New("offline"), want: []string{"cleanup"}, fail: true},
+		{name: "unknown-create", started: true, code: &zero, want: []string{"cleanup", "release"}, fail: true},
+		{name: "cleanup-failed", started: true, known: true, code: &zero, cleanupErr: errors.New("offline"), want: []string{"cleanup", "release"}, fail: true},
 		{name: "release-failed", started: true, known: true, code: &zero, releaseErr: errors.New("db unavailable"), want: []string{"cleanup", "release"}, fail: true},
 		{name: "reconnect-failed", started: true, known: true, code: &zero, completeErr: errors.New("auth required"), want: []string{"cleanup", "release", "reconnect"}, fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var order []string
-			err := finishACPTerminalAuthBridge(tc.started, tc.known, tc.code, func() error { order = append(order, "cleanup"); return tc.cleanupErr }, func() error { order = append(order, "release"); return tc.releaseErr }, func() error { order = append(order, "reconnect"); return tc.completeErr })
+			err := finishACPTerminalAuthBridge(tc.started, tc.known, tc.code, func() error { order = append(order, "cleanup"); return tc.cleanupErr }, func(publish bool) error {
+				if publish != (tc.known && tc.cleanupErr == nil && tc.code == &zero) {
+					t.Fatalf("unexpected credential publication decision: %v", publish)
+				}
+				order = append(order, "release")
+				return tc.releaseErr
+			}, func() error { order = append(order, "reconnect"); return tc.completeErr })
 			if (err != nil) != tc.fail || !reflect.DeepEqual(order, tc.want) {
 				t.Fatalf("order=%v want=%v error=%v", order, tc.want, err)
 			}

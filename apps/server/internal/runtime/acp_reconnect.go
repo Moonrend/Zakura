@@ -94,8 +94,11 @@ func (h *handler) reconnectACP(ctx context.Context, p httpx.Principal, agent, si
 			return nil, err
 		}
 		if err = current.close(nil); err != nil {
-			_ = lease.uncertain(err)
-			return nil, errors.New("ACP cleanup is unconfirmed; reconcile profile authentication before reconnecting")
+			h.acp.reconcileCleanupLater(map[acpProfileKey]bool{current.profileKey(): true})
+			if !replacingACPLogin(ctx, current.profileKey()) {
+				_ = lease.uncertain(err)
+				return nil, errACPCleanupUnconfirmed
+			}
 		}
 		if err = h.releaseACPAuthLock(context.WithoutCancel(ctx), p.TenantID, a.SpaceID, current.profileID, token); err != nil {
 			_ = lease.uncertain(err)

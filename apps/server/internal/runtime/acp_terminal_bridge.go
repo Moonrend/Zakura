@@ -63,6 +63,13 @@ func (h *handler) startACPLogin(ctx context.Context, target *acpLoginTarget, nam
 
 func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, target *acpLoginTarget) {
 	ticket := target.ticket
+	ctx, finish, err := h.attachProfileLogin(ctx, ticket)
+	if err != nil {
+		_ = bridge.write(0x1, acpAuthErrorFrame(err, "terminal login"))
+		return
+	}
+	defer finish()
+	defer context.AfterFunc(ctx, func() { _ = bridge.conn.Close() })()
 	unblock, err := h.acp.drainProfile(ctx, ticket.Tenant, ticket.Space, ticket.Profile, nil)
 	if err != nil {
 		// No sidecar was created; release only this consumed ticket.
@@ -78,22 +85,22 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 	exited := make(chan *int, 1)
 	command := acpLoginCommand(ticket.Profile)
 	defer func() {
-		if remoteStarted && (h.finalizeACPLoginContainer(target, name) != nil || !cleanupKnown) {
-			_ = bridge.write(0x1, acpAuthErrorFrame(errACPCleanupUnconfirmed, "terminal login"))
-			return
-		}
 		var code *int
 		var failure error
-		select {
-		case code = <-exited:
-			if code == nil || *code < 0 {
-				failure = errACPManagedConflict
-			} else if *code == 0 {
-				verify, stop := context.WithTimeout(ctx, acpLoginHandshake)
-				failure = h.confirmTerminalHome(verify, target)
-				stop()
+		if remoteStarted && h.cleanupACPLoginContainer(ctx, target, name, cleanupKnown) != nil {
+			failure = errACPCleanupUnconfirmed
+		} else if ctx.Err() == nil {
+			select {
+			case code = <-exited:
+				if code == nil || *code < 0 {
+					failure = errACPManagedConflict
+				} else if *code == 0 {
+					verify, stop := context.WithTimeout(ctx, acpLoginHandshake)
+					failure = h.confirmTerminalHome(verify, target)
+					stop()
+				}
+			default:
 			}
-		default:
 		}
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -128,7 +135,7 @@ func (h *handler) bridgeACPLogin(ctx context.Context, bridge *workspaceBridge, t
 		return
 	}
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = target.closeStream(closeCtx, started.ID)
 	}()

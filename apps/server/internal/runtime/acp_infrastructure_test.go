@@ -32,7 +32,7 @@ func assertACPInfrastructureClaims(t *testing.T, h *handler, space string, retai
 	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE tenant_id='tenant' AND space_id=?`, space).Scan(&infrastructure); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM acp_profile_auth_locks WHERE tenant_id='tenant' AND space_id=? AND profile_id='codex' AND kind='protocol' AND node_id='node' AND computer_id<>''`, space).Scan(&profile); err != nil {
+	if err := h.deps.DB.QueryRow(`SELECT COUNT(*) FROM acp_profile_auth_locks WHERE tenant_id='tenant' AND space_id=? AND profile_id='codex' AND kind IN ('protocol','login') AND node_id='node' AND computer_id<>''`, space).Scan(&profile); err != nil {
 		t.Fatal(err)
 	}
 	want := 0
@@ -52,14 +52,6 @@ func TestACPInfrastructureStartRejectsExistingProfileWriter(t *testing.T) {
 			ctx := context.Background()
 			if err := manager.h.acquireACPAuthLock(ctx, "tenant", agent.SpaceID, "codex", kind, "existing", time.Minute); err != nil {
 				t.Fatal(err)
-			}
-			if kind == "terminal" {
-				// An activated terminal login is not stealable even when its
-				// nominal lease time has elapsed. Expired protocol locks are
-				// recoverable unless quarantined; see acp_auth_lock_takeover_test.go.
-				if _, err := manager.h.deps.DB.Exec(`UPDATE acp_profile_auth_locks SET expires_at=0`); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if _, err := manager.ensure(ctx, "tenant", agent.ID, session.ID); !errors.Is(err, errACPAuthBusy) {
 				t.Fatalf("startup overwrote %s writer: %v", kind, err)
@@ -191,7 +183,7 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 				}
 				assertACPInfrastructureClaims(t, h, agent.SpaceID, false)
 				if outcome == "busy" {
-					if err := h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "terminal", "existing", time.Minute); err != nil {
+					if err := h.acquireACPAuthLock(context.Background(), "tenant", agent.SpaceID, "codex", "protocol", "existing", time.Minute); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -239,10 +231,10 @@ func TestACPInfrastructureProtocolClaimsAndUnknown(t *testing.T) {
 					return
 				}
 				if outcome == "unknown" {
-					if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"auth_outcome_unknown"`) {
+					if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"auth_interrupted"`) {
 						t.Fatalf("unknown RPC faked success: %d %s", w.Code, w.Body.String())
 					}
-					assertACPInfrastructureClaims(t, h, agent.SpaceID, true)
+					assertACPInfrastructureClaims(t, h, agent.SpaceID, false)
 				} else {
 					if w.Code != http.StatusOK {
 						t.Fatalf("confirmed RPC failed: %d %s", w.Code, w.Body.String())

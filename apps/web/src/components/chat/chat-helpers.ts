@@ -449,7 +449,7 @@ export type ChatAcpAuthStatus = Omit<
 };
 
 export type AcpConfinedReason = "host_workspace" | "custom_command" | "runner_update_required" | "docker_update_required";
-export type AcpAuthStatus = { state: "authenticated" | "unauthenticated" | "unknown"; accounts: Array<{ label: string; active: boolean }> };
+export type AcpAuthStatus = { state: "authenticated" | "unauthenticated" | "not_required" | "unknown"; accounts: Array<{ label: string; active: boolean }> };
 export type AcpSpeed =
   | { type: "select"; currentId?: string; available: Array<{ id: string; name: string }>; configId: string }
   | { type: "boolean"; current: boolean; configId: string };
@@ -459,7 +459,7 @@ const CONFINED_REASONS = new Set(["host_workspace", "custom_command", "runner_up
 export function parseAcpAuthStatus(raw: unknown): AcpAuthStatus | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const v = raw as { state?: unknown; accounts?: unknown };
-  const state = v.state === "authenticated" || v.state === "unauthenticated" ? v.state : "unknown";
+  const state = v.state === "authenticated" || v.state === "unauthenticated" || v.state === "not_required" ? v.state : "unknown";
   const accounts = Array.isArray(v.accounts)
     ? v.accounts.flatMap((a) => {
         const account = a as { label?: unknown; active?: unknown } | null;
@@ -670,7 +670,7 @@ export function mergeAcpRuntime(
           ? (next.confinedReason as AcpConfinedReason)
           : undefined)
       : prev?.confinedReason,
-    authStatus: next.authStatus !== undefined ? parseAcpAuthStatus(next.authStatus) : prev?.authStatus,
+    authStatus: next.authStatus !== undefined ? parseAcpAuthStatus(next.authStatus) : opts?.authoritative ? undefined : prev?.authStatus,
     // A snapshot without speed (authoritative) means the Agent has none.
     speed: next.speed !== undefined ? parseAcpSpeed(next.speed) : opts?.authoritative && next.state !== undefined ? undefined : prev?.speed,
     ...(next.authMethods !== undefined ? { authMethods: next.authMethods } : {}),
@@ -710,7 +710,7 @@ export function acpComposerBar(
   runtime: ChatAcpRuntimeView | null,
   opts: { label: string; detail?: string | null; signingIn?: boolean; reconnectError?: string | null },
 ): AcpComposerBar | null {
-  const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required");
+  const needsLogin = Boolean(runtime?.authRequired || runtime?.state === "auth_required" || runtime?.authStatus?.state === "unauthenticated");
   const startFailed = runtime?.state === "error" && !needsLogin;
   // A coded failure gets its mapped sentence. Without a code, only errors we
   // recognize are spelled out; other server text stays in the tooltip.

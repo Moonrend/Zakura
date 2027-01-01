@@ -19,7 +19,7 @@ func acpLoginTTLFor(method string) time.Duration {
 
 func nativeGrokAccount(profile map[string]any) bool {
 	s, ok := profile["setup"].(acpSetup)
-	if !ok || acpAdapterID(s.ID) != "grok" || s.Command != "" || s.ModelProvider == "zakura" || (s.SetupMode != "oauth" && s.SetupMode != "self") {
+	if !ok || s.ModelProvider == "zakura" || (s.SetupMode != "oauth" && s.SetupMode != "self") {
 		return false
 	}
 	env := acpStringMap(profile["env"])
@@ -40,8 +40,10 @@ func (h *handler) runGrokLogin(ctx context.Context, key acpLoginScope, s *acpLog
 	if err != nil {
 		return acpLoginFailure(err)
 	}
-	if !nativeGrokAccount(profile) || live.containerID == "" || live.zakuraRouted || live.launchFingerprint != acpProfileFingerprint(profile) {
-		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "Grok device sign-in requires a native Grok account profile. Check the authentication mode and reconnect."}
+	// The extension belongs to the advertised method. A custom launch can
+	// implement it over the same ACP transport without a registry container.
+	if !nativeGrokAccount(profile) || live.zakuraRouted || live.launchFingerprint != acpProfileFingerprint(profile) {
+		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: "当前配置不支持账号登录，请检查认证方式和 API 密钥设置后重新连接。"}
 	}
 	finish, err := live.beginAuthentication(ctx, s.method)
 	if err != nil {
@@ -68,18 +70,17 @@ func (h *handler) runGrokLogin(ctx context.Context, key acpLoginScope, s *acpLog
 	// redeeming its code. Never park this container as a warm shell. Join
 	// cleanup before releasing either claim, including on successful login.
 	live.retired.Store(true)
-	if stopped, err := live.closeQuiesced(nil); !stopped {
-		if err == nil {
-			err = errACPCleanupUnconfirmed
-		}
+	if err := live.closeAfterLogin(ctx, nil); err != nil {
 		logACPAuthFailure(live, "login cleanup", s.method, live.runner.nodeID, err, false)
-		_ = lease.uncertain(errors.New("Grok sign-in writer shutdown unconfirmed"))
-		return acpDevicePublic{Status: acpLoginUnknown, Code: acpAuthCodeUnknown}
+		if result.Status == acpLoginSuccess {
+			return acpLoginFailure(err)
+		}
 	}
 	if result.Status == acpLoginSuccess {
 		if err := h.publishProtocolHome(ctx, live, token); err != nil {
 			return acpLoginFailure(err)
 		}
+		result.Reconnect = true
 	}
 	return result
 }
@@ -89,12 +90,15 @@ func (h *handler) grokDeviceExchange(ctx context.Context, s *acpLoginSession, li
 	defer cancel(nil)
 	answer := make(chan error, 1)
 	go func() {
-		answer <- live.call(auth, "authenticate", map[string]any{"methodId": s.method}, nil)
+		answer <- live.authenticateRPC(auth, s.method, s)
 	}()
 	probeDone := make(chan struct{})
 	go func() {
 		defer close(probeDone)
 		h.awaitGrokLoginURL(auth, func(err error) {
+			if acpMethodNotFound(err) {
+				return // Optional extension. The standard authenticate RPC still owns the result.
+			}
 			cancel(&acpAuthStepError{Step: "_x.ai/auth/get_url", Err: err})
 		}, live, s)
 	}()
@@ -131,12 +135,12 @@ func (h *handler) grokDeviceExchange(ctx context.Context, s *acpLoginSession, li
 				}
 				return result
 			}
-			message := "Grok device sign-in interrupted; reconnect and retry"
+			message := "设备登录已中断，请重新登录或改用终端登录。"
 			var rpc *acpRPCError
 			if errors.As(err, &rpc) {
 				message = rpc.Error()
 			} else if acpAuthStep(err) == "_x.ai/auth/get_url" {
-				message = "Grok did not offer a supported device sign-in link. Reconnect and retry."
+				message = "Agent 没有提供可用的设备授权链接，请改用终端登录。"
 			}
 			return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: message}
 		}

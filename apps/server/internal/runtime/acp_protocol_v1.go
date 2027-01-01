@@ -58,7 +58,7 @@ func acpSpeedOption(options []any) map[string]any {
 func acpAuthStatusView(raw map[string]any) map[string]any {
 	state := acpText(raw["state"])
 	switch state {
-	case "authenticated", "unauthenticated":
+	case "authenticated", "unauthenticated", "not_required":
 	default:
 		state = "unknown" // unrecognized values MUST be treated as unknown
 	}
@@ -74,7 +74,10 @@ func acpAuthStatusView(raw map[string]any) map[string]any {
 }
 
 func (rt *acpLiveRuntime) refreshAuthStatus(ctx context.Context) {
-	if !rt.authStatusSupported {
+	rt.mu.Lock()
+	supported, beforeQuery := rt.authStatusSupported, rt.authStatusUpdates
+	rt.mu.Unlock()
+	if !supported {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, acpRPCShortTimeout)
@@ -84,15 +87,19 @@ func (rt *acpLiveRuntime) refreshAuthStatus(ctx context.Context) {
 		return
 	}
 	rt.mu.Lock()
-	rt.state["authStatus"] = acpAuthStatusView(out)
+	if beforeQuery == rt.authStatusUpdates {
+		rt.state["authStatus"] = acpAuthStatusView(out)
+	}
 	rt.mu.Unlock()
 }
 
 func (rt *acpLiveRuntime) handleAuthStatusUpdate(params map[string]any) {
+	rt.mu.Lock()
 	if !rt.authStatusSupported || params == nil {
+		rt.mu.Unlock()
 		return
 	}
-	rt.mu.Lock()
+	rt.authStatusUpdates++
 	rt.state["authStatus"] = acpAuthStatusView(params)
 	rt.mu.Unlock()
 	go func() { _ = rt.persistSnapshot(rt.manager.h.deps.RunContext()) }()

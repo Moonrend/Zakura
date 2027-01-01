@@ -364,11 +364,11 @@ func TestCodexDeviceRepeatedCancelOnlyReleasesItsOwnClaim(t *testing.T) {
 	}
 }
 
-func TestCodexDeviceCancelFencesInFlightPoll(t *testing.T) {
+func TestCodexDeviceReplacementFencesInFlightPoll(t *testing.T) {
 	rig := newDeviceTestRig(t)
-	entered, release := make(chan struct{}), make(chan struct{})
-	rig.poll = func(*http.Request) (*http.Response, error) {
-		close(entered)
+	entered, release := make(chan context.Context, 1), make(chan struct{})
+	rig.poll = func(req *http.Request) (*http.Response, error) {
+		entered <- req.Context()
 		<-release
 		return deviceResponse(200, `{"authorization_code":"authorization-secret","code_verifier":"verifier-secret"}`), nil
 	}
@@ -379,12 +379,16 @@ func TestCodexDeviceCancelFencesInFlightPoll(t *testing.T) {
 		_, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
 		finished <- err
 	}()
-	<-entered
-	if err := rig.h.cancelACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID); err != nil {
-		t.Fatal(err)
+	pollCtx := <-entered
+	next := rig.start(t)
+	if pollCtx.Err() == nil {
+		t.Error("replacement did not stop the provider request")
 	}
 	close(release)
 	<-finished
+	if token, _ := authLockOwner(t, rig.h.deps, rig.space.ID, "codex"); token != next.AttemptID {
+		t.Fatal("superseded poll released the new login")
+	}
 	if rig.writes.Load() != 0 || rig.exchanges.Load() != 0 {
 		t.Fatal("cancelled poll redeemed or wrote credentials")
 	}
@@ -394,15 +398,40 @@ func TestCodexDeviceCancelFencesInFlightPoll(t *testing.T) {
 	}
 }
 
+func TestCodexDeviceLoginReplacesLegacyFailures(t *testing.T) {
+	for _, status := range []string{"unknown", "persisting"} {
+		t.Run(status, func(t *testing.T) {
+			rig := newDeviceTestRig(t)
+			old := rig.start(t)
+			if err := rig.h.deps.Gorm.Table(acpDeviceTable).Where("id=?", old.AttemptID).Update("status", status).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if status == "unknown" {
+				if current, err := rig.h.currentACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex"); err != nil || current != nil {
+					t.Fatal("old failure still displayed as current", current, err)
+				}
+			}
+			fresh := rig.start(t)
+			stored, err := rig.h.acpDeviceLoad(ctx, "user", "tenant", rig.space.ID, "codex", old.AttemptID)
+			if err != nil || stored.Status != "cancelled" || stored.EncryptedPayload != "" || stored.UserCode != "" || stored.VerificationURI != "" {
+				t.Fatal("replacement left old credentials or a live challenge", err)
+			}
+			rig.complete(t, fresh)
+		})
+	}
+}
+
 func TestCodexDeviceAttemptsScopeExpiryPolicyAndSecureWritePreflight(t *testing.T) {
 	rig := newDeviceTestRig(t)
 	ctx := context.Background()
 	if _, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "claude"); err == nil {
 		t.Fatal("non-Codex profile accepted")
 	}
+	old := rig.start(t)
 	a := rig.start(t)
-	if _, err := rig.h.startACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex"); err == nil {
-		t.Fatal("parallel profile attempt accepted")
+	if prior, err := rig.h.pollACPDeviceAttempt(ctx, "user", "tenant", rig.space.ID, "codex", old.AttemptID); err != nil || prior.Code != "auth_cancelled" || prior.UserCode != "" || a.AttemptID == old.AttemptID {
+		t.Fatalf("old login was not cancelled: %+v %v", prior, err)
 	}
 	if _, err := rig.h.pollACPDeviceAttempt(ctx, "other-user", "tenant", rig.space.ID, "codex", a.AttemptID); err == nil {
 		t.Fatal("cross-user poll accepted")
@@ -444,7 +473,7 @@ func TestCodexDeviceIsolatedLostReplyNeverReplays(t *testing.T) {
 	}
 }
 
-func TestCodexDeviceInterruptedPersistingQuarantinesWithoutReplay(t *testing.T) {
+func TestCodexDeviceInterruptedPersistingAllowsRetryWithoutReplay(t *testing.T) {
 	rig := newDeviceTestRig(t)
 	a := rig.start(t)
 	if err := rig.h.deps.Gorm.Table(acpDeviceTable).Where("id=?", a.AttemptID).Updates(map[string]any{"status": "persisting", "next_poll_at": runtimeTimeString(rig.h.store.now().Add(time.Minute))}).Error; err != nil {
@@ -452,13 +481,15 @@ func TestCodexDeviceInterruptedPersistingQuarantinesWithoutReplay(t *testing.T) 
 	}
 	rig.advance(2 * time.Minute)
 	a, err := rig.h.pollACPDeviceAttempt(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
-	if err != nil || a.Status != "unknown" || rig.writes.Load() != 0 {
+	if err != nil || a.Status != "error" || a.Code != acpAuthCodeFailed || rig.writes.Load() != 0 {
 		t.Fatal(a, err)
 	}
 	stored, err := rig.h.acpDeviceLoad(context.Background(), "user", "tenant", rig.space.ID, "codex", a.AttemptID)
 	if err != nil || stored.EncryptedPayload != "" {
 		t.Fatal("interrupted write retained secret", err)
 	}
+	assertACPHomeReleased(t, rig)
+	rig.complete(t, rig.start(t))
 }
 
 func TestCodexDeviceRegionDenialReleasesProfileForNativeLogin(t *testing.T) {

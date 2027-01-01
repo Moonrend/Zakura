@@ -105,6 +105,13 @@ func (rt *acpLiveRuntime) accountSignedIn() *bool {
 	if rt.state["authRequired"] == true || rt.state["state"] == "auth_required" {
 		return &signedIn
 	}
+	if status, ok := rt.state["authStatus"].(map[string]any); ok {
+		switch status["state"] {
+		case "authenticated", "unauthenticated":
+			signedIn = status["state"] == "authenticated"
+			return &signedIn
+		}
+	}
 	if rt.state["authenticated"] == true {
 		signedIn = true
 		return &signedIn
@@ -148,25 +155,6 @@ func (h *handler) checkACPAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	defer live.endOperation()
 	state := live.snapshot()
-	// Terminal descriptors can carry env and command arguments. Only return the
-	// fields needed to offer the same login options after a fresh initialize.
-	methods, _ := state["authMethods"].([]any)
-	options := make([]map[string]string, 0, len(methods))
-	for _, raw := range methods {
-		method, _ := raw.(map[string]any)
-		id, _ := method["id"].(string)
-		if id == "" {
-			continue
-		}
-		option := map[string]string{"id": id, "name": id}
-		for _, key := range []string{"name", "type", "description"} {
-			if text, ok := method[key].(string); ok && text != "" {
-				option[key] = text
-			}
-		}
-		options = append(options, option)
-	}
-	state["authMethods"] = options
 	if text, ok := state["error"].(string); ok {
 		state["error"] = acpErrorText(text)
 	}

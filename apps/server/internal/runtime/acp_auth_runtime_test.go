@@ -105,7 +105,7 @@ func TestACPAuthenticationRequiredRuntimeSurvivesAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := rt.snapshot()
-	if state["state"] != "auth_required" || state["authRequired"] != true || len(state["authMethods"].([]any)) != 2 {
+	if state["state"] != "auth_required" || state["authRequired"] != true || len(state["authMethods"].([]any)) != 1 {
 		t.Fatalf("auth metadata lost: %#v", state)
 	}
 	select {
@@ -127,6 +127,14 @@ func TestACPAuthenticationRequiredRuntimeSurvivesAndRetries(t *testing.T) {
 	}
 	if state = rt.snapshot(); state["state"] != "idle" || state["authenticated"] != true || state["acpSessionId"] != "acp-session-1" {
 		t.Fatalf("session not reopened: %#v", state)
+	}
+	// A token can expire mid-session. Re-authentication keeps the existing
+	// session and clears the sign-in prompt even without a new session/new.
+	rt.mu.Lock()
+	rt.state["state"], rt.state["authRequired"] = "auth_required", true
+	rt.mu.Unlock()
+	if err = rt.authenticate(ctx, "login"); err != nil || rt.snapshot()["state"] != "idle" || rt.snapshot()["authRequired"] != false {
+		t.Fatal("login prompt remained after re-authentication", err)
 	}
 	fake.mu.Lock()
 	processes := fake.process

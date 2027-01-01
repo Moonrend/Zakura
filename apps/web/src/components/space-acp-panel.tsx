@@ -25,7 +25,6 @@ import {
 import { useAutoSave } from "@/hooks/use-auto-save";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Combobox,
   ComboboxContent,
@@ -45,7 +44,6 @@ import {
 import { DropdownContent, DropdownMenu, DropdownTrigger } from "@/components/ui/dropdown";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { MenuItem } from "@/components/ui/menu-item";
 import { PageLoading } from "@/components/ui/progress-linear";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -60,9 +58,6 @@ import {
   startAcpDeviceLogin,
   pollAcpDeviceLogin,
   cancelAcpDeviceLogin,
-  fetchAcpAuthRecovery,
-  acknowledgeAcpAuthRecovery,
-  type AcpAuthRecovery,
   installAcpAdapter,
   fetchAcpAdapterInstalls,
   fetchAcpAdapterStatus,
@@ -165,7 +160,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   const notifiedInstallsRef = useRef(new Set<string>());
   const registryRefreshedRef = useRef(false);
   const [logAdapterId, setLogAdapterId] = useState<string | null>(null);
-  const [authRecoveryVersion, setAuthRecoveryVersion] = useState(0);
   const [agentMeta, setAgentMeta] = useState<Record<string, AcpAgentMeta>>({});
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   // Space subscription logins, one status read per agent unless an action refreshes it.
@@ -794,12 +788,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       </Button>
     );
 
-    const openRecovery = () => {
-      setDeviceLoginId(null);
-      setAdvancedOpen("advanced");
-      window.requestAnimationFrame(() => document.getElementById("acp-advanced")?.scrollIntoView({ block: "start" }));
-    };
-
     let signInRows: ReactNode = null;
     if (method === "route") {
       signInRows = (
@@ -886,7 +874,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                   onRetry={error.retry}
                   onReconnect={startLogin}
                   onDeviceLogin={startLogin}
-                  onRecover={openRecovery}
                 />
               ) : null}
             </>
@@ -1094,12 +1081,6 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                     </Button>
                   </SettingsRow>
                 ) : null}
-                <AcpAuthRecoveryPanel
-                  key={`${id}:${setup.id}`}
-                  spaceId={id}
-                  profileId={setup.id}
-                  onReconciled={() => setAuthRecoveryVersion((version) => version + 1)}
-                />
               </div>
             </AccordionContent>
           </AccordionItem>
@@ -1115,11 +1096,10 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
 
         {adapter === "codex" && method === "oauth" ? (
           <CodexDevicePanel
-            key={`${id}:${setup.id}:${authRecoveryVersion}`}
+            key={`${id}:${setup.id}`}
             profileId={setup.id}
             agentId={{ spaceId: id }}
             onLoginSaved={() => { void load({ keepLocal: true }); void refreshAccount(setup.id); }}
-            onRecover={openRecovery}
             dialog={{
               open: deviceLoginId === setup.id,
               onOpenChange: (open) => setDeviceLoginId(open ? setup.id : null),
@@ -1640,146 +1620,15 @@ function rowState(
   return missingRequiredAcpField(profile, setup) ? "on_needs_config" : "on_ready";
 }
 
-function AcpAuthRecoveryPanel({ spaceId, profileId, onReconciled }: {
-  spaceId: string;
-  profileId: string;
-  onReconciled: () => void;
-}) {
-  const [snapshot, setSnapshot] = useState<AcpAuthRecovery | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState<"check" | "recover" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [reconciled, setReconciled] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  const mounted = useRef(false);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      request.current?.abort();
-    };
-  }, []);
-
-  const check = async () => {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy("check");
-    setError(null);
-    setConfirmed(false);
-    setReconciled(false);
-    setSnapshot((previous) => previous ? { ...previous, recoveryToken: undefined } : null);
-    try {
-      const next = await fetchAcpAuthRecovery(spaceId, profileId, controller.signal);
-      if (!mounted.current || controller.signal.aborted) return;
-      setSnapshot(next);
-    } catch (err) {
-      if (mounted.current && !controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (request.current === controller) request.current = null;
-      if (mounted.current && !controller.signal.aborted) setBusy(null);
-    }
-  };
-
-  const recover = async () => {
-    const authentication = snapshot?.authentication;
-    const token = snapshot?.recoveryToken;
-    if (request.current || !confirmed || !authentication || !token
-      || !Number.isFinite(authentication.expiresAt) || authentication.expiresAt > Date.now()) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy("recover");
-    setError(null);
-    try {
-      const result = await acknowledgeAcpAuthRecovery(spaceId, profileId, token, controller.signal);
-      if (!mounted.current || controller.signal.aborted) return;
-      if (!result.reconciled) throw new Error("服务端尚未确认解除隔离");
-      setSnapshot({ authentication: null });
-      setConfirmed(false);
-      setReconciled(true);
-      onReconciled();
-    } catch (err) {
-      if (mounted.current && !controller.signal.aborted) {
-        // Failed observation can rotate the server's CAS token. Require a new
-        // check and a new operator confirmation, never replay the old token.
-        setSnapshot((previous) => previous ? { ...previous, recoveryToken: undefined } : null);
-        setConfirmed(false);
-        setError(`恢复未确认：${err instanceof Error ? err.message : String(err)}。请重新检查状态。`);
-      }
-    } finally {
-      if (request.current === controller) request.current = null;
-      if (mounted.current && !controller.signal.aborted) setBusy(null);
-    }
-  };
-
-  const authentication = snapshot?.authentication;
-  const expired = !!authentication && Number.isFinite(authentication.expiresAt)
-    && authentication.expiresAt <= Date.now();
-  const checkboxId = `acp-recovery-confirm-${profileId}`;
-  return (
-    <>
-      <SettingsRow label="认证恢复" description="登录操作异常中断时，由空间 owner 或 admin 检查并解除认证隔离。">
-        <Button variant="secondary" size="compact" loading={busy === "check"} disabled={!!busy} onClick={() => void check()}>
-          {snapshot ? "重新检查" : "检查"}
-        </Button>
-      </SettingsRow>
-      {authentication || snapshot || error ? (
-        <div className="flex flex-col items-start gap-2 py-3 text-caption text-muted-foreground">
-          {authentication ? (
-            <>
-              <p className="wrap-anywhere">
-                进行中的认证操作：{authentication.kind}，原节点 {authentication.nodeId || "未知"}，电脑 {authentication.computerId || "未知"}。
-              </p>
-              <p>
-                {expired ? "租约已到期，但不代表远端操作已经结束。" : "租约尚未到期或到期时间未知，暂不能恢复；到期后请重新检查。"}
-                必须先确认原节点的旧登录、ACP 会话和凭据写入操作真实已结束。原节点离线或仍有 ACP / 登录容器时，服务端会拒绝恢复。
-              </p>
-              <p>恢复只解除认证隔离，保留现有凭据文件，不代表已成功登录；需要时请重新开始登录。</p>
-              <div className="flex items-start gap-2">
-                <Checkbox
-                  id={checkboxId}
-                  className="mt-0.5"
-                  checked={confirmed}
-                  disabled={!!busy || !expired || !snapshot?.recoveryToken}
-                  onCheckedChange={(checked) => setConfirmed(Boolean(checked))}
-                />
-                <Label htmlFor={checkboxId} className="text-caption font-normal text-muted-foreground">
-                  我已确认旧远端操作真实结束，并理解此操作不会删除凭据或完成登录。
-                </Label>
-              </div>
-              <Button
-                variant="secondary"
-                size="compact"
-                loading={busy === "recover"}
-                disabled={!!busy || !expired || !confirmed || !snapshot?.recoveryToken}
-                onClick={() => void recover()}
-              >
-                解除认证隔离
-              </Button>
-            </>
-          ) : snapshot ? (
-            <p role="status">
-              {reconciled ? "已解除认证隔离，现有凭据未改动。尚未重新登录，请按需开始新的登录。" : "当前没有待恢复的认证操作；这不表示登录成功。"}
-            </p>
-          ) : null}
-          {error ? <p role="alert" className="text-destructive">{error}</p> : null}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 /**
  * A login error as one sentence and its one action. Text the server didn't
  * phrase for people (an adapter's own message) only appears as a tooltip.
  */
-function AcpAuthFailureNote({ failure, onRetry, onReconnect, onDeviceLogin, onRecover, hideRetry = false }: {
+function AcpAuthFailureNote({ failure, onRetry, onReconnect, onDeviceLogin, hideRetry = false }: {
   failure: AcpAuthFailure;
   onRetry?: () => void;
   onReconnect?: () => void;
   onDeviceLogin?: () => void;
-  onRecover?: () => void;
   /** The surrounding controls already offer retrying. */
   hideRetry?: boolean;
 }) {
@@ -1794,8 +1643,6 @@ function AcpAuthFailureNote({ failure, onRetry, onReconnect, onDeviceLogin, onRe
     action = <button type="button" className={link} onClick={onReconnect ?? onRetry}>重新连接</button>;
   } else if (failure.action === "device_login" && !hideRetry && onDeviceLogin) {
     action = <button type="button" className={link} onClick={onDeviceLogin}>用设备码登录</button>;
-  } else if (failure.action === "recover" && onRecover) {
-    action = <button type="button" className={link} onClick={onRecover}>检查认证恢复</button>;
   } else if (failure.action === "devices" && canManageDevices) {
     action = <Link href="/dashboard/runners" className={link}>查看设备</Link>;
   }
@@ -1819,8 +1666,6 @@ type DevicePanelOptions = {
   onLoginSaved?: () => void;
   /** Render as a sign-in dialog instead of inline. It starts an attempt each time it opens. */
   dialog?: { open: boolean; onOpenChange: (open: boolean) => void; title: string };
-  /** Opens the auth recovery flow for errors that need it. Without it they only say so. */
-  onRecover?: () => void;
 };
 
 export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
@@ -1830,7 +1675,7 @@ export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & {
   return <CodexDeviceAttemptPanel key={`${targetKey}:${options.profileId}`} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", autoStart, dialog, onRecover }: DevicePanelOptions & { targetKey: string }) {
+function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", autoStart, dialog }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [failure, setFailure] = useState<AcpAuthFailure | null>(null);
   const [cancelUnconfirmed, setCancelUnconfirmed] = useState(false);
@@ -1916,7 +1761,10 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
   }, [snap, error, busy, target, profileId]);
 
   const start = async (reauthorize = false, native = false) => {
-    if (busy || request.current) return;
+    if (busy && !(native && busy === "node")) return;
+    request.current?.abort();
+    setNodeCode("");
+    setSnap(null);
     const current = ++generation.current;
     const controller = new AbortController();
     request.current = controller;
@@ -1936,7 +1784,9 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       setSnap(null);
       setBusy("node");
-      await loginCodexOnNode(target(), profileId, controller.signal, setNodeCode);
+      await loginCodexOnNode(target(), profileId, controller.signal, (code) => {
+        if (mounted.current && !controller.signal.aborted && generation.current === current) setNodeCode(code);
+      });
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       setSnap({ attemptId: `node-${current}`, status: "success", interval: 0, expiresAt: "" });
     } catch (err) {
@@ -2020,7 +1870,6 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
   };
 
   const pending = snap?.status === "pending";
-  const quarantined = snap?.code === "auth_outcome_unknown";
   const expiry = snap ? Date.parse(snap.expiresAt) : NaN;
   const onNode = busy === "node";
   const userCode = onNode ? nodeCode : pending ? snap.userCode : undefined;
@@ -2071,12 +1920,13 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
               <p role="status" className="text-body text-muted-foreground">正在获取设备码…</p>
             ) : null}
             {statusText ? <p role="status" className="text-caption text-muted-foreground">{statusText}</p> : null}
-            {shown ? <AcpAuthFailureNote failure={shown} onRecover={onRecover} hideRetry /> : null}
+            {shown ? <AcpAuthFailureNote failure={shown} hideRetry /> : null}
           </div>
           <DialogFooter>
             {pending || onNode ? (
               <>
                 <Button variant="secondary" loading={busy === "cancel"} onClick={() => void dismiss()}>取消</Button>
+                <Button variant="ghost" disabled={busy === "cancel" || disabled} onClick={() => void start(true, onNode)}>重新获取</Button>
                 {error && pending ? (
                   <Button disabled={!!busy} onClick={() => setFailure(null)}>重试查询</Button>
                 ) : userCode ? (
@@ -2091,7 +1941,7 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
             ) : (
               <>
                 <Button variant="secondary" onClick={close}>取消</Button>
-                {!quarantined && canStartAgain ? (
+                {canStartAgain ? (
                   <Button loading={busy === "load" || busy === "start"} disabled={!!busy} onClick={() => void start()}>
                     {snap || error ? "重试" : "获取设备码"}
                   </Button>
@@ -2115,15 +1965,19 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
         </p>
       ) : null}
       {statusText ? <p className="text-caption text-muted-foreground" role="status">{statusText}</p> : null}
-      {shown ? <AcpAuthFailureNote failure={shown} onRecover={onRecover} hideRetry /> : null}
+      {shown ? <AcpAuthFailureNote failure={shown} hideRetry /> : null}
       <div className="flex flex-wrap gap-2">
-        {onNode ? <Button variant="ghost" size="compact" onClick={() => request.current?.abort()}>取消登录</Button>
+        {onNode ? <>
+          <Button variant="secondary" size="compact" disabled={disabled} onClick={() => void start(true, true)}>重新获取设备码</Button>
+          <Button variant="ghost" size="compact" onClick={() => request.current?.abort()}>取消登录</Button>
+        </>
         : pending ? <>
+          <Button variant="secondary" size="compact" disabled={!!busy || disabled} onClick={() => void start(true)}>重新获取设备码</Button>
           {error ? <Button variant="secondary" size="compact" disabled={!!busy} onClick={() => setFailure(null)}>重试查询</Button> : null}
           <Button variant="ghost" size="compact" loading={busy === "cancel"} disabled={!!busy} onClick={() => void cancel()}>
             取消登录
           </Button>
-        </> : !quarantined && canStartAgain ? (
+        </> : canStartAgain ? (
           <>
           <Button variant="secondary" size="compact" loading={busy === "start" || busy === "load"} disabled={!!busy || disabled} onClick={() => void start()}>
             登录

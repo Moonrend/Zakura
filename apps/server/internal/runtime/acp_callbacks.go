@@ -55,7 +55,7 @@ func (rt *acpLiveRuntime) validSession(params map[string]any) bool {
 func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, params map[string]any) {
 	ctx := rt.manager.h.deps.RunContext()
 	var cancel context.CancelFunc
-	if method == "terminal/wait_for_exit" || method == "session/request_permission" || method == "fs/read_text_file" || method == "fs/write_text_file" || method == "terminal/create" {
+	if method == "terminal/wait_for_exit" || method == "session/request_permission" || method == "fs/read_text_file" || method == "fs/write_text_file" || method == "terminal/create" || method == "elicitation/create" {
 		ctx, cancel = context.WithCancel(ctx)
 	} else {
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
@@ -83,8 +83,18 @@ func (rt *acpLiveRuntime) handleCallback(method string, id json.RawMessage, para
 	}()
 	rt.mu.Lock()
 	requested, _ := params["sessionId"].(string)
+	login := rt.loginPrompt
 	known := requested != "" && (sessionID == "" || requested == sessionID || rt.subagents[requested] != nil)
 	rt.mu.Unlock()
+	if method == "elicitation/create" && login != nil {
+		if params["mode"] != "url" || requested != "" && requested != sessionID {
+			_ = rt.respond(id, map[string]any{"action": "cancel"}, nil)
+			return
+		}
+		defer context.AfterFunc(login.ctx, cancel)()
+		rt.elicitLoginLink(ctx, login.session, id, params)
+		return
+	}
 	if !known {
 		_ = rt.respond(id, nil, &map[string]any{"code": -32602, "message": "ACP sessionId mismatch"})
 		return

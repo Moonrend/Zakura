@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -15,10 +14,6 @@ import (
 
 var errACPAuthBusy = errors.New("another profile authentication is active")
 var errACPAuthLockLost = errors.New("profile authentication lock expired or was replaced")
-
-// errACPAuthReconcileRequired keeps the errACPAuthBusy prefix that callers and
-// the web client match, but tells the operator that waiting will not help.
-var errACPAuthReconcileRequired = fmt.Errorf("%w: an expired authentication has an unconfirmed outcome; reconcile profile authentication", errACPAuthBusy)
 
 // Protocol locks are owner leases. The row stays valid for one lease past the
 // holder's last heartbeat, and the holder renews it until it releases the
@@ -117,7 +112,7 @@ func (h *handler) holdACPAuthLock(request context.Context, key acpProfileKey, to
 }
 
 // Tie remote work to the lease, not the other way around. Losing ownership
-// aborts the RPC through its normal unknown-effect / quarantine path.
+// aborts the RPC before a stale worker can publish credentials.
 func (h *handler) watchACPAuthOwner(ctx context.Context, key acpProfileKey, token string) (context.Context, func(), error) {
 	value, ok := h.authOwners.Load(key)
 	if !ok {
@@ -225,7 +220,7 @@ func (h *handler) acquireACPTransientAuthLock(ctx context.Context, tenant, space
 			// Confirm the earlier cleanup in the background; a retry then works.
 			h.acp.reconcileCleanupLater(map[acpProfileKey]bool{{tenant, space, profile}: true})
 		}
-		if !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthReconcileRequired) {
+		if !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPProfileQuarantined) {
 			return err
 		}
 		if !settledDevice {
@@ -277,8 +272,8 @@ func (h *handler) acpAuthLockTransient(ctx context.Context, tenant, space, profi
 	if lock.Kind != "protocol" || lock.ExpiresAt <= now {
 		return false, false
 	}
-	var quarantined int64
-	if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status IN ?", tenant, space, profile, []string{"unknown", "persisting"}).Count(&quarantined).Error; err != nil || quarantined != 0 {
+	var saving int64
+	if err := h.deps.Gorm.WithContext(ctx).Table(acpDeviceTable).Where("tenant_id=? AND space_id=? AND profile_id=? AND status='persisting'", tenant, space, profile).Count(&saving).Error; err != nil || saving != 0 {
 		return false, false
 	}
 	var sharedRows []struct {
@@ -367,7 +362,8 @@ func (h *handler) acquireACPAuthLock(ctx context.Context, tenant, space, profile
 	}
 	var now int64
 	lease := ttl
-	if kind == "protocol" && lease > acpProtocolLockLease {
+	heartbeat := kind == "protocol" || kind == "login"
+	if heartbeat && lease > acpProtocolLockLease {
 		lease = acpProtocolLockLease
 	}
 	err := h.deps.Gorm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -391,14 +387,8 @@ func (h *handler) acquireACPAuthLock(ctx context.Context, tenant, space, profile
 		}
 		// Time spent acquiring a workspace row lock must not eat the lease.
 		now = h.store.now().UnixMilli()
-		// An expired lock is abandoned once its holder can no longer renew it
-		// (crash, restart, cancelled cleanup). Takeover is allowed for
-		// terminal-pending/device and, unless the profile carries an uncertain
-		// intent, for server-side protocol locks. Activated 'terminal' logins may
-		// still have a live interactive process and 'recovering' belongs to an
-		// administrator reconciliation; both keep requiring reconciliation.
-		// Workspace instance/generation must match, and active locks
-		// (expires_at>now) stay mutually exclusive through the conflict clause.
+		// Ordinary startup cannot supersede a login. Explicit sign-ins have
+		// already revoked the previous attempt on this workspace generation.
 		quarantined, err := acpProfileAuthQuarantined(tx, tenant, space, profile)
 		if err != nil {
 			return err
@@ -409,24 +399,20 @@ func (h *handler) acquireACPAuthLock(ctx context.Context, tenant, space, profile
 			return errACPProfileQuarantined
 		}
 		result := tx.Exec(`INSERT INTO acp_profile_auth_locks(tenant_id,space_id,profile_id,token,kind,expires_at,updated_at,node_id,computer_id,workspace_instance_id,workspace_generation)
-			SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM acp_device_auth_attempts WHERE tenant_id=? AND space_id=? AND profile_id=? AND status IN ('unknown','persisting'))
+			SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM acp_device_auth_attempts WHERE tenant_id=? AND space_id=? AND profile_id=? AND status='persisting')
 			ON CONFLICT(tenant_id,space_id,profile_id) DO UPDATE SET token=excluded.token,kind=excluded.kind,expires_at=excluded.expires_at,updated_at=excluded.updated_at,node_id=excluded.node_id,computer_id=excluded.computer_id,workspace_instance_id=excluded.workspace_instance_id,workspace_generation=excluded.workspace_generation
-			WHERE acp_profile_auth_locks.expires_at<=? AND acp_profile_auth_locks.kind IN ('terminal-pending','device','protocol')
+			WHERE acp_profile_auth_locks.expires_at<=?
 			AND acp_profile_auth_locks.workspace_instance_id=excluded.workspace_instance_id AND acp_profile_auth_locks.workspace_generation=excluded.workspace_generation`,
 			tenant, space, profile, token, kind, now+lease.Milliseconds(), now, node, computer, instance, generation, tenant, space, profile, now)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
-			var expired int64
-			if err := tx.Table("acp_profile_auth_locks").Where("tenant_id=? AND space_id=? AND profile_id=? AND expires_at<=?", tenant, space, profile, now).Count(&expired).Error; err == nil && expired != 0 {
-				return errACPAuthReconcileRequired
-			}
 			return errACPAuthBusy
 		}
 		return nil
 	})
-	if err == nil && kind == "protocol" {
+	if err == nil && heartbeat {
 		return h.holdACPAuthLock(ctx, acpProfileKey{tenant, space, profile}, token, now, ttl)
 	}
 	return err

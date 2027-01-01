@@ -47,7 +47,7 @@ func TestACPAuthLockTakesOverExpiredLocksOfEveryKind(t *testing.T) {
 	h := &handler{deps: d, store: NewStore(d)}
 	ctx := context.Background()
 	now := h.store.now().UnixMilli()
-	for _, kind := range []string{"protocol", "terminal-pending", "device"} {
+	for _, kind := range []string{"protocol", "terminal-pending", "device", "login", "terminal", "recovering"} {
 		space := "space-" + kind
 		insertTestAuthLock(t, d, space, "opencode", "stale-"+kind, kind, now-1000, "")
 		if err := h.acquireACPAuthLock(ctx, "tenant", space, "opencode", "protocol", "fresh-"+kind, time.Minute); err != nil {
@@ -90,11 +90,11 @@ func TestACPAuthLockKeepsActiveLocksExclusive(t *testing.T) {
 	h := &handler{deps: d, store: NewStore(d)}
 	ctx := context.Background()
 	future := h.store.now().Add(time.Minute).UnixMilli()
-	for _, kind := range []string{"protocol", "terminal", "terminal-pending", "device", "recovering"} {
+	for _, kind := range []string{"protocol", "login", "terminal", "terminal-pending", "device", "recovering"} {
 		space := "space-" + kind
 		insertTestAuthLock(t, d, space, "opencode", "owner", kind, future, "")
 		err := h.acquireACPAuthLock(ctx, "tenant", space, "opencode", "protocol", "intruder", time.Minute)
-		if !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthReconcileRequired) {
+		if !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPProfileQuarantined) {
 			t.Fatalf("active %s lock: got %v, want plain busy", kind, err)
 		}
 		if token, _ := authLockOwner(t, d, space, "opencode"); token != "owner" {
@@ -103,20 +103,11 @@ func TestACPAuthLockKeepsActiveLocksExclusive(t *testing.T) {
 	}
 }
 
-func TestACPAuthLockDoesNotTakeOverQuarantinedOrMismatchedLocks(t *testing.T) {
+func TestACPAuthLockPreservesWorkspaceBoundaryAndIgnoresOldDeviceFailures(t *testing.T) {
 	d := testDeps(t)
 	h := &handler{deps: d, store: NewStore(d)}
 	ctx := context.Background()
 	past := h.store.now().Add(-time.Minute).UnixMilli()
-
-	// An administrator reconciliation owns 'recovering' even after expiry, and
-	// an activated interactive login may outlive its lock.
-	for _, kind := range []string{"recovering", "terminal"} {
-		insertTestAuthLock(t, d, kind, "opencode", "owner", kind, past, "")
-		if err := h.acquireACPAuthLock(ctx, "tenant", kind, "opencode", "protocol", "x", time.Minute); !errors.Is(err, errACPAuthReconcileRequired) {
-			t.Fatalf("expired %s lock: %v", kind, err)
-		}
-	}
 
 	// A lock from a different workspace instance stays isolated.
 	insertTestAuthLock(t, d, "mismatch", "opencode", "old", "protocol", past, "instance-old")
@@ -127,12 +118,12 @@ func TestACPAuthLockDoesNotTakeOverQuarantinedOrMismatchedLocks(t *testing.T) {
 		t.Fatal("mismatched instance lock was replaced")
 	}
 
-	// A device attempt with an unknown outcome still fences the profile.
+	// Old failed attempts cannot block the next login.
 	insertTestAuthLock(t, d, "device-unknown", "opencode", "stale", "protocol", past, "")
 	if err := d.Gorm.Table(acpDeviceTable).Create(&acpDeviceAttempt{ID: "attempt", TenantID: "tenant", SpaceID: "device-unknown", ProfileID: "opencode", PrincipalID: "user", Status: "unknown", Version: 1, ExpiresAt: "later", NextPollAt: "later", CreatedAt: "before", UpdatedAt: "before"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := h.acquireACPAuthLock(ctx, "tenant", "device-unknown", "opencode", "protocol", "x", time.Minute); !errors.Is(err, errACPAuthBusy) {
+	if err := h.acquireACPAuthLock(ctx, "tenant", "device-unknown", "opencode", "protocol", "x", time.Minute); err != nil {
 		t.Fatalf("unknown device attempt: %v", err)
 	}
 }
@@ -163,7 +154,7 @@ func TestACPAuthLockKeepsUncertainProtocolLockAfterExpiry(t *testing.T) {
 
 	start := time.Now()
 	err = h.acquireACPTransientAuthLock(ctx, "tenant", space.ID, "opencode", "protocol", "next", time.Minute)
-	if !errors.Is(err, errACPAuthReconcileRequired) || !errors.Is(err, errACPAuthBusy) {
+	if !errors.Is(err, errACPProfileQuarantined) || !errors.Is(err, errACPAuthBusy) {
 		t.Fatalf("uncertain expired lock: got %v", err)
 	}
 	if time.Since(start) > 2*time.Second {
@@ -190,7 +181,7 @@ func TestACPAuthLockRecoversAfterHolderCrash(t *testing.T) {
 	}
 	restarted := &handler{deps: d, store: NewStore(d)}
 	start := time.Now()
-	if err := restarted.acquireACPTransientAuthLock(ctx, "tenant", "space", "opencode", "protocol", "early", time.Minute); !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPAuthReconcileRequired) {
+	if err := restarted.acquireACPTransientAuthLock(ctx, "tenant", "space", "opencode", "protocol", "early", time.Minute); !errors.Is(err, errACPAuthBusy) || errors.Is(err, errACPProfileQuarantined) {
 		t.Fatalf("lock taken before TTL: %v", err)
 	}
 	if time.Since(start) > 2*time.Second {

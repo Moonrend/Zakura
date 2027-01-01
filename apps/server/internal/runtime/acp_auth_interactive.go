@@ -24,8 +24,7 @@ import (
 const acpInteractiveAuthLockWait = 30 * time.Second
 
 // Protocol authentication outlives the browser request on purpose: aborting
-// the HTTP call must not cancel the authenticate RPC, because a cancelled RPC
-// is an unknown credential write and permanently retains the profile lock.
+// the HTTP call must not cancel an ongoing authenticate RPC.
 const acpProtocolAuthTimeout = 2 * time.Minute
 
 // Device polls may redeem a one-use grant and write credentials. A browser
@@ -56,11 +55,9 @@ const (
 	acpAuthCodeBusy           = "auth_busy"
 	acpAuthCodeNodeOffline    = "node_offline"
 	acpAuthCodeTimeout        = "auth_timeout"
-	acpAuthCodeUnknown        = "auth_outcome_unknown"
 	acpAuthCodeUnavailable    = "auth_unavailable"
 	acpAuthCodeTurnRunning    = "acp_turn_running"
 	acpAuthCodeCleanupPending = "acp_cleanup_pending"
-	acpAuthCodeReconcile      = "auth_reconcile_required"
 	acpAuthCodeHomeConflict   = "auth_home_conflict"
 	acpAuthCodeDeviceRequired = "acp_device_login_required"
 	acpAuthCodeInterrupted    = "auth_interrupted"
@@ -72,17 +69,15 @@ var errACPDeviceLoginRequired = errors.New("Codex container authentication requi
 const (
 	acpTextTurnRunningLogin  = "Agent 正在运行，结束后再登录。"
 	acpTextTurnRunningLogout = "Agent 正在运行，结束后再退出登录。"
-	acpTextCleanupPending    = "正在清理上一次的 Agent 进程，请稍后重试。"
+	acpTextCleanupPending    = "上一次连接已中断，请重新登录。"
 	acpTextAuthBusy          = "另一个登录或启动正在进行，请稍后重试。"
-	acpTextReconcile         = "上一次登录的结果还没有确认，请在 Agent 设置中处理后再登录。"
 	acpTextHomeConflict      = "登录目录状态有冲突，请重试；仍然失败请联系管理员。"
 	acpTextNodeOffline       = "运行节点离线，请确认 Runner 在线后重试。"
 	acpTextAuthTimeout       = "登录超时，请重试。"
 	acpTextAuthUnavailable   = "暂时无法完成，请稍后重试。"
 	acpTextRegion            = "OpenAI 不支持从这台服务器所在的地区进行设备登录。"
-	acpTextAuthUnknown       = "上一次登录的结果未知，请在 Agent 设置中处理后再登录。"
 	acpTextDeviceRequired    = "这个 Agent 需要用设备码登录，请在 Agent 设置中登录。"
-	acpTextInterrupted       = "登录被中断，请重新连接后检查账号再重试。"
+	acpTextInterrupted       = "认证已中断，请重试。"
 )
 
 func acpAuthNodeOffline(err error) bool {
@@ -110,8 +105,8 @@ func classifyACPAuthError(err error, fallback string) (int, string, string) {
 	case errors.Is(err, errACPManagedConflict), errors.Is(err, errACPHomeRead), errors.Is(err, errACPOAuthEnvConflict), errors.Is(err, errACPPrivateCreateRequired):
 		// The fixed conflict texts name the file and the action.
 		return http.StatusConflict, acpAuthCodeHomeConflict, acpLoginStartMessage(err, acpTextHomeConflict)
-	case errors.Is(err, errACPAuthReconcileRequired):
-		return http.StatusConflict, acpAuthCodeReconcile, acpTextReconcile
+	case errors.Is(err, context.Canceled):
+		return http.StatusConflict, "auth_cancelled", "已取消登录。"
 	case errors.Is(err, errACPAuthBusy), errors.Is(err, errACPAuthLockLost), errors.Is(err, errACPRuntimeBusy), errors.Is(err, errACPDeviceConflict):
 		return http.StatusConflict, acpAuthCodeBusy, acpTextAuthBusy
 	case acpAuthNodeOffline(err):

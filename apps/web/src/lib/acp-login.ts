@@ -16,7 +16,7 @@ export function expiredLogin(attempt: AcpDeviceAttempt): AcpDeviceAttempt {
 }
 
 export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
-  if (attempt.status === "unknown" && attempt.code !== "auth_outcome_unknown") {
+  if (attempt.status === "unknown" && (!attempt.code || attempt.code === "auth_timeout")) {
     const expired = attempt.code === "auth_timeout";
     return {
       kind: expired ? "timeout" : "other", retryable: true, action: "retry", code: attempt.code,
@@ -33,13 +33,23 @@ export function loginFailure(attempt: AcpDeviceAttempt): AcpAuthFailure {
   return classifyAcpAuthError({ message: attempt.error ?? "", body: { code: attempt.code } });
 }
 
-export function grokVerificationLink(value?: string): string | undefined {
-  if (!value) return;
+/** A manual link always shows the destination. It never opens automatically. */
+export function acpVerificationLink(value?: string): URL | undefined {
+  if (!value || value.length > 4096 || /[\\\s\x00-\x1f\x7f]/.test(value)) return;
   try {
     const url = new URL(value);
-    if (url.protocol === "https:" && !url.username && !url.password && !url.port &&
-      ["grok.com", "accounts.grok.com", "accounts.x.ai", "auth.x.ai", "x.ai"].includes(url.hostname)) return url.href;
+    const host = url.hostname.replace(/\.$/, "");
+    if (url.protocol === "https:" && !url.username && !url.password && !url.port && host.includes(".") &&
+      !host.endsWith(".localhost") && !/^[0-9.]+$/.test(host) && !host.includes(":")) return url;
   } catch { /* Don't render a malformed adapter URL. */ }
+}
+
+export function acpLoginProgress(method: { name: string; description?: string }, attempt: AcpDeviceAttempt, terminalAvailable = true) {
+  if (acpVerificationLink(attempt.verificationUri) || attempt.userCode) {
+    return `请在浏览器完成授权，有效至 ${new Date(attempt.expiresAt).toLocaleTimeString()}。`;
+  }
+  const instruction = method.description?.trim() || `${method.name} 尚未提供登录链接。`;
+  return terminalAvailable ? `${instruction} 如果浏览器没有打开，可改用终端登录。` : instruction;
 }
 
 function waitForPoll(ms: number, signal: AbortSignal) {

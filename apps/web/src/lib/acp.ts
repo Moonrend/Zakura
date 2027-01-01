@@ -215,6 +215,8 @@ export type AcpDeviceAttempt = {
   code?: string;
   userCode?: string;
   verificationUri?: string;
+  challengeId?: string;
+  reconnect?: boolean;
   expiresAt: string;
   nextPollAt?: string;
   interval: number;
@@ -228,6 +230,12 @@ function acpSessionPath(agentId: string, sessionId: string) {
 export function startAcpLogin(agentId: string, sessionId: string, methodId: string, signal: AbortSignal) {
   return api<AcpDeviceAttempt>(`${acpSessionPath(agentId, sessionId)}/login/start`, {
     method: "POST", json: { methodId }, signal, timeoutMs: 10_000,
+  });
+}
+
+export function acceptAcpLoginLink(agentId: string, sessionId: string, attemptId: string, challengeId: string) {
+  return api<void>(`${acpSessionPath(agentId, sessionId)}/login/open`, {
+    method: "POST", json: { attemptId, challengeId }, timeoutMs: 10_000,
   });
 }
 
@@ -294,41 +302,6 @@ export async function cancelAcpDeviceLogin(
     json: { attemptId },
     signal,
     timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS,
-  });
-}
-
-export type AcpAuthRecovery = {
-  authentication: {
-    kind: string;
-    /** Authentication lease expiry, in Unix milliseconds. */
-    expiresAt: number;
-    nodeId: string;
-    computerId: string;
-  } | null;
-  recoveryToken?: string;
-};
-
-export async function fetchAcpAuthRecovery(
-  spaceId: string,
-  profileId: string,
-  signal?: AbortSignal,
-): Promise<AcpAuthRecovery> {
-  return api(`/api/spaces/${encodeURIComponent(spaceId)}/acp/agents/${encodeURIComponent(profileId)}/auth-recovery`, {
-    cacheTtlMs: false,
-    signal,
-  });
-}
-
-export async function acknowledgeAcpAuthRecovery(
-  spaceId: string,
-  profileId: string,
-  recoveryToken: string,
-  signal?: AbortSignal,
-): Promise<{ reconciled: boolean }> {
-  return api(`/api/spaces/${encodeURIComponent(spaceId)}/acp/agents/${encodeURIComponent(profileId)}/auth-recovery/acknowledge`, {
-    method: "POST",
-    json: { recoveryToken, operationQuiesced: true },
-    signal,
   });
 }
 

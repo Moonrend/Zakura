@@ -637,7 +637,7 @@ exec 3>&- 4<&-
 // acpAgentTestArgv builds the probe command line. Only non-secret variables
 // are passed: the handshake needs no credentials.
 func acpAgentTestArgv(setup acpSetup) []string {
-	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": acpInitializeParams()})
+	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": acpInitializeParams(false)})
 	argv := []string{"sh", "-c", acpAgentTestScript, "zakura-acp-test", string(request), setup.Command, "env"}
 	for _, name := range acpEnvNames(setup.Env) {
 		if !acpSecretName(name) {

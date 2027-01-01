@@ -197,7 +197,7 @@ func TestACPGrokLoginWriterLifetime(t *testing.T) {
 			claims := func(want int) {
 				t.Helper()
 				var writers, leases int
-				err := h.deps.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM acp_profile_auth_locks WHERE space_id=? AND profile_id='grok' AND kind='protocol'), (SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?)`, agent.SpaceID, agent.SpaceID).Scan(&writers, &leases)
+				err := h.deps.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM acp_profile_auth_locks WHERE space_id=? AND profile_id='grok' AND kind='login'), (SELECT COUNT(*) FROM computer_workspace_shared_leases WHERE space_id=?)`, agent.SpaceID, agent.SpaceID).Scan(&writers, &leases)
 				if err != nil || writers != want || leases != want {
 					t.Fatalf("profile writers=%d infrastructure leases=%d want=%d: %v", writers, leases, want, err)
 				}
@@ -239,10 +239,10 @@ func TestACPGrokLoginWriterLifetime(t *testing.T) {
 				t.Fatal("attempt did not retire the authenticated process and discard its challenge")
 			}
 			if outcome == "unconfirmed" {
-				if final.Code != acpAuthCodeUnknown || final.Status != acpLoginUnknown {
-					t.Fatal("unconfirmed writer shutdown permitted a retry")
+				if final.Code != "auth_cancelled" || final.Status != acpLoginError {
+					t.Fatalf("unconfirmed shutdown changed cancellation: %+v", final)
 				}
-				claims(1)
+				claims(0)
 				return
 			}
 			if outcome == "cached" && final.Status != acpLoginSuccess || outcome == "cancel" && (final.Status != acpLoginError || final.Code != "auth_cancelled") {
@@ -259,7 +259,7 @@ func TestACPGrokLoginRequiresNativeAccount(t *testing.T) {
 		want                    bool
 	}{
 		{"oauth", "native", "", true}, {"self", "native", "", true}, {"api_key", "native", "", false},
-		{"oauth", "zakura", "", false}, {"self", "native", "custom", false},
+		{"oauth", "zakura", "", false}, {"self", "native", "custom", true},
 	} {
 		setup := acpSetup{ID: "grok", SetupMode: tc.mode, ModelProvider: tc.provider, Command: tc.command}
 		if nativeGrokAccount(map[string]any{"setup": setup}) != tc.want || nativeGrokAccount(map[string]any{"setup": setup, "env": map[string]string{"XAI_API_KEY": "explicit"}}) {

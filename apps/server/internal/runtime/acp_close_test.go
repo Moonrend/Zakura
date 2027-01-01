@@ -173,12 +173,18 @@ func TestACPCloseDuringQuarantineRetainsRecoveryOwnership(t *testing.T) {
 				}
 			}
 			state, err := h.loadACPAuthRecovery(context.Background(), "tenant", agent.SpaceID, profile)
+			if scenario == "auth-only-expired" {
+				if !errors.Is(err, ErrNotFound) {
+					t.Fatalf("expired terminal lock survived close: %+v %v", state, err)
+				}
+				return
+			}
 			if err != nil || state.WorkspaceToken == "" {
 				t.Fatalf("close lost recovery ownership: %+v %v", state, err)
 			}
 			rotated := state.Token != "original-owner" && state.WorkspaceToken != lease.Token
 			unchanged := state.Token == "original-owner" && state.WorkspaceToken == lease.Token
-			if (scenario == "matching-expired" || scenario == "auth-only-expired") && !rotated || (scenario == "unrelated-profile" || scenario == "active-auth") && !unchanged {
+			if scenario == "matching-expired" && !rotated || (scenario == "unrelated-profile" || scenario == "active-auth") && !unchanged {
 				t.Fatalf("close incorrectly consumed recovery ownership: %+v", state)
 			}
 		})

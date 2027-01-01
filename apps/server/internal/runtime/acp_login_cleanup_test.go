@@ -183,8 +183,8 @@ func TestACPLoginAfterServerRestart(t *testing.T) {
 	insertUncertainACPLease(t, r.h, r.space.ID, r.h.store.now().UnixMilli()-time.Minute.Milliseconds())
 	r.h.acp = newACPRuntimeManager(r.h) // the restarted server
 	t.Cleanup(r.h.acp.closeAll)
-	if _, err := r.h.startACPDeviceAttempt(context.Background(), "user", "tenant", r.space.ID, "codex"); !errors.Is(err, errACPProfileQuarantined) {
-		t.Fatalf("fixture: profile not quarantined: %v", err)
+	if uncertainACPLeases(t, r.h, r.space.ID) != 1 {
+		t.Fatal("fixture: missing abandoned lease")
 	}
 	runner, err := r.h.hub.get("node")
 	if err != nil {
@@ -208,11 +208,10 @@ func TestACPLoginAfterServerRestart(t *testing.T) {
 	r.complete(t, r.start(t))
 }
 
-// An unconfirmed cleanup of this process answers acp_cleanup_pending, and a
-// background reconcile confirms it so that the retry works.
-func TestACPLoginCleanupPendingConverges(t *testing.T) {
+// Starting another login must work even before the background sweep runs.
+func TestACPLoginReplacesPendingCleanupImmediately(t *testing.T) {
 	delay := acpReconcileDelay
-	acpReconcileDelay = 10 * time.Millisecond
+	acpReconcileDelay = time.Hour
 	t.Cleanup(func() { acpReconcileDelay = delay })
 	r := newDeviceTestRig(t)
 	r.docker.Store(true)
@@ -229,18 +228,11 @@ func TestACPLoginCleanupPendingConverges(t *testing.T) {
 	}
 	r.advance(time.Second)
 	insertUncertainACPLease(t, r.h, r.space.ID, r.h.store.now().UnixMilli())
-	r.advance(acpCleanupSettle + time.Second)
-	_, err := r.h.startACPDeviceAttempt(context.Background(), "user", "tenant", r.space.ID, "codex")
-	status, code, text := classifyACPAuthError(err, "")
-	if status != http.StatusConflict || code != acpAuthCodeCleanupPending || text != "正在清理上一次的 Agent 进程，请稍后重试。" {
-		t.Fatalf("pending cleanup answered %d %s %s (%v)", status, code, text, err)
+	insertACPLock(t, r.h, r.space.ID, "codex", "protocol", r.h.store.now().Add(time.Minute).UnixMilli())
+	r.complete(t, r.start(t))
+	if uncertainACPLeases(t, r.h, r.space.ID) != 0 {
+		t.Fatal("abandoned login still blocks profile")
 	}
-	for deadline := time.Now().Add(5 * time.Second); uncertainACPLeases(t, r.h, r.space.ID) != 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("cleanup never confirmed")
-		}
-	}
-	r.complete(t, r.start(t)) // 重试
 }
 
 // Shutdown removes this process's containers in one batch per runner and

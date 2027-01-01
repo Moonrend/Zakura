@@ -25,6 +25,7 @@ test("the draft endpoint's own codes and the raw errorDetail", () => {
   assert.equal(invalid.action, "settings");
   assert.equal(invalid.detail, "missing env OPENAI_API_KEY");
   assert.equal(classifyAcpDraftError(new ApiError("x", 409, { code: "acp_busy" })).action, "retry");
+  assert.equal(classifyAcpDraftError(new ApiError("x", 409, { code: "acp_cleanup_pending" })).action, "login");
   assert.equal(classifyAcpDraftError(new ApiError("x", 400, { code: "acp_bad_request" })).action, "retry");
   const mount = classifyAcpDraftError(new ApiError("x", 409, { code: "acp_project_unavailable" }));
   assert.equal(mount.message, "这个项目的目录不可用，请检查目录后重试");

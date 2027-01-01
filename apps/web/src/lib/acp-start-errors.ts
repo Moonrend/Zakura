@@ -38,6 +38,7 @@ const KNOWN: Record<string, { message: string; action: AcpStartAction | null }> 
   acp_profile_not_found: { message: "这个 Agent 已不在空间里，请选择其他执行方", action: null },
   acp_profile_invalid: { message: "此 Agent 的配置不完整，请在空间设置中检查登录方式和必填项", action: "settings" },
   acp_busy: { message: "Agent 正在登录或运行中，请稍后再试", action: "retry" },
+  acp_cleanup_pending: { message: "上一次连接已中断，请重新登录", action: "login" },
   acp_project_unavailable: { message: "这个项目的目录不可用，请检查目录后重试", action: "retry" },
   acp_login_manage_required: { message: "需要「管理 Agent」权限才能登录或退出这个 Agent", action: null },
   acp_disabled: { message: "这个 Agent 已在空间里停用", action: "settings" },

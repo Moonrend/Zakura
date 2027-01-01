@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -30,18 +31,28 @@ type acpTerminalAuthTicket struct {
 	Process string `json:"process"`
 }
 type acpTerminalAuthAttempt struct {
-	ticket     acpTerminalAuthTicket
-	descriptor acpTerminalAuthDescriptor
-	target     *acpLoginTarget
-	runtime    *acpLiveRuntime
-	command    []string
-	actor      httpx.Principal
+	ticket             acpTerminalAuthTicket
+	descriptor         acpTerminalAuthDescriptor
+	target             *acpLoginTarget
+	runtime            *acpLiveRuntime
+	command            []string
+	workspaceContainer string
+	actor              httpx.Principal
 }
 
 var acpTerminalAuthPending = struct {
 	sync.Mutex
 	items map[string]*acpTerminalAuthAttempt
 }{items: map[string]*acpTerminalAuthAttempt{}}
+
+func acpTerminalProgramSupported(command string) bool {
+	program := strings.ToLower(path.Base(strings.ReplaceAll(command, `\`, "/")))
+	switch strings.TrimSuffix(program, ".exe") {
+	case "", ".", "sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh", "ssh", "env":
+		return false
+	}
+	return !strings.HasSuffix(program, ".cmd") && !strings.HasSuffix(program, ".bat")
+}
 
 // Terminal auth is a distinct initialize descriptor: args append to the
 // configured program argv, env is an object overlay, and no authenticate RPC
@@ -69,6 +80,14 @@ func acpReadTerminalAuthDescriptor(method map[string]any) (acpTerminalAuthDescri
 	for k, v := range out.Env {
 		if k == "" || len(k) > 256 || len(v) > 32768 || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
 			return out, errors.New("invalid terminal authentication environment")
+		}
+		name := strings.ToUpper(k)
+		switch name {
+		case "PATH", "ACP_HOME", "ACP_LEGACY_HOME", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_TLS_REJECT_UNAUTHORIZED", "RUBYOPT", "PERL5OPT":
+			return out, errors.New("unsafe terminal authentication environment")
+		}
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") || strings.HasSuffix(name, "_PROXY") {
+			return out, errors.New("unsafe terminal authentication environment")
 		}
 	}
 	return out, nil
@@ -163,10 +182,11 @@ func (h *handler) resolveACPTerminalAuth(ctx context.Context, tenant, agent, sid
 	if !ok || !setup.Enabled {
 		return nil, ErrNotFound
 	}
-	image := acpAdapterImage(rt.profileID, setup.PinnedVersion)
-	if image == "" {
-		return nil, errors.New("terminal authentication requires a registry image")
+	profile, err := acpRuntimeProfile(acpMap(cfg), rt.profileID)
+	if err != nil || rt.launchFingerprint != acpProfileFingerprint(profile) {
+		return nil, errors.New("ACP runtime configuration changed")
 	}
+	image, _ := profile["image"].(string)
 	runner, exec, err := h.acpSpaceRunner(ctx, tenant, a.SpaceID)
 	if err != nil {
 		return nil, err
@@ -189,9 +209,17 @@ func (h *handler) resolveACPTerminalAuth(ctx context.Context, tenant, agent, sid
 		Descriptor                               acpTerminalAuthDescriptor
 	}{profileHash, agent, sid, rt.processID, method, descriptor})
 	ticket := acpTerminalAuthTicket{acpLoginTicket: acpLoginTicket{Tenant: tenant, Space: a.SpaceID, Profile: rt.profileID, Node: exec.nodeID, Computer: exec.computer.ID, ConfigHash: acpLoginDigest(combined)}, Agent: agent, Session: sid, Method: method, Process: rt.processID}
-	command := append([]string{launch.Command}, launch.Args...)
+	// The registry entrypoint owns the actual executable and base argv. For
+	// custom commands use the exact pinned workspace and original invocation.
+	command := []string{"/usr/local/bin/acp-entrypoint"}
+	if image == "" {
+		if rt.workspaceContainerID == "" || !acpTerminalProgramSupported(launch.Command) {
+			return nil, errors.New("interactive authentication requires a container and a direct command")
+		}
+		command = append([]string{launch.Command}, launch.Args...)
+	}
 	command = append(command, descriptor.Args...)
-	return &acpTerminalAuthAttempt{ticket: ticket, descriptor: descriptor, runtime: rt, command: command, target: &acpLoginTarget{ticket: ticket.acpLoginTicket, setup: setup, runner: runner, exec: exec, image: image}}, nil
+	return &acpTerminalAuthAttempt{ticket: ticket, descriptor: descriptor, runtime: rt, command: command, workspaceContainer: rt.workspaceContainerID, target: &acpLoginTarget{ticket: ticket.acpLoginTicket, setup: setup, runner: runner, exec: exec, image: image}}, nil
 }
 
 func (h *handler) issueACPTerminalAuth(ctx context.Context, attempt *acpTerminalAuthAttempt, p httpx.Principal) (string, error) {
@@ -212,6 +240,25 @@ func (h *handler) issueACPTerminalAuth(ctx context.Context, attempt *acpTerminal
 	}
 	if err := h.validateACPTerminalAuthPrincipal(ctx, ticket.Principal, ticket.Tenant, ticket.Space, ticket.Agent); err != nil {
 		return "", err
+	}
+	ctx, finish, err := h.startProfileLogin(ctx, lease, ticket.Profile)
+	if err != nil {
+		return "", err
+	}
+	defer finish()
+	// Superseding an in-flight authenticate may have stopped the process that
+	// advertised this method. Re-negotiate before issuing a process-bound ticket.
+	if attempt.runtime.isClosed() {
+		if _, err := h.acp.ensure(ctx, ticket.Tenant, ticket.Agent, ticket.Session); err != nil {
+			return "", err
+		}
+		fresh, err := h.resolveACPTerminalAuth(ctx, ticket.Tenant, ticket.Agent, ticket.Session, ticket.Method)
+		if err != nil || fresh.runtime.launchFingerprint != attempt.runtime.launchFingerprint || fresh.ticket.Profile != ticket.Profile {
+			return "", errACPAuthLockLost
+		}
+		fresh.ticket.Principal = ticket.Principal
+		*attempt = *fresh
+		ticket = fresh.ticket
 	}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {

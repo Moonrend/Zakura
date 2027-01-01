@@ -29,6 +29,7 @@ func (h *handler) registerACPLogin(r chi.Router) {
 	const base = "/agents/{id}/sessions/{sid}/acp"
 	r.Post(base+"/login/start", h.startACPLoginSession)
 	r.Post(base+"/login/poll", h.pollACPLoginSession)
+	r.Post(base+"/login/open", h.openACPLoginChallenge)
 	r.Post(base+"/login/cancel", h.cancelACPLoginSession)
 	r.Post(base+"/account", h.checkACPAccount)
 }
@@ -39,15 +40,19 @@ type acpLoginScope struct{ tenant, user, space, agent, sid string }
 
 type acpLoginRegistry struct {
 	sync.Mutex
-	items map[acpLoginScope]*acpLoginSession
+	items  map[acpLoginScope]*acpLoginSession
+	owners map[acpProfileKey]*acpLoginOwner
+	polls  sync.Map // device attempt ID -> context.CancelFunc for the active exchange
 }
 
 type acpLoginSession struct {
 	method   string
 	deadline time.Time
 	cancel   context.CancelFunc
+	revoked  <-chan struct{}
 	done     chan struct{}
 	urlReady chan struct{}
+	accepted chan struct{}   // only while an elicitation is awaiting user consent
 	view     acpDevicePublic // guarded by the registry mutex
 }
 
@@ -93,36 +98,38 @@ func (h *handler) startACPLoginSession(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) beginACPLoginSession(w http.ResponseWriter, r *http.Request, key acpLoginScope, methodID string) {
 	reg := &h.logins
+	lifetime := acpLoginTTLFor(methodID)
+	ctx, cancel := context.WithTimeout(httpx.WithPrincipal(h.deps.RunContext(), principal(r)), lifetime)
+	ctx, finish, err := h.startSessionLogin(ctx, key.tenant, key.space, key.agent, key.sid)
+	if err != nil {
+		cancel()
+		writeACPAuthError(w, err, "login")
+		return
+	}
 	reg.Lock()
-	if prev := reg.items[key]; prev != nil && prev.view.Status == acpLoginPending {
-		// A response may have been lost. Resume the same attempt, never send a
-		// second authenticate or make the user wait behind their own lease.
-		view := prev.public()
+	if ctx.Err() != nil {
 		reg.Unlock()
-		if prev.method != methodID {
-			writeACPAuthError(w, errACPAuthBusy, "")
-			return
-		}
-		httpx.JSON(w, 200, view)
+		finish()
+		cancel()
+		writeACPAuthError(w, ctx.Err(), "login")
 		return
 	}
 	if reg.items == nil {
 		reg.items = make(map[acpLoginScope]*acpLoginSession)
 	}
-	lifetime := acpLoginTTLFor(methodID)
-	ctx, cancel := context.WithTimeout(httpx.WithPrincipal(h.deps.RunContext(), principal(r)), lifetime)
 	id := h.store.id()
-	s := &acpLoginSession{method: methodID, cancel: cancel, done: make(chan struct{}), urlReady: make(chan struct{}),
+	s := &acpLoginSession{method: methodID, cancel: cancel, revoked: ctx.Done(), done: make(chan struct{}), urlReady: make(chan struct{}),
 		view: acpDevicePublic{AttemptID: id, Status: acpLoginPending, Interval: 2, ExpiresAt: runtimeTimeString(h.store.now().Add(lifetime))}}
 	s.deadline, _ = ctx.Deadline()
 	reg.items[key] = s
 	reg.Unlock()
 	go func() {
 		defer cancel()
+		defer finish()
 		result := h.runACPLogin(ctx, key, s)
 		// Grok settles its own timeout after joining the dedicated writer. Don't
 		// turn a confirmed stop back into an unknown credential mutation.
-		if s.method != grokAccountMethod && errors.Is(ctx.Err(), context.DeadlineExceeded) && result.Status != acpLoginSuccess && result.Code != acpAuthCodeUnknown {
+		if s.method != grokAccountMethod && errors.Is(ctx.Err(), context.DeadlineExceeded) && result.Status != acpLoginSuccess {
 			result = acpDevicePublic{Status: acpLoginUnknown, Code: acpAuthCodeTimeout}
 		}
 		// Only publish a terminal result after cleanup, so immediate retries
@@ -162,7 +169,7 @@ func (reg *acpLoginRegistry) lookup(key acpLoginScope, id string, cancel bool) a
 	}
 	if cancel && s.view.Status == acpLoginPending {
 		s.cancel() // the worker, not this request, owns the cleanup
-		s.view.UserCode, s.view.VerificationURI = "", ""
+		s.view.UserCode, s.view.VerificationURI, s.view.ChallengeID = "", "", ""
 	}
 	return s.public()
 }
@@ -176,6 +183,15 @@ func (s *acpLoginSession) public() acpDevicePublic {
 			return acpDevicePublic{AttemptID: s.view.AttemptID, ExpiresAt: s.view.ExpiresAt, Status: acpLoginPending, Interval: s.view.Interval}
 		}
 		return acpDevicePublic{AttemptID: s.view.AttemptID, ExpiresAt: s.view.ExpiresAt, Status: acpLoginUnknown, Code: acpAuthCodeTimeout}
+	}
+	if s.view.Status == acpLoginPending {
+		select {
+		case <-s.revoked:
+			// A login from another session can revoke this one's links before
+			// its runner has finished stopping. No more consent is possible.
+			return acpDevicePublic{AttemptID: s.view.AttemptID, ExpiresAt: s.view.ExpiresAt, Status: acpLoginPending, Interval: s.view.Interval}
+		default:
+		}
 	}
 	return s.view
 }
@@ -213,9 +229,6 @@ func (h *handler) readACPLoginSession(w http.ResponseWriter, r *http.Request, ca
 
 func acpLoginFailure(err error) acpDevicePublic {
 	_, code, message := classifyACPAuthError(err, "ACP sign-in unavailable")
-	if errors.Is(err, context.Canceled) {
-		code, message = "auth_cancelled", "已取消登录。"
-	}
 	return acpDevicePublic{Status: acpLoginError, Code: code, Error: message}
 }
 
@@ -266,20 +279,14 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 		return acpDevicePublic{Status: acpLoginUnknown}
 	}
 	token := h.store.id()
-	// An interactive attempt never queues behind an existing login. The
-	// adapter is initialized already, so there is no startup lock to await.
-	if err = h.acquireACPAuthLock(startup, key.tenant, key.space, live.profileID, "protocol", token, acpLoginTTLFor(s.method)+time.Minute, exec); err != nil {
+	if err = h.acquireACPAuthLock(startup, key.tenant, key.space, live.profileID, "login", token, acpLoginTTLFor(s.method)+time.Minute, exec); err != nil {
 		return acpLoginFailure(err)
 	}
 	defer func() {
-		if lease.retained {
-			return
-		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := h.releaseACPAuthLock(cleanup, key.tenant, key.space, live.profileID, token); err != nil {
-			_ = lease.uncertain(err)
-			result = acpDevicePublic{Status: acpLoginUnknown, Code: acpAuthCodeUnknown}
+			result = acpLoginFailure(err)
 		}
 	}()
 	if err = lease.bindSharedProfile(startup, live.profileID); err != nil {
@@ -303,20 +310,24 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 	}
 	defer detach()
 	// authenticate owns Supervisor admission and drains stale sibling processes.
-	err = live.authenticate(authCtx, s.method)
+	err = live.authenticateSession(authCtx, s.method, s)
 	cause := context.Cause(authCtx)
+	if cause != nil && (err == nil || acpAuthStep(err) == "session/new") {
+		live.closeAfterLogin(authCtx, cause)
+		return acpLoginFailure(cause)
+	}
 	if err == nil {
 		if err = h.publishProtocolHome(authCtx, live, token); err != nil {
 			live.retired.Store(true)
-			if stopped, _ := live.closeQuiesced(err); !stopped {
-				_ = lease.uncertain(errACPCleanupUnconfirmed)
-			}
+			live.closeAfterLogin(authCtx, err)
 			return acpLoginFailure(err)
 		}
 		h.acp.retireProfileProcesses(key.tenant, key.space, live.profileID, errors.New("ACP signed in"), live)
 		return acpDevicePublic{Status: acpLoginSuccess}
 	}
 	switch acpAuthStep(err) {
+	case "auth/status":
+		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: acpErrorText(err.Error())}
 	case "session/new":
 		// authenticate already replied. Even a malformed or missing session
 		// response cannot turn that acknowledgement into an unknown writer.
@@ -336,13 +347,7 @@ func (h *handler) runACPLogin(ctx context.Context, key acpLoginScope, s *acpLogi
 		logACPAuthFailure(live, "login", s.method, exec.nodeID, err, true)
 		return acpDevicePublic{Status: acpLoginError, Code: acpAuthCodeFailed, Error: acpErrorText(err.Error())}
 	}
-	// Losing the reply is not a rejection. Only confirmed removal of the
-	// dedicated writer permits a fresh account check and an immediate retry.
-	quiesced, _ := live.closeQuiesced(errors.New("ACP sign-in interrupted"))
-	if !quiesced {
-		_ = lease.uncertain(errors.New("ACP sign-in writer shutdown unconfirmed"))
-		return acpDevicePublic{Status: acpLoginUnknown, Code: acpAuthCodeUnknown}
-	}
+	live.closeAfterLogin(authCtx, errors.New("ACP sign-in interrupted"))
 	if errors.Is(cause, context.Canceled) {
 		return acpLoginFailure(cause)
 	}
@@ -372,6 +377,7 @@ func (h *handler) awaitGrokLoginURL(ctx context.Context, finish context.CancelCa
 	for {
 		var reply struct {
 			URL      string `json:"auth_url"`
+			Code     string `json:"short_code"`
 			External bool   `json:"external_provider"`
 			Mode     string `json:"mode"`
 		}
@@ -385,12 +391,10 @@ func (h *handler) awaitGrokLoginURL(ctx context.Context, finish context.CancelCa
 				finish(errors.New("Grok did not offer device login"))
 				return
 			}
-			h.logins.Lock()
-			if s.view.Status == acpLoginPending && ctx.Err() == nil {
-				s.view.VerificationURI, s.view.UserCode = uri, code
-				close(s.urlReady)
+			if code == "" && len(reply.Code) <= 64 {
+				code = reply.Code
 			}
-			h.logins.Unlock()
+			h.logins.offerLoginLink(ctx, s, uri, code, "", nil)
 			return
 		}
 		select {

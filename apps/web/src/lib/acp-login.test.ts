@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AcpDeviceAttempt } from "./acp";
-import { expiredLogin, grokVerificationLink, loginFailure, loginPollDelay, watchAcpLogin } from "./acp-login.ts";
+import { acpLoginProgress, acpVerificationLink, expiredLogin, loginFailure, loginPollDelay, watchAcpLogin } from "./acp-login.ts";
 
 function attempt(status: AcpDeviceAttempt["status"], code?: string): AcpDeviceAttempt {
   return { attemptId: "attempt", interval: 2, status, code, expiresAt: new Date(Date.now() + 60_000).toISOString() };
@@ -57,7 +57,7 @@ test("session changes abort waits and stale poll responses cannot complete a new
   }, async () => {}), { name: "AbortError" });
 });
 
-test("unknown attempts remain retryable unless a credential write is isolated", async () => {
+test("unknown attempts and interrupted writes remain retryable", async () => {
   const missing = attempt("unknown");
   assert.match(loginFailure(missing).message, /重试/);
   assert.equal(loginFailure(missing).retryable, true);
@@ -68,20 +68,30 @@ test("unknown attempts remain retryable unless a credential write is isolated", 
   assert.equal(result.userCode, undefined);
   assert.equal(result.verificationUri, undefined);
   assert.match(loginFailure(result).message, /过期/);
-  const quarantined = attempt("unknown", "auth_outcome_unknown");
-  assert.match(loginFailure(quarantined).message, /隔离/);
-  assert.equal(loginFailure(quarantined).retryable, false);
-  assert.equal(loginFailure({ ...attempt("error", "auth_reconcile_required"), error: "reconcile profile authentication" }).retryable, false);
+  const interrupted = attempt("unknown", "auth_outcome_unknown");
+  assert.match(loginFailure(interrupted).message, /重新登录/);
+  assert.equal(loginFailure(interrupted).retryable, true);
+  assert.equal(loginFailure({ ...attempt("error", "auth_reconcile_required"), error: "reconcile profile authentication" }).retryable, true);
   assert.equal(loginFailure(attempt("error", "auth_failed")).message, "登录没有完成，请重新登录。");
   assert.equal(loginFailure({ ...attempt("error", "auth_failed"), error: "ACP HOME 冲突，已保留原登录，请重试登录。" }).message, "ACP HOME 冲突，已保留原登录，请重试登录。");
   assert.equal(loginFailure(attempt("error", "auth_cancelled")).message, "已取消登录。");
   assert.equal(loginFailure(attempt("error", "auth_timeout")).message, "登录码已过期，请重新登录。");
 });
 
-test("Grok sign-in renders trusted HTTPS links only", () => {
-  const url = "https://accounts.x.ai/oauth2/device?user_code=EXAMPLE";
-  assert.equal(grokVerificationLink(url), url);
-  for (const bad of ["not a URL", "http://grok.com", "https://grok.com.evil.test/", "https://example.test@grok.com/", "https://grok.com:8080/", "javascript:bad"]) {
-    assert.equal(grokVerificationLink(bad), undefined);
+test("manual login shows the actual HTTPS destination for any adapter", () => {
+  for (const url of ["https://accounts.x.ai/oauth2/device?user_code=EXAMPLE", "https://id.vendor.test/activate?challenge=example"]) {
+    assert.equal(acpVerificationLink(url)?.href, url);
   }
+  for (const bad of ["not a URL", "http://grok.com", "https://localhost/", "https://127.1/", "https://example.test@grok.com/", "https://grok.com:8080/", "javascript:bad", "https://id.test/\npath"]) {
+    assert.equal(acpVerificationLink(bad), undefined);
+  }
+});
+
+test("pending logins without a challenge show the adapter instructions and terminal option", () => {
+  const method = { name: "Provider", description: "Run the CLI to log in." };
+  const pending = attempt("pending");
+  assert.match(acpLoginProgress(method, pending), /Run the CLI.*终端/);
+  assert.equal(acpLoginProgress(method, pending, false), method.description);
+  assert.match(acpLoginProgress({ name: "Provider" }, pending), /尚未提供登录链接/);
+  assert.match(acpLoginProgress(method, { ...pending, verificationUri: "https://id.vendor.test/auth" }), /浏览器完成授权/);
 });
