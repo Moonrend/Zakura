@@ -792,12 +792,13 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 	defer unsubscribe()
 	set(func(j *runnerUpdateJob) { j.Phase = "downloading" })
 	session.updateNotice("downloading")
-	var result struct {
+	type updateResult struct {
 		OK              bool   `json:"ok"`
 		AlreadyCurrent  bool   `json:"alreadyCurrent"`
 		InstalledSHA256 string `json:"installedSha256"`
 		Note            string `json:"note"`
 	}
+	var result updateResult
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
 	var err error
@@ -807,20 +808,39 @@ func (h *handler) runRunnerUpdate(ctx context.Context, session *runnerSession, j
 	if downloadURL == "" {
 		downloadURL, sha, err = h.bundledRunnerUpdate(ctx, session)
 	}
-	if err == nil && job.automatic && !session.autoUpdateEnabled(ctx) {
-		err = errors.New("设备自动更新已关闭或不可用")
-	}
-	if err == nil {
-		err = session.call(ctx, "sys.update", map[string]any{"url": downloadURL, "sha256": sha, "version": job.Version, "automatic": job.automatic, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}, &result)
-	}
-	if err == nil && result.OK && !result.AlreadyCurrent {
+	params := map[string]any{"url": downloadURL, "sha256": sha, "version": job.Version, "automatic": job.automatic, "restart": true, "recreateDelayMs": delay, "progressStream": streamID}
+	for pass := 0; pass < 2 && err == nil; pass++ {
+		if job.automatic && !session.autoUpdateEnabled(ctx) {
+			err = errors.New("设备自动更新已关闭或不可用")
+			break
+		}
+		result = updateResult{}
+		err = session.call(ctx, "sys.update", params, &result)
+		if pass == 1 && err == nil && result.OK && (result.AlreadyCurrent || result.InstalledSHA256 == "") {
+			err = errors.New("Mac 代理未确认新的签名身份")
+		}
+		if err != nil || !result.OK || result.AlreadyCurrent {
+			break
+		}
 		set(func(j *runnerUpdateJob) { j.Phase = "restarting" })
 		// Mac bundles are signed locally after verifying the release. Check the
 		// new process against the exact signed executable before reporting success.
-		if session.hasMenu() && result.InstalledSHA256 != "" {
-			sha = result.InstalledSHA256
+		expected := sha
+		macBundle := session.hasMenu() && result.InstalledSHA256 != ""
+		if macBundle {
+			expected = result.InstalledSHA256
 		}
-		err = h.waitForRunnerDigest(ctx, job.NodeID, sha)
+		var migration *runnerSession
+		migration, err = h.waitForRunnerDigest(ctx, job.NodeID, expected)
+		if err != nil || migration == nil || !macBundle {
+			break
+		}
+		// Never loop on a failed migration or resolve a different release.
+		if pass != 0 {
+			err = errors.New("Mac 代理签名迁移未完成")
+			break
+		}
+		session = migration
 	}
 	finished := h.store.now().UnixMilli()
 	set(func(j *runnerUpdateJob) {

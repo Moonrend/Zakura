@@ -35,6 +35,7 @@ const macInfo = `<?xml version="1.0" encoding="UTF-8"?>
 </dict></plist>`
 
 const macExecutable = "Contents/MacOS/Zakura Runner"
+const macSigningFile = ".runner-signing.json"
 
 // The installed LaunchAgent has KeepAlive.SuccessfulExit=false. EX_TEMPFAIL
 // requests a new process with fresh TCC and AppKit state. A normal Quit exits 0.
@@ -111,6 +112,13 @@ func installBundle(ctx context.Context, path, src, digest string) (string, error
 		return "", err
 	}
 	defer root.Close()
+	_, err = root.Lstat(filepath.Base(path))
+	firstInstall := os.IsNotExist(err)
+	if !firstInstall {
+		if err = checkBundle(path); err != nil {
+			return "", err
+		}
+	}
 	stage, err := os.MkdirTemp(parent, ".install-*")
 	if err != nil {
 		return "", err
@@ -134,13 +142,8 @@ func installBundle(ctx context.Context, path, src, digest string) (string, error
 	if actual, err := fileSHA256(bin); err != nil || !equalFoldHex(actual, digest) {
 		return "", errors.New("安装包摘要不一致")
 	}
-	if runtime.GOOS == "darwin" {
-		if err = codesign(ctx, "--force", "--sign", "-", bundle); err != nil {
-			return "", err
-		}
-		if err = codesign(ctx, "--verify", "--strict", bundle); err != nil {
-			return "", err
-		}
+	if err = signMacBundle(ctx, root, bundle, path, firstInstall); err != nil {
+		return "", err
 	}
 	signed, err := fileSHA256(bin)
 	if err != nil {
@@ -149,7 +152,7 @@ func installBundle(ctx context.Context, path, src, digest string) (string, error
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	if _, err = root.Lstat(filepath.Base(path)); os.IsNotExist(err) {
+	if firstInstall {
 		return signed, os.Rename(bundle, path)
 	}
 	if err = checkBundle(path); err != nil {
@@ -198,7 +201,18 @@ func RemoveMacApp(path string) error {
 	if err = removeBundle(path + ".bak"); err != nil {
 		return err
 	}
-	return removeBundle(path)
+	if err = removeBundle(path); err != nil {
+		return err
+	}
+	root, err := statefs.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(macSigningFile); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func removeBundle(path string) error {

@@ -180,9 +180,13 @@ if [ "$os" = darwin ] && [ "$KIND" = computer ] && [ -n "$device_dir" ]; then
     mkdir -p "$folder"
   done
   "$tmp/zakura-agent" -install-mac-app "$app"
-  touch_setup=$(mktemp "$device_dir/.setup.XXXXXXXX")
-  mv -f "$touch_setup" "$device_dir/show-setup"
-  echo '请在 Zakura Runner 窗口中设置桌面控制。跳过授权也能使用文件和终端。'
+  # A completed desktop choice survives an in-place upgrade. Leave any
+  # unfinished request in place so a restart can still resume the guide.
+  if [ ! -f "$device_dir/preferences.json" ]; then
+    touch_setup=$(mktemp "$device_dir/.setup.XXXXXXXX")
+    mv -f "$touch_setup" "$device_dir/show-setup"
+    echo '请在 Zakura Runner 窗口中设置桌面控制。跳过授权也能使用文件和终端。'
+  fi
 else
   mkdir -p "$(dirname "$bin")"
   staged=$(mktemp "$(dirname "$bin")/.zakura-agent.new.XXXXXXXX")

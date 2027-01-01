@@ -174,29 +174,38 @@ func (h *handler) bundledRunnerUpdate(ctx context.Context, s *runnerSession) (st
 	}
 	return strings.TrimRight(base, "/") + "/api/runtime-nodes/agent-binaries/" + info.GOOS + "/" + info.GOARCH + "?" + q.Encode(), hex.EncodeToString(hash.Sum(nil)), nil
 }
-func (h *handler) waitForRunnerDigest(ctx context.Context, id, sha string) error {
+
+// Return the verified connection only if this release was installed by a
+// legacy Mac updater and needs one more pass with its own signing code.
+func (h *handler) waitForRunnerDigest(ctx context.Context, id, sha string) (*runnerSession, error) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("等待代理重新连接并验证运行版本: %w", ctx.Err())
+			return nil, fmt.Errorf("等待代理重新连接并验证运行版本: %w", ctx.Err())
 		case <-ticker.C:
 		}
 		s, err := h.hub.get(id)
 		if err != nil {
 			continue
 		}
-		var info struct{ SHA256, UpdateError string }
+		var info struct {
+			SHA256, UpdateError, GOOS string
+			MacSigningMigration       bool
+		}
 		probe, cancel := context.WithTimeout(ctx, 4*time.Second)
 		err = s.call(probe, "sys.info", map[string]bool{"light": true}, &info)
 		cancel()
 		if err == nil {
 			if strings.EqualFold(info.SHA256, sha) {
-				return nil
+				if info.MacSigningMigration && info.GOOS == "darwin" && s.hasMenu() {
+					return s, nil
+				}
+				return nil, nil
 			}
 			if info.UpdateError != "" {
-				return errors.New(info.UpdateError)
+				return nil, errors.New(info.UpdateError)
 			}
 		}
 	}

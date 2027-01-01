@@ -403,11 +403,16 @@ esac`,
 			if system == "Darwin" && confirm {
 				instance := install.NodeInstance(control, "node", "computer")
 				contents := filepath.Join(home, "Applications/Zakura/zakura-agent-"+instance, "Zakura Runner.app/Contents")
+				device := filepath.Join(home, ".config/zakura/zakura-agent-"+instance, "device")
+				_, prefsErr := os.Stat(filepath.Join(device, "preferences.json"))
+				_, setupErr := os.Stat(filepath.Join(device, "show-setup"))
+				if (os.IsNotExist(prefsErr) && setupErr != nil) || (prefsErr == nil && !os.IsNotExist(setupErr)) {
+					t.Fatal("unexpected setup prompt on install or upgrade", prefsErr, setupErr)
+				}
 				for path, marker := range map[string]string{
-					filepath.Join(contents, "Info.plist"):                                             "<key>LSUIElement</key><true/>",
-					filepath.Join(contents, "Resources/Runner.icns"):                                  "icns",
-					filepath.Join(home, strings.Replace(service, firstName, instance, 1)):             filepath.Join(contents, "MacOS/Zakura Runner"),
-					filepath.Join(home, ".config/zakura/zakura-agent-"+instance, "device/show-setup"): "",
+					filepath.Join(contents, "Info.plist"):                                 "<key>LSUIElement</key><true/>",
+					filepath.Join(contents, "Resources/Runner.icns"):                      "icns",
+					filepath.Join(home, strings.Replace(service, firstName, instance, 1)): filepath.Join(contents, "MacOS/Zakura Runner"),
 				} {
 					data, e := os.ReadFile(path)
 					if e != nil || !strings.Contains(string(data), marker) || strings.Contains(string(data), grant) {
@@ -429,6 +434,13 @@ esac`,
 			t.Fatal(err)
 		}
 		if system == "Darwin" {
+			device := filepath.Join(home, ".config/zakura/zakura-agent-"+old, "device")
+			if err := os.Remove(filepath.Join(device, "show-setup")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(device, "preferences.json"), []byte(`{"desktop":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
 			// A pre-menu LaunchAgent for the same identity used a bare executable.
 			cli := filepath.Join(home, ".local/bin/zakura-agent-"+old)
 			app := filepath.Join(home, "Applications/Zakura/zakura-agent-"+old, "Zakura Runner.app")

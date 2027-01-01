@@ -33,7 +33,7 @@ func TestRunnerSettingsAndLocalUpdate(t *testing.T) {
 		}
 	}
 	d.PublicURL = "https://release.example"
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(h.runnerHubHTTP))
 	defer server.Close()
@@ -149,5 +149,43 @@ func TestRunnerSettingsAndLocalUpdate(t *testing.T) {
 	reply(probe.ID, `{"goos":"darwin","goarch":"arm64"}`)
 	if read("update.status").ID != "failed" {
 		t.Fatal("sent an automatic update after disabling policy")
+	}
+	// An old updater signs the first new binary ad hoc. Only a matching
+	// post-restart digest can authorize the one-time migration of that release.
+	for _, repeat := range []bool{false, true} {
+		clearJobs()
+		if !h.queueBundledUpdate(s, "v2", false) {
+			t.Fatal("could not queue migration update")
+		}
+		if read("update.status").ID != "downloading" {
+			t.Fatal("missing migration update")
+		}
+		reply(read("req").ID, `{"goos":"darwin","goarch":"arm64"}`)
+		first := read("req")
+		reply(first.ID, `{"ok":true,"installedSha256":"legacy"}`)
+		probe := read("req")
+		if probe.Method != "sys.info" {
+			t.Fatal("missing legacy digest check")
+		}
+		reply(probe.ID, `{"goos":"darwin","sha256":"legacy","macSigningMigration":true}`)
+		second := read("req")
+		if second.Method != "sys.update" || string(first.Params) != string(second.Params) {
+			t.Fatal("migration changed the requested artifact")
+		}
+		reply(second.ID, `{"ok":true,"installedSha256":"stable"}`)
+		probe = read("req")
+		if probe.Method != "sys.info" {
+			t.Fatal("missing migrated digest check")
+		}
+		want := "completed"
+		if repeat {
+			want = "failed"
+			reply(probe.ID, `{"goos":"darwin","sha256":"stable","macSigningMigration":true}`)
+		} else {
+			reply(probe.ID, `{"goos":"darwin","sha256":"stable"}`)
+		}
+		if got := read("update.status").ID; got != want {
+			t.Fatalf("migration got %q, want %q", got, want)
+		}
 	}
 }

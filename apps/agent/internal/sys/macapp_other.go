@@ -2,7 +2,14 @@
 
 package sys
 
-import "os"
+import (
+	"context"
+	"os"
+)
+
+func signMacBundle(context.Context, *os.Root, string, string, bool) error { return nil }
+
+func needsMacSigningMigration(string, string) bool { return false }
 
 // Portable staging for installer fixtures on non-Mac build hosts.
 func swapBundle(a, b string) error {

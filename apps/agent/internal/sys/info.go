@@ -82,11 +82,15 @@ type InfoResult struct {
 
 // VersionInfo does not invoke Docker, scan disks or probe the network.
 func VersionInfo() map[string]any {
-	return map[string]any{
+	info := map[string]any{
 		"version": Version, "binPath": currentBin(), "sha256": currentSHA256(),
 		"goos": runtime.GOOS, "goarch": runtime.GOARCH,
 		"updateError": selfUpdater.errorMessage(),
 	}
+	if needsMacSigningMigration(currentBin(), currentSHA256()) {
+		info["macSigningMigration"] = true
+	}
+	return info
 }
 
 func Collect(kind, storageRoot string) InfoResult {

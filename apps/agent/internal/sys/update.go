@@ -233,7 +233,7 @@ func (u *updater) apply(ctx context.Context, p UpdateParams, progress func(Updat
 	// Compare the running binary, not a file installed by an earlier, unrestarted update.
 	bundle := menuBundle(bin)
 	running := u.runningSHA()
-	if equalFoldHex(running, p.SHA256) || bundle != "" && equalFoldHex(installedRelease(bin, running), p.SHA256) {
+	if equalFoldHex(running, p.SHA256) || bundle != "" && equalFoldHex(installedRelease(bin, running), p.SHA256) && !needsMacSigningMigration(bin, running) {
 		result.AlreadyCurrent = true
 		result.Note = "已是目标版本"
 		return result, nil
