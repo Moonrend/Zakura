@@ -118,6 +118,7 @@ type OpenFile =
 export function FilePanel({
   agentId,
   fsEnabled,
+  fileContentOnly = false,
   openRequest,
   projectPath,
   overlay = false,
@@ -125,8 +126,10 @@ export function FilePanel({
   onClose,
   onOpenPath,
 }: {
-  agentId: string | { spaceId: string };
+  agentId: import("@/lib/agent-fs").WorkspaceTarget;
   fsEnabled: boolean;
+  /** Providers that support listing, reading and writing but no directory operations. */
+  fileContentOnly?: boolean;
   /** 外部请求打开的文件：{path, nonce}；nonce 变化触发。dir=true 时展开目录。 */
   openRequest?: { path: string; nonce: number; dir?: boolean } | null;
   /** 当前会话绑定的项目 slug，面板默认展开该目录 */
@@ -157,6 +160,7 @@ export function FilePanel({
   const uploadRef = useRef<HTMLInputElement>(null);
   const objectUrlRef = useRef<string | null>(null);
   const handledNonce = useRef(0);
+  const openGeneration = useRef(0);
   const fileRef = useRef<OpenFile | null>(null);
   fileRef.current = file;
 
@@ -194,6 +198,8 @@ export function FilePanel({
 
   useEffect(
     () => () => {
+      openGeneration.current++;
+      handledNonce.current = 0;
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     },
     [],
@@ -222,7 +228,8 @@ export function FilePanel({
   useEffect(() => {
     if (!fsEnabled) return;
     return subscribePlatformEvents((ev) => {
-      if (ev.type !== "agent_fs_changed" || ev.agentId !== agentId) return;
+      const source = typeof agentId === "string" ? agentId : "agentId" in agentId ? agentId.agentId : null;
+      if (ev.type !== "agent_fs_changed" || ev.agentId !== source) return;
       const p = normPath(ev.path);
       const dir = p.slice(0, p.lastIndexOf("/")) || "/";
       if (dirCacheRef.current.has(dir)) void loadDirRef.current(dir, true);
@@ -235,18 +242,21 @@ export function FilePanel({
 
   const openFile = useCallback(
     async (path: string) => {
+      const generation = ++openGeneration.current;
       const p = normPath(path);
       const name = p.split("/").pop() ?? p;
       setLoadingFile(true);
       try {
         if (isImageFile(name)) {
           const blob = await fsFetchBlob(agentId, p);
+          if (openGeneration.current !== generation) return;
           if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
           const url = URL.createObjectURL(blob);
           objectUrlRef.current = url;
           setFile({ kind: "image", path: p, url });
         } else if (isTextFile(name)) {
           const res = await fsRead(agentId, p);
+          if (openGeneration.current !== generation) return;
           setFile({
             kind: "text",
             path: p,
@@ -259,9 +269,9 @@ export function FilePanel({
         }
         onOpenPathRef.current?.(p, false);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
+        if (openGeneration.current === generation) toast.error(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoadingFile(false);
+        if (openGeneration.current === generation) setLoadingFile(false);
       }
     },
     [agentId],
@@ -467,7 +477,7 @@ export function FilePanel({
                       <FilePlus />
                       新建文件
                     </DropdownMenuItem>
-                    <DropdownMenuItem
+                    {!fileContentOnly && <DropdownMenuItem
                       onClick={() => {
                         setDialog({ kind: "newFolder", dir: p, path: "" });
                         setDialogValue("");
@@ -475,7 +485,7 @@ export function FilePanel({
                     >
                       <FolderPlus />
                       新建文件夹
-                    </DropdownMenuItem>
+                    </DropdownMenuItem>}
                   </>
                 )}
                 {!entry.isDir && (
@@ -484,7 +494,7 @@ export function FilePanel({
                     下载
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem
+                {!fileContentOnly && <DropdownMenuItem
                   onClick={() => {
                     setDialog({ kind: "rename", dir: parentFsPath(p), path: p });
                     setDialogValue(entry.name);
@@ -492,14 +502,14 @@ export function FilePanel({
                 >
                   <Pencil />
                   重命名
-                </DropdownMenuItem>
-                <DropdownMenuItem
+                </DropdownMenuItem>}
+                {!fileContentOnly && <DropdownMenuItem
                   variant="destructive"
                   onClick={() => void handleDelete(entry)}
                 >
                   <Trash2 />
                   删除
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>

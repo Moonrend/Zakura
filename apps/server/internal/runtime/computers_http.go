@@ -47,6 +47,7 @@ func (h *handler) registerComputers(r chi.Router) {
 	r.Post("/spaces/{id}/computers/{cid}/terminal-ticket", h.computerTerminalTicket)
 	r.Post("/spaces/{id}/computers/{cid}/desktop-ticket", h.computerDesktopTicket)
 	r.Get("/agents/{id}/cloud/computer-access", h.getComputerAccess)
+	r.Post("/agents/{id}/cloud/computer-access", h.getComputerAccess)
 	r.Post("/spaces/{id}/computers/{cid}/runtimes", h.reserveComputerRuntime)
 	r.Get("/spaces/{id}/computers/{cid}/runtimes/{rid}", h.getComputerRuntime)
 	r.Post("/spaces/{id}/computers/{cid}/runtimes/{rid}/approve", h.approveComputerRuntime)

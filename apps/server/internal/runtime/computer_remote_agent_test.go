@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -134,12 +135,19 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mkdir atomic.Int32
+	var fileCalls atomic.Int32
 	h := builtinToolHarness(t, d, "rnr_direct", func(method string, params map[string]any) (any, error) {
 		switch method {
 		case "sys.info":
 			return map[string]any{"kind": "computer", "storageRoot": "/srv/zakura", "capabilities": map[string]bool{"hostDesktop": true, "host": true, "pty": true}}, nil
 		case "workspace.revoke", "sandbox.policy":
 			return map[string]bool{"enforced": false}, nil
+		case "host.fs.list", "host.fs.read", "host.fs.write":
+			fileCalls.Add(1)
+			if params["spaceId"] != first.ID || params["root"] == nil || params["root"] == "" {
+				return nil, fmt.Errorf("unbound file request %v", params)
+			}
+			return map[string]any{"path": params["path"], "entries": []any{}, "content": params["root"]}, nil
 		case "host.fs.mkdir":
 			if mkdir.Add(1) == 1 {
 				return nil, fmt.Errorf("lost response")
@@ -161,6 +169,7 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 	}
 	router := chi.NewRouter()
 	h.registerComputers(router)
+	h.registerWorkspace(router)
 	router.Post("/agents/{id}/cloud/sessions", h.createSession)
 	p := httpx.Principal{TenantID: "tenant", Role: "owner", UserID: "provider-admin-tenant"}
 	call := func(method, url, body string, code int) string {
@@ -190,6 +199,13 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 		t.Fatal(err, list)
 	}
 	id := list[1].ID
+	draft := "/agents/" + agent.ID + "/cloud"
+	if result := call("POST", draft+"/computer-access?computerId="+url.QueryEscape(id), "", 200); !strings.Contains(result, `"canOpenDesktop":true`) || !strings.Contains(result, id) {
+		t.Fatal("draft failed to prepare the selected computer", result)
+	}
+	if result := call("GET", selection, "", 200); !strings.Contains(result, `"computerId":null`) {
+		t.Fatal("draft modified an existing conversation", result)
+	}
 	if result := call("POST", "/spaces/"+first.ID+"/computers", `{"provider":"remote_agent","runtimeNodeId":"node"}`, 200); !strings.Contains(result, id) {
 		t.Fatal("legacy client created a duplicate", result)
 	}
@@ -216,11 +232,27 @@ func TestDirectComputerSpaceAccess(t *testing.T) {
 	if result := call("GET", "/agents/"+agent.ID+"/cloud/computer-access?session="+chat.ID, "", 200); !strings.Contains(result, `"canOpenDesktop":true`) {
 		t.Fatal(result)
 	}
+	files := "/computers/" + url.PathEscape(id) + "/fs"
+	chatFiles := draft + "/sessions/" + chat.ID + files
+	call("GET", draft+files+"/list?path=/", "", 200)
+	if got := call("GET", chatFiles+"/read?path=/note.txt", "", 200); !strings.Contains(got, before.RootPath) {
+		t.Fatal("wrong computer root", got)
+	}
+	call("POST", chatFiles+"/write", `{"path":"/note.txt","content":"direct"}`, 200)
+	call("GET", draft+"/sessions/missing"+files+"/list", "", 404)
+	call("PUT", selection, `{"computerId":null}`, 200)
+	call("POST", chatFiles+"/write", `{"path":"/note.txt","content":"stale"}`, 409)
+	call("PUT", selection, choose, 200)
 	p.Role = "member"
 	call("PUT", access, `{"enabled":false}`, 403)
 	p.Role = "owner"
 	call("PUT", access, `{}`, 400)
 	call("PUT", access, `{"enabled":false}`, 200)
+	call("GET", draft+files+"/list", "", 404)
+	call("GET", chatFiles+"/list", "", 409)
+	if fileCalls.Load() != 3 {
+		t.Fatal("stale or revoked request reached the direct computer", fileCalls.Load())
+	}
 	if result := call("GET", selection+"s", "", 200); strings.Contains(result, "remote_agent") {
 		t.Fatal(result)
 	}

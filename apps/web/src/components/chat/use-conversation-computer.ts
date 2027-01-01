@@ -5,10 +5,8 @@ import { api } from "@/lib/api";
 import { COMPUTER_SELECTION_EVENT, type ComputerAccess, type ComputerSelectionDetail } from "@/lib/session-resources";
 
 /**
- * The computer the open conversation runs on, for the side panel's 电脑 and
- * 终端 tabs: the conversation's selected computer, else the Space's server
- * (workspace) computer. One member-readable request answers which computer
- * that is and what this user may do with it (GET …/cloud/computer-access).
+ * Files, desktop and terminal share the conversation or draft selection.
+ * The server resolves the default computer and checks the member's access.
  */
 
 export type ConversationComputer =
@@ -25,24 +23,24 @@ export type ConversationComputer =
     }
   | { kind: "remote"; computerId: string; name: string; provider: string; access: ComputerAccess };
 
-const cache = new Map<string, ConversationComputer>();
-
 export function useConversationComputer({
   agentId,
   sessionId,
   spaceId,
+  draftComputerId,
   enabled,
 }: {
   agentId: string | null;
   sessionId: string | null;
   spaceId: string | null;
+  draftComputerId: string;
   /** False where no computer applies (Bot mode, gateway sessions). */
   enabled: boolean;
 }) {
-  const key = enabled && agentId && spaceId ? `${spaceId}/${agentId}/${sessionId ?? "draft"}` : "";
+  const key = enabled && agentId && spaceId ? JSON.stringify([spaceId, agentId, sessionId, draftComputerId]) : "";
   const [value, setValue] = useState<{ key: string; computer: ConversationComputer }>(() => ({
     key,
-    computer: (key && cache.get(key)) || { kind: key ? "loading" : "none" },
+    computer: { kind: key ? "loading" : "none" },
   }));
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((n) => n + 1), []);
@@ -54,8 +52,12 @@ export function useConversationComputer({
       return;
     }
     const current = ++generation.current;
-    const query = sessionId ? `?session=${encodeURIComponent(sessionId)}` : "";
-    void api<ComputerAccess>(`/api/agents/${encodeURIComponent(agentId)}/cloud/computer-access${query}`, { cacheTtlMs: false })
+    const controller = new AbortController();
+    const query = sessionId ? `?session=${encodeURIComponent(sessionId)}`
+      : draftComputerId ? `?computerId=${encodeURIComponent(draftComputerId)}` : "";
+    void api<ComputerAccess>(`/api/agents/${encodeURIComponent(agentId)}/cloud/computer-access${query}`, {
+      method: !sessionId && draftComputerId ? "POST" : "GET", cacheTtlMs: false, signal: controller.signal,
+    })
       .then((access) => {
         let computer: ConversationComputer;
         // What can be opened is the server's answer (access.can*); a workspace
@@ -77,20 +79,28 @@ export function useConversationComputer({
       .catch((): ConversationComputer => ({ kind: "none" }))
       .then((computer) => {
         if (current !== generation.current) return;
-        cache.set(key, computer);
         setValue({ key, computer });
       });
     return () => {
       generation.current++;
+      controller.abort();
     };
-  }, [key, agentId, sessionId, spaceId, tick]);
+  }, [key, agentId, sessionId, spaceId, draftComputerId, tick]);
 
   // The selector or the resource notice changed this conversation's computer.
   useEffect(() => {
     if (!key) return;
     const onSelection = (event: Event) => {
       const detail = (event as CustomEvent<ComputerSelectionDetail>).detail;
-      if (detail && detail.agentId === agentId && detail.sessionId === sessionId) refresh();
+      if (!detail || detail.agentId !== agentId || detail.sessionId !== sessionId) return;
+      generation.current++;
+      setValue((prev) => {
+        const current = prev.computer;
+        if (prev.key === key && (current.kind === "server" || current.kind === "remote") &&
+          current.computerId === (detail.computerId ?? current.access.serverComputerId)) return prev;
+        return { key, computer: { kind: "loading" } };
+      });
+      refresh();
     };
     window.addEventListener(COMPUTER_SELECTION_EVENT, onSelection);
     return () => window.removeEventListener(COMPUTER_SELECTION_EVENT, onSelection);
@@ -99,6 +109,6 @@ export function useConversationComputer({
   // A conversation's computer never shows another conversation's answer, even for one frame.
   const computer: ConversationComputer = value.key === key
     ? value.computer
-    : (key && cache.get(key)) || { kind: key ? "loading" : "none" };
+    : { kind: key ? "loading" : "none" };
   return { computer, refresh };
 }

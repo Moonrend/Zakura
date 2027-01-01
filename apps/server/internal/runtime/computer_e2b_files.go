@@ -72,7 +72,7 @@ func (h *handler) e2bComputerFiles(ctx context.Context, exec *resolvedExecution,
 			return nil, err
 		}
 		return builtinJSON(map[string]any{"path": resolved, "entries": entries})
-	case "read":
+	case "read", "readFile":
 		target := builtinStringArg(args, "path")
 		if strings.TrimSpace(target) == "" {
 			return nil, errors.New("path is required")
@@ -81,12 +81,11 @@ func (h *handler) e2bComputerFiles(ctx context.Context, exec *resolvedExecution,
 		if err != nil {
 			return nil, err
 		}
-		raw, err := h.e2bFilesRead(ctx, exec, creds, resolved)
+		raw, err := h.e2bFilesRead(ctx, exec, creds, resolved, providerReadLimit(op, args))
 		if err != nil {
 			return nil, err
 		}
-		offset, limit := fsReadWindow(args)
-		return fsReadContent(resolved, raw, offset, limit)
+		return providerReadResult(op, resolved, args, raw)
 	case "write":
 		target := builtinStringArg(args, "path")
 		if strings.TrimSpace(target) == "" {
@@ -164,7 +163,7 @@ func (h *handler) e2bFilesList(ctx context.Context, exec *resolvedExecution, cre
 	return entries, nil
 }
 
-func (h *handler) e2bFilesRead(ctx context.Context, exec *resolvedExecution, creds e2bExecCredentials, resolved string) ([]byte, error) {
+func (h *handler) e2bFilesRead(ctx context.Context, exec *resolvedExecution, creds e2bExecCredentials, resolved string, limit int64) ([]byte, error) {
 	endpoint := e2bFilesHTTPPath + "?path=" + url.QueryEscape(resolved)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e2bFilesURL(exec, endpoint), nil)
 	if err != nil {
@@ -175,7 +174,7 @@ func (h *handler) e2bFilesRead(ctx context.Context, exec *resolvedExecution, cre
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, agentFSReadMaxBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return nil, errors.New("E2B sandbox response could not be read")
 	}

@@ -39,7 +39,7 @@ func TestE2BFilesPathMapping(t *testing.T) {
 }
 
 func TestE2BComputerFilesList(t *testing.T) {
-	ctx, h, _ := e2bFilesContext(t, `{"apiKey":"test-key","envdAccessToken":"envd-token"}`)
+	ctx, h, exec := e2bFilesContext(t, `{"apiKey":"test-key","envdAccessToken":"envd-token"}`)
 	server, rec := newE2BEnvdServer(t, e2bEnvdResult{listBody: `{"entries":[
 		{"name":"note.txt","type":"FILE_TYPE_FILE","path":"/workspace/sub/note.txt","size":"5","mode":420,"modifiedTime":{"seconds":"1700000000","nanos":0}},
 		{"name":"nested","type":"FILE_TYPE_DIRECTORY","path":"/workspace/sub/nested","size":"0","mode":493}
@@ -68,6 +68,9 @@ func TestE2BComputerFilesList(t *testing.T) {
 	second := entries[1].(map[string]any)
 	if second["isDir"] != true || second["mode"] != "0755" {
 		t.Fatalf("dir entry = %#v", second)
+	}
+	if dir, files, err := h.providerWorkspace(exec).list(ctx, "/sub"); err != nil || dir != "/sub" || len(files) != 2 || files[0].Path != "/sub/note.txt" {
+		t.Fatal("invalid workbench path", dir, files, err)
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()

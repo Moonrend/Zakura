@@ -68,15 +68,23 @@ func (h *handler) resolveComputerTerminal(ctx context.Context, tenantID, spaceID
 // capability, or a missing runtime and otherwise pins the active ready
 // incarnation.
 func (h *handler) resolveReadyComputerTerminal(ctx context.Context, tenantID, spaceID string, c computers.Computer, sessionID string) (*resolvedExecution, error) {
+	return h.resolveReadyComputer(ctx, tenantID, spaceID, c, sessionID, computers.PTY)
+}
+
+func (h *handler) resolveReadyComputer(ctx context.Context, tenantID, spaceID string, c computers.Computer, sessionID string, capability computers.Capability) (*resolvedExecution, error) {
+	unavailable := computerTerminalUnavailable
+	if capability == computers.Files {
+		unavailable = "这台电脑的文件暂时不可用"
+	}
 	if c.Provider == computers.RemoteAgent {
 		var err error
 		c, err = h.ensureDirectComputer(ctx, c)
 		if err != nil {
-			return nil, errors.New(computerTerminalUnavailable)
+			return nil, errors.New(unavailable)
 		}
 	}
-	if c.IsServer() || !c.Has(computers.PTY) {
-		return nil, errors.New(computerTerminalUnavailable)
+	if c.IsServer() || !c.Has(capability) {
+		return nil, errors.New(unavailable)
 	}
 	scope, err := c.Scope(sessionID)
 	if err != nil {
@@ -86,17 +94,17 @@ func (h *handler) resolveReadyComputerTerminal(ctx context.Context, tenantID, sp
 	active, err := h.computerStore().ActiveRuntime(ctx, tenantID, spaceID, c.ID, scope)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errors.New(computerTerminalUnavailable)
+			return nil, errors.New(unavailable)
 		}
 		return nil, err
 	}
 	target := computers.Target{TenantID: tenantID, SpaceID: spaceID, ComputerID: c.ID, RuntimeID: active.ID, Incarnation: active.Incarnation}
-	if err = computers.CheckTarget(target, c, active, scope, computers.PTY, false, now); err != nil {
-		return nil, fmt.Errorf("%s: %w", computerTerminalUnavailable, err)
+	if err = computers.CheckTarget(target, c, active, scope, capability, false, now); err != nil {
+		return nil, fmt.Errorf("%s: %w", unavailable, err)
 	}
 	exec := &resolvedExecution{spaceID: spaceID, nodeID: c.RuntimeNodeID, containerID: active.ExternalID, hostRoot: active.RootPath, computer: c, runtime: active}
 	if c.Provider == computers.RemoteAgent && !h.directRuntimeCurrent(ctx, exec) {
-		return nil, errors.New(computerTerminalUnavailable)
+		return nil, errors.New(unavailable)
 	}
 	if err = h.computerStore().RecordActivity(ctx, target, scope, now); err != nil {
 		return nil, err

@@ -33,6 +33,7 @@ type remoteWorkspace struct {
 	workspace     *protocol.Binding
 	storageLimit  func(context.Context) (int64, error)
 	validate      func(context.Context) error
+	providerCall  func(context.Context, string, map[string]any, any) error
 }
 
 func runnerWorkspacePath(value string) (string, error) {
@@ -126,6 +127,17 @@ func (h *handler) remoteWorkspace(ctx context.Context, tenant, agent string) (*r
 }
 
 func (h *handler) remoteFSRequest(w http.ResponseWriter, r *http.Request) (*remoteWorkspace, bool, bool) {
+	if exec, ok := h.pinnedComputerFiles(r.Context()); ok {
+		return h.providerWorkspace(exec), true, true
+	}
+	if exec := pinnedExecution(r.Context()); exec != nil && !exec.legacy {
+		remote, _, err := h.remoteWorkspace(r.Context(), principal(r).TenantID, chi.URLParam(r, "id"))
+		if err != nil || remote == nil {
+			httpx.Error(w, http.StatusConflict, "这台电脑的文件暂时不可用")
+			return nil, true, false
+		}
+		return remote, true, true
+	}
 	remote, selected, err := h.requestRemoteWorkspace(r)
 	if err != nil {
 		writeRemoteError(w, err)
@@ -205,6 +217,9 @@ func (h *handler) directFileValidator(exec *resolvedExecution) func(context.Cont
 }
 
 func (r *remoteWorkspace) call(ctx context.Context, method string, params map[string]any, out any) error {
+	if r.providerCall != nil {
+		return r.providerCall(ctx, method, params, out)
+	}
 	if r.validate != nil {
 		if err := r.validate(ctx); err != nil {
 			return err

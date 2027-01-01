@@ -51,28 +51,46 @@ type computerAccess struct {
 	Workspace *computerAccessWorkspace `json:"workspace,omitempty"`
 }
 
-// getComputerAccess answers for a conversation (?session=) or, without one, a
-// draft of the Agent, which always starts on the Space server computer.
-func (h *handler) getComputerAccess(w http.ResponseWriter, r *http.Request) {
+func (h *handler) workbenchSpace(w http.ResponseWriter, r *http.Request, session string) (string, bool) {
 	p := principal(r)
 	agentID := chi.URLParam(r, "id")
 	agent, err := h.store.GetAgent(r.Context(), p.TenantID, agentID)
 	if err != nil {
 		statusErr(w, err)
-		return
+		return "", false
 	}
 	if !computerScopeAllowed(p, agent.SpaceID, agentID) || httpx.AuthorizeResource(r.Context(), h.deps, p, agent.SpaceID, agentID) != nil {
 		httpx.Error(w, 403, "computer scope denied")
-		return
+		return "", false
 	}
-	session := strings.TrimSpace(r.URL.Query().Get("session"))
 	if session != "" {
 		if _, err = h.store.GetSession(r.Context(), p.TenantID, agentID, session); err != nil {
 			statusErr(w, err)
+			return "", false
+		}
+	}
+	return agent.SpaceID, true
+}
+
+func (h *handler) getComputerAccess(w http.ResponseWriter, r *http.Request) {
+	session := strings.TrimSpace(r.URL.Query().Get("session"))
+	space, ok := h.workbenchSpace(w, r, session)
+	if !ok {
+		return
+	}
+	draft := strings.TrimSpace(r.URL.Query().Get("computerId"))
+	// A newly attached direct computer needs its Space directory and approval
+	// before a display can be offered. Only an explicit draft choice prepares it.
+	if r.Method == http.MethodPost {
+		if session != "" || draft == "" {
+			httpx.Error(w, http.StatusBadRequest, "draft computer required")
+			return
+		}
+		if _, ok := h.prepareChatComputer(w, r, space, draft); !ok {
 			return
 		}
 	}
-	access, err := h.computerAccessFor(r.Context(), p, agent.SpaceID, session)
+	access, err := h.computerAccessFor(r.Context(), principal(r), space, session, draft)
 	if err != nil {
 		computerStatusError(w, err)
 		return
@@ -102,7 +120,7 @@ func (h *handler) runtimeNodeState(ctx context.Context, p httpx.Principal, node 
 	return "", nil
 }
 
-func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spaceID, session string) (computerAccess, error) {
+func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spaceID, session, draft string) (computerAccess, error) {
 	space, err := h.store.GetSpace(ctx, p.TenantID, spaceID)
 	if err != nil {
 		return computerAccess{}, err
@@ -114,9 +132,12 @@ func (h *handler) computerAccessFor(ctx context.Context, p httpx.Principal, spac
 	c := server
 	fixed := h.isACPConversation(ctx, p.TenantID, session)
 	if session != "" && !fixed {
-		if selected, _, selErr := h.computerStore().SessionComputer(ctx, p.TenantID, spaceID, session); selErr == nil {
-			c = selected
-		}
+		c, _, err = h.computerStore().SessionComputer(ctx, p.TenantID, spaceID, session)
+	} else if session == "" && draft != "" {
+		c, err = h.computerStore().Get(ctx, p.TenantID, spaceID, draft)
+	}
+	if err != nil {
+		return computerAccess{}, err
 	}
 	access := computerAccess{ServerComputerID: server.ID, ComputerID: c.ID, ComputerName: c.Name, Provider: string(c.Provider), Server: c.IsServer(), CanManage: canManageComputers(p, spaceID), Fixed: fixed}
 	if c.IsServer() {

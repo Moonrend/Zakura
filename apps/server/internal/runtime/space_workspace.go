@@ -69,6 +69,11 @@ func (h *handler) registerSpaceWorkspace(r chi.Router) {
 		{"GET", "/projects/{slug}/config", h.getProjectConfig}, {"PUT", "/projects/{slug}/instructions", gated(perm.SpacesManage, h.putProjectInstructions)}, {"PUT", "/projects/{slug}/hooks", gated(perm.SpacesManage, h.putProjectHooks)}, {"POST", "/projects/{slug}/skills", gated(perm.SpacesManage, h.putProjectSkill)}, {"PUT", "/projects/{slug}/skills/{name}", gated(perm.SpacesManage, h.putProjectSkill)}, {"DELETE", "/projects/{slug}/skills/{name}", gated(perm.SpacesManage, h.deleteProjectSkill)}, {"GET", "/projects/{slug}/skills/{name}/file", h.getProjectSkillFile},
 	} {
 		r.Method(route.method, "/spaces/{id}"+route.path, h.spaceWorkspaceRoute(route.handler))
+		if strings.HasPrefix(route.path, "/fs") {
+			for _, prefix := range []string{"/agents/{id}/cloud", "/agents/{id}/cloud/sessions/{sid}"} {
+				r.Method(route.method, prefix+"/computers/{cid}"+route.path, h.computerFilesRoute(route.handler))
+			}
+		}
 	}
 }
 func (h *handler) workspaceForSpace(ctx context.Context, tenant, space string) (workspaceFS, error) {

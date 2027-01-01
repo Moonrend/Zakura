@@ -27,10 +27,12 @@ const catalogScope = (url: string) => url.replace(/\/sessions\/[^/]+\/computers$
 // itself is never listed separately because choosing it means the same thing.
 // Mount with an identity key: pending requests must never update another chat.
 // open/onOpenChange let the conversation's resource notice open this menu.
-export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint, open, onOpenChange, refreshKey }: {
+export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint, open, onOpenChange, refreshKey, workbench }: {
   catalogUrl: string;
   label: string;
-  hint: string;
+  hint?: string;
+  /** While connected, show the same computer as the open panes. */
+  workbench?: { selectedId: string | null };
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   refreshKey?: number;
@@ -39,9 +41,10 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   | { selectionUrl?: never; draft: { value: string; select: (id: string) => void; sending: boolean } }
 )) {
   const scope = catalogScope(catalogUrl);
+  const loadSelection = workbench ? undefined : selectionUrl;
   const [items, setItems] = useState<ComputerOption[]>(() => catalogCache.get(scope) ?? []);
   const [savedValue, setValue] = useState(() => selectionUrl ? selectionCache.get(selectionUrl) ?? "" : "");
-  const value = draft?.value ?? savedValue;
+  const value = workbench?.selectedId ?? draft?.value ?? savedValue;
   const [loading, setLoading] = useState(true);
   // A first load with nothing cached shows its spinner only once it is slow.
   const [slow, setSlow] = useState(false);
@@ -64,16 +67,17 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   }, [loading]);
   useEffect(() => {
     const current = ++generation.current;
+    const controller = new AbortController();
     setLoading(true); setError("");
     Promise.all([
       api<ComputerOption[]>(catalogUrl, { cacheTtlMs: false }),
-      selectionUrl ? api<Selection>(selectionUrl, { cacheTtlMs: false }) : null,
+      loadSelection ? api<Selection>(loadSelection, { cacheTtlMs: false, signal: controller.signal }) : null,
     ]).then(([computers, selection]) => {
       if (current !== generation.current) return;
       catalogCache.set(catalogScope(catalogUrl), computers);
       setItems(computers);
-      if (selectionUrl && selection) {
-        selectionCache.set(selectionUrl, selection.computerId ?? "");
+      if (loadSelection && selection) {
+        selectionCache.set(loadSelection, selection.computerId ?? "");
         setValue(selection.computerId ?? "");
       }
     }).catch(e => {
@@ -81,8 +85,8 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
     }).finally(() => {
       if (current === generation.current) setLoading(false);
     });
-    return () => { generation.current++; };
-  }, [selectionUrl, catalogUrl, retry, refreshKey]);
+    return () => { generation.current++; controller.abort(); };
+  }, [loadSelection, catalogUrl, retry, refreshKey]);
 
   // The resource notice can switch this conversation to the workspace.
   useEffect(() => {
@@ -94,6 +98,7 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
       if (!detail || detail.agentId !== session.agentId || detail.sessionId !== session.sessionId || saving.current) return;
       selectionCache.set(selectionUrl, detail.computerId ?? "");
       setValue(detail.computerId ?? "");
+      setRetry(n => n + 1);
     };
     window.addEventListener(COMPUTER_SELECTION_EVENT, onSelection);
     return () => window.removeEventListener(COMPUTER_SELECTION_EVENT, onSelection);
@@ -109,10 +114,8 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
     const current = generation.current;
     try {
       const result = await api<Selection>(selectionUrl, { method: "PUT", json: { computerId: computerId || null } });
-      if (current !== generation.current) {
-        setRetry(n => n + 1);
-        return;
-      }
+      // A closed panel may have unmounted while the server saved the choice.
+      // Still notify the other selector and the workbench for this chat.
       selectionCache.set(selectionUrl, result.computerId ?? "");
       setValue(result.computerId ?? "");
       const session = sessionFromSelectionUrl(selectionUrl);
@@ -126,6 +129,7 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
   }
   const server = items.find(c => c.role === "server");
   const attached = items.filter(c => c.role !== "server");
+  if (workbench && items.length < 2) return null;
   const selectedName = value
     ? attached.find(c => c.id === value)?.name ?? "当前电脑不可用"
     : server?.name ?? "工作区";
@@ -142,16 +146,16 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
             type="button"
             aria-label={label}
             aria-busy={loading || busy}
-            title={error || selectedName}
-            className="inline-flex h-7 max-w-[min(14rem,60vw)] min-w-0 items-center gap-1.5 rounded-[4px] px-1.5 text-caption text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60"
+            title={workbench ? undefined : error || selectedName}
+            className={`inline-flex h-7 min-w-0 items-center gap-1.5 rounded-[4px] px-1.5 text-caption text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60 ${workbench ? "max-w-[min(34%,12rem)]" : "max-w-[min(14rem,60vw)]"}`}
           />
         }
       >
-        {busy || (loading && !cached && slow) ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : <Monitor className="size-3.5 shrink-0" />}
+        {busy || (loading && !cached && slow) ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : workbench ? null : <Monitor className="size-3.5 shrink-0" />}
         <span className="min-w-0 truncate">{error ? "电脑不可用" : selectedName}</span>
         <ChevronDown className="size-3 shrink-0 opacity-45" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-64 max-w-[calc(100vw-2rem)]">
+      <DropdownMenuContent side={workbench ? "bottom" : "top"} align="start" sideOffset={6} className="w-64 max-w-[calc(100vw-2rem)]">
         {error ? (
           <>
             <p role="alert" className="px-2 py-1.5 text-caption text-destructive">{error}</p>
@@ -162,7 +166,7 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
             <DropdownMenuItem disabled={loading || busy} onClick={() => void select("")}>
               <Monitor className="size-3.5" />
               <span className="min-w-0 flex-1 truncate">{server?.name ?? "工作区"}</span>
-              <span className="text-caption text-muted-foreground">服务器电脑</span>
+              {!workbench && <span className="text-caption text-muted-foreground">服务器电脑</span>}
               {!value ? <Check className="size-3.5" /> : null}
             </DropdownMenuItem>
             {value && !attached.some(c => c.id === value) ? (
@@ -172,11 +176,11 @@ export function ComputerSelector({ selectionUrl, draft, catalogUrl, label, hint,
               <DropdownMenuItem key={c.id} disabled={loading || busy || c.directOnline === false} onClick={() => void select(c.id)}>
                 <Monitor className="size-3.5" />
                 <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                <span className="text-caption text-muted-foreground">{c.provider === "remote_agent" ? c.directOnline === false ? "直连 · 离线" : "直连电脑" : c.provider}</span>
+                {!workbench && <span className="text-caption text-muted-foreground">{c.provider === "remote_agent" ? c.directOnline === false ? "直连 · 离线" : "直连电脑" : c.provider}</span>}
                 {value === c.id ? <Check className="size-3.5" /> : null}
               </DropdownMenuItem>
             ))}
-            <p className="px-2 py-1.5 text-caption text-muted-foreground">{hint}</p>
+            {hint && <p className="px-2 py-1.5 text-caption text-muted-foreground">{hint}</p>}
           </>
         )}
       </DropdownMenuContent>

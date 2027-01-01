@@ -1013,17 +1013,30 @@ export function ChatApp() {
   // Older cloud sessions may have a null/undefined origin after schema
   // migrations. Treat those as ordinary sessions instead of crashing render.
   const isGatewaySession = Boolean(agentId && gatewaySpaceId(agentId)) || activeSession?.origin?.channel === "openai-gateway";
-  // The computer behind the side panel's 电脑 / 终端: this conversation's own.
+  const isAcpConversation = !botTab && (activeSession?.kind === "acp" || draftRuntimeId !== ZAKURA_RUNTIME_ID);
   const computerSessionId = sessionId && sessionAgentId === agentId ? sessionId : null;
   const { computer: conversationComputer, refresh: refreshConversationComputer } = useConversationComputer({
     agentId,
     sessionId: computerSessionId,
+    draftComputerId: !sessionId && !isAcpConversation ? draftComputerId : "",
     spaceId: agent?.spaceId ?? null,
-    enabled: !botTab && !isGatewaySession && Boolean(agentId),
+    enabled: !botTab && !isGatewaySession && Boolean(agentId) && (!sessionId || !!computerSessionId),
   });
-  // 电脑 / 终端 follow the server's answer for this member (computer-access);
-  // while it loads they show only if this Agent has a computer at all.
-  const computerLoading = conversationComputer.kind === "loading" && Boolean(agent?.enableComputer);
+  const workbenchComputerId = "computerId" in conversationComputer ? conversationComputer.computerId : null;
+  const workbenchTarget = useMemo(() => agentId && agent?.spaceId && workbenchComputerId ? {
+    spaceId: agent.spaceId, agentId, sessionId: computerSessionId, computerId: workbenchComputerId,
+  } : null, [agent?.spaceId, agentId, computerSessionId, workbenchComputerId]);
+  const workbenchKey = workbenchTarget ? JSON.stringify(workbenchTarget) : "";
+  const [previousWorkbenchKey, setPreviousWorkbenchKey] = useState(workbenchKey);
+  if (previousWorkbenchKey !== workbenchKey) {
+    setPreviousWorkbenchKey(workbenchKey);
+    if (previousWorkbenchKey) {
+      setFileRequest(null);
+      setCollabFile(null);
+    }
+  }
+  // Keep the active tab while the new computer's access is being checked.
+  const computerLoading = conversationComputer.kind === "loading";
   const workbenchTabs: WorkbenchTab[] = botTab || isGatewaySession || !agentId
     ? []
     : [
@@ -1033,6 +1046,9 @@ export function ChatApp() {
       ];
   const workbenchTab: WorkbenchTab = workbenchTabs.includes(workbench.tab) ? workbench.tab : "files";
   const workbenchOpen = workbench.open && workbenchTabs.length > 0;
+  useEffect(() => {
+    if (workbenchOpen) refreshConversationComputer();
+  }, [workbenchOpen, refreshConversationComputer]);
   const toggleWorkbench = useCallback((tab: WorkbenchTab) => {
     setWorkbench((prev) => (prev.open && prev.tab === tab ? { ...prev, open: false } : { open: true, tab }));
   }, []);
@@ -1402,7 +1418,34 @@ export function ChatApp() {
   const isNewSession = !events.some((ev) => ev.type === "user_message");
   const sessionProject = activeSession?.project ?? draftProject;
   // ACP conversations run on the main computer and in their project's directory.
-  const isAcpConversation = !botTab && (activeSession?.kind === "acp" || draftRuntimeId !== ZAKURA_RUNTIME_ID);
+  function computerSelector(workbench: boolean) {
+    if (isAcpConversation || botTab || isGatewaySession || !agentId) return null;
+    const label = workbench ? "切换电脑" : "选择执行电脑";
+    const panel = workbench ? { selectedId: conversationComputer.kind === "server" ? "" : workbenchComputerId } : undefined;
+    if (computerSessionId) {
+      const base = `/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}`;
+      return <ComputerSelector
+        key={base}
+        workbench={panel}
+        refreshKey={computerReleaseTick}
+        selectionUrl={`${base}/computer`}
+        catalogUrl={`${base}/computers`}
+        label={label}
+        hint={workbench ? undefined : "切换仅影响后续运行，不会移动文件或改变当前运行的电脑。"}
+        open={workbench ? undefined : computerMenuOpen}
+        onOpenChange={workbench ? undefined : setComputerMenuOpen}
+      />;
+    }
+    if (sessionId || openingKey || !agent?.spaceId) return null;
+    return <ComputerSelector
+      key={`draft:${agent.id}:${draftRevision}`}
+      workbench={panel}
+      draft={{ value: draftComputerId, select: setDraftComputerId, sending }}
+      catalogUrl={`/api/spaces/${encodeURIComponent(agent.spaceId)}/computers`}
+      label={label}
+      hint={workbench ? undefined : "第一条消息就会使用所选电脑，之后可随时切换。"}
+    />;
+  }
   // The directory can't change mid-turn or while the Agent starts (the server answers acp_busy).
   // Model / reasoning / speed / mode show as soon as an ACP executor is picked:
   // from the runtime once it's ready, before that from the draft options.
@@ -5605,26 +5648,7 @@ export function ChatApp() {
                   <Monitor aria-hidden className="size-3.5 shrink-0" />
                   主电脑
                 </span>
-              ) : agentId && computerSessionId && !botTab && !isGatewaySession ? (
-                <ComputerSelector
-                  key={`${agentId}:${computerSessionId}`}
-                  refreshKey={computerReleaseTick}
-                  selectionUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}/computer`}
-                  catalogUrl={`/api/agents/${encodeURIComponent(agentId)}/cloud/sessions/${encodeURIComponent(computerSessionId)}/computers`}
-                  label="选择执行电脑"
-                  hint="切换仅影响后续运行，不会移动文件或改变当前运行的电脑。"
-                  open={computerMenuOpen}
-                  onOpenChange={setComputerMenuOpen}
-                />
-              ) : !sessionId && !botTab && !openingKey && agent?.spaceId ? (
-                <ComputerSelector
-                  key={`draft:${agent.id}:${draftRevision}`}
-                  draft={{ value: draftComputerId, select: setDraftComputerId, sending }}
-                  catalogUrl={`/api/spaces/${encodeURIComponent(agent.spaceId)}/computers`}
-                  label="选择执行电脑"
-                  hint="第一条消息就会使用所选电脑，之后可随时切换。"
-                />
-              ) : null
+              ) : computerSelector(false)
             }
             queueSlot={
               <MessageQueue
@@ -5788,26 +5812,32 @@ export function ChatApp() {
           isMobile={isMobile}
           tabs={workbenchTabs}
           tab={workbenchTab}
+          computerSelector={computerSelector(true)}
+          targetKey={workbenchKey}
           onTabChange={(tab) => setWorkbench({ open: true, tab })}
           onClose={() => setWorkbench((prev) => ({ ...prev, open: false }))}
           renderTab={(tab) =>
             tab === "files" ? (
-              agentId ? (
+              workbenchTarget ? (
                 <FilePanel
-                  key={agentId}
-                  agentId={agentId}
-                  fsEnabled={Boolean(agent?.enableComputer)}
+                  key={workbenchKey}
+                  agentId={workbenchTarget}
+                  fsEnabled
+                  fileContentOnly={conversationComputer.kind === "remote" && ["ssh", "railway", "e2b"].includes(conversationComputer.provider)}
                   openRequest={fileRequest}
-                  projectPath={activeSession?.project ?? null}
+                  projectPath={conversationComputer.kind === "server" ? activeSession?.project ?? null : null}
                   layout="panel"
                   onOpenPath={(path, dir) => {
                     setCollabFile(path ? { path, dir } : null);
                   }}
                 />
+              ) : conversationComputer.kind === "none" ? (
+                <div className="m-auto text-sm text-muted-foreground">这段对话没有可用的电脑。</div>
               ) : null
             ) : tab === "computer" ? (
               <ComputerDesktopPane
                 computer={conversationComputer}
+                sessionId={computerSessionId}
                 spaceId={agent?.spaceId ?? null}
                 refresh={refreshConversationComputer}
                 onOpenTerminal={() => setWorkbench({ open: true, tab: "terminal" })}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,17 @@ func TestSpaceWorkspaceZeroAgentsAndLegacyAdapters(t *testing.T) {
 		agent, e := h.store.CreateAgent(context.Background(), "tenant", Agent{Name: name, SpaceID: space.ID})
 		if e != nil {
 			t.Fatal(e)
+		}
+		server, err := h.serverComputerRecord(t.Context(), "tenant", space.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := "/agents/" + agent.ID + "/cloud/computers/" + url.QueryEscape(server.ID) + "/fs"
+		if code, value := workspaceTestRequest(t, router, "GET", files+"/read?path=a.txt", ""); code != 200 || value["content"] != "space" {
+			t.Fatalf("workbench server read %d %#v", code, value)
+		}
+		if code, value := workspaceTestRequest(t, router, "POST", files+"/write", `{"path":"b.txt","content":"workbench"}`); code != 200 {
+			t.Fatalf("workbench server write %d %#v", code, value)
 		}
 		for _, suffix := range []string{"/fs/read?path=a.txt", "/projects"} {
 			code, value := workspaceTestRequest(t, router, "GET", "/agents/"+agent.ID+suffix, "")

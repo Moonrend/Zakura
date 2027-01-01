@@ -113,7 +113,7 @@ func (h *handler) sshFilesOp(sftpClient *sftp.Client, op string, args map[string
 			})
 		}
 		return builtinJSON(map[string]any{"path": resolved, "entries": entries})
-	case "read":
+	case "read", "readFile":
 		target := builtinStringArg(args, "path")
 		if strings.TrimSpace(target) == "" {
 			return nil, errors.New("path is required")
@@ -127,12 +127,11 @@ func (h *handler) sshFilesOp(sftpClient *sftp.Client, op string, args map[string
 			return nil, errors.New("sftp file could not be opened")
 		}
 		defer file.Close()
-		raw, err := io.ReadAll(io.LimitReader(file, agentFSReadMaxBytes))
+		raw, err := io.ReadAll(io.LimitReader(file, providerReadLimit(op, args)))
 		if err != nil {
 			return nil, errors.New("sftp file could not be read")
 		}
-		offset, limit := fsReadWindow(args)
-		return fsReadContent(resolved, raw, offset, limit)
+		return providerReadResult(op, resolved, args, raw)
 	case "write":
 		target := builtinStringArg(args, "path")
 		if strings.TrimSpace(target) == "" {

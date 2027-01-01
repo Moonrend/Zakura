@@ -10,10 +10,11 @@ import { connectHostDesktop } from "@/lib/host-desktop";
 
 type Ticket = { url: string; ticket: string; vncPassword?: string; hostDesktop?: boolean };
 
-export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = false, idleMessage = "工作区未运行", describeError }: {
+export function WorkspaceDesktop({ agentId, spaceId, ticketPath, sessionId, active, fill = false, idleMessage = "工作区未运行", describeError }: {
   agentId?: string;
   spaceId?: string;
   ticketPath?: string;
+  sessionId?: string;
   active: boolean;
   /** Fill the parent's height (a side panel) instead of the fixed settings-page frame. */
   fill?: boolean;
@@ -71,7 +72,7 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = 
       } else setMessage(`${reason}；请查看工作区启动日志后重新连接。`);
     };
     let connectTimer = setTimeout(() => failed("桌面准备超时"), 50_000);
-    void api<Ticket>(path, { method: "POST", signal: controller.signal }).then(async (ticket) => {
+    void api<Ticket>(path, { method: "POST", json: sessionId ? { sessionId } : undefined, signal: controller.signal }).then(async (ticket) => {
       if (disposed || retryScheduled || !hostRef.current) return;
       clearTimeout(connectTimer);
       setMessage("正在连接桌面…");
@@ -129,7 +130,7 @@ export function WorkspaceDesktop({ agentId, spaceId, ticketPath, active, fill = 
       rfb?.disconnect();
       if (rfbRef.current === rfb) rfbRef.current = null;
     };
-  }, [active, path, attempt, idleMessage]);
+  }, [active, path, sessionId, attempt, idleMessage]);
 
   return <div className={fill ? "flex h-full min-h-0 flex-col gap-2" : "flex flex-col gap-2"}>
     <div className="flex items-center gap-1">

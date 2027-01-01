@@ -85,6 +85,8 @@ export function WorkbenchPanel({
   isMobile,
   tabs,
   tab,
+  computerSelector,
+  targetKey,
   onTabChange,
   onClose,
   renderTab,
@@ -94,6 +96,8 @@ export function WorkbenchPanel({
   /** Tabs available for this conversation, in order. */
   tabs: WorkbenchTab[];
   tab: WorkbenchTab;
+  computerSelector: ReactNode;
+  targetKey: string;
   onTabChange: (tab: WorkbenchTab) => void;
   onClose: () => void;
   /** Content of one tab; called for every tab opened since the panel opened. */
@@ -105,7 +109,11 @@ export function WorkbenchPanel({
   const idPrefix = useId();
   // Tabs opened since the panel opened stay mounted (terminal keeps its shell).
   const [visited, setVisited] = useState<ReadonlySet<WorkbenchTab>>(() => new Set([tab]));
-  if (open && !visited.has(tab)) setVisited(new Set(visited).add(tab));
+  const [previousTarget, setPreviousTarget] = useState(targetKey);
+  if (targetKey !== previousTarget) {
+    setPreviousTarget(targetKey);
+    setVisited(new Set(open ? [tab] : []));
+  } else if (open && !visited.has(tab)) setVisited(new Set(visited).add(tab));
   if (!open && visited.size > 0) setVisited(new Set());
 
   const header = (
@@ -115,7 +123,8 @@ export function WorkbenchPanel({
           <ArrowLeft />
         </Button>
       ) : null}
-      <div className="min-w-0 flex-1">
+      {computerSelector}
+      <div className="flex-1">
         {tabs.length > 1 ? (
           <Tabs
             size="compact"
@@ -378,11 +387,13 @@ const running = (status: string) => status === "running" || status === "";
 export function ComputerDesktopPane({
   computer,
   spaceId,
+  sessionId,
   refresh,
   onOpenTerminal,
 }: {
   computer: ConversationComputer;
   spaceId: string | null;
+  sessionId: string | null;
   refresh: () => void;
   onOpenTerminal: () => void;
 }) {
@@ -404,6 +415,7 @@ export function ComputerDesktopPane({
       <WorkspaceDesktop
         key={computer.computerId}
         ticketPath={computer.kind === "remote" ? `/api/spaces/${encodeURIComponent(spaceId!)}/computers/${encodeURIComponent(computer.computerId)}/desktop-ticket` : undefined}
+        sessionId={computer.kind === "remote" ? sessionId ?? undefined : undefined}
         spaceId={spaceId ?? undefined}
         active
         fill

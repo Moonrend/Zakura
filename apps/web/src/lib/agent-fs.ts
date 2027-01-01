@@ -1,7 +1,13 @@
 import { api, apiUrl } from "@/lib/api";
 
-export type WorkspaceTarget = string | { spaceId: string };
+export type WorkspaceTarget = string | { spaceId: string } | {
+  spaceId: string; agentId: string; sessionId: string | null; computerId: string;
+};
 function workspaceAPI(target: WorkspaceTarget): string {
+  if (typeof target !== "string" && "computerId" in target) {
+    const session = target.sessionId ? `/sessions/${encodeURIComponent(target.sessionId)}` : "";
+    return `/api/agents/${encodeURIComponent(target.agentId)}/cloud${session}/computers/${encodeURIComponent(target.computerId)}`;
+  }
   return typeof target === "string"
     ? `/api/agents/${encodeURIComponent(target)}`
     : `/api/spaces/${encodeURIComponent(target.spaceId)}`;

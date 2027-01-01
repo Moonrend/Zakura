@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -162,6 +163,17 @@ func TestComputerSSHFilesRoundTrip(t *testing.T) {
 	out = decodeBuiltinResult(t, raw, nil)
 	if out["content"] != "hello sftp" || out["size"] != float64(10) || out["path"] != "notes/hello.txt" {
 		t.Fatalf("read result = %#v", out)
+	}
+	remote := env.h.providerWorkspace(env.exec)
+	content := bytes.Repeat([]byte{0xff, 0, 1}, agentFSReadMaxBytes/3+2)
+	if _, err := remote.write(ctx, "/notes/image.bin", content); err != nil {
+		t.Fatal(err)
+	}
+	if data, _, err := remote.read(ctx, "/notes/image.bin", 5<<20); err != nil || !bytes.Equal(content, data) {
+		t.Fatal("workbench truncated binary data", len(data), err)
+	}
+	if _, _, err := remote.read(ctx, "/notes/image.bin", 8); err == nil {
+		t.Fatal("returned partial file to editor")
 	}
 }
 

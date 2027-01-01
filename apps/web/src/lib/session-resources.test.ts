@@ -14,6 +14,29 @@ import {
 const coded = (code: string, status = 409, extra: Record<string, unknown> = {}) =>
   Object.assign(new Error("computer runtime state changed or target does not exist"), { status, body: { error: "raw english", code, ...extra } });
 
+test("workbench file operations keep the exact draft or conversation computer", async t => {
+  const { fsList, fsRead, fsWrite, fsFetchBlob, fsRename, fsDelete } = await import("./agent-fs");
+  const target = { agentId: "agent", spaceId: "s", sessionId: "chat", computerId: "direct:mac" };
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    paths.push(url);
+    return Response.json({});
+  });
+  await fsList({ ...target, sessionId: null });
+  await fsRead(target, "/note");
+  await fsWrite(target, "/note", "new");
+  await fsFetchBlob(target, "/note");
+  await fsRename(target, "/note", "/new");
+  await fsDelete(target, "/new");
+  await fsList({ ...target, computerId: "server:s" });
+  const base = "/api/agents/agent/cloud/sessions/chat/computers";
+  assert.deepEqual(paths, [
+    "/api/agents/agent/cloud/computers/direct%3Amac/fs/list?path=%2F",
+    ...["read?path=%2Fnote", "write", "download?path=%2Fnote", "rename", "delete"].map(op => `${base}/direct%3Amac/fs/${op}`),
+    `${base}/server%3As/fs/list?path=%2F`,
+  ]);
+});
+
 test("the first turn requires confirmation of the requested computer", async t => {
   const { createCloudSession } = await import("./cloud-agent");
   const id = "direct:3:one:mac";
