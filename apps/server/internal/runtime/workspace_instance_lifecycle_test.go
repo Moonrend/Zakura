@@ -18,6 +18,11 @@ import (
 )
 
 func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
+	t.Run("lost-allocation", func(t *testing.T) { testInstanceRebuild(t, errWorkspaceAllocationUnconfirmed) })
+	t.Run("executor-changed", func(t *testing.T) { testInstanceRebuild(t, errWorkspaceExecutorChanged) })
+}
+
+func testInstanceRebuild(t *testing.T, blockedBy error) {
 	d := testDeps(t)
 	seedTenant(t, d, "tenant")
 	ctx := context.Background()
@@ -49,7 +54,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		}
 		switch method {
 		case "sys.info":
-			return map[string]any{"kind": "server", "storageRoot": "/workspace-data", "capabilities": map[string]any{"workspaceProtocolV2": true, "dockerCreateReceipts": true}}, nil
+			return map[string]any{"kind": "server", "streamOwner": "new-owner", "storageRoot": "/workspace-data", "capabilities": map[string]any{"workspaceProtocolV2": true, "dockerCreateReceipts": true}}, nil
 		case "workspace.identity":
 			return map[string]any{"version": 1, "incarnation": "incarnation"}, nil
 		case "workspace.disk.allocate":
@@ -294,14 +299,18 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatal("replaced busy workspace")
 	}
 	busy.release()
-	// Reproduce an upgrade interrupted before docker.stop: a lost terminal
-	// allocation reply left a journal entry and a retained starting lease.
+	// Reproduce a retained starting lease after a pre-stop failure.
+	streamID, closeMethod := "old-stream", "docker.exec.close"
 	for _, row := range []workspaceConnection{
+		{ID: "active-terminal", Kind: "terminal", State: "active", WorkspaceInstanceID: &second.InstanceID, StreamID: &streamID, CloseMethod: &closeMethod},
 		{ID: "missing-terminal", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &second.InstanceID},
 		{ID: "missing-desktop", Kind: "desktop", State: "allocating", WorkspaceInstanceID: &second.InstanceID},
 		{ID: "retired-terminal", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &first.InstanceID},
 		{ID: "attached-computer", Kind: "computer_terminal", State: "unknown"},
 	} {
+		if row.StreamID != nil && blockedBy == errWorkspaceAllocationUnconfirmed {
+			continue
+		}
 		row.SpaceID, row.TenantID, row.NodeID, row.StreamOwner = space.ID, "tenant", "node", "old-owner"
 		if err := d.Gorm.Table("workspace_connections").Create(&row).Error; err != nil {
 			t.Fatal(err)
@@ -311,7 +320,7 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.stopSpaceWorkspaceWithLease(ctx, previous); err == nil || err.Error() != errWorkspaceAllocationUnconfirmed.Error() {
+	if err = h.stopSpaceWorkspaceWithLease(ctx, previous); err == nil || err.Error() != blockedBy.Error() {
 		t.Fatalf("failed to reproduce blocked upgrade: %v", err)
 	}
 	if err := h.startSpaceWorkspace(ctx, targets[0].space); !errors.Is(err, errWorkspaceStarting) {
@@ -381,7 +390,10 @@ func TestWorkspaceInstanceHTTPConfigureStartRetireRebuild(t *testing.T) {
 		t.Fatalf("restart lost disk or image: %+v", current)
 	}
 	// A failed removal must leave the original journal and container intact.
-	row := workspaceConnection{ID: "pending", TenantID: "tenant", SpaceID: space.ID, NodeID: "node", StreamOwner: "owner", Kind: "terminal", State: "unknown", WorkspaceInstanceID: &second.InstanceID}
+	row := workspaceConnection{ID: "pending", TenantID: "tenant", SpaceID: space.ID, NodeID: "node", StreamOwner: "owner", Kind: "desktop", State: "unknown", WorkspaceInstanceID: &second.InstanceID, StreamID: &streamID, CloseMethod: &closeMethod}
+	if blockedBy == errWorkspaceAllocationUnconfirmed {
+		row.StreamID, row.CloseMethod = nil, nil
+	}
 	if err := d.Gorm.Table("workspace_connections").Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}

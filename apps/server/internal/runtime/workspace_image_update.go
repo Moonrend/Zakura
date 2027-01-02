@@ -123,7 +123,7 @@ func (h *handler) workspaceImagePlan(ctx context.Context, tenant string, runner 
 func releaseBlockedUpgrade(tx *gorm.DB, planned, current Space) error {
 	if planned.TenantID != current.TenantID || planned.ID != current.ID || !sameWorkspaceInstance(planned, current) || current.CurrentWorkspaceInstanceID == nil ||
 		planned.RuntimeNodeID == nil || current.RuntimeNodeID == nil || *planned.RuntimeNodeID != *current.RuntimeNodeID ||
-		current.LastError == nil || *current.LastError != errWorkspaceAllocationUnconfirmed.Error() {
+		current.LastError == nil || (*current.LastError != errWorkspaceAllocationUnconfirmed.Error() && *current.LastError != errWorkspaceExecutorChanged.Error()) {
 		return nil
 	}
 	var old struct {
@@ -138,7 +138,7 @@ func releaseBlockedUpgrade(tx *gorm.DB, planned, current Space) error {
 		return err
 	}
 	var intent workspaceIntent
-	if json.Unmarshal([]byte(old.Intent), &intent) != nil || !intent.Uncertain || intent.LastError != errWorkspaceAllocationUnconfirmed.Error() || intent.SharedProfile != "" || intent.DesiredConfig != nil {
+	if json.Unmarshal([]byte(old.Intent), &intent) != nil || !intent.Uncertain || intent.LastError != *current.LastError || intent.SharedProfile != "" || intent.DesiredConfig != nil {
 		return nil
 	}
 	result := q.Where("token=? AND intent_json=?", old.Token, old.Intent).Delete(map[string]any{})
@@ -152,8 +152,8 @@ func releaseBlockedUpgrade(tx *gorm.DB, planned, current Space) error {
 }
 
 // Only canonical terminal/desktop sockets of a managed instance run exclusively
-// via docker exec in its primary container. A lost start reply leaves no stream
-// ID to close. Keep the journal until the exact container has been removed.
+// via docker exec in its primary container. After a lost start reply or executor
+// change, keep the journal until the exact container has been removed.
 func (h *handler) prepareImageReplacement(ctx context.Context, lease *workspaceLease, old computerContainer) ([]string, error) {
 	s := lease.Space
 	if old.DockerID == "" || s.RuntimeNodeID == nil {
@@ -182,13 +182,18 @@ func (h *handler) prepareImageReplacement(ctx context.Context, lease *workspaceL
 			pending = append(pending, row.ID)
 			continue
 		}
-		if row.CloseMethod == nil || *row.CloseMethod != "docker.exec.close" {
+		if row.CloseMethod == nil || *row.CloseMethod != "docker.exec.close" || row.StreamID == nil || *row.StreamID == "" || (row.State != "active" && row.State != "unknown") {
 			return nil, workspaces.ErrUnverified
 		}
 		known = append(known, row)
 	}
-	if err := h.recoverConnectionRows(ctx, known, lease.fenced); err != nil {
-		return nil, err
+	for _, row := range known {
+		err := h.recoverConnectionRow(ctx, row, lease.fenced)
+		if errors.Is(err, errWorkspaceExecutorChanged) {
+			pending = append(pending, row.ID)
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if old.Status == "exited" {
 		return pending, nil
@@ -306,7 +311,8 @@ func (h *handler) upgradeWorkspace(ctx context.Context, runner *runnerSession, t
 		// Docker ID as absent. No delayed exec can attach to its replacement.
 		err = lease.fenced(ctx, func(tx *gorm.DB) error {
 			return tx.Table("workspace_connections").Where("tenant_id=? AND space_id=? AND workspace_instance_id=? AND node_id=? AND id IN ?", current.TenantID, current.ID, *current.CurrentWorkspaceInstanceID, runner.nodeID, pending).
-				Where("kind IN ('terminal','desktop') AND state IN ('allocating','unknown') AND stream_id IS NULL AND close_method IS NULL AND computer_id IS NULL AND runtime_id IS NULL AND incarnation IS NULL").Delete(map[string]any{}).Error
+				Where("kind IN ('terminal','desktop') AND computer_id IS NULL AND runtime_id IS NULL AND incarnation IS NULL").
+				Where("(state IN ('allocating','unknown') AND stream_id IS NULL AND close_method IS NULL) OR (state IN ('active','unknown') AND stream_id <> '' AND close_method='docker.exec.close')").Delete(map[string]any{}).Error
 		})
 		if err != nil {
 			return computerContainer{}, lease.uncertain(err)

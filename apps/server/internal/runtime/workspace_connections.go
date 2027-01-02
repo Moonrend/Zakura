@@ -10,9 +10,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// Also persisted in legacy image-update intents. Only this pre-stop failure
-// can be retried immediately without reconciling an uncertain Docker write.
+// These pre-stop failures are also persisted in legacy image-update intents.
 var errWorkspaceAllocationUnconfirmed = errors.New("workspace connection allocation is unconfirmed; migration remains paused")
+var errWorkspaceExecutorChanged = errors.New("workspace stream executor changed; cleanup remains unconfirmed")
 
 type workspaceConnection struct {
 	ID                  string  `gorm:"column:id"`
@@ -181,57 +181,57 @@ func (h *handler) recoverInstanceConnections(ctx context.Context, tenant, space,
 	if err := q.Order("id").Find(&rows).Error; err != nil {
 		return err
 	}
-	return h.recoverConnectionRows(ctx, rows, fenced)
-}
-
-func (h *handler) recoverConnectionRows(ctx context.Context, rows []workspaceConnection, fenced func(context.Context, func(*gorm.DB) error) error) error {
 	for _, row := range rows {
-		attached := row.Kind == "computer_terminal" && row.ComputerID != nil && *row.ComputerID != "" && row.RuntimeID != nil && *row.RuntimeID != "" && row.Incarnation != nil && *row.Incarnation != ""
-		if row.StreamID == nil || *row.StreamID == "" || row.StreamOwner == "" || row.CloseMethod == nil || (*row.CloseMethod != "docker.exec.close" && *row.CloseMethod != "host.pty.close") || (row.Kind != "terminal" && row.Kind != "desktop" && !attached) || (row.Kind == "desktop" && *row.CloseMethod != "docker.exec.close") {
-			return errWorkspaceAllocationUnconfirmed
-		}
-		if err := fenced(ctx, func(*gorm.DB) error { return nil }); err != nil {
-			return err
-		}
-		if err := h.authorizeContextLocalNode(ctx, row.TenantID, row.NodeID); err != nil {
-			return err
-		}
-		runner, err := h.hub.get(row.NodeID)
-		if err != nil {
-			return err
-		}
-		var binding *protocol.Binding
-		if row.WorkspaceInstanceID != nil {
-			original, err := h.workspaceStore().Instance(ctx, row.TenantID, row.SpaceID, *row.WorkspaceInstanceID)
-			if err != nil {
-				return err
-			}
-			disk, err := h.workspaceStore().Disk(ctx, row.TenantID, row.SpaceID, original.DiskID)
-			if err != nil {
-				return err
-			}
-			binding = &protocol.Binding{Target: original.Target, Disk: disk.Wire()}
-			if binding.Validate() != nil || original.NodeID != row.NodeID {
-				return errors.New("workspace stream binding changed")
-			}
-		}
-		cleanup, cancel := context.WithTimeout(ctx, 5*time.Second)
-		owner, err := workspaceStreamOwner(cleanup, runner)
-		if err == nil && owner != row.StreamOwner {
-			err = errors.New("workspace stream executor changed; cleanup remains unconfirmed")
-		}
-		if err == nil {
-			err = closePinnedWorkspaceStream(cleanup, runner, *row.CloseMethod, *row.StreamID, row.StreamOwner, binding)
-		}
-		cancel()
-		if err != nil {
-			return err
-		}
-		if err := fenced(ctx, func(tx *gorm.DB) error {
-			return tx.Table("workspace_connections").Where("id=? AND tenant_id=? AND space_id=? AND node_id=? AND stream_owner=? AND stream_id=? AND close_method=?", row.ID, row.TenantID, row.SpaceID, row.NodeID, row.StreamOwner, *row.StreamID, *row.CloseMethod).Delete(map[string]any{}).Error
-		}); err != nil {
+		if err := h.recoverConnectionRow(ctx, row, fenced); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (h *handler) recoverConnectionRow(ctx context.Context, row workspaceConnection, fenced func(context.Context, func(*gorm.DB) error) error) error {
+	attached := row.Kind == "computer_terminal" && row.ComputerID != nil && *row.ComputerID != "" && row.RuntimeID != nil && *row.RuntimeID != "" && row.Incarnation != nil && *row.Incarnation != ""
+	if row.StreamID == nil || *row.StreamID == "" || row.StreamOwner == "" || row.CloseMethod == nil || (*row.CloseMethod != "docker.exec.close" && *row.CloseMethod != "host.pty.close") || (row.Kind != "terminal" && row.Kind != "desktop" && !attached) || (row.Kind == "desktop" && *row.CloseMethod != "docker.exec.close") {
+		return errWorkspaceAllocationUnconfirmed
+	}
+	if err := fenced(ctx, func(*gorm.DB) error { return nil }); err != nil {
+		return err
+	}
+	if err := h.authorizeContextLocalNode(ctx, row.TenantID, row.NodeID); err != nil {
+		return err
+	}
+	runner, err := h.hub.get(row.NodeID)
+	if err != nil {
+		return err
+	}
+	var binding *protocol.Binding
+	if row.WorkspaceInstanceID != nil {
+		original, err := h.workspaceStore().Instance(ctx, row.TenantID, row.SpaceID, *row.WorkspaceInstanceID)
+		if err != nil {
+			return err
+		}
+		disk, err := h.workspaceStore().Disk(ctx, row.TenantID, row.SpaceID, original.DiskID)
+		if err != nil {
+			return err
+		}
+		binding = &protocol.Binding{Target: original.Target, Disk: disk.Wire()}
+		if binding.Validate() != nil || original.NodeID != row.NodeID {
+			return errors.New("workspace stream binding changed")
+		}
+	}
+	cleanup, cancel := context.WithTimeout(ctx, 5*time.Second)
+	owner, err := workspaceStreamOwner(cleanup, runner)
+	if err == nil && owner != row.StreamOwner {
+		err = errWorkspaceExecutorChanged
+	}
+	if err == nil {
+		err = closePinnedWorkspaceStream(cleanup, runner, *row.CloseMethod, *row.StreamID, row.StreamOwner, binding)
+	}
+	cancel()
+	if err != nil {
+		return err
+	}
+	return fenced(ctx, func(tx *gorm.DB) error {
+		return tx.Table("workspace_connections").Where("id=? AND tenant_id=? AND space_id=? AND node_id=? AND stream_owner=? AND stream_id=? AND close_method=?", row.ID, row.TenantID, row.SpaceID, row.NodeID, row.StreamOwner, *row.StreamID, *row.CloseMethod).Delete(map[string]any{}).Error
+	})
 }
