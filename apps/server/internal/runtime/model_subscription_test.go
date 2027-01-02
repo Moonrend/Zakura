@@ -108,6 +108,9 @@ func TestSubscriptionAuthorization(t *testing.T) {
 				if protocol == "claude-code" && req.Header.Get("anthropic-beta") == "" {
 					t.Fatal("missing OAuth beta")
 				}
+				if protocol == "grok-build" && req.Header.Get("X-Grok-Client-Version") == "" {
+					t.Fatal("missing Grok client version on model discovery")
+				}
 				switch req.URL.Path {
 				case "/backend-api/codex/models":
 					return deviceResponse(200, `{"models":[{"slug":"model"}]}`), nil
@@ -289,6 +292,9 @@ func TestSubscriptionGateway(t *testing.T) {
 			g.providerClient = &http.Client{Transport: deviceRoundTripper(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Authorization") != "Bearer sentinel" {
 					t.Fatal("missing access token")
+				}
+				if version := req.Header.Get("X-Grok-Client-Version"); (version != "") != (protocol == "grok-build") {
+					t.Fatalf("unexpected Grok client version %q for %s", version, protocol)
 				}
 				var body map[string]any
 				if json.NewDecoder(req.Body).Decode(&body) != nil {

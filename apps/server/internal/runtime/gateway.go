@@ -124,6 +124,10 @@ func loadUpstreamConfig(secret []byte, tenant string, u Upstream) (upstreamConfi
 }
 
 func applyUpstreamHeaders(req *http.Request, protocol string, cfg upstreamConfig) {
+	if protocol == "grok-build" {
+		// Grok's CLI proxy returns HTTP 426 when the client version is missing.
+		req.Header.Set("X-Grok-Client-Version", "1.0.122")
+	}
 	if protocol == "codex" {
 		req.Header.Set("originator", "codex_cli_rs")
 		if account, err := codexTokenAccount(cfg.AccessToken); err == nil && account != nil {
