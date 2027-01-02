@@ -1124,8 +1124,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   return (
     <PageShell width="narrow">
       <PageHeader
-        title="ACP 代理"
-        description="在空间的工作区里运行 Claude Code、Codex、Gemini CLI 等代理。"
+        title="ACP Agent"
+        description="运行任意代理。"
         actions={
           <>
             {saveIndicator}
