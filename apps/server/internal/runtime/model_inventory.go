@@ -122,9 +122,6 @@ func (h *handler) fetchUpstreamModelList(ctx context.Context, tenant string, u U
 	if cfg.BaseURL == "" {
 		return nil, errors.New("baseUrl not configured")
 	}
-	if u.Protocol == "cursor" {
-		return listCursorModels(ctx, cfg.APIKey)
-	}
 	endpoint := "/v1/models"
 	if u.Protocol == "codex" {
 		endpoint = "/backend-api/codex/models"

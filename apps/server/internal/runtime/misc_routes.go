@@ -527,7 +527,7 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := rawLogin.(modelAuthLogin)
-	if !login.matches(r, u) || (login.Kind != "device" && login.Kind != "sdk") {
+	if !login.matches(r, u) || login.Kind != "device" {
 		httpx.Error(w, http.StatusNotFound, "login not found")
 		return
 	}
@@ -545,7 +545,7 @@ func (h *handler) modelAuthPoll(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(login.Flow.ctx, cancel)
 	defer stop()
-	if login.Protocol == "codex" || login.Protocol == "cursor" {
+	if login.Protocol == "codex" {
 		h.pollSubscription(w, r.WithContext(ctx), u, cfg, b.LoginID, login)
 		return
 	}

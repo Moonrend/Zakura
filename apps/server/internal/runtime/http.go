@@ -1368,7 +1368,7 @@ func (h *handler) clearMemory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) modelMeta(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, 200, map[string]any{"protocols": []string{"openai", "anthropic", "openai-compatible", "typesafe", "codex", "claude-code", "gemini-cli", "grok-build", "cursor"}, "capabilities": []string{"chat", "embedding", "rerank", "image", "video", "evaluation"}})
+	httpx.JSON(w, 200, map[string]any{"protocols": []string{"openai", "anthropic", "openai-compatible", "typesafe", "codex", "claude-code", "gemini-cli", "grok-build"}, "capabilities": []string{"chat", "embedding", "rerank", "image", "video", "evaluation"}})
 }
 func (h *handler) listUpstreams(w http.ResponseWriter, r *http.Request) {
 	x, e := h.store.ListUpstreams(r.Context(), principal(r).TenantID)

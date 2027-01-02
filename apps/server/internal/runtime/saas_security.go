@@ -62,8 +62,13 @@ func isForbiddenLocalHostname(rawHost string) bool {
 	return false
 }
 
+var errCursorProviderRemoved = fmt.Errorf("Cursor 模型提供商已移除，请选择其他提供商")
+
 func validateUpstreamForSaaS(deps *appdeps.Dependencies, protocol string, rawConfig json.RawMessage) error {
 	normProto := strings.ToLower(strings.TrimSpace(protocol))
+	if normProto == "cursor" {
+		return errCursorProviderRemoved
+	}
 	if deps != nil && deps.DisallowLocalTenantAccess() && normProto == "ollama" {
 		return fmt.Errorf("%w: 本地模型协议 (Ollama) 在 SaaS 模式下不可用", errSaaSLocalAccessForbidden)
 	}

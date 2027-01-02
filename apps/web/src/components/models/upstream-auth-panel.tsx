@@ -19,7 +19,7 @@ export type UpstreamAuthSnap = {
   loginKind?: string;
 };
 
-type AuthKind = "device" | "pkce" | "sdk" | "paste";
+type AuthKind = "device" | "pkce" | "paste";
 
 type LoginSnap = {
   loginId: string;
@@ -227,7 +227,7 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
           label="订阅登录"
           description={<>{status}{protocolNote}</>}
         >
-          {error && snap.status === "pending" && (snap.kind === "device" || snap.kind === "sdk") ? (
+          {error && snap.status === "pending" && snap.kind === "device" ? (
             <Button type="button" variant="secondary" size="compact" onClick={() => setError(null)}>
               重试轮询
             </Button>
@@ -312,7 +312,7 @@ function SubscriptionLogin({ upstreamId, authKind, auth, onChanged, protocol }: 
       >
         {authKind !== "paste" ? (
           <Button type="button" variant="secondary" size="compact" loading={busyAction === "start"} disabled={busy} onClick={() => void start()}>
-            {authKind === "sdk" ? "打开 Cursor 登录" : "开始登录"}
+            开始登录
           </Button>
         ) : null}
       </SettingsRow>

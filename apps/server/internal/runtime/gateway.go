@@ -96,6 +96,10 @@ func isAnthropicProtocol(protocol string) bool {
 
 func loadUpstreamConfig(secret []byte, tenant string, u Upstream) (upstreamConfig, error) {
 	var cfg upstreamConfig
+	// Never forward credentials from retired SDK configurations as OpenAI requests.
+	if strings.EqualFold(strings.TrimSpace(u.Protocol), "cursor") {
+		return cfg, errCursorProviderRemoved
+	}
 	if len(u.Config) > 0 {
 		if err := json.Unmarshal(u.Config, &cfg); err != nil {
 			return cfg, fmt.Errorf("invalid upstream config: %w", err)
@@ -322,14 +326,12 @@ func (g *Gateway) doCandidate(ctx context.Context, tenant, operation string, ori
 		return nil, err
 	}
 	switch upstream.Protocol {
-	case "codex", "gemini-cli", "cursor":
+	case "codex", "gemini-cli":
 		chat, err := decodeGatewayBody(payload)
 		if err != nil {
 			return nil, err
 		}
 		switch upstream.Protocol {
-		case "cursor":
-			return cursorPrompt(ctx, tenant, operation, route, upstream, cfg, chat, streaming)
 		case "codex":
 			payload = rawJSON(codexRequest(chat))
 		case "gemini-cli":

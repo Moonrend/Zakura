@@ -47,7 +47,7 @@ export type ProviderProtocolOption = {
   fields?: string[];
   keywords?: string[];
   group?: "agent";
-  authKind?: "device" | "pkce" | "sdk" | "paste";
+  authKind?: "device" | "pkce" | "paste";
 };
 
 export type OnboardingUpstream = {
@@ -58,7 +58,7 @@ export type OnboardingUpstream = {
   resolvedConfig?: { baseUrl?: string };
   meta?: {
     name?: string;
-    authKind?: "device" | "pkce" | "sdk" | "paste";
+    authKind?: "device" | "pkce" | "paste";
   };
   auth?: UpstreamAuthSnap;
 };
@@ -86,7 +86,6 @@ const SUBSCRIPTION_METHODS: Record<string, string> = {
   codex: "设备码授权",
   "claude-code": "PKCE 或 Token",
   "gemini-cli": "OAuth 凭证",
-  cursor: "SDK 登录",
   "grok-build": "设备码授权",
 };
 

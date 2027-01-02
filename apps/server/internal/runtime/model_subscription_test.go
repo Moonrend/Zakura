@@ -349,6 +349,42 @@ func TestSubscriptionGateway(t *testing.T) {
 	}
 }
 
+func TestCursorToolChoice(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("requires Node.js")
+	}
+	file := filepath.Join(t.TempDir(), "cursor.mjs")
+	if err := os.WriteFile(file, []byte(`import {readFileSync} from 'node:fs';
+const req = JSON.parse(readFileSync(0, 'utf8'));
+if (req.text === 'user: hi\n' && !req.tools) console.log('{"text":"answer"}');`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAKURA_CURSOR_HELPER", file)
+	h, _ := newTestSecurityHandler(t)
+	upstream := Upstream{Protocol: "cursor", Config: raw(map[string]string{"accessToken": "sentinel"})}
+	for _, tc := range []struct {
+		choice string
+		reject bool
+	}{
+		{``, false}, {`,"tool_choice":"auto"`, false}, {`,"tool_choice":"none"`, false},
+		{`,"tool_choice":"required"`, true},
+		{`,"tool_choice":{"type":"function","function":{"name":"search"}}`, true},
+	} {
+		query := `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"search"}}]` + tc.choice + `}`
+		resp, err := h.service.gateway.doCandidate(context.Background(), "tenant", "chat", []byte(query), ModelRoute{Model: "my-model"}, upstream)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if tc.reject {
+			if _, ok := err.(gatewayParameterError); !ok {
+				t.Fatalf("expected parameter error for %q, got %v", tc.choice, err)
+			}
+		} else if err != nil || resp == nil {
+			t.Fatalf("expected text reply for %q, got %v", tc.choice, err)
+		}
+	}
+}
+
 func TestSubscriptionGeminiQuotaDiscovery(t *testing.T) {
 	h, _ := newTestSecurityHandler(t)
 	h.service.gateway.providerClient = &http.Client{Transport: deviceRoundTripper(func(req *http.Request) (*http.Response, error) {

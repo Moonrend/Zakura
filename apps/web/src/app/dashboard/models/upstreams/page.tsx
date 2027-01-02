@@ -65,7 +65,7 @@ type ProtocolMeta = {
   fields: FormField[];
   keywords?: string[];
   group?: "agent";
-  authKind?: "device" | "pkce" | "sdk" | "paste";
+  authKind?: "device" | "pkce" | "paste";
 };
 
 type Upstream = {

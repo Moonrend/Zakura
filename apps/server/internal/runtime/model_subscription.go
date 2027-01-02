@@ -47,7 +47,6 @@ var subscriptionBases = map[string]string{
 	"codex":       "https://chatgpt.com",
 	"grok-build":  "https://cli-chat-proxy.grok.com/v1",
 	"claude-code": "https://api.anthropic.com",
-	"cursor":      "https://cursor.com",
 	"gemini-cli":  "https://cloudcode-pa.googleapis.com",
 }
 
@@ -67,8 +66,6 @@ func subscriptionKind(protocol string) string {
 		return "device"
 	case "claude-code", "gemini-cli":
 		return "pkce"
-	case "cursor":
-		return "sdk"
 	}
 	return ""
 }
@@ -81,8 +78,6 @@ func validSubscriptionURL(raw, protocol string) bool {
 	switch protocol {
 	case "grok-build":
 		return u.Host == "accounts.x.ai" || u.Host == "auth.x.ai" || u.Host == "accounts.grok.com"
-	case "cursor":
-		return u.Host == "cursor.com" || u.Host == "www.cursor.com"
 	}
 	return true
 }
@@ -92,7 +87,6 @@ type subscriptionFlow struct {
 	cancel   context.CancelFunc
 	busy     sync.Mutex
 	interval int
-	cursor   <-chan subscriptionToken
 }
 
 func subscriptionActor(r *http.Request) string {
@@ -176,14 +170,6 @@ func (h *handler) startSubscription(w http.ResponseWriter, r *http.Request, u Up
 			query.Set("access_type", "offline")
 			out["verificationUrl"] = "https://accounts.google.com/o/oauth2/v2/auth?" + query.Encode()
 		}
-	case "cursor":
-		link, flow, err := h.startCursorLogin(r.Context())
-		if err != nil {
-			httpx.Error(w, 502, err.Error())
-			return
-		}
-		login.Flow = flow
-		out["verificationUrl"] = link
 	}
 	if n, ok := out["interval"].(int64); ok {
 		login.Flow = &subscriptionFlow{interval: int(n)}
@@ -212,18 +198,6 @@ func (h *handler) pollSubscription(w http.ResponseWriter, r *http.Request, u Ups
 		}
 		httpx.JSON(w, 200, map[string]any{"loginId": id, "kind": login.Kind, "status": "error", "error": message})
 	}
-	if u.Protocol == "cursor" {
-		select {
-		case token = <-login.Flow.cursor:
-			if token.Access == "" {
-				failed(nil)
-				return
-			}
-		default:
-			pending()
-			return
-		}
-	} else {
 		var grant struct {
 			Code     string `json:"authorization_code"`
 			Verifier string `json:"code_verifier"`
@@ -243,7 +217,6 @@ func (h *handler) pollSubscription(w http.ResponseWriter, r *http.Request, u Ups
 			failed(err)
 			return
 		}
-	}
 	h.finishSubscription(w, r, u, cfg, id, login, token)
 }
 

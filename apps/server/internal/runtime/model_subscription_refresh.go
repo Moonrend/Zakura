@@ -94,9 +94,6 @@ func (g *Gateway) refreshSubscription(ctx context.Context, protocol, refresh str
 		}
 		form.Set("client_secret", secret)
 	default:
-		if protocol == "cursor" {
-			return empty, errors.New("Cursor 登录已过期，请重新授权")
-		}
 		endpoint, _ = cfg["tokenUrl"].(string)
 		client, _ = cfg["clientId"].(string)
 		if _, err := g.providerURL(endpoint, ""); err != nil || client == "" {

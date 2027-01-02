@@ -36,7 +36,6 @@ export const MODEL_UPSTREAM_PROTOCOLS = [
   "nebius",
   "codex",
   "claude-code",
-  "cursor",
   "gemini-cli",
   "grok-build",
   "typesafe",
@@ -44,11 +43,10 @@ export const MODEL_UPSTREAM_PROTOCOLS = [
 ] as const;
 export type ModelUpstreamProtocol = (typeof MODEL_UPSTREAM_PROTOCOLS)[number];
 
-/** 订阅登录类上游（设备码 / PKCE / SDK），apiKey 可选 */
+/** 订阅登录类上游（设备码 / PKCE），apiKey 可选 */
 export const AGENT_SUBSCRIPTION_PROTOCOLS = [
   "codex",
   "claude-code",
-  "cursor",
   "gemini-cli",
   "grok-build",
 ] as const satisfies readonly ModelUpstreamProtocol[];
@@ -180,7 +178,7 @@ export type ModelUpstreamProtocolMeta = {
   /** UI 分组：agent = 订阅登录 */
   group?: "agent";
   /** 登录方式，给上游表单渲染登录块 */
-  authKind?: "device" | "pkce" | "sdk" | "paste";
+  authKind?: "device" | "pkce" | "paste";
 };
 
 /**
@@ -433,14 +431,6 @@ export const MODEL_UPSTREAM_PROTOCOL_META: Record<
     group: "agent",
     authKind: "pkce",
   },
-  cursor: {
-    name: "Cursor",
-    description: "浏览器登录 Cursor 官方 SDK，支持纯文本对话",
-    fields: [],
-    keywords: ["cursor", "composer", "订阅"],
-    group: "agent",
-    authKind: "sdk",
-  },
   "gemini-cli": {
     name: "Gemini CLI",
     description: "使用 Google 登录或导入 Gemini CLI 凭据，走 Code Assist",
@@ -511,7 +501,6 @@ export const MODEL_UPSTREAM_DEFAULT_BASE_URLS: Partial<
   nebius: "https://api.studio.nebius.ai/v1",
   codex: "https://chatgpt.com",
   "claude-code": "https://api.anthropic.com",
-  cursor: "https://cursor.com",
   "gemini-cli": "https://cloudcode-pa.googleapis.com",
   "grok-build": "https://cli-chat-proxy.grok.com/v1",
   typesafe: "https://api.typesafe.ai",
@@ -696,12 +685,6 @@ export function applyUpstreamProtocolDefaults(
         ...base,
         baseUrl: base.baseUrl || MODEL_UPSTREAM_DEFAULT_BASE_URLS["claude-code"] || "",
         anthropicVersion: base.anthropicVersion || "2023-06-01",
-      };
-    case "cursor":
-      return {
-        ...base,
-        baseUrl: base.baseUrl || MODEL_UPSTREAM_DEFAULT_BASE_URLS.cursor || "",
-        timeoutMs: base.timeoutMs ?? 300_000,
       };
     case "gemini-cli":
       return {
