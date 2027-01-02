@@ -198,25 +198,25 @@ func (h *handler) pollSubscription(w http.ResponseWriter, r *http.Request, u Ups
 		}
 		httpx.JSON(w, 200, map[string]any{"loginId": id, "kind": login.Kind, "status": "error", "error": message})
 	}
-		var grant struct {
-			Code     string `json:"authorization_code"`
-			Verifier string `json:"code_verifier"`
-		}
-		status, err := h.codexDeviceHTTP(r.Context(), "/api/accounts/deviceauth/token", rawJSON(map[string]string{"device_auth_id": login.DeviceCode, "user_code": login.UserCode}), false, &grant)
-		if err == nil && (status == 403 || status == 404) {
-			pending()
-			return
-		}
-		if err != nil || status != 200 || grant.Code == "" || grant.Verifier == "" {
-			failed(err)
-			return
-		}
-		form := url.Values{"grant_type": {"authorization_code"}, "client_id": {codexDeviceClientID}, "code": {grant.Code}, "code_verifier": {grant.Verifier}, "redirect_uri": {codexDeviceIssuer + "/deviceauth/callback"}}
-		status, err = h.codexDeviceHTTP(r.Context(), "/oauth/token", []byte(form.Encode()), true, &token)
-		if err != nil || status != 200 || token.Access == "" {
-			failed(err)
-			return
-		}
+	var grant struct {
+		Code     string `json:"authorization_code"`
+		Verifier string `json:"code_verifier"`
+	}
+	status, err := h.codexDeviceHTTP(r.Context(), "/api/accounts/deviceauth/token", rawJSON(map[string]string{"device_auth_id": login.DeviceCode, "user_code": login.UserCode}), false, &grant)
+	if err == nil && (status == 403 || status == 404) {
+		pending()
+		return
+	}
+	if err != nil || status != 200 || grant.Code == "" || grant.Verifier == "" {
+		failed(err)
+		return
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {codexDeviceClientID}, "code": {grant.Code}, "code_verifier": {grant.Verifier}, "redirect_uri": {codexDeviceIssuer + "/deviceauth/callback"}}
+	status, err = h.codexDeviceHTTP(r.Context(), "/oauth/token", []byte(form.Encode()), true, &token)
+	if err != nil || status != 200 || token.Access == "" {
+		failed(err)
+		return
+	}
 	h.finishSubscription(w, r, u, cfg, id, login, token)
 }
 

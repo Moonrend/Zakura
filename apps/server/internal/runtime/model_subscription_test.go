@@ -10,9 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,8 +19,18 @@ import (
 	"github.com/Moonrend/Zakura/apps/server/internal/platform/httpx"
 )
 
+func TestRetiredCursorProvider(t *testing.T) {
+	if err := validateUpstreamForSaaS(nil, "cursor", nil); err != errCursorProviderRemoved {
+		t.Fatalf("unexpected validation result: %v", err)
+	}
+	legacy := Upstream{Protocol: "cursor", Config: raw(map[string]string{"baseUrl": "https://cursor.com", "accessToken": "sentinel"})}
+	if _, err := loadUpstreamConfig(nil, "tenant", legacy); err != errCursorProviderRemoved {
+		t.Fatalf("unexpected legacy config result: %v", err)
+	}
+}
+
 func TestSubscriptionAuthorization(t *testing.T) {
-	for _, protocol := range []string{"codex", "grok-build", "claude-code", "gemini-cli", "cursor"} {
+	for _, protocol := range []string{"codex", "grok-build", "claude-code", "gemini-cli"} {
 		t.Run(protocol, func(t *testing.T) {
 			h, r := newTestSecurityHandler(t)
 			seedTenant(t, h.deps, "tenant")
@@ -49,16 +56,6 @@ func TestSubscriptionAuthorization(t *testing.T) {
 			}
 			var challenge string
 			var polls int
-			if protocol == "cursor" {
-				if _, err := exec.LookPath("node"); err != nil {
-					t.Skip("requires Node.js")
-				}
-				file := filepath.Join(t.TempDir(), "test.mjs")
-				if err := os.WriteFile(file, []byte(`if(process.argv[2]==="login") {console.log(JSON.stringify({url:"https://cursor.com/login"}));console.log(JSON.stringify({apiKey:"secret-access",apiKeyExpiresAtMs:Date.now()+3600000}))}else{console.log('[{"id":"model"}]')}`), 0600); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("ZAKURA_CURSOR_HELPER", file)
-			}
 			client := &http.Client{Transport: deviceRoundTripper(func(req *http.Request) (*http.Response, error) {
 				token := `{"access_token":"secret-access","refresh_token":"secret-refresh","expires_in":3600}`
 				switch req.URL.String() {
@@ -150,15 +147,6 @@ func TestSubscriptionAuthorization(t *testing.T) {
 					code += "#" + link.Query().Get("state")
 				}
 				done = post("submit", map[string]any{"loginId": id, "code": code}, 200)
-			case "sdk":
-				deadline := time.Now().Add(10 * time.Second)
-				for time.Now().Before(deadline) {
-					done = post("poll", body, 200)
-					if done["status"] != "pending" {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
 			}
 			if done["status"] != "complete" {
 				t.Fatal(done)
@@ -275,20 +263,10 @@ func TestSubscriptionRefreshFailure(t *testing.T) {
 }
 
 func TestSubscriptionGateway(t *testing.T) {
-	for _, protocol := range []string{"codex", "gemini-cli", "grok-build", "claude-code", "cursor"} {
+	for _, protocol := range []string{"codex", "gemini-cli", "grok-build", "claude-code"} {
 		t.Run(protocol, func(t *testing.T) {
 			h, _ := newTestSecurityHandler(t)
 			g := h.service.gateway
-			if protocol == "cursor" {
-				if _, err := exec.LookPath("node"); err != nil {
-					t.Skip("requires Node.js")
-				}
-				file := filepath.Join(t.TempDir(), "test.mjs")
-				if err := os.WriteFile(file, []byte(`import {readFileSync} from 'node:fs';const req=JSON.parse(readFileSync(0,'utf8'));if(process.argv[2]==="prompt" && req.apiKey==="sentinel" && req.model==="my-model" && req.text.includes("hi"))console.log('{"text":"answer"}')`), 0600); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("ZAKURA_CURSOR_HELPER", file)
-			}
 			g.providerClient = &http.Client{Transport: deviceRoundTripper(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Authorization") != "Bearer sentinel" {
 					t.Fatal("missing access token")
@@ -346,42 +324,6 @@ func TestSubscriptionGateway(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCursorToolChoice(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("requires Node.js")
-	}
-	file := filepath.Join(t.TempDir(), "cursor.mjs")
-	if err := os.WriteFile(file, []byte(`import {readFileSync} from 'node:fs';
-const req = JSON.parse(readFileSync(0, 'utf8'));
-if (req.text === 'user: hi\n' && !req.tools) console.log('{"text":"answer"}');`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ZAKURA_CURSOR_HELPER", file)
-	h, _ := newTestSecurityHandler(t)
-	upstream := Upstream{Protocol: "cursor", Config: raw(map[string]string{"accessToken": "sentinel"})}
-	for _, tc := range []struct {
-		choice string
-		reject bool
-	}{
-		{``, false}, {`,"tool_choice":"auto"`, false}, {`,"tool_choice":"none"`, false},
-		{`,"tool_choice":"required"`, true},
-		{`,"tool_choice":{"type":"function","function":{"name":"search"}}`, true},
-	} {
-		query := `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"search"}}]` + tc.choice + `}`
-		resp, err := h.service.gateway.doCandidate(context.Background(), "tenant", "chat", []byte(query), ModelRoute{Model: "my-model"}, upstream)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		if tc.reject {
-			if _, ok := err.(gatewayParameterError); !ok {
-				t.Fatalf("expected parameter error for %q, got %v", tc.choice, err)
-			}
-		} else if err != nil || resp == nil {
-			t.Fatalf("expected text reply for %q, got %v", tc.choice, err)
-		}
 	}
 }
 

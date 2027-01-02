@@ -62,7 +62,7 @@ func isForbiddenLocalHostname(rawHost string) bool {
 	return false
 }
 
-var errCursorProviderRemoved = fmt.Errorf("Cursor 模型提供商已移除，请选择其他提供商")
+var errCursorProviderRemoved = errors.New("Cursor 模型提供商已移除，请选择其他提供商")
 
 func validateUpstreamForSaaS(deps *appdeps.Dependencies, protocol string, rawConfig json.RawMessage) error {
 	normProto := strings.ToLower(strings.TrimSpace(protocol))
