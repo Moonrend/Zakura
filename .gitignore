@@ -22,4 +22,8 @@ certs/
 .claude/
 tsc-out.txt
 
-grok-bot-0.18-reconstructed-main
+opencode.json
+.opencode
+.pnpm-store
+
+data
