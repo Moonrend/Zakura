@@ -77,7 +77,7 @@ import { classifyAcpAuthError, describeAcpAuthError, type AcpAuthFailure } from 
 import { useMeOptional } from "@/components/me-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { expiredLogin, loginFailure, loginPollDelay } from "@/lib/acp-login";
-import { codexLoginMode, codexVerificationUrl, loginCodexOnNode, requestCodexDeviceCode } from "@/lib/codex-node-login";
+import { acpDeviceLoginMode, codexVerificationUrl, loginOnNode, requestCodexDeviceCode, type NodeChallenge } from "@/lib/acp-node-login";
 import { WorkspaceTerminalDialog } from "@/components/workspace-terminal-dialog";
 import type { AcpAgentConfig, AcpAgentSetup, AcpManagedField, AcpPublicProfile, AcpSetupMode } from "@zakura/shared";
 import {
@@ -389,8 +389,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     return publicProfileForSetup(setup);
   }
 
-  // Right after creation, open the sign-in the instance needs: the device code
-  // for Codex, the terminal for CLIs with a login command. Waits for the image,
+  // Right after creation, open device authorization for Codex and Grok,
+  // or the terminal for other CLIs with a login command. Waits for the image,
   // since the terminal runs inside the adapter container.
   useEffect(() => {
     if (!guideId || !config || selectedId !== guideId) return;
@@ -405,8 +405,8 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     if (setup.modelProvider !== "native" || setup.setupMode === "api_key") return;
     // Only a manager signs the Space in, and only when it isn't already.
     if (account && (!account.canManage || account.state === "authenticated")) return;
-    if (adapter === "codex") {
-      if (codexLoginMode(setup)) setDeviceLoginId(guideId);
+    if (adapter === "codex" || adapter === "grok") {
+      if (acpDeviceLoginMode(setup)) setDeviceLoginId(guideId);
       return;
     }
     if (adapter !== "claude-code" && acpManualSetupCommand(adapter).command[0] !== "bash") {
@@ -743,7 +743,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
   if (selected) {
     const { setup, profile, name } = selected;
     const adapter = acpAdapterId(setup.id);
-    const codexLogin = codexLoginMode(setup);
+    const deviceLogin = acpDeviceLoginMode(setup);
     const registry = acpAgentByProfile(adapter);
     const methods = signInMethods(profile);
     const supportsZakura = supportsAcpZakuraRoute(profile);
@@ -759,7 +759,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     // image. Keys and other fields can be filled in meanwhile.
     const awaitingImage = profile.managed && !ready;
     const opensByItself = guideId === setup.id && adapter !== "claude-code"
-      && (adapter === "codex" ? !!codexLogin : Boolean(terminalCommand) && (method === "oauth" || method === "self"));
+      && (adapter === "codex" || adapter === "grok" ? !!deviceLogin : Boolean(terminalCommand) && (method === "oauth" || method === "self"));
     const signInText = (normal: ReactNode): ReactNode => !awaitingImage ? normal
       : job?.state === "failed" ? "镜像准备失败。重试成功后才能登录。"
       : opensByItself ? "镜像准备好后会自动打开登录。"
@@ -787,7 +787,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
     const tokenField = profile.managedFields.find((field) => field.id === "oauth_token");
 
     const terminalButton = (label: string) => (
-      <Button variant="secondary" size="compact" leadingIcon={SquareTerminal} disabled={awaitingImage} onClick={() => openTerminal(profile)}>
+      <Button variant="secondary" size="compact" leadingIcon={SquareTerminal} disabled={awaitingImage || Boolean(accountBusy[setup.id])} onClick={() => openTerminal(profile)}>
         {label}
       </Button>
     );
@@ -811,9 +811,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
       const account = accounts[setup.id];
       const canManage = account?.canManage ?? false;
       const busy = accountBusy[setup.id];
-      const startLogin = () => (codexLogin ? setDeviceLoginId(setup.id) : openTerminal(profile));
-      const loginHint: ReactNode = codexLogin
-        ? sentence(flowStep) ?? "用设备码在 OpenAI 授权页登录。"
+      const startLogin = () => (deviceLogin ? setDeviceLoginId(setup.id) : openTerminal(profile));
+      const loginHint: ReactNode = deviceLogin
+        ? adapter === "grok" ? "在 Grok 授权页确认设备码，完成后自动保存登录。" : sentence(flowStep) ?? "用设备码在 OpenAI 授权页登录。"
         : adapter === "claude-code"
           ? "在终端中授权 Claude 账号。"
           : terminalCommand
@@ -822,7 +822,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 {adapter === "pi" || adapter === "gemini-cli" ? "授权后输入 /quit 退出，登录才会保存。" : null}
               </>
             : "在终端中按代理的提示完成登录。";
-      const loginButton = codexLogin
+      const loginButton = deviceLogin
         ? (
             <Button variant="secondary" size="compact" aria-haspopup="dialog" disabled={awaitingImage || Boolean(busy)} onClick={startLogin}>
               登录
@@ -850,6 +850,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
               name={name}
               items={[
                 { label: "切换登录账号", onSelect: startLogin },
+                ...(deviceLogin && adapter === "grok" ? [{ label: "在终端登录", onSelect: () => openTerminal(profile) }] : []),
                 ...(account.personalLoginAvailable ? [{ label: "改用我已登录的账号", onSelect: () => void adoptMine(setup.id, true) }] : []),
               ]}
             />
@@ -861,6 +862,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
                 使用我已登录的账号
               </Button>
             ) : null}
+            {deviceLogin && adapter === "grok" && terminalButton("打开终端")}
             {loginButton}
           </>
         );
@@ -886,7 +888,7 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
             </>
           }
         >
-          {canManage && codexLogin === "node" && (
+          {canManage && deviceLogin === "node" && (
             <Button variant="secondary" size="compact" disabled={awaitingImage} onClick={() => setDeviceLoginId(setup.id)}>获取设备码</Button>
           )}
           {canManage ? terminalButton("打开终端") : null}
@@ -1098,9 +1100,9 @@ export function SpaceAcpPanel({ spaceId }: { spaceId: string }) {
         {accountErrors[setup.id] && <AccountErrorDialog error={accountErrors[setup.id]!} profileId={setup.id} label={name}
           busy={!!accountBusy[setup.id]} deviceHref={deviceHref}
           onClose={() => setAccountErrors(current => ({ ...current, [setup.id]: null }))} />}
-        {codexLogin && accounts[setup.id]?.canManage ? (
-          <CodexDevicePanel
-            nodeOnly={codexLogin === "node"}
+        {deviceLogin && accounts[setup.id]?.canManage ? (
+          <AcpDevicePanel
+            nodeOnly={deviceLogin === "node"}
             key={`${id}:${setup.id}`}
             profileId={setup.id}
             agentId={{ spaceId: id }}
@@ -1639,7 +1641,7 @@ function AccountErrorDialog({ error, profileId, label, deviceHref, busy, onClose
 }
 
 type DevicePanelOptions = {
-  profileId?: string;
+  profileId: string;
   label: string;
   deviceHref: string | null;
   disabled?: boolean;
@@ -1648,20 +1650,20 @@ type DevicePanelOptions = {
   dialog: { open: boolean; onOpenChange: (open: boolean) => void; title: string };
 };
 
-export function CodexDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
+export function AcpDevicePanel({ agentId, ...options }: DevicePanelOptions & { agentId: AcpSettingsTarget }) {
   // Parent settings renders a fresh target object on every render. Key by its
   // identity so polling is stable, and switching Spaces unmounts all old work.
   const targetKey = typeof agentId === "string" ? `agent:${agentId}` : `space:${agentId.spaceId}`;
-  return <CodexDeviceAttemptPanel key={`${targetKey}:${options.profileId}:${!!options.nodeOnly}`} targetKey={targetKey} {...options} />;
+  return <AcpDeviceAttemptPanel key={`${targetKey}:${options.profileId}:${!!options.nodeOnly}`} targetKey={targetKey} {...options} />;
 }
 
-function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId = "codex", label, deviceHref, dialog, nodeOnly = false }: DevicePanelOptions & { targetKey: string }) {
+function AcpDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId, label, deviceHref, dialog, nodeOnly = false }: DevicePanelOptions & { targetKey: string }) {
   const [snap, setSnap] = useState<AcpDeviceAttempt | null>(null);
   const [failure, setFailure] = useState<AcpAuthFailure | null>(null);
   const [cancelUnconfirmed, setCancelUnconfirmed] = useState(false);
   const error = failure?.message ?? null;
   const [busy, setBusy] = useState<"load" | "start" | "node" | "cancel" | null>("load");
-  const [nodeCode, setNodeCode] = useState("");
+  const [challenge, setChallenge] = useState<NodeChallenge | null>(null);
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -1750,7 +1752,7 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
   const start = async () => {
     if (busy || disabled) return;
     request.current?.abort();
-    setNodeCode("");
+    setChallenge(null);
     setSnap(null);
     const current = ++generation.current;
     const controller = new AbortController();
@@ -1766,8 +1768,8 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
         return;
       }
       setBusy("node");
-      await loginCodexOnNode(target(), profileId, controller.signal, (code) => {
-        if (mounted.current && !controller.signal.aborted && generation.current === current) setNodeCode(code);
+      await loginOnNode(target(), profileId, controller.signal, (next) => {
+        if (mounted.current && !controller.signal.aborted && generation.current === current) setChallenge(next);
       });
       if (!mounted.current || controller.signal.aborted || generation.current !== current) return;
       setSnap({ attemptId: `node-${current}`, status: "success", interval: 0, expiresAt: "" });
@@ -1785,7 +1787,7 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
     } finally {
       if (request.current === controller) request.current = null;
       if (mounted.current && generation.current === current) {
-        setNodeCode("");
+        setChallenge(null);
         setBusy(null);
       }
     }
@@ -1847,8 +1849,8 @@ function CodexDeviceAttemptPanel({ targetKey, onLoginSaved, disabled, profileId 
 
   const pending = snap?.status === "pending";
   const onNode = busy === "node";
-  const userCode = onNode ? nodeCode : pending ? snap.userCode : undefined;
-  const verificationUri = onNode ? codexVerificationUrl : snap?.verificationUri === codexVerificationUrl
+  const userCode = onNode ? challenge?.code : pending ? snap.userCode : undefined;
+  const verificationUri = onNode ? challenge?.uri : snap?.verificationUri === codexVerificationUrl
     ? snap.verificationUri : null;
   // A finished attempt that didn't sign in. Its stored code decides the next step.
   const attemptFailure = snap && !onNode && !pending && snap.status !== "success" ? loginFailure(snap) : null;

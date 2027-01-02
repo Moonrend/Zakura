@@ -142,9 +142,9 @@ import {
   acceptAcpLoginLink, readAcpLogin, reconnectAcpRuntime, resolveAcpElicitation, resolveAcpPermission,
   setAcpConfigOption, setAcpMode, setAcpModel, startAcpLogin, type AcpDeviceAttempt,
 } from "@/lib/acp";
-import { CodexDevicePanel } from "@/components/space-acp-panel";
+import { AcpDevicePanel } from "@/components/space-acp-panel";
 import { acpAdapterId } from "@zakura/shared";
-import { codexLoginMode } from "@/lib/codex-node-login";
+import { acpDeviceLoginMode } from "@/lib/acp-node-login";
 import { replayACPHistory } from "@/lib/acp-history";
 import { classifyAcpAuthError, describeAcpAuthError, describeAcpRouteWarning } from "@/lib/acp-auth-errors";
 import { acpLoginProgress, loginFailure, watchAcpLogin } from "@/lib/acp-login";
@@ -439,7 +439,7 @@ export function ChatApp() {
     skills: [],
     groups: [],
   });
-  type AcpRuntimeChoice = { id: string; label: string; custom?: boolean; codexLogin?: ReturnType<typeof codexLoginMode> };
+  type AcpRuntimeChoice = { id: string; label: string; custom?: boolean; deviceLogin?: ReturnType<typeof acpDeviceLoginMode> };
   const [acpRuntimes, setAcpRuntimes] = useState<AcpRuntimeChoice[]>([
     { id: ZAKURA_RUNTIME_ID, label: "Zakura" },
   ]);
@@ -1519,7 +1519,7 @@ export function ChatApp() {
     imageMissing: isLikelyAcpImageUpgradeError(acpRuntime?.error),
   });
   const acpChoices = acpLoginChoices(sessionId ? acpRuntime?.authMethods ?? [] : [],
-    !!acpProfile?.codexLogin, !!sessionId && !!acpProfile && (!acpProfile.custom || terminalAvailable),
+    !!acpProfile?.deviceLogin, !!sessionId && !!acpProfile && (!acpProfile.custom || terminalAvailable),
     acpProfile && !acpProfile.custom ? acpAdapterId(acpProfile.id) : undefined);
 
   function retryAcpAccess() {
@@ -2621,7 +2621,7 @@ export function ChatApp() {
           .map<AcpRuntimeChoice>((a) => ({
             id: a.id,
             custom: Boolean(a.command?.trim()),
-            codexLogin: codexLoginMode(a),
+            deviceLogin: acpDeviceLoginMode(a),
             label: a.displayName || res.profiles.find((p) => p.id === a.id)?.displayName || a.id,
           }));
         setAcpRuntimes([{ id: ZAKURA_RUNTIME_ID, label: "Zakura" }, ...extras]);
@@ -5447,8 +5447,8 @@ export function ChatApp() {
               onChallenge={answerAcpChallenge}
             />
           )}
-          {acpDeviceLogin && agentId && <CodexDevicePanel key={`${agentId}:${sessionId}:${draftRuntimeId}`}
-            nodeOnly={acpProfile?.codexLogin === "node"}
+          {acpDeviceLogin && agentId && acpProfile?.deviceLogin && <AcpDevicePanel key={`${agentId}:${sessionId}:${draftRuntimeId}`}
+            nodeOnly={acpProfile.deviceLogin === "node"}
             profileId={draftRuntimeId} label={acpLabel} deviceHref={acpDeviceLink} agentId={agentId}
             dialog={{ open: true, title: `登录 ${acpLabel}`, onOpenChange: open => setDeviceLoginTarget(open ? accessTarget : null) }}
             disabled={acpAuthPending || runActive || sending || !canManageAcpLogin}

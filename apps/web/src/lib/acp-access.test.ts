@@ -58,6 +58,13 @@ test("only an authoritative snapshot clears stale login requirements and methods
   assert.equal(acpComposerBar(ready, { label: "Agent" }), null);
 });
 
+test("Grok device login replaces the container loopback RPC and leaves custom agents alone", () => {
+  const methods = [{ id: "grok.com", name: "Grok" }];
+  assert.deepEqual(acpLoginChoices([], true, false, "grok").map(item => item.kind), ["device"]);
+  assert.deepEqual(acpLoginChoices(methods, true, true, "grok").map(item => item.kind), ["device", "terminal"]);
+  assert.deepEqual(acpLoginChoices(methods, false, false).map(item => item.kind), ["agent"]);
+});
+
 test("Cursor workspace trust after login replaces the old sign-in prompt", () => {
   const signedOut = mergeAcpRuntime(null, { state: "auth_required", authRequired: true, authMethods: [{ id: "cursor_login", name: "Cursor Login" }] });
   const blocked = mergeAcpRuntime(signedOut, {

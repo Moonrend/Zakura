@@ -189,6 +189,44 @@ func TestACPStandbyRecyclesOnReconfigureAndKeepsTwoProjects(t *testing.T) {
 	r.waitStandby(t, r.key(""), "whole workspace kept", ready)
 }
 
+func TestACPGrokStandbyLoginBeforeFirstMessage(t *testing.T) {
+	for _, method := range []string{"grok.com", "cached_token"} {
+		t.Run(method, func(t *testing.T) {
+			fake := &fakeACPAdapter{}
+			fake.onRPC = func(_ string, rpc map[string]any, send func(any)) bool {
+				if rpc["method"] != "initialize" {
+					return false
+				}
+				var defaultID any
+				if method == "cached_token" {
+					defaultID = method
+				}
+				send(acpInitializeReply(rpc, map[string]any{
+					"_meta":             map[string]any{"defaultAuthMethodId": defaultID},
+					"authMethods":       []any{map[string]any{"id": grokAccountMethod}},
+					"agentCapabilities": map[string]any{"auth": map[string]any{}},
+				}))
+				return true
+			}
+			r := newStandbyRig(t, fake)
+			profile := "grok.p-0123456789abcdef"
+			setup := map[string]any{"enabled": true, "command": "fake-adapter", "setupMode": "oauth", "modelProvider": "native"}
+			if err := r.h.saveSpaceACP(t.Context(), "tenant", r.agent.SpaceID, map[string]any{"defaultRuntime": profile, "agents": map[string]any{profile: setup}}); err != nil {
+				t.Fatal(err)
+			}
+			key := r.key("")
+			key.profile = profile
+			r.waitStandby(t, key, "initialized", ready)
+			view := r.m.standbys().ensure(t.Context(), "tenant", r.agent.SpaceID, "")
+			status, _ := view["authStatus"].(map[string]any)
+			want := method != "cached_token"
+			if (view["reason"] == "login_required") != want || (status["state"] == "unauthenticated") != want || r.count("session/new") != 0 || r.count("authenticate") != 0 {
+				t.Fatal(view)
+			}
+		})
+	}
+}
+
 func TestACPStandbyLoginRequiredAndBackoff(t *testing.T) {
 	timing := []time.Duration{acpStandbyMinBackoff, acpStandbyStableAfter}
 	acpStandbyMinBackoff, acpStandbyStableAfter = 30*time.Millisecond, time.Minute

@@ -6,10 +6,11 @@ import { workspaceSocketUrl } from "./workspace-socket-url";
 
 export const codexVerificationUrl = "https://auth.openai.com/codex/device";
 
-export function codexLoginMode(setup: Pick<AcpAgentSetup, "id" | "command" | "setupMode" | "modelProvider">): "node" | "device" | undefined {
-  if (acpAdapterId(setup.id) !== "codex" || setup.command?.trim() || setup.modelProvider === "zakura") return;
-  if (setup.setupMode === "self") return "node";
-  if (setup.setupMode === "oauth") return "device";
+export function acpDeviceLoginMode(setup: Pick<AcpAgentSetup, "id" | "command" | "setupMode" | "modelProvider" | "env">): "node" | "device" | undefined {
+  if (setup.command?.trim() || setup.modelProvider === "zakura" || (setup.setupMode !== "oauth" && setup.setupMode !== "self")) return;
+  const adapter = acpAdapterId(setup.id);
+  if (adapter === "grok" && !setup.env?.XAI_API_KEY?.trim() && !setup.env?.GROK_API_KEY?.trim()) return "node";
+  if (adapter === "codex") return setup.setupMode === "self" ? "node" : "device";
 }
 
 // Called only after looking for a pending attempt. An explicit request for a
@@ -25,11 +26,14 @@ export async function requestCodexDeviceCode(target: AcpSettingsTarget, profile:
 }
 
 // Inspect complete visible lines only. Escape sequences, the URL and the code
-// may each cross WebSocket frames. Never use a terminal-supplied destination.
-function codexDeviceCode(output: string): string | undefined {
-  const lines = output.slice(0, output.lastIndexOf("\n") + 1)
+// may each cross WebSocket frames.
+function visibleLines(output: string) {
+  return output.slice(0, output.lastIndexOf("\n") + 1)
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .split("\n").map(line => line.trim());
+}
+
+function codexDeviceCode(lines: string[]): string | undefined {
   const index = lines.lastIndexOf(codexVerificationUrl);
   if (index < 0) return;
   let instructed = false;
@@ -44,29 +48,48 @@ function codexDeviceCode(output: string): string | undefined {
   }
 }
 
-export function codexNodeTicketPath(target: AcpSettingsTarget, profile: string) {
-  if (!/^codex(?:\.p-[0-9a-f]{16})?$/.test(profile)) throw new Error("无效的 Codex 配置");
+export type NodeChallenge = { code: string; uri: string };
+
+// Grok prints the verification URL first, then the short code. Ignore
+// loopback OAuth URLs and never forward arbitrary CLI links or parameters.
+function grokDeviceChallenge(lines: string[]): NodeChallenge | undefined {
+  let index = lines.length - 1;
+  while (index >= 0 && !/^https?:\/\//i.test(lines[index])) index--;
+  if (index < 0) return;
+  const match = /^https:\/\/(?:accounts\.x\.ai|auth\.x\.ai|accounts\.grok\.com|grok\.com|x\.ai)\/(?:oauth2\/)?(?:device|activate|device-auth)\/?(?:\?user_code=([A-Za-z0-9-]{4,64}))?$/.exec(lines[index]);
+  if (!match) return;
+  const tail = lines.slice(index + 1, index + 10);
+  const prompt = tail.findIndex(line => /^Confirm this code in your browser:/i.test(line));
+  if (prompt < 0) return;
+  const code = tail.slice(prompt + 1).find(Boolean);
+  if (!code || !/^[A-Za-z0-9][A-Za-z0-9-]{3,63}$/.test(code) || (match[1] && match[1] !== code)) return;
+  return { code, uri: match[0] };
+}
+
+export function nodeLoginTicketPath(target: AcpSettingsTarget, profile: string) {
+  if (!/^(?:codex|grok)(?:\.p-[0-9a-f]{16})?$/.test(profile)) throw new Error("无效的设备登录配置");
   return typeof target === "string"
     ? `/api/agents/${encodeURIComponent(target)}/terminal-ticket?adapterId=${profile}`
     : `/api/spaces/${encodeURIComponent(target.spaceId)}/acp/agents/${profile}/terminal-ticket`;
 }
 
-// The existing login bridge runs the registry's fixed `codex login --device-auth`
-// command in an isolated HOME. Never send terminal input or render arbitrary CLI output.
-export async function loginCodexOnNode(
-  target: AcpSettingsTarget, profile: string, signal: AbortSignal, showCode: (code: string) => void,
+// The existing login bridge runs the registry's fixed device login command
+// in an isolated HOME. Never send terminal input or render arbitrary CLI output.
+export async function loginOnNode(
+  target: AcpSettingsTarget, profile: string, signal: AbortSignal, show: (challenge: NodeChallenge) => void,
 ) {
-  const ticket = await api<{ url: string }>(codexNodeTicketPath(target, profile), {
+  const ticket = await api<{ url: string }>(nodeLoginTicketPath(target, profile), {
     method: "POST", signal, timeoutMs: ACP_AUTH_REQUEST_TIMEOUT_MS,
   });
   signal.throwIfAborted();
   const url = workspaceSocketUrl(ticket.url, window.location.href);
-  if (!new URL(url).pathname.endsWith(`/acp/agents/${profile}/terminal-proxy`)) throw new Error("Codex 登录目标不匹配");
-  return watchCodexNodeLogin(new WebSocket(url), signal, showCode);
+  if (!new URL(url).pathname.endsWith(`/acp/agents/${profile}/terminal-proxy`)) throw new Error("设备登录目标不匹配");
+  return watchNodeLogin(new WebSocket(url), signal, acpAdapterId(profile) === "grok" ? "grok" : "codex", show);
 }
 
-export function watchCodexNodeLogin(socket: WebSocket, signal: AbortSignal, showCode: (code: string) => void): Promise<void> {
+export function watchNodeLogin(socket: WebSocket, signal: AbortSignal, adapter: "codex" | "grok", show: (challenge: NodeChallenge) => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    const label = adapter === "grok" ? "Grok" : "Codex";
     let output = "";
     let shown = false;
     let codeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -86,23 +109,25 @@ export function watchCodexNodeLogin(socket: WebSocket, signal: AbortSignal, show
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message?.type === "ready" && !shown && !codeTimer) {
-        codeTimer = setTimeout(() => finish(new Error("运行节点未返回 Codex 设备码，请重新获取。")), 60_000);
+        codeTimer = setTimeout(() => finish(new Error(`运行节点未返回 ${label} 设备码，请重新获取。`)), 60_000);
       } else if (message?.type === "output" && typeof message.data === "string") {
         // PTY frames can split both the ANSI color sequences and the code.
         output = (output + message.data).slice(-8192);
         if (shown) return;
-        const code = codexDeviceCode(output);
-        if (code) {
+        const lines = visibleLines(output);
+        const code = adapter === "codex" ? codexDeviceCode(lines) : undefined;
+        const challenge = adapter === "grok" ? grokDeviceChallenge(lines) : code && { code, uri: codexVerificationUrl };
+        if (challenge) {
           clearTimeout(codeTimer);
           shown = true;
-          showCode(code);
+          show(challenge);
         }
       } else if (message?.type === "exit") {
         // The bridge sends zero only after validating and publishing the new HOME.
         if (message.code === 0) return finish();
-        finish(new Error(/unsupported_country_region_territory/.test(output)
+        finish(new Error(adapter === "codex" && /unsupported_country_region_territory/.test(output)
           ? "OpenAI 不支持此运行节点所在地区的设备登录。"
-          : "运行节点上的 Codex 未能完成设备登录，请检查节点能否访问 OpenAI 后重试。"));
+          : `运行节点上的 ${label} 未能完成设备登录，请检查节点网络后重试。`));
       } else if (message?.type === "error") {
         finish(new Error(typeof message.message === "string" ? message.message : "无法启动节点登录"));
       }

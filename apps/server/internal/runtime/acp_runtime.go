@@ -1119,6 +1119,11 @@ func (m *acpRuntimeManager) startTracked(ctx context.Context, tenantID, agentID,
 		_, rt.authStatusSupported = auth["status"].(map[string]any)
 		rt.state["logoutSupported"] = logoutSupported
 	}
+	// Grok advertises auth: {} without auth/status. A standby has no
+	// session/new yet, so surface its explicit signed-out hint to the draft.
+	if !rt.authStatusSupported && acpAdapterID(profileID) == "grok" && nativeGrokAccount(profile) && rt.initialAccount != nil && !*rt.initialAccount {
+		rt.state["authStatus"] = acpAuthStatusView(map[string]any{"state": "unauthenticated"})
+	}
 	rt.mu.Unlock()
 	// Lets the composer show "needs login" before the first prompt.
 	rt.refreshAuthStatus(initCtx)

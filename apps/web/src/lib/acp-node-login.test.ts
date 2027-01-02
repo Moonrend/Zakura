@@ -1,26 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyAcpAuthError } from "./acp-auth-errors";
-import { codexLoginMode, codexNodeTicketPath, codexVerificationUrl, requestCodexDeviceCode, watchCodexNodeLogin } from "./codex-node-login";
+import { acpDeviceLoginMode, nodeLoginTicketPath, codexVerificationUrl, requestCodexDeviceCode, watchNodeLogin } from "./acp-node-login";
 
-function bridge() {
+function bridge(adapter: "codex" | "grok" = "codex") {
   const controller = new AbortController();
   const codes: string[] = [];
+  const links: string[] = [];
   let closed = false;
   const socket = { close() { closed = true; } } as WebSocket;
-  const result = watchCodexNodeLogin(socket, controller.signal, code => codes.push(code));
+  const result = watchNodeLogin(socket, controller.signal, adapter, ({ code, uri }) => { codes.push(code); links.push(uri); });
   const send = (value: unknown) => socket.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
-  return { controller, codes, result, send, closed: () => closed };
+  return { controller, codes, links, result, send, closed: () => closed };
 }
 
 test("Codex requests a fresh code for a rejected login and uses the CLI directly for self setup", async (t) => {
   const profile = { id: "codex.p-0123456789abcdef", setupMode: "oauth" } as const;
-  assert.equal(codexLoginMode(profile), "device");
-  assert.equal(codexLoginMode({ ...profile, setupMode: "self" }), "node");
-  assert.equal(codexLoginMode({ ...profile, command: "custom" }), undefined);
-  assert.equal(codexLoginMode({ ...profile, setupMode: "api_key" }), undefined);
-  assert.equal(codexLoginMode({ ...profile, modelProvider: "zakura" }), undefined);
-  assert.equal(codexLoginMode({ ...profile, id: "cursor" }), undefined);
+  assert.equal(acpDeviceLoginMode(profile), "device");
+  assert.equal(acpDeviceLoginMode({ ...profile, setupMode: "self" }), "node");
+  assert.equal(acpDeviceLoginMode({ ...profile, command: "custom" }), undefined);
+  assert.equal(acpDeviceLoginMode({ ...profile, setupMode: "api_key" }), undefined);
+  assert.equal(acpDeviceLoginMode({ ...profile, modelProvider: "zakura" }), undefined);
+  assert.equal(acpDeviceLoginMode({ ...profile, id: "cursor" }), undefined);
   const signal = new AbortController().signal;
   const calls: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: unknown) => {
@@ -36,9 +37,50 @@ test("only the explicit issuer region denial selects automatic node login", () =
   assert.equal(classifyAcpAuthError({ body: { code: "codex_server_region_unsupported" }, status: 409 }).kind, "server_region");
   assert.notEqual(classifyAcpAuthError({ message: "unsupported_country_region_territory", status: 403 }).kind, "server_region");
   const profile = "codex.p-0123456789abcdef";
-  assert.equal(codexNodeTicketPath({ spaceId: "space" }, profile), `/api/spaces/space/acp/agents/${profile}/terminal-ticket`);
-  assert.equal(codexNodeTicketPath("agent", profile), `/api/agents/agent/terminal-ticket?adapterId=${profile}`);
-  assert.throws(() => codexNodeTicketPath("agent", "codex/other"));
+  assert.equal(nodeLoginTicketPath({ spaceId: "space" }, profile), `/api/spaces/space/acp/agents/${profile}/terminal-ticket`);
+  assert.equal(nodeLoginTicketPath("agent", profile), `/api/agents/agent/terminal-ticket?adapterId=${profile}`);
+  assert.throws(() => nodeLoginTicketPath("agent", "codex/other"));
+});
+
+test("Grok native accounts use node device login in settings and before the first turn", () => {
+  for (const id of ["grok", "grok.p-0123456789abcdef"]) {
+    const setup = { id, setupMode: "oauth" } as const;
+    assert.equal(acpDeviceLoginMode(setup), "node");
+    assert.equal(acpDeviceLoginMode({ ...setup, setupMode: "self" }), "node");
+    assert.equal(acpDeviceLoginMode({ ...setup, setupMode: "api_key" }), undefined);
+    assert.equal(acpDeviceLoginMode({ ...setup, command: "custom" }), undefined);
+    assert.equal(acpDeviceLoginMode({ ...setup, modelProvider: "zakura" }), undefined);
+    assert.equal(acpDeviceLoginMode({ ...setup, env: { XAI_API_KEY: "set" } }), undefined);
+    assert.equal(nodeLoginTicketPath("a", id), `/api/agents/a/terminal-ticket?adapterId=${id}`);
+    assert.equal(nodeLoginTicketPath({ spaceId: "s" }, id), `/api/spaces/s/acp/agents/${id}/terminal-ticket`);
+  }
+});
+
+test("Grok Build CLI challenge survives split frames and completes only after the saved login", async () => {
+  const b = bridge("grok");
+  const uri = "https://accounts.x.ai/device?user_code=TEST-1234";
+  const text = `\r\nTo sign in, open this URL in your browser:\r\n\r\n  ${uri}\r\n\r\n  (Could not open browser automatically — open the URL above manually.)\r\n\r\nConfirm this code in your browser:\r\n\r\n  \x1b[94mTEST-1234\x1b[0m\r`;
+  b.send({ type: "ready" });
+  for (const data of text) b.send({ type: "output", data });
+  assert.deepEqual(b.codes, []);
+  b.send({ type: "output", data: "\nWaiting for authorization...\n" });
+  b.send({ type: "output", data: text + "\n" });
+  assert.deepEqual(b.codes, ["TEST-1234"]);
+  assert.deepEqual(b.links, [uri]);
+  assert.equal(b.closed(), false);
+  b.send({ type: "exit", code: 0 });
+  await b.result;
+  assert.ok(b.closed());
+});
+
+test("Grok rejects loopback, third-party, mismatched and cross-adapter challenges", async () => {
+  const b = bridge("grok");
+  for (const uri of ["https://auth.x.ai/oauth2/authorize?redirect_uri=http://127.0.0.1", "https://accounts.x.ai.evil.test/device", "https://accounts.x.ai/device?user_code=WRONG", codexVerificationUrl]) {
+    b.send({ type: "output", data: `${uri}\nConfirm this code in your browser:\n\n TEST-1234\n` });
+  }
+  assert.deepEqual(b.codes, []);
+  b.send({ type: "exit", code: 1 });
+  await assert.rejects(b.result, /Grok/);
 });
 
 test("native Codex login reads a split ANSI challenge once and waits for verified exit", async () => {
