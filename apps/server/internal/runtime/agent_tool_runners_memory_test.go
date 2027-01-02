@@ -18,7 +18,11 @@ import (
 
 func seedMemorySearchHarness(t *testing.T) (*handler, *Store, Agent) {
 	t.Helper()
-	d := testDeps(t)
+	return seedMemorySearchWithDeps(t, testDeps(t))
+}
+
+func seedMemorySearchWithDeps(t *testing.T, d *appdeps.Dependencies) (*handler, *Store, Agent) {
+	t.Helper()
 	seedTenant(t, d, "tenant")
 	store := NewStore(d)
 	space, err := store.CreateSpace(context.Background(), "tenant", Space{Name: "S", WorkspaceKind: "local"})
@@ -174,6 +178,29 @@ func testPostgresDeps(t *testing.T) *appdeps.Dependencies {
 		t.Fatal(err)
 	}
 	return &appdeps.Dependencies{DB: conn.DB, Gorm: gdb, Dialect: conn.Dialect, Rebind: conn.Rebind, Clock: func() time.Time { return time.Now().UTC() }, NewID: func() string { return "pg-id" }}
+}
+
+func TestPostgresMemorySearchPinnedTypes(t *testing.T) {
+	d := runtimePostgresDeps(t)
+	h, store, agent := seedMemorySearchWithDeps(t, d)
+	ctx := context.Background()
+	const query = "user preferences facts notes"
+	mem, err := store.CreateMemory(ctx, "tenant", agent.ID, Memory{Content: query, Layer: "fact", Pinned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(t *testing.T) {
+		out, err := h.runBuiltinTool(ctx, "tenant", agent.ID, "memory_search", raw(map[string]any{"query": query, "scope": "all", "limit": 20}))
+		results := decodeBuiltinResult(t, out, err)["results"].([]any)
+		if len(results) != 1 || results[0].(map[string]any)["id"] != mem.ID || results[0].(map[string]any)["pinned"] != true {
+			t.Fatalf("expected pinned memory, got %v", results)
+		}
+	}
+	t.Run("integer", search)
+	if _, err := d.DB.Exec(`ALTER TABLE memories ALTER COLUMN pinned DROP DEFAULT, ALTER COLUMN pinned TYPE boolean USING pinned <> 0, ALTER COLUMN pinned SET DEFAULT false`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("boolean", search)
 }
 
 func TestMemorySearchTrigramPostgres(t *testing.T) {

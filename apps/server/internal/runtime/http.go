@@ -1291,7 +1291,7 @@ func (h *handler) memoryOverview(w http.ResponseWriter, r *http.Request) {
 		Count       int    `gorm:"column:count"`
 		PinnedCount int    `gorm:"column:pinned_count"`
 	}
-	if e := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, agent.ID).Select("layer,COUNT(*) AS count,SUM(CASE WHEN pinned<>0 THEN 1 ELSE 0 END) AS pinned_count").Group("layer").Find(&statRows).Error; e == nil {
+	if e := memoryRows(r.Context(), h.deps.Gorm, p.TenantID, agent.ID).Select("layer,COUNT(*) AS count,SUM(CASE WHEN " + memoryPinnedPredicate + " THEN 1 ELSE 0 END) AS pinned_count").Group("layer").Find(&statRows).Error; e == nil {
 		for _, row := range statRows {
 			byLayer[row.Layer], total, pinned = row.Count, total+row.Count, pinned+row.PinnedCount
 		}

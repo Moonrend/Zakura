@@ -265,6 +265,9 @@ func (c memoryCandidateRow) toMemory() Memory {
 	}
 }
 
+// Existing PostgreSQL tables may use boolean for pinned, while fresh schemas use integer.
+const memoryPinnedPredicate = "CAST(pinned AS INTEGER) <> 0"
+
 const memoryCandidateColumns = "id,agent_id,provider_id,user_id,scope_kind,scope_id,layer,content,tags_json,pinned,importance,source,metadata_json,recall_count,last_recalled_at,created_at,updated_at"
 
 func (h *handler) loadRecallCandidates(ctx context.Context, tenant, agent string, opts memoryRecallOptions) ([]Memory, error) {
@@ -280,7 +283,7 @@ func (h *handler) loadRecallCandidates(ctx context.Context, tenant, agent string
 	}
 	query = query.Order("pinned DESC, updated_at DESC").Session(&gorm.Session{})
 	var pinnedRows, recentRows []memoryCandidateRow
-	if err := query.Where("pinned <> 0 OR layer = 'core'").Limit(20).Scan(&pinnedRows).Error; err != nil {
+	if err := query.Where(memoryPinnedPredicate + " OR layer = 'core'").Limit(20).Scan(&pinnedRows).Error; err != nil {
 		return nil, err
 	}
 	if err := query.Limit(400).Scan(&recentRows).Error; err != nil {
