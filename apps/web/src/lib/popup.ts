@@ -1,4 +1,4 @@
-import { createElement, useEffect, useLayoutEffect, useState, type MouseEvent, type RefObject } from "react";
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useState, type MouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 // ---------------------------------------------------------------------------
@@ -83,6 +83,10 @@ function scrollerFor(el: Element, dx: number, dy: number): Element | null {
   return null;
 }
 
+// Base UI nests popup portals inside the enclosing dialog's portal. Keep
+// the shield in that stacking context so it cannot cover the popup itself.
+export const PopupShieldContainer = createContext<HTMLElement | null>(null);
+
 /**
  * A clear layer laid over the page, just under an open popup. While the
  * popup is open the pointer lights nothing else, so its trigger stays the
@@ -92,9 +96,7 @@ function scrollerFor(el: Element, dx: number, dy: number): Element | null {
  * `anchor` cuts a hole over an element that stays live while the popup is
  * open, such as a combobox's text field.
  *
- * The wheel passes through: the layer sits under `body`, so on its own a
- * wheel over it could only reach the document, and a scrolling panel
- * underneath would hold still for as long as the popup is open.
+ * Pass wheel events through to the scrolling panel underneath the shield.
  */
 export function PopupShield({
   open,
@@ -103,6 +105,7 @@ export function PopupShield({
   open: boolean;
   anchor?: RefObject<Element | null>;
 }) {
+  const container = useContext(PopupShieldContainer);
   const [shield, setShield] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const el = anchor?.current;
@@ -167,6 +170,6 @@ export function PopupShield({
       className: "pointer-events-auto fixed inset-0 z-[calc(var(--z-popover,60)-1)]",
       onContextMenu: (e: MouseEvent) => e.preventDefault(),
     }),
-    document.body
+    container ?? document.body
   );
 }

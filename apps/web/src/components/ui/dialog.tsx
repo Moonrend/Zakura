@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { useIcons } from "@/lib/icon-context";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { omit } from "@/lib/omit";
+import { PopupShieldContainer } from "@/lib/popup";
 import { useShape } from "@/lib/shape-context";
 import { useSize, useSizeVariant, typeClass } from "@/lib/size-context";
 import { SurfaceProvider, useSurface } from "@/lib/surface-context";
@@ -309,7 +310,9 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                 }}
               >
                 <SurfaceProvider value={dialogLevel}>
-                  {children}
+                  <PopupShieldContainer.Provider value={container ?? null}>
+                    {children}
+                  </PopupShieldContainer.Provider>
                   {showCloseButton && (
                     <DialogPrimitive.Close
                       render={

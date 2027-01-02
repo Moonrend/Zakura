@@ -170,7 +170,8 @@ Chinese, short, plain. Buttons are verbs that say what happens (添加设备, �
 Local edits to installed FF files. Re-apply them after updating a file from the registry:
 
 - `src/lib/shape-context.tsx`: the `rounded` shape is 4px controls / 8px containers (FF: 8 / 12).
-- `src/components/ui/dialog.tsx`: `Dialog` takes `disablePointerDismissal` (an outside click doesn't close a dialog that holds live work, e.g. a terminal sign-in); `DialogContent` caps its height to the window and scrolls inside.
+- `src/components/ui/dialog.tsx` supports `disablePointerDismissal` for dialogs that hold live work, such as a terminal sign-in. `DialogContent` caps its height to the window and scrolls inside.
+- `src/components/ui/dialog.tsx` and `src/lib/popup.ts` share `PopupShieldContainer` so popup shields stay below the options in dialogs with a custom portal container, including MCP installation.
 - `src/components/ui/input-copy.tsx`, `src/components/ui/code-block.tsx`: user-facing strings in Chinese (复制 / 已复制 / 复制失败).
 - `src/components/ui/scroll-area.tsx`: a vertical-only `ScrollArea` overrides Base UI's inline `min-width: fit-content` on its content, so rows inside truncate at the edge instead of growing to their longest text and being clipped.
 
