@@ -1477,7 +1477,6 @@ export function ChatApp() {
       draft={{ value: draftComputerId, select: setDraftComputerId, sending }}
       catalogUrl={catalogUrl}
       label="选择执行电脑"
-      hint="第一条消息就会使用所选电脑，之后可随时切换。"
     />;
   }
   // The directory can't change mid-turn or while the Agent starts (the server answers acp_busy).
