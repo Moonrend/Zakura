@@ -15,7 +15,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "setup": "pnpm install",
-    "acp:sync-registry": "node scripts/acp-sync-registry.mjs",
+    "acp:sync-registry": "node scripts/acp-sync-registry.mjs"
   },
   "engines": {
     "node": ">=20"
