@@ -170,27 +170,32 @@ func (h *handler) openBotThread(ctx context.Context, p httpx.Principal, agent, b
 	return h.store.GetSession(ctx, p.TenantID, agent, candidate.ID)
 }
 
-// Keep the allow-list small until a tool has a project-confined execution
-// boundary. In particular full-Space filesystem, MCP and history tools cannot
-// be made project-safe by instructing the model to stay in one directory.
+// User conversations inherit the Agent catalog. Keep internal delivery and
+// peer inbox restrictions consistent across discovery and dispatch.
 func scopedBotTool(o botOrigin, name string) bool {
-	switch name {
-	case "memory_search", "memory_remember", "bot_talk", "get_messages", "space_bots":
+	switch o.Platform {
+	case "zakurabot":
+		// Project messages stay in the project thread, outside global DMs and groups.
+		switch name {
+		case "chat_dm", "chat_group_send", "chat_read_file", "chat_react":
+			return o.ProjectID == ""
+		}
 		return true
-	case "web_search", "web_fetch":
-		return o.Platform != "agent-peer"
-	case "chat_reply", "chat_skip":
-		return o.Platform == "zakurabot" || o.Platform == "agent-peer"
-	case "chat_read_file", "chat_react":
-		return o.Platform == "zakurabot" && o.ProjectID == ""
-	case "bot_work", "acp_task":
-		return o.Platform == "zakurabot"
+	case "bot-work":
+		// The server delivers the result once and workers cannot spawn more workers.
+		return !strings.HasPrefix(name, "chat_") && name != "bot_work" && name != "delegate_agent" && name != "acp_task"
+	case "agent-peer":
+		// A message from another Agent does not authorize workspace operations.
+		switch name {
+		case "memory_search", "memory_remember", "bot_talk", "get_messages", "space_bots", "chat_reply", "chat_skip":
+			return true
+		}
 	}
 	return false
 }
 
 func scopedBotCatalog(c agentCatalog, o botOrigin) agentCatalog {
-	var out agentCatalog
+	out := agentCatalog{Tools: make([]agentTool, 0, len(c.Tools)+1)}
 	for _, tool := range c.Tools {
 		if scopedBotTool(o, tool.Name) {
 			out.Tools = append(out.Tools, tool)

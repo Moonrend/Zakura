@@ -397,15 +397,7 @@ func (s *Service) chatTurn(ctx context.Context, live *liveRun, req TurnRequest, 
 			return err
 		}
 	}
-	if o := sessionBotOrigin(sess); o.BotMode {
-		catalog = scopedBotCatalog(catalog, o)
-	}
-	catalog.Tools = append([]agentTool(nil), catalog.Tools...)
-	for i, tool := range catalog.Tools {
-		if tool.Name == "acp_task" && (!acpTaskCaller(sess) || toolDisabled(ctx, "delegate_agent")) || tool.Name == "bot_work" && toolDisabled(ctx, "delegate_agent") {
-			catalog.Tools[i].Exposure = "hidden"
-		}
-	}
+	catalog = sessionToolCatalog(ctx, sess, catalog)
 	sort.SliceStable(catalog.Tools, func(i, j int) bool { return catalog.Tools[i].Name < catalog.Tools[j].Name })
 	input := promptInput{Agent: agent, Space: space, Cloud: cloud, Now: s.store.now(), Tools: reachableToolNames(catalog, disabledToolsFromContext(ctx)), ServerHints: renderServerHints(catalog)}
 	if sess.Project != nil {

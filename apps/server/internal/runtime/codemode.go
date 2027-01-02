@@ -92,6 +92,7 @@ func (h *handler) runCodemodeCall(ctx context.Context, tenant, agent, session, c
 	if err != nil {
 		return nil, err
 	}
+	catalog = sessionToolCatalog(ctx, sess, catalog)
 	if !reachableToolNames(catalog, disabledToolsFromContext(ctx))[name] {
 		return nil, fmt.Errorf("tool %s is unavailable; use tool_search to discover tools", name)
 	}

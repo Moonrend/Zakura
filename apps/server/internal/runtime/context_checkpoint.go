@@ -173,7 +173,7 @@ func (s *Service) CompactSession(ctx context.Context, tenant, agent, session str
 				return compactionResult{}, err
 			}
 		}
-		catalog.Tools = append([]agentTool(nil), catalog.Tools...)
+		catalog = sessionToolCatalog(ctx, sess, catalog)
 		sort.SliceStable(catalog.Tools, func(i, j int) bool { return catalog.Tools[i].Name < catalog.Tools[j].Name })
 		input := promptInput{Agent: record, Space: space, Cloud: parseCloudConfig(record.Config), Tools: reachableToolNames(catalog, nil), ServerHints: renderServerHints(catalog)}
 		if sess.Project != nil {

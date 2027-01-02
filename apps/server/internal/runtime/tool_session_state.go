@@ -10,6 +10,27 @@ import (
 	"time"
 )
 
+// Direct declarations, discovery and nested calls all use the same view.
+// The cached Agent catalog is shared across sessions and must stay immutable.
+func sessionToolCatalog(ctx context.Context, sess Session, catalog agentCatalog) agentCatalog {
+	if o := sessionBotOrigin(sess); o.BotMode {
+		catalog = scopedBotCatalog(catalog, o)
+	} else {
+		catalog.Tools = append([]agentTool(nil), catalog.Tools...)
+	}
+	disabled := disabledToolsFromContext(ctx)
+	delegationDisabled := toolNameDisabled(disabled, "delegate_agent")
+	for i, tool := range catalog.Tools {
+		// Hide disabled tools from MCP hint examples as well as discovery.
+		if toolNameDisabled(disabled, tool.Name) ||
+			(tool.Name == "acp_task" && (delegationDisabled || !acpTaskCaller(sess))) ||
+			(tool.Name == "bot_work" && delegationDisabled) {
+			catalog.Tools[i].Exposure = "hidden"
+		}
+	}
+	return catalog
+}
+
 func isBuiltinToolName(name string) bool {
 	switch name {
 	case "list_computers", "memory_search", "memory_remember", "fs_list", "fs_read", "fs_write", "shell_exec",
@@ -115,6 +136,13 @@ func (h *handler) runToolSearchTool(ctx context.Context, tenant, agent, session,
 	catalog, err := h.cachedAgentToolCatalog(ctx, tenant, agent)
 	if err != nil {
 		return nil, err
+	}
+	if session != "" {
+		sess, err := h.store.GetSession(ctx, tenant, agent, session)
+		if err != nil {
+			return nil, err
+		}
+		catalog = sessionToolCatalog(ctx, sess, catalog)
 	}
 	return builtinJSON(discoverTools(catalog.Tools, disabledToolsFromContext(ctx), query))
 }

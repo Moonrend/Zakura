@@ -270,9 +270,14 @@ func TestBotWorkProjectAndToolScope(t *testing.T) {
 	if _, err = h.botWork(ctx, "tenant", main.AgentID, c); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-project follow-up: %v", err)
 	}
-	for _, name := range []string{"delegate_agent", "tool_execute", "shell_exec", "chat_dm", "memory_dump", "chat_read_file"} {
-		if _, err = h.dispatchAgentTool(ctx, "tenant", main.AgentID, project.ID, "call", name, raw(map[string]any{})); err == nil {
-			t.Errorf("allowed %s", name)
+	for _, name := range []string{"delegate_agent", "tool_search", "tool_execute", "shell_exec", "codemode", "mcp__notes__find"} {
+		if _, err = h.botToolContext(ctx, "tenant", main.AgentID, project.ID, name, json.RawMessage(`{}`)); err != nil {
+			t.Errorf("project blocked Agent tool %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"chat_dm", "chat_group_send", "chat_read_file", "chat_react"} {
+		if _, err = h.dispatchAgentTool(ctx, "tenant", main.AgentID, project.ID, "call", name, json.RawMessage(`{}`)); !errors.Is(err, ErrNotFound) {
+			t.Errorf("project access to global DM tool %s: %v", name, err)
 		}
 	}
 	if _, _, err = h.service.StartTurn(ctx, "tenant", main.AgentID, task.ID, "fake", nil, nil, false); err == nil {
